@@ -1,0 +1,146 @@
+import { canonicalPath, listDir, pathKind } from "std:fs";
+import { fail, readText } from "std:io";
+import { byteAt, byteLength, codePoint, endsWith, findText, sliceBytes, split, startsWith } from "std:text";
+
+func anchor(heading: string): string
+  let result = "";
+  byteLength(heading).times do |i|
+    const b = byteAt(heading, i);
+    if (b >= 65 && b <= 90)
+      result += codePoint(b + 32);
+    else if ((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b === 45 || b === 95)
+      result += codePoint(b);
+    else if (b === 32)
+      result += "-";
+    end
+  end
+  return result;
+end
+
+func hasHeading(page: string, name: string): bool
+  let fenced = false;
+  for (const line of split(page, "\n"))
+    if (startsWith(line, "```"))
+      fenced = !fenced;
+    else if (!fenced && startsWith(line, "#"))
+      const start = findText(line, " ", 0);
+      if (start > 0 && anchor(sliceBytes(line, start + 1, byteLength(line))) === name)
+        return true;
+      end
+    end
+  end
+  return false;
+end
+
+func localPath(path: string): string
+  const root = canonicalPath(".");
+  const real = canonicalPath(path);
+  if (real === root)
+    return ".";
+  end
+  const prefix = root === "/" ? root : root + "/";
+  if (!startsWith(real, prefix))
+    fail(`Link outside the checkout in ${path}`);
+  end
+  return sliceBytes(real, byteLength(prefix), byteLength(real));
+end
+
+func enqueue(mut pages: string[], path: string)
+  for (const seen of pages)
+    if (seen === path)
+      return;
+    end
+  end
+  mut pages.push(path);
+end
+
+func checkLink(page: string, folder: string, target: string, mut pages: string[])
+  if (startsWith(target, "https://"))
+    if (byteLength(target) <= 8 || findText(target, " ", 0) >= 0)
+      fail(`${page} has an invalid URL ${target}`);
+    end
+    return;
+  end
+  const parts = split(target, "#");
+  const dest = parts[0] === "" ? page : folder + "/" + parts[0];
+  if (target === "" || parts.length > 2 || pathKind(dest) === "missing")
+    fail(`${page} has a broken link to ${target}`);
+  end
+  const real = localPath(dest);
+  if (endsWith(real, ".md") && pathKind(real) === "file")
+    enqueue(mut pages, real);
+  end
+  if (parts.length === 2)
+    if (parts[1] === "" || pathKind(real) !== "file" || !hasHeading(readText(real), parts[1]))
+      fail(`${page} links to a missing heading in ${target}`);
+    end
+  end
+end
+
+func checkPage(page: string, mut pages: string[], mut links: int)
+  let splitAt = byteLength(page);
+  while (splitAt > 0 && byteAt(page, splitAt - 1) !== 47)
+    splitAt -= 1;
+  end
+  const folder = splitAt === 0 ? "." : sliceBytes(page, 0, splitAt - 1);
+  const source = readText(page);
+  if (!startsWith(source, "# "))
+    fail(`${page} needs a title`);
+  end
+  let fenced = false;
+  for (const line of split(source, "\n"))
+    if (startsWith(line, "```"))
+      fenced = !fenced;
+    else if (!fenced)
+      let cursor = 0;
+      while (cursor < byteLength(line))
+        const bracket = findText(line, "](", cursor);
+        if (bracket < 0)
+          break;
+        end
+        const finish = findText(line, ")", bracket + 2);
+        if (finish < 0)
+          fail(`${page} has an unfinished link`);
+        end
+        checkLink(page, folder, sliceBytes(line, bracket + 2, finish), mut pages);
+        links += 1;
+        cursor = finish + 1;
+      end
+    end
+  end
+  if (fenced)
+    fail(`${page} has an unclosed code block`);
+  end
+end
+
+test "heading anchors match release names" do
+  expect(anchor("Version 1.2.3")).toEqual("version-123");
+end
+
+test "a code sample cannot supply a section" do
+  expect(hasHeading("# Home\n```\n## Example\n```", "example")).toEqual(false);
+  expect(hasHeading("# Home\n## How to run", "how-to-run")).toEqual(true);
+end
+
+let pending: string[] = [];
+const folders = args.length === 0 ? ["."] : args;
+for (const folder of folders)
+  for (const entry of listDir(folder))
+    if (endsWith(entry, ".md"))
+      enqueue(mut pending, localPath(folder + "/" + entry));
+    end
+  end
+end
+let pages = 0;
+let links = 0;
+while (pages < pending.length)
+  const current = pending[pages];
+  checkPage(current, mut pending, mut links);
+  pages += 1;
+end
+if (pages === 0)
+  fail("No guides found.");
+end
+const pageLabel = pages === 1 ? "guide" : "guides";
+const linkLabel = links === 1 ? "link" : "links";
+print(`Checked ${pages} ${pageLabel} and ${links} ${linkLabel}.`);

@@ -1,0 +1,118 @@
+#!/bin/sh
+set -eu
+umask 077
+base=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+suite=
+sweep=
+style=text
+policy=measure
+seed=
+repeat=
+selected=
+maximum=0
+raw=no
+usage() {
+  printf '%s\n' 'Use blast bench files [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
+  exit 2
+}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    files|telemetry) [ -z "$suite" ] || usage; suite=$1 ;;
+    --json) style=json ;;
+    --enforce) policy=enforce ;;
+    --raw) raw=yes ;;
+    --sweep)
+      [ "$#" -ge 2 ] && [ -z "$sweep" ] || usage
+      case "$2" in ''|-*) usage ;; /*) sweep=$2 ;; *) sweep=$PWD/$2 ;; esac
+      shift ;;
+    --row)
+      [ "$#" -ge 2 ] && [ -z "$selected" ] || usage
+      case "$2" in ''|*[!0-9]*|0?*) usage ;; esac
+      [ "${#2}" -le 4 ] && [ "$2" -lt 8192 ] || usage
+      selected=$2
+      shift ;;
+    --repeat)
+      [ "$#" -ge 2 ] && [ -z "$repeat" ] || usage
+      case "$2" in ''|*[!0-9]*|0*) usage ;; esac
+      [ "${#2}" -le 4 ] && [ "$2" -le 1024 ] || usage
+      repeat=$2
+      shift ;;
+    --max-ns)
+      [ "$#" -ge 2 ] && [ "$maximum" = 0 ] || usage
+      case "$2" in ''|*[!0-9]*|0*) usage ;; esac
+      [ "${#2}" -le 9 ] || usage
+      maximum=$2
+      shift ;;
+    --seed)
+      [ -z "$seed" ] || usage
+      [ "$#" -ge 2 ] || usage
+      case "$2" in ''|*[!0-9]*|0*) usage ;; esac
+      [ "${#2}" -le 10 ] && [ "$2" -le 2147483646 ] || usage
+      seed=$2
+      shift ;;
+    *) usage ;;
+  esac
+  shift
+done
+[ -n "$suite" ] || usage
+if [ "$suite" = files ] && { [ "$policy" = enforce ] || [ -n "$seed" ] || [ -n "$repeat" ] || [ -n "$selected" ] || [ "$maximum" != 0 ] || [ "$raw" = yes ]; }; then usage; fi
+if [ "$raw" = yes ] && [ "$style" != json ]; then usage; fi
+if [ -n "$sweep" ]; then
+  if [ "$suite" != telemetry ] || [ -n "$seed" ] || [ -n "$repeat" ] || [ -n "$selected" ] || [ "$raw" = yes ]; then usage; fi
+  if [ -e "$sweep" ] || [ -L "$sweep" ]; then
+    printf '%s\n' 'Choose a fresh directory for the timing reports.' >&2
+    exit 2
+  fi
+fi
+seed=${seed:-76329}
+repeat=${repeat:-1}
+selected=${selected:--1}
+work=$(mktemp -d "${TMPDIR:-/tmp}/blast-bench.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+"$base/blast" build --json "$base/bench/$suite.blast" -o "$work/measure" > "$work/build.json"
+measure() {
+  index=1
+  result=0
+  while [ "$index" -le "$repeat" ]; do
+    rc=0
+    (cd "$work" && ./measure "$seed" "$style" "$policy" "$maximum" "$raw" "$index" "$selected") || rc=$?
+    if [ "$rc" -gt "$result" ]; then result=$rc; fi
+    index=$((index + 1))
+  done
+  return "$result"
+}
+if [ "$suite" = files ]; then
+  mkdir "$work/corpus"
+  (cd "$work" && ./measure --private-fixtures "$style" "$(uname -sm)")
+elif [ -n "$sweep" ]; then
+  . "$base/bootstrap/platform.sh"
+  "$base/blast" build "$base/bench/sweep.blast" -o "$work/review" > /dev/null
+  seeds=$("$work/review")
+  mkdir "$sweep"
+  cp "$work/build.json" "$sweep/build.json"
+  compiler_digest=$(blast_digest < "${BLASTC:-$base/out/blastc}")
+  benchmark_digest=$(blast_digest < "$work/measure")
+  {
+    uname -sm
+    clang --version
+    printf 'options -O2\nmax-ns %s\npolicy %s\n' "$maximum" "$policy"
+    printf 'compiler %s\n' "$compiler_digest"
+    printf 'benchmark %s\n' "$benchmark_digest"
+  } > "$sweep/machine"
+  requested=$style
+  style=json
+  raw=yes
+  repeat=16
+  sweep_result=0
+  for seed in $seeds; do
+    outcome=0
+    measure > "$sweep/$seed.jsonl" 2> "$sweep/$seed.stderr" || outcome=$?
+    printf '%s %s\n' "$seed" "$outcome" >> "$sweep/results.txt"
+    if [ "$outcome" -gt "$sweep_result" ]; then sweep_result=$outcome; fi
+  done
+  "$work/review" "$sweep" "$maximum" "$policy" "$sweep/summary.json" "$requested"
+  exit "$sweep_result"
+else
+  measure
+fi

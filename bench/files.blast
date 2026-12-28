@@ -1,0 +1,114 @@
+import { byteAt, byteLength, codePoint, sliceBytes } from "std:text";
+import { writeText, fail } from "std:io";
+import { loadTextFiles } from "std:fs";
+import { monotonicNanos } from "std:time";
+import { Result, measure as lookup } from "./lookup";
+import { measure as reads } from "./read";
+import { Stats, describe, report } from "./stats";
+
+func fixture(file: string, bytes: int, pattern: string): Stats
+  let block = "";
+  128.times do
+    block += pattern;
+  end
+  let data = "";
+  while (byteLength(data) + byteLength(block) <= bytes)
+    data += block;
+  end
+  while (byteLength(data) + byteLength(pattern) <= bytes)
+    data += pattern;
+  end
+  while (byteLength(data) < bytes)
+    data += " ";
+  end
+  writeText(file, data);
+  return describe(reads(file, bytes, 51, pattern), 0, 1);
+end
+
+func corpus(mut paths: string[], mut contents: string[])
+  256.times do |id|
+    let page = "";
+    4096.times do |offset|
+      const value = (id * 41 + offset * 31 + (offset % 29) * (id % 37)) % 95;
+      page += codePoint(32 + value);
+    end
+    const number = string(1000 + id);
+    const path = "corpus/asset_" + sliceBytes(number, 1, 4) + ".txt";
+    writeText(path, page);
+    mut paths.push(path);
+    mut contents.push(page);
+  end
+end
+
+func check(samples: Result, input: string[]): Stats
+  if (samples.controlAllocs !== 1 || samples.controlCopies !== 1)
+    fail("The deliberately shared write must allocate and copy.");
+  end
+  if (samples.allocated !== 0 || samples.copied !== 0 || samples.liveDelta !== 0)
+    fail("A timed lookup allocated, copied a buffer or changed the live object count.");
+  end
+  if (samples.sums.length !== 54)
+    fail("Missing result batches.");
+  end
+  for (const batch in samples.sums)
+    let id = batch;
+    let pos = 17 * batch;
+    let expected = 0;
+    4096.times do
+      expected += byteAt(input[id], pos);
+      pos += 67;
+      if (pos >= 4096)
+        pos -= 4096;
+      end
+      id += 73;
+      if (id >= 256)
+        id -= 256;
+      end
+    end
+    if (samples.sums[batch] !== 16 * expected)
+      fail(`Unexpected data in batch ${batch}.`);
+    end
+  end
+  return describe(samples.samples, 3, 65536);
+end
+
+if (args.length !== 3 || args[0] !== "--private-fixtures")
+  fail("Use blast bench files so the driver can create a temporary working directory.");
+end
+
+const json = args[1] === "json";
+const host = args[2];
+const empty = fixture("empty", 0, ".");
+const small = fixture("small", 4096, "abcdefg\n");
+const ascii = fixture("ascii", 4194304, "Hello, Blast!\n");
+const mixed = fixture("mixed", 4194304, "🚀🌏abc\n");
+let paths: string[] = [];
+let contents: string[] = [];
+corpus(mut paths, mut contents);
+const begin = monotonicNanos();
+const loaded = loadTextFiles(paths);
+const preload = monotonicNanos() - begin;
+for (const i in paths)
+  if (loaded[paths[i]] !== contents[i] || loaded[i] !== contents[i])
+    fail(`A snapshot entry differs from its input at index ${i}.`);
+  end
+end
+const byName = lookup(loaded, paths, false);
+const byIndex = lookup(loaded, paths, true);
+const pathTime = check(byName, contents);
+const indexTime = check(byIndex, contents);
+if (json)
+  print(`{"schema":1,"host":"${host}","samples":51,"readWarmups":1,"warmReadNs":{"empty":${report(empty,true)},"small4096":${report(small,true)},"ascii4194304":${report(ascii,true)},"mixed4194304":${report(mixed,true)}},"snapshot":{"files":${loaded.length},"bytesPerFile":4096,"preloadNs":${preload},"batchSize":65536,"warmupBatches":3,"checkedBatchesPerMode":${byName.sums.length},"pathNsPerOp":${report(pathTime,true)},"indexNsPerOp":${report(indexTime,true)},"allocations":${byName.allocated + byIndex.allocated},"bufferCopies":${byName.copied + byIndex.copied},"liveDelta":${byName.liveDelta + byIndex.liveDelta},"controlAllocs":${byName.controlAllocs},"controlCopies":${byName.controlCopies}}}`);
+else
+  print(`Blast · ${host} · 51 samples after warmup`);
+  print("File reads through the OS, including UTF-8 validation");
+  print("  Empty          " + report(empty, false));
+  print("  4 KiB          " + report(small, false));
+  print("  4 MiB ASCII    " + report(ascii, false));
+  print("  4 MiB mixed    " + report(mixed, false));
+  print(`Snapshot of 256 × 4 KiB, preloaded in ${preload} ns`);
+  print("  Path lookup    " + report(pathTime, false));
+  print("  Index lookup   " + report(indexTime, false));
+  print("Each lookup includes a byte read. Times are averages over 65,536 operations.");
+  print("All 256 files and 54 batch sums per mode checked. No timed allocations or buffer copies.");
+end

@@ -1,0 +1,49 @@
+import { fail } from "std:io";
+import { threadId } from "std:thread";
+
+type Row
+  id: int;
+  label: string;
+  values: int[];
+  thread: int = 0;
+  audit: int = 0;
+end
+
+func add(mut values: int[], amount: int)
+  const owner = threadId();
+  parallel for (mut n of values)
+    if (threadId() !== owner)
+      fail("A nested loop started another worker.");
+    end
+    n += amount;
+  end
+end
+
+func update(mut items: Row[], label: string, change: int)
+  parallel for (mut item of items)
+    item.thread = threadId();
+    item.label += label;
+    if (item.id % 7 === 0)
+      continue;
+    end
+    const increment = item.id * change;
+    add(mut item.values, increment);
+    item.audit = threadId();
+  end
+end
+
+const count = int(args[0]);
+const pattern = Row(id: 0, label: "🚀", values: [3, 5]);
+let rows: Row[] = [];
+count.times do |i|
+  let item = pattern;
+  item.id = i;
+  mut rows.push(item);
+end
+const saved = rows;
+update(mut rows, "x", int(args[1]));
+print(threadId());
+for (const i in rows)
+  const row = rows[i];
+  print(`${row.thread} ${row.audit} ${row.id} ${row.label} ${row.values[0]} ${row.values[1]} ${saved[i].values[0]} ${saved[i].label}`);
+end

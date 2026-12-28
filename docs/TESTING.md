@@ -1,0 +1,35 @@
+# Testing Blast programs
+
+[Scoring example](LAB.md) · [Native test runner](../bootstrap/test.sh) · [Compiler checks](../tests/check-native.sh)
+
+## Test a boundary
+
+Save this example as `ship.blast`. The last available item can ship. Asking for one more must fail.
+
+```blast
+func canShip(available: int, requested: int): bool
+  return requested > 0 && requested <= available;
+end
+
+test "the last item can ship" do
+  expect(canShip(1, 1)).toEqual(true);
+end
+
+test "the order exceeds stock" do
+  expect(canShip(1, 2)).toEqual(false);
+end
+```
+
+Run `./blast test --mutate ship.blast`. The second test catches a function that always returns `true`. The first catches one that always returns `false`. A function that accepts zero can still pass both. The [dispatch example](../examples/dispatch.blast) adds that missing case.
+
+## Run the examples
+
+```sh
+./blast test examples/parallel.blast
+./blast test --mutate --json examples/dispatch.blast
+./blast verify --mutate --frozen examples/workspace
+```
+
+`test` runs test blocks separately from top-level script statements. The compiler rejects direct self-comparisons and some aliases. A test that reaches its end without an assertion fails. `--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
+
+These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).

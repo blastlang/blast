@@ -1,0 +1,46 @@
+import { readRange } from "std:fs";
+import { validUtf8 } from "std:bytes";
+import { fail } from "std:io";
+
+func accepted(lead: int, width: int): bool
+  if (width === 1)
+    return lead <= 127;
+  end
+  if (width === 2)
+    return lead >= 194 && lead <= 223;
+  end
+  if (width === 3)
+    return lead >= 225 && lead <= 239;
+  end
+  return lead >= 241 && lead <= 244;
+end
+
+func checkOffsets(path: string, start: int, width: int, expected: bool)
+  70.times do |offset|
+    const short = readRange(path, start - offset, width + offset);
+    const long = readRange(path, start - offset, width + offset + 67);
+    if (validUtf8(short) !== expected || validUtf8(long) !== expected)
+      fail(`UTF-8 mismatch at byte ${start} with prefix ${offset} and width ${width}`);
+    end
+  end
+end
+
+let start = 70;
+for (const width of [1, 2, 3, 4])
+  256.times do |lead|
+    const unit = readRange(args[0], start, width);
+    if (unit[0] !== lead || (width > 1 && unit[1] !== 128))
+      fail(`Unexpected bytes in test corpus at ${start}`);
+    end
+    checkOffsets(args[0], start, width, accepted(lead, width));
+    start += 70 + width + 67;
+  end
+end
+
+for (const width of [3, 3, 4, 4])
+  checkOffsets(args[0], start, width, false);
+  start += 70 + width + 67;
+  checkOffsets(args[0], start, width, true);
+  start += 70 + width + 67;
+end
+print("Checked UTF-8 lead bytes, overlong encodings, surrogate and scalar limits.");

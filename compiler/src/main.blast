@@ -1,0 +1,141 @@
+import { bounded, exportsOf } from "./bounded";
+import { generate } from "./emitter";
+import { sha256 } from "std:crypto";
+import { fromText } from "std:bytes";
+import { fail, write, writeText } from "std:io";
+import { readSource } from "./input";
+import { byteLength, join } from "std:text";
+import { scan } from "./lexer";
+import { quoted } from "./diagnostics";
+import { Project, projectAt, lock, newProject, standalone } from "./projects";
+import { child } from "./manifest";
+import { graph } from "./graph";
+import { Source, sources } from "./modules";
+import { Decl, collect, validateImports, validateDecls } from "./symbols";
+import { Options } from "./ir";
+import { severity } from "./logging";
+
+func inputBytes(files: Source[]): string
+  if (files.length === 1)
+    return files[0].text;
+  end
+  let bytes = "Blast modules v1\n";
+  for (const unit of files)
+    bytes += string(byteLength(unit.file)) + ":" + unit.file;
+    bytes += string(byteLength(unit.text)) + ":" + unit.text;
+  end
+  return bytes;
+end
+
+func compile(options: Options, project: Project, destination: string, action: string, json: bool)
+  let config = options;
+  let files = sources(project);
+  let decls: Decl[] = [];
+  let i = 0;
+  while (i < files.length)
+    let src = files[i];
+    collect(mut src, mut decls, i === files.length - 1);
+    validateImports(src, decls);
+    mut files.setAt(i, src);
+    i += 1;
+  end
+  validateDecls(decls);
+  config.source = sha256(fromText(inputBytes(files)));
+  if (action === "bounded")
+    config.bounded = true;
+    const module = bounded(files, decls, config);
+    if (destination !== "")
+      writeText(destination, config.source);
+      writeText(destination + ".file", quoted(files[files.length - 1].file));
+      writeText(destination + ".exports", exportsOf(decls));
+    end
+    write(module);
+    return;
+  end
+  config.suggest = action === "check";
+  config.json = json;
+  const result = generate(files, decls, config);
+  if (action === "graph")
+    graph(project, files, decls, config.source, json);
+    return;
+  end
+  if (destination !== "")
+    writeText(destination, config.source);
+    writeText(destination + ".file", quoted(files[files.length - 1].file));
+    if (result.crypto)
+      writeText(destination + ".crypto", "OpenSSL");
+    end
+    if (config.suggest)
+      const items = json ? "[" + join(result.advice, ",") + "]" : join(result.advice, "\n");
+      writeText(destination + ".hints", items);
+    end
+    if (config.testing)
+      let variants = "";
+      let count = 0;
+      let names: string[] = [];
+      for (const id in decls)
+        const item = decls[id];
+        if (item.role === "test")
+          count += 1;
+          mut names.push(quoted(item.name));
+        else if (config.challenge && item.role === "func" && item.result === "bool")
+          variants += `${id * 2 + 1} ${item.name} true\n${id * 2 + 2} ${item.name} false\n`;
+        end
+      end
+      writeText(destination + ".names", "[" + join(names, ",") + "]");
+      writeText(destination + ".tests", string(count) + "\n" + variants);
+    end
+  end
+  write(result.code);
+end
+
+if (args.length === 2 && args[0] === "--tokens")
+  const tokens = scan(readSource(args[1], args[1]), args[1]);
+  for (const t of tokens)
+    print(string(t.line) + ":" + string(t.column) + ":" + t.raw);
+  end
+else if ((args.length === 5 || args.length === 8) && args[0] === "--driver")
+  const level = severity(args[2]);
+  if (level < 0)
+    fail("Choose trace, debug, info, warn, error or off.");
+  end
+  const action = args[1];
+  const input = args[4];
+  const member = args.length > 5 ? args[5] : "";
+  const frozen = args.length > 5 && args[6] === "yes";
+  const json = args.length > 5 && args[7] === "yes";
+  if (action === "new")
+    newProject(input);
+    if (json)
+      print(`{"schema":1,"ok":true,"stage":"new","dir":${quoted(input)}}`);
+    else
+      print("Created " + input);
+    end
+  else
+    const project = projectAt(input, member, action === "lock");
+    if (action === "lock")
+      const changed = lock(project, frozen);
+      const path = child(project.root, "dependencies.lock");
+      if (json)
+        print(`{"schema":1,"ok":true,"stage":"lock","path":${quoted(path)},"changed":${changed}}`);
+      else
+        print((changed ? "Updated " : "Verified ") + path);
+      end
+    else
+      if (frozen)
+        lock(project, true);
+      end
+      const testing = action === "test" || action === "challenge";
+      const config = Options(core: false, testing: testing, challenge: action === "challenge", source: "", minimum: level);
+      compile(config, project, args[3], action, json);
+    end
+  end
+else if (args.length === 1 || (args.length === 2 && (args[0] === "--core" || args[0] === "--test")))
+  const core = args.length === 2 && args[0] === "--core";
+  const testing = args.length === 2 && args[0] === "--test";
+  const config = Options(core: core, testing: testing, challenge: false, source: "", minimum: 2);
+  const input = args[args.length - 1];
+  compile(config, core ? standalone(input) : projectAt(input, "", false), "", "", false);
+else
+  fail("Usage: blastc [--tokens|--core|--test] file.blast");
+end

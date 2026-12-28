@@ -1,0 +1,151 @@
+import { readText, writeText, fail } from "std:io";
+import { byteLength, endsWith, findText, join, sliceBytes, split, startsWith, trim } from "std:text";
+import { samples, Inputs } from "./samples";
+import { percentile, quotient, tailOf } from "./stats";
+
+type Report
+  timings: int[];
+  controls: int[];
+  within: int = 0;
+  passed: int = 0;
+  seeds: string[];
+end
+
+func requireField(header: string, field: string, where: string)
+  if (findText(header, field + ",", 0) < 0 && findText(header, field + "}", 0) < 0 && !endsWith(header, field))
+    fail(`Inconsistent ${field} at ${where}.`);
+  end
+end
+
+func verifyRun(mut report: Report, line: string, seed: int, run: int, limit: int, data: Inputs)
+  const where = `seed ${seed}, run ${run}`;
+  const parts = split(line, ",\"sampleAndControlNs\":[[");
+  if (parts.length !== 2 || !endsWith(line, "]]}"))
+    fail(`Missing raw timings at ${where}.`);
+  end
+  const header = parts[0];
+  if (!startsWith(header, `{"schema":2,"operation":"sensor.classify","run":${run},"seed":${seed},"rows":8192,`))
+    fail(`Unexpected report at ${where}.`);
+  end
+  requireField(header, "\"checkedResults\":892928,\"replayRow\":null", where);
+  requireField(header, "\"allocations\":0,\"bufferCopies\":0,\"liveDelta\":0", where);
+  const allowed = limit > 0 ? string(limit) : "null";
+  requireField(header, `"singleMaxNs":${allowed}`, where);
+  const observations = split(sliceBytes(parts[1], 0, byteLength(parts[1]) - 3), "],[");
+  if (observations.length !== 8192)
+    fail(`Expected 8192 timing pairs at ${where}.`);
+  end
+  let times: int[] = [];
+  let controls: int[] = [];
+  for (const pair of observations)
+    const numbers = split(pair, ",");
+    if (numbers.length !== 2)
+      fail(`Expected a measurement and a control at ${where}.`);
+    end
+    const time = int(numbers[0]);
+    const clock = int(numbers[1]);
+    if (time < 0 || clock < 0)
+      fail(`Negative timing at ${where}.`);
+    end
+    mut times.push(time);
+    mut controls.push(clock);
+    mut report.timings.push(time);
+    mut report.controls.push(clock);
+  end
+
+  const tail = tailOf(times, limit);
+  const timer = tailOf(controls, limit);
+  const row = tail.row;
+  const p50 = percentile(times, 50);
+  const median = p50 === 0 ? "null" : string(p50);
+  requireField(header, `"median":${median},"p95":${percentile(times,95)},"p99":${percentile(times,99)}`, where);
+  requireField(header, `"max":${times[row]},"worstRow":${row},"worstObservation":${row}`, where);
+  requireField(header, `"worstInput":{"previousMc":${data.previous[row]},"currentMc":${data.current[row]},"elapsedMs":${data.age[row]},"expected":${data.expected[row]},"received":${data.received[row]}}`, where);
+  requireField(header, `"worstStatus":${data.status[row]},"pairedTimerNs":${controls[row]}`, where);
+  requireField(header, `"belowClockResolution":${tail.zeroes},"over500":${tail.over500},"over1500":${tail.over1500},"misses":${tail.misses}`, where);
+  requireField(header, `"timerControlP95Ns":${percentile(controls,95)},"timerControlMaxNs":${controls[timer.row]}`, where);
+  requireField(header, `"timerControlOver500":${timer.over500},"timerControlOver1500":${timer.over1500}`, where);
+  if (tail.misses === 0)
+    report.within += 1;
+  end
+  if (endsWith(header, "\"passed\":true") && tail.misses === 0)
+    report.passed += 1;
+  else if (!endsWith(header, "\"passed\":false"))
+    fail(`Inconsistent budget verdict at ${where}.`);
+  end
+end
+
+func verifySeed(mut report: Report, folder: string, seed: int, limit: int, enforced: bool, result: string)
+  const rows = split(trim(readText(`${folder}/${seed}.jsonl`)), "\n");
+  if (rows.length !== 16)
+    fail(`Expected 16 runs for seed ${seed}.`);
+  end
+  const data = samples(8192, seed);
+  const before = report.within;
+  const passed = report.passed;
+  const first = report.timings.length;
+  for (const i in rows)
+    verifyRun(mut report, rows[i], seed, i + 1, limit, data);
+  end
+  const within = report.within - before;
+  const failed = within !== 16 || (enforced && report.passed - passed !== 16);
+  if (result !== string(seed) + (failed ? " 1" : " 0"))
+    fail(`Inconsistent exit status for seed ${seed}.`);
+  end
+  let worst = first;
+  for (let i = first + 1; i < report.timings.length; i += 1)
+    if (report.timings[i] > report.timings[worst])
+      worst = i;
+    end
+  end
+  mut report.seeds.push(`{"seed":${seed},"maxNs":${report.timings[worst]},"runsWithinLimit":${within}}`);
+end
+
+const seeds = [2147483646, 1, 17, 42, 8192, 12345, 87654321, 90000003];
+if (args.length === 0)
+  for (const seed of seeds)
+    print(seed);
+  end
+else
+  const folder = args[0];
+  const limit = args.length >= 2 ? int(args[1]) : 0;
+  if (limit < 0 || limit > 999999999 || (args.length >= 3 && args[2] !== "measure" && args[2] !== "enforce"))
+    fail("Specify the original limit in nanoseconds and the measurement policy.");
+  end
+  const enforced = args.length >= 3 && args[2] === "enforce";
+  const results = split(trim(readText(folder + "/results.txt")), "\n");
+  if (results.length !== seeds.length)
+    fail("Expected an exit status for each seed.");
+  end
+  let report = Report(timings: [], controls: [], seeds: []);
+  for (const i in seeds)
+    verifySeed(mut report, folder, seeds[i], limit, enforced, results[i]);
+  end
+
+  const tail = tailOf(report.timings, limit);
+  const timer = tailOf(report.controls, limit);
+  const seed = seeds[quotient(tail.row, 8192 * 16)];
+  const run = quotient(tail.row, 8192) % 16 + 1;
+  const row = tail.row % 8192;
+  const max = report.timings[tail.row];
+  const maxClock = report.controls[timer.row];
+  const allowed = limit > 0 ? string(limit) : "null";
+  const p99 = percentile(report.timings, 99);
+  const summary = `{"schema":1,"operation":"sensor.classify","runs":128,"calls":${report.timings.length},"p99Ns":${p99},"maxNs":${max},"maxAllowedNs":${allowed},"misses":${tail.misses},"over500":${tail.over500},"over1500":${tail.over1500},"belowClockResolution":${tail.zeroes},"runsWithinLimit":${report.within},"timerControlMaxNs":${maxClock},"timerControlOver500":${timer.over500},"timerControlOver1500":${timer.over1500},"worst":{"seed":${seed},"run":${run},"row":${row},"pairedTimerNs":${report.controls[tail.row]}},"passed":${report.passed === 128},"seeds":[${join(report.seeds, ",")}]}`;
+  if (args.length >= 4)
+    writeText(args[3], summary + "\n");
+  end
+  if (args.length >= 5 && args[4] === "text")
+    print(`Sensor classification · ${report.timings.length} individual observations · 128 runs`);
+    print(`  p99 ${p99} ns   max ${max} ns   below clock resolution ${tail.zeroes}`);
+    print(`  Over 500 ns   ${tail.over500}   over 1500 ns   ${tail.over1500}   timer control max ${maxClock} ns`);
+    if (limit > 0)
+      print(`  Limit ${limit} ns   misses ${tail.misses}   runs within limit ${report.within}/128`);
+    end
+    const check = limit > 0 ? " --max-ns " + string(limit) : "";
+    print(`  Slowest call from run ${run} · ./blast bench telemetry --seed ${seed} --row ${row}${check}`);
+    print(`  Raw timings and summary saved in ${folder}`);
+  else
+    print(summary);
+  end
+end

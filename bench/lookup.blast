@@ -1,0 +1,67 @@
+import { loadTextFiles } from "std:fs";
+import { byteAt, byteLength, sliceBytes } from "std:text";
+import { monotonicNanos } from "std:time";
+import { blackBox, heapAllocs, bufferCopies, liveObjects } from "std:perf";
+import { fail } from "std:io";
+
+export type Result
+  controlAllocs: int;
+  controlCopies: int;
+  allocated: int;
+  copied: int;
+  liveDelta: int;
+  samples: int[];
+  sums: int[];
+end
+
+export func measure(files: TextFiles, keys: string[], indexed: bool): Result
+  let paths: string[] = [];
+  for (const path of keys)
+    mut paths.push(sliceBytes(path, 0, byteLength(path)));
+  end
+  if (files.length !== 256)
+    fail("The benchmark expects 256 files.");
+  end
+  let check = [1, 2];
+  const saved = check;
+  const controlStart = heapAllocs();
+  const controlCopies = bufferCopies();
+  mut check.setAt(0, 8);
+  const measuredAllocs = heapAllocs() - controlStart;
+  const measuredCopies = bufferCopies() - controlCopies;
+  if (saved[0] !== 1 || check[0] !== 8)
+    fail("The counter control did not preserve the original value.");
+  end
+  let samples: int[] = [];
+  let sums: int[] = [];
+  let allocated = 0;
+  let copied = 0;
+  let liveDelta = 0;
+  let sample = 0;
+  while (sample < 54)
+    let sum = 0;
+    let i = 0;
+    const before = heapAllocs();
+    const copies = bufferCopies();
+    const live = liveObjects();
+    const start = monotonicNanos();
+    while (i < 65536)
+      const j = blackBox(i);
+      const id = (j * 73 + sample) % 256;
+      const page = indexed ? files[id] : files[paths[id]];
+      sum += byteAt(page, (j * 67 + sample * 17) % 4096);
+      i += 1;
+    end
+    const ns = monotonicNanos() - start;
+    allocated += heapAllocs() - before;
+    copied += bufferCopies() - copies;
+    liveDelta += liveObjects() - live;
+    mut sums.push(sum);
+    mut samples.push(ns);
+    sample += 1;
+  end
+
+  return Result(controlAllocs: measuredAllocs, controlCopies: measuredCopies,
+                allocated: allocated, copied: copied, liveDelta: liveDelta,
+                samples: samples, sums: sums);
+end

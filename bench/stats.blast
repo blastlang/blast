@@ -1,0 +1,117 @@
+import { fail } from "std:io";
+
+export type Stats
+  median: string;
+  p95: string;
+  p95Total: int;
+end
+
+export func quotient(n: int, divisor: int): int
+  if (n < divisor)
+    return 0;
+  end
+  if (n - divisor < divisor)
+    return 1;
+  end
+  const even = 2 * quotient(n, divisor * 2);
+  return n - divisor * even >= divisor ? even + 1 : even;
+end
+
+export func percentile(times: int[], percentage: int): int
+  const rank = quotient(times.length * percentage + 99, 100);
+  let low = 0;
+  let high = 0;
+  for (const n of times)
+    if (n < 0)
+      fail("The monotonic clock moved backward.");
+    end
+    if (n > high)
+      high = n;
+    end
+  end
+  while (low < high)
+    const mid = low + quotient(high - low, 2);
+    let count = 0;
+    for (const ns of times)
+      if (ns <= mid)
+        count += 1;
+      end
+    end
+    if (count < rank)
+      low = mid + 1;
+    else
+      high = mid;
+    end
+  end
+  return low;
+end
+
+export type Tail
+  row: int;
+  zeroes: int;
+  over500: int;
+  over1500: int;
+  misses: int;
+end
+
+export func tailOf(values: int[], maximum: int): Tail
+  let tail = Tail(row: 0, zeroes: 0, over500: 0, over1500: 0, misses: 0);
+  for (const i in values)
+    const value = values[i];
+    if (value > values[tail.row])
+      tail.row = i;
+    end
+    if (value === 0)
+      tail.zeroes += 1;
+    end
+    if (value > 500)
+      tail.over500 += 1;
+    end
+    if (value > 1500)
+      tail.over1500 += 1;
+    end
+    if (maximum > 0 && value > maximum)
+      tail.misses += 1;
+    end
+  end
+  return tail;
+end
+
+func perOperation(n: int, count: int): string
+  if (count === 1)
+    return string(n);
+  end
+  const scaled = quotient(n * 100 + quotient(count, 2), count);
+  const hundredths = scaled % 100;
+  return string(quotient(scaled, 100)) + "." + (hundredths < 10 ? "0" : "") + string(hundredths);
+end
+
+export func describe(times: int[], skip: int, count: int): Stats
+  if (times.length - skip !== 51)
+    fail("Expected 51 timed observations.");
+  end
+  let sorted: int[] = [];
+  for (const i in times)
+    if (times[i] < 0)
+      fail("A negative duration is invalid.");
+    end
+    if (i >= skip)
+      const next = times[i];
+      let j = sorted.length;
+      mut sorted.push(next);
+      while (j > 0 && sorted[j - 1] > next)
+        mut sorted.setAt(j, sorted[j - 1]);
+        j -= 1;
+      end
+      mut sorted.setAt(j, next);
+    end
+  end
+  return Stats(median: perOperation(sorted[25], count), p95: perOperation(sorted[48], count), p95Total: sorted[48]);
+end
+
+export func report(stats: Stats, json: bool): string
+  if (json)
+    return `{"median":${stats.median},"p95":${stats.p95}}`;
+  end
+  return `median ${stats.median} ns   p95 ${stats.p95} ns`;
+end

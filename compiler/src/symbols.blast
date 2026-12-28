@@ -1,0 +1,436 @@
+import { byteLength, byteAt, sliceBytes, startsWith, endsWith, split, trim } from "std:text";
+import { decoded } from "./lexer";
+import { Token, complain } from "./diagnostics";
+import { exact, literalRatio } from "./numbers";
+import { Cursor, Source, advance, identifier, need, peek, qualify, token } from "./modules";
+
+export type Decl
+  key: string;
+  name: string;
+  role: string;
+  exposed: bool;
+  simpleReturn: bool;
+  asynchronous: bool = false;
+  names: string[];
+  defaults: Token[];
+  types: string[];
+  modes: bool[];
+  result: string;
+  start: int;
+  finish: int;
+  token: Token;
+end
+
+export func findDecl(decls: Decl[], key: string): int
+  let i = 0;
+  while (i < decls.length)
+    if (decls[i].key === key)
+      return i;
+    end
+    i += 1;
+  end
+  return -1;
+end
+
+export func indexOf(names: string[], name: string): int
+  let i = 0;
+  while (i < names.length)
+    if (names[i] === name)
+      return i;
+    end
+    i += 1;
+  end
+  return -1;
+end
+
+export func element(kind: string): string
+  if (!endsWith(kind, "[]"))
+    return "";
+  end
+  return sliceBytes(kind, 0, byteLength(kind) - 2);
+end
+
+export func nativeType(kind: string): bool
+  return kind === "bytes" || kind === "TextFiles" || kind === "ByteFiles";
+end
+
+export func typeAt(src: Source): string
+  let result = identifier(src.cursor);
+  if (result !== "string" && result !== "int" && result !== "bool" && !nativeType(result) && !exact(result))
+    result = qualify(src, result);
+  end
+  if (src.cursor.tokens[src.cursor.pos + 1].raw === "[")
+    result += "[]";
+  end
+  return result;
+end
+
+export func skipType(mut c: Cursor)
+  advance(mut c);
+  if (peek(c) === "[")
+    advance(mut c);
+    need(mut c, "]");
+  end
+end
+
+export func managed(kind: string): bool
+  return kind !== "int" && kind !== "bool" && kind !== "void";
+end
+
+export func validateType(decls: Decl[], kind: string, t: Token)
+  if (kind === "int" || kind === "string" || kind === "bool" || nativeType(kind) || exact(kind))
+    return;
+  end
+  const base = element(kind);
+  if (base !== "")
+    validateType(decls, base, t);
+    return;
+  end
+  const idx = findDecl(decls, kind);
+  if (idx < 0 || decls[idx].role !== "type")
+    complain(t, "Unknown type " + kind + ".");
+  end
+end
+
+func checkLayout(decls: Decl[], mut sizes: int[], index: int, depth: int)
+  const record = decls[index];
+  if (sizes[index] === -1)
+    complain(record.token, "BLAST_LAYOUT Cyclic layouts are forbidden.");
+  end
+  if (sizes[index] > 0)
+    return;
+  end
+  if (depth > 64)
+    complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.");
+  end
+  mut sizes.setAt(index, -1);
+  let size = 1;
+  for (const kind of record.types)
+    const item = element(kind);
+    const child = findDecl(decls, item === "" ? kind : item);
+    if (child >= 0)
+      checkLayout(decls, mut sizes, child, depth + 1);
+    end
+    size += child >= 0 && item === "" ? sizes[child] : 1;
+    if (size > 4096)
+      complain(record.token, "BLAST_LAYOUT Record layout is too large.");
+    end
+  end
+  mut sizes.setAt(index, size);
+end
+
+export func validateDecls(decls: Decl[])
+  let sizes: int[] = [];
+  for (const decl of decls)
+    for (const kind of decl.types)
+      validateType(decls, kind, decl.token);
+    end
+    if (decl.result !== "void")
+      validateType(decls, decl.result, decl.token);
+    end
+    mut sizes.push(0);
+  end
+  for (const index in decls)
+    const decl = decls[index];
+    if (decl.role === "type")
+      checkLayout(decls, mut sizes, index, 0);
+      for (const name of decl.names)
+        if (findDecl(decls, decl.key + "." + name) >= 0)
+          complain(decl.token, "BLAST_NAME A field and method cannot share the name " + name + ".");
+        end
+      end
+    end
+  end
+end
+
+export func primitive(key: string): string[]
+  const rows = [
+    "std:process::exit|rt_exit|void|int",
+    "std:process::envOr|rt_envOr|string|string|string",
+    "std:crypto::sha256|rt_sha256|string|bytes",
+    "std:crypto::cryptoVersion|rt_cryptoVersion|string",
+    "std:crypto::verifyMlDsa65|rt_verifyMlDsa65|bool|bytes|bytes|bytes",
+    "std:crypto::verifySlhDsaSha2_128s|rt_verifySlhDsaSha2_128s|bool|bytes|bytes|bytes",
+    "std:crypto::mlKem768SelfTest|rt_mlKem768SelfTest|bool",
+    "std:fs::pathKind|rt_pathKind|string|string",
+    "std:fs::canonicalPath|rt_canonicalPath|string|string",
+    "std:fs::createDir|rt_createDir|void|string",
+    "std:fs::listDir|rt_listDir|string[]|string",
+    "std:fs::replaceTextFile|rt_replaceTextFile|void|string|string",
+    "std:bytes::validUtf8|rt_validUtf8|bool|bytes",
+    "std:io::readStdinBytes|rt_readStdinBytes|bytes",
+    "std:io::readBytes|rt_readBytes|bytes|string",
+    "std:io::writeBytes|rt_writeBytes|void|string|bytes",
+    "std:fs::loadFiles|rt_loadFiles|ByteFiles|string[]",
+    "std:fs::loadTextFiles|rt_loadTextFiles|TextFiles|string[]",
+    "std:fs::hasFile|rt_hasFile|bool|ByteFiles|string",
+    "std:fs::hasTextFile|rt_hasTextFile|bool|TextFiles|string",
+    "std:fs::readRange|rt_readRange|bytes|string|int|int",
+    "std:fs::fileContains|rt_fileContains|bool|string|string",
+    "std:bytes::fromText|rt_fromText|bytes|string",
+    "std:bytes::toText|rt_toText|string|bytes",
+    "std:bytes::findByte|rt_findByte|int|bytes|int|int",
+    "std:perf::heapAllocs|rt_heapAllocs|int",
+    "std:perf::bufferCopies|rt_bufferCopies|int",
+    "std:perf::liveObjects|rt_liveObjects|int",
+    "std:perf::blackBox|rt_blackBox|int|int",
+    "std:thread::threadId|rt_threadId|int",
+    "std:time::monotonicNanos|rt_monotonicNanos|int",
+    "std:io::readText|rt_readText|string|string",
+    "std:io::readStdin|rt_readStdin|string",
+    "std:io::writeText|rt_writeText|void|string|string",
+    "std:io::write|rt_write|void|string",
+    "std:io::warn|rt_warn|void|string",
+    "std:io::fail|rt_fail|void|string",
+    "std:text::byteLength|rt_byteLength|int|string",
+    "std:text::byteAt|rt_byteAt|int|string|int",
+    "std:text::sliceBytes|rt_sliceBytes|string|string|int|int",
+    "std:text::findText|rt_findText|int|string|string|int",
+    "std:text::startsWith|rt_startsWith|bool|string|string",
+    "std:text::endsWith|rt_endsWith|bool|string|string",
+    "std:text::split|rt_split|string[]|string|string",
+    "std:text::join|rt_join|string|string[]|string",
+    "std:text::trim|rt_trim|string|string",
+    "std:text::replaceAll|rt_replaceAll|string|string|string|string",
+    "std:text::codePoint|rt_codePoint|string|int",
+    "std:math::abs|rt_abs|int|int",
+    "std:math::min|rt_min|int|int|int",
+    "std:math::max|rt_max|int|int|int",
+    "std:math::clamp|rt_clamp|int|int|int|int"
+  ];
+  for (const row of rows)
+    if (startsWith(row, key + "|"))
+      return split(row, "|");
+    end
+  end
+  let missing: string[] = [];
+  return missing;
+end
+
+func skipBody(mut c: Cursor)
+  let depth = 1;
+  let last = "";
+  let previousLine = 0;
+  while (depth > 0)
+    const raw = peek(c);
+    if (raw === "end")
+      depth -= 1;
+    else if ((raw === "if" && (last !== "else" || previousLine !== token(c).line)) || raw === "while" || raw === "for" || raw === "do")
+      depth += 1;
+    end
+    last = raw;
+    previousLine = token(c).line;
+    advance(mut c);
+  end
+end
+
+func simpleReturn(c: Cursor, start: int, modes: bool[]): bool
+  if (c.tokens[start].raw !== "return")
+    return false;
+  end
+  for (const exclusive of modes)
+    if (exclusive)
+      return false;
+    end
+  end
+  let i = start + 1;
+  while (i < c.pos - 2)
+    if (c.tokens[i].raw === ";" || (c.tokens[i].kind === "name" && c.tokens[i + 1].raw === "("))
+      return false;
+    end
+    i += 1;
+  end
+  return true;
+end
+
+func checkedDefault(t: Token, kind: string, negative: bool): Token
+  if ((t.kind === "number" && kind === "int") || (t.kind === "decimalLiteral" && kind === "decimal"))
+    literalRatio(t, negative);
+    if (negative)
+      return Token(kind: t.kind, raw: "-" + t.raw, leading: "", file: t.file, line: t.line, column: t.column);
+    end
+    return t;
+  end
+  if (!negative && t.kind === "string" && kind === "string")
+    decoded(t);
+    return t;
+  end
+  if (negative || kind !== "bool" || (t.raw !== "true" && t.raw !== "false"))
+    complain(t, "A field default must be a scalar literal of type " + kind + ".");
+  end
+  return t;
+end
+
+func collectOne(mut src: Source, mut decls: Decl[], owner: string, mutableReceiver: bool)
+  const exposed = peek(src.cursor) === "export";
+  if (exposed)
+    advance(mut src.cursor);
+  end
+  const asynchronous = peek(src.cursor) === "async";
+  if (asynchronous)
+    advance(mut src.cursor);
+    if (peek(src.cursor) !== "func" || owner !== "")
+      complain(token(src.cursor), "BLAST_ASYNC Use async func for a top-level operation.");
+    end
+  end
+  const role = peek(src.cursor);
+  if (role !== "type" && role !== "func")
+    complain(token(src.cursor), "BLAST_EXPORT Only functions and types can be exported.");
+  end
+  advance(mut src.cursor);
+  const t = token(src.cursor);
+  const short = identifier(src.cursor);
+  const name = owner === "" ? short : owner + "." + short;
+  const key = src.file + "::" + name;
+  if (findDecl(decls, key) >= 0 || qualify(src, name) !== key || name === "int" || name === "string" || name === "bool" || nativeType(name) || exact(name) || name === "print")
+    complain(t, "BLAST_NAME Duplicate or reserved declaration " + name + ".");
+  end
+  advance(mut src.cursor);
+  let names: string[] = [];
+  let defaults: Token[] = [];
+  let types: string[] = [];
+  let modes: bool[] = [];
+  let close = "end";
+  if (role === "func")
+    need(mut src.cursor, "(");
+    close = ")";
+    if (owner !== "")
+      mut names.push("this");
+      mut types.push(src.file + "::" + owner);
+      mut modes.push(mutableReceiver);
+    end
+  else if (peek(src.cursor) === "=")
+    advance(mut src.cursor);
+    need(mut src.cursor, "{");
+    close = "}";
+  end
+  while (peek(src.cursor) !== close)
+    if (close === "end" && (peek(src.cursor) === "func" || peek(src.cursor) === "mut"))
+      const changes = peek(src.cursor) === "mut";
+      if (changes)
+        advance(mut src.cursor);
+        if (peek(src.cursor) !== "func")
+          complain(token(src.cursor), "Use mut func to declare a method.");
+        end
+      end
+      collectOne(mut src, mut decls, name, changes);
+      continue;
+    end
+    const fieldToken = token(src.cursor);
+    if (close === "end" && fieldToken.raw === "async")
+      complain(fieldToken, "BLAST_ASYNC Declare an async function outside the type and pass the receiver as a value.");
+    end
+    const editable = role === "func" && peek(src.cursor) === "mut";
+    if (editable && asynchronous)
+      complain(fieldToken, "BLAST_ASYNC An async operation takes values. Return the edited copy instead of accepting mut.");
+    end
+    if (editable)
+      advance(mut src.cursor);
+    end
+    const slot = identifier(src.cursor);
+    if (indexOf(names, slot) !== -1)
+      complain(token(src.cursor), "BLAST_NAME Duplicate field or parameter " + slot + ".");
+    end
+    mut names.push(slot);
+    mut modes.push(editable);
+    advance(mut src.cursor);
+    need(mut src.cursor, ":");
+    mut types.push(typeAt(src));
+    skipType(mut src.cursor);
+    if (role === "type")
+      let initial = fieldToken;
+      if (peek(src.cursor) === "=")
+        advance(mut src.cursor);
+        const negative = peek(src.cursor) === "-";
+        if (negative)
+          advance(mut src.cursor);
+        end
+        initial = checkedDefault(token(src.cursor), types[types.length - 1], negative);
+        advance(mut src.cursor);
+      end
+      mut defaults.push(initial);
+      need(mut src.cursor, ";");
+    else if (peek(src.cursor) !== ")")
+      need(mut src.cursor, ",");
+    end
+  end
+  advance(mut src.cursor);
+  if (close === "}")
+    need(mut src.cursor, ";");
+  end
+  let result = "void";
+  if (role === "func" && peek(src.cursor) === ":")
+    advance(mut src.cursor);
+    result = typeAt(src);
+    skipType(mut src.cursor);
+  end
+  const start = src.cursor.pos;
+  if (role === "func")
+    skipBody(mut src.cursor);
+  end
+  mut decls.push(Decl(key: key, name: name, role: role, exposed: exposed, asynchronous: asynchronous, simpleReturn: role === "func" && !asynchronous && simpleReturn(src.cursor, start, modes), names: names, defaults: defaults, types: types, modes: modes, result: result, start: start, finish: src.cursor.pos, token: t));
+end
+
+func collectTest(mut c: Cursor, mut decls: Decl[])
+  const t = token(c);
+  advance(mut c);
+  const name = decoded(token(c));
+  const key = t.file + "::test::" + name;
+  if (trim(name) === "" || findDecl(decls, key) >= 0)
+    complain(t, "Use a unique, nonempty test name.");
+  end
+  validateTestName(name, t);
+  advance(mut c);
+  need(mut c, "do");
+  const start = c.pos;
+  skipBody(mut c);
+  let names: string[] = [];
+  let modes: bool[] = [];
+  let defaults: Token[] = [];
+  mut decls.push(Decl(key: key, name: name, role: "test", exposed: false, simpleReturn: false, names: names, defaults: defaults, types: names, modes: modes, result: "void", start: start, finish: c.pos, token: t));
+end
+
+func validateTestName(name: string, t: Token)
+  let offset = 0;
+  while (offset < byteLength(name))
+    if (byteAt(name, offset) < 32)
+      complain(t, "Use a single line for the test name.");
+    end
+    offset += 1;
+  end
+end
+
+export func collect(mut src: Source, mut decls: Decl[], main: bool)
+  while (peek(src.cursor) === "type" || peek(src.cursor) === "func" || peek(src.cursor) === "export" || peek(src.cursor) === "async")
+    collectOne(mut src, mut decls, "", false);
+  end
+  let c = src.cursor;
+  while (peek(c) !== "")
+    const word = peek(c);
+    if (word === "test" && c.tokens[c.pos + 1].kind === "string")
+      collectTest(mut c, mut decls);
+    else if (!main)
+      complain(token(c), "BLAST_INITIALIZER Imported modules can only declare types, functions and tests.");
+    else
+      advance(mut c);
+      if (word === "if" || word === "do" || word === "for" || word === "while")
+        skipBody(mut c);
+      end
+    end
+  end
+end
+
+export func validateImports(src: Source, decls: Decl[])
+  for (const binding of src.bindings)
+    if (startsWith(binding.key, "std:"))
+      if (primitive(binding.key).length === 0)
+        complain(binding.token, "BLAST_PROVIDER Unknown standard function " + binding.key + ".");
+      end
+    else
+      const i = findDecl(decls, binding.key);
+      if (i < 0 || !decls[i].exposed)
+        complain(binding.token, "BLAST_EXPORT This declaration is private or missing.");
+      end
+    end
+  end
+end

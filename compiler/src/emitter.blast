@@ -1,0 +1,246 @@
+import { envOr } from "std:process";
+import { eligible, suggestions } from "./hints";
+import { fail } from "std:io";
+import { join } from "std:text";
+import { Token, complain, report } from "./diagnostics";
+import { Source, token, peek, need } from "./modules";
+import { Decl, managed } from "./symbols";
+import { State, Options, state, frameSlots, target, bind, line, emit, slot, mark, releaseTo, stringConstant, site } from "./ir";
+import { block } from "./statements";
+
+func layout(decl: Decl, idx: int): string
+  let fields: string[] = [];
+  for (const kind of decl.types)
+    if (managed(kind))
+      mut fields.push("i8 1");
+    else
+      mut fields.push("i8 0");
+    end
+  end
+  if (fields.length === 0)
+    mut fields.push("i8 0");
+  end
+  return "@layout" + string(idx) + " = private constant [" + string(fields.length) + " x i8] [" + join(fields, ", ") + "]\n";
+end
+
+func begin(mut s: State, name: string, parent: string)
+  s.here = "entry";
+  s.locals = [];
+  s.taskWords = 0;
+  s.slots = "  %frame = alloca %Frame\n";
+  s.output = "";
+  stringConstant(mut s, name);
+  line(mut s, "call void @bl_enter(ptr %frame, " + parent + ", i64 " + s.reg + ")");
+end
+
+func functionBody(mut s: State, idx: int, mut out: string)
+  const decl = s.decls[idx];
+  begin(mut s, decl.name, "ptr %caller, ptr %from");
+  s.src.cursor.pos = decl.start;
+  s.returns = decl.result;
+  s.canAwait = decl.asynchronous;
+  out += "define internal i64 " + target(s, idx) + "(ptr %caller, ptr %from";
+  let i = 0;
+  while (i < decl.names.length)
+    const arg = "%arg" + string(i);
+    if (decl.modes[i])
+      out += ", ptr " + arg;
+      bind(mut s, decl.token, decl.names[i], decl.types[i], true, false, arg);
+    else
+      out += ", i64 " + arg;
+      slot(mut s);
+      bind(mut s, decl.token, decl.names[i], decl.types[i], false, false, s.reg);
+      line(mut s, "store i64 " + arg + ", ptr " + s.reg);
+    end
+    i += 1;
+  end
+  out += ") {\nentry:\n";
+  if (s.options.challenge && decl.result === "bool")
+    emit(mut s, "load i64, ptr @blast.variant");
+    line(mut s, "switch i64 " + s.reg + ", label %normal [i64 " + string(idx * 2 + 1) + ", label %always i64 " + string(idx * 2 + 2) + ", label %never]");
+    mark(mut s, "always");
+    line(mut s, "ret i64 1");
+    mark(mut s, "never");
+    line(mut s, "ret i64 0");
+    mark(mut s, "normal");
+  end
+  if (s.options.suggest && eligible(decl, s.src.cursor.tokens))
+    s.analyze = idx;
+  end
+  block(mut s);
+  s.analyze = -1;
+  if (decl.result !== "void" && !s.exits)
+    complain(decl.token, "BLAST_RETURN Every path through " + decl.name + " must return a value.");
+  end
+  need(mut s.src.cursor, "end");
+  if (s.src.cursor.pos !== decl.finish)
+    complain(decl.token, "Inconsistent body boundary.");
+  end
+  if (decl.result === "void")
+    line(mut s, "ret i64 0");
+  else
+    line(mut s, "unreachable");
+  end
+  out += frameSlots(s);
+  out += s.output;
+  out += "}\n";
+end
+
+func testBody(mut s: State, idx: int, mut out: string, testing: bool)
+  const decl = s.decls[idx];
+  begin(mut s, decl.name, "ptr null, ptr null");
+  s.src.cursor.pos = decl.start;
+  s.returns = "";
+  const measured = s.measured;
+  const crypto = s.crypto;
+  const threaded = s.threaded;
+  s.inTest = true;
+  s.canAwait = true;
+  s.slots += "  %asserted = alloca i1\n";
+  line(mut s, "store i1 false, ptr %asserted");
+  block(mut s);
+  s.inTest = false;
+  if (!testing)
+    s.measured = measured;
+    s.crypto = crypto;
+    s.threaded = threaded;
+  end
+  need(mut s.src.cursor, "end");
+  if (s.src.cursor.pos !== decl.finish)
+    complain(decl.token, "Inconsistent test boundary.");
+  end
+  emit(mut s, "load i1, ptr %asserted");
+  line(mut s, "br i1 " + s.reg + ", label %pass, label %empty");
+  s.output += "empty:\n";
+  site(mut s, decl.token);
+  line(mut s, "call void @bl_error(" + s.location + ", i64 14, i64 0)");
+  line(mut s, "unreachable");
+  s.output += "pass:\n";
+  line(mut s, "ret void");
+  if (testing)
+    out += "define internal void @blast.test" + string(idx) + "() {\nentry:\n";
+    out += frameSlots(s);
+    out += s.output;
+    out += "}\n";
+  end
+end
+
+func testRunner(decls: Decl[], challenge: bool, first: Token): string
+  let calls = "";
+  for (const index in decls)
+    if (decls[index].role === "test")
+      calls += "  call void @blast.test" + string(index) + "()\n";
+    end
+  end
+  if (calls === "")
+    report(first, "test", "BLAST_NO_TESTS", "No test blocks found.", "", 2);
+  end
+  let program = "declare i32 @alarm(i32)\n";
+  if (challenge)
+    program += "declare i32 @atoi(ptr)\n@blast.variant = private global i64 0\n";
+  end
+  program += "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n  call i32 @alarm(i32 10)\n  store i1 true, ptr @bl_testing\n";
+  if (challenge)
+    program += "  %select = icmp eq i32 %argc, 2\n  br i1 %select, label %changed, label %run\nchanged:\n";
+    program += "  %slot = getelementptr ptr, ptr %argv, i64 1\n  %arg = load ptr, ptr %slot\n";
+    program += "  %index = call i32 @atoi(ptr %arg)\n  %wide = zext i32 %index to i64\n";
+    program += "  store i64 %wide, ptr @blast.variant\n  br label %run\nrun:\n";
+  end
+  return program + calls + "  %status = call i32 @bl_finish()\n  ret i32 %status\n}\n";
+end
+
+func mainBody(mut s: State, mut out: string, testing: bool)
+  begin(mut s, "<script>", "ptr null, ptr null");
+  s.canAwait = true;
+  s.returns = "";
+  const start = token(s.src.cursor);
+  site(mut s, start);
+  emit(mut s, "call i64 @bl_args(" + s.location + ", i32 %argc, ptr %argv)");
+  const argsCode = s.reg;
+  slot(mut s);
+  bind(mut s, start, "args", "string[]", false, true, s.reg);
+  line(mut s, "store i64 " + argsCode + ", ptr " + s.reg);
+  block(mut s);
+  if (peek(s.src.cursor) !== "")
+    complain(token(s.src.cursor), "Unexpected block delimiter.");
+  end
+  releaseTo(mut s, 0);
+  emit(mut s, "call i32 @bl_finish()");
+  line(mut s, "ret i32 " + s.reg);
+  if (testing)
+    out += testRunner(s.decls, s.options.challenge, start);
+    return;
+  end
+  out += "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n";
+  out += frameSlots(s);
+  out += s.output;
+  out += "}\n";
+end
+
+export type Output
+  code: string;
+  advice: string[];
+  threaded: bool;
+  measured: bool;
+  crypto: bool;
+end
+
+func moduleCode(src: Source, decls: Decl[], prefix: string, main: bool, options: Options): Output
+  let s = state(src, decls, prefix, options);
+  let code = "";
+  let i = 0;
+  while (i < decls.length)
+    if (decls[i].role === "func" && decls[i].token.file === src.file)
+      functionBody(mut s, i, mut code);
+    else if (decls[i].role === "test" && decls[i].token.file === src.file)
+      testBody(mut s, i, mut code, options.testing);
+    end
+    i += 1;
+  end
+  if (main)
+    s.src.cursor.pos = src.cursor.pos;
+    mainBody(mut s, mut code, options.testing);
+    stringConstant(mut s, options.source);
+    s.globals += "@bl_source = private constant i64 " + s.reg + "\n";
+  end
+  return Output(code: s.globals + code, advice: suggestions(s.calculations, options.json), threaded: s.threaded, measured: s.measured, crypto: s.crypto);
+end
+
+export func generate(files: Source[], decls: Decl[], options: Options): Output
+  if (files.length === 0)
+    fail("No input modules.");
+  end
+  let code = "";
+  let i = 0;
+  while (i < decls.length)
+    if (decls[i].role === "type")
+      code += layout(decls[i], i);
+    end
+    i += 1;
+  end
+  let measured = options.testing || envOr("BLAST_MEMORY_AUDIT", "0") === "1";
+  let threaded = false;
+  let crypto = false;
+  let advice: string[] = [];
+  let name = "@user.";
+  if (options.core)
+    name = "@core.";
+  end
+  i = 0;
+  while (i < files.length)
+    const output = moduleCode(files[i], decls, name + string(i) + ".", !options.core && i === files.length - 1, options);
+    measured = measured || output.measured;
+    threaded = threaded || output.threaded;
+    crypto = crypto || output.crypto;
+    code += output.code;
+    for (const item of output.advice)
+      mut advice.push(item);
+    end
+    i += 1;
+  end
+  if (!options.core)
+    code += "@bl_audit = private constant i1 " + string(measured) + "\n";
+    code += "@bl_threaded = private constant i1 " + string(threaded) + "\n";
+  end
+  return Output(code: code, advice: advice, threaded: threaded, measured: measured, crypto: crypto);
+end

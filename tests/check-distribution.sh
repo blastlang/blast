@@ -1,0 +1,87 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/blast-distribution.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+toolchain="$work/source distribution"
+./blast dist "$toolchain"
+cmp LICENSE "$toolchain/LICENSE"
+grep -Fxq 'MIT License' "$toolchain/LICENSE"
+grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
+cmp SECURITY.md "$toolchain/SECURITY.md"
+grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
+result=0
+./blast dist "$toolchain" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+grep -qF 'fresh destination' "$work/error"
+cd "$toolchain"
+test ! -e out/blastc
+rmdir out
+find . -type l > "$work/links"
+test ! -s "$work/links"
+find . -type f > "$work/files"
+while IFS= read -r file; do
+  case "$file" in
+    ./blast|./LICENSE|./bootstrap/seed/compiler.ll.gz|./bootstrap/seed/sha256|*.blast|*.ll|*.sh|*.md|*.toml|*.lock|*.txt) ;;
+    *) printf 'Unexpected distribution file %s\n' "$file" >&2; exit 1 ;;
+  esac
+done < "$work/files"
+if [ "$(uname -s)" = Darwin ]; then PATH=/usr/bin:/bin; export PATH; fi
+mkdir "$work/user"
+native() {
+  env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" HOME="$work/user" ./blast "$@"
+}
+mkdir "$work/elsewhere"
+ln -s "$work/elsewhere" out
+for command in bootstrap run self-test; do
+  case "$command" in
+    bootstrap) set -- bootstrap -o out/blastc ;;
+    run) set -- examples/hello.blast ;;
+    self-test) set -- self-test ;;
+  esac
+  result=0
+  native "$@" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 2
+  grep -qF 'symbolic link' "$work/error"
+  test ! -e "$work/elsewhere/blastc"
+done
+unlink out
+mkdir out
+ln -s /usr/bin/false out/blastc
+result=0
+native examples/hello.blast > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+grep -qF 'symbolic link' "$work/error"
+test -L out/blastc
+unlink out/blastc
+rmdir out
+result=0
+native bootstrap -o missing/blastc > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+grep -qF 'output directory' "$work/error"
+test ! -e missing
+cp bootstrap/seed/sha256 "$work/digest"
+printf 'invalid\n' > bootstrap/seed/sha256
+result=0
+native bootstrap -o out/blastc > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+test ! -e out/blastc
+grep -qF 'recorded digest' "$work/error"
+cp "$work/digest" bootstrap/seed/sha256
+test ! -e out
+native bootstrap --json --check-seed -o out/blastc > "$work/report"
+test "$(wc -l < "$work/report" | tr -d ' ')" = 1
+grep -qF '"nativeObjectsMatch":true' "$work/report"
+grep -qF '"seedSha256":"'"$(cat "$work/digest")"'"' "$work/report"
+cat "$work/report"
+native check --frozen compiler
+native examples/hello.blast > "$work/out"
+printf 'Hello, World!\n' > "$work/want"
+cmp "$work/out" "$work/want"
+native self-test
+native bench files --json > "$work/result"
+grep -qF '"checkedBatchesPerMode":54' "$work/result"
+grep -qF '"allocations":0,"bufferCopies":0,"liveDelta":0' "$work/result"
+printf '%s\n' 'Clean native source distribution passed.'

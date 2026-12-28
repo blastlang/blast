@@ -1,0 +1,619 @@
+import { split, sliceBytes } from "std:text";
+import { exact } from "./numbers";
+import { numeric } from "./arithmetic";
+import { Token, complain } from "./diagnostics";
+import { advance, identifier, need, peek, token, missingSemicolon } from "./modules";
+import { element, managed, typeAt, skipType, validateType } from "./symbols";
+import { expectation } from "./testing";
+import { logStatement } from "./logging";
+import { State, Value, state, frameSlots, stringConstant, Loop, local, bind, requireType, site, slot, line, emit, branchTo, jump, mark, keep, drop, releaseTo, releaseAt, restore, writable } from "./ir";
+import { integerOp, expression, method, awaitedGroup, missingAwait } from "./expressions";
+
+func groupBinding(mut s: State, editable: bool)
+  const start = token(s.src.cursor);
+  need(mut s.src.cursor, "[");
+  let names: Token[] = [];
+  while (peek(s.src.cursor) !== "]")
+    identifier(s.src.cursor);
+    mut names.push(token(s.src.cursor));
+    advance(mut s.src.cursor);
+    if (peek(s.src.cursor) !== "]")
+      need(mut s.src.cursor, ",");
+    end
+  end
+  advance(mut s.src.cursor);
+  need(mut s.src.cursor, "=");
+  if (peek(s.src.cursor) === "parallel")
+    missingAwait(s, token(s.src.cursor));
+  else if (peek(s.src.cursor) !== "await")
+    complain(token(s.src.cursor), "BLAST_ASYNC A list of bindings needs await parallel(...).");
+  end
+  advance(mut s.src.cursor);
+  let results: Value[] = [];
+  awaitedGroup(mut s, true, mut results);
+  need(mut s.src.cursor, ";");
+  if (names.length !== results.length)
+    complain(start, "BLAST_ASYNC Expected " + string(results.length) + " result names for this group, got " + string(names.length) + ".");
+  end
+  for (const i in names)
+    const name = names[i];
+    const result = results[i];
+    slot(mut s);
+    bind(mut s, name, name.raw, result.kind, editable, true, s.reg);
+    line(mut s, "store i64 " + result.code + ", ptr " + s.reg);
+  end
+end
+
+func binding(mut s: State)
+  const editable = peek(s.src.cursor) === "let";
+  advance(mut s.src.cursor);
+  if (peek(s.src.cursor) === "[")
+    groupBinding(mut s, editable);
+    return;
+  end
+  const t = token(s.src.cursor);
+  identifier(s.src.cursor);
+  advance(mut s.src.cursor);
+  let kind = "";
+  if (peek(s.src.cursor) === ":")
+    advance(mut s.src.cursor);
+    kind = typeAt(s.src);
+    if (s.options.bounded && kind !== "int" && kind !== "bool")
+      complain(t, "BLAST_BOUNDED Local values must be int or bool in a bounded calculation.");
+    end
+    validateType(s.decls, kind, t);
+    skipType(mut s.src.cursor);
+  end
+  need(mut s.src.cursor, "=");
+  const first = s.src.cursor.pos;
+  expression(mut s, 1, kind);
+  if (kind === "")
+    kind = s.result.kind;
+  end
+  requireType(t, s.result.kind, kind);
+  if (kind === "void")
+    complain(t, "This call has no value.");
+  end
+  need(mut s.src.cursor, ";");
+  slot(mut s);
+  const addr = s.reg;
+  const origin = local(s, s.src.cursor.tokens[first].raw);
+  bind(mut s, t, t.raw, kind, editable, true, addr);
+  if (s.inTest && !editable && first + 2 === s.src.cursor.pos && origin >= 0 && !s.locals[origin].editable)
+    let last = s.locals[s.locals.length - 1];
+    last.original = s.locals[origin].original;
+    mut s.locals.setAt(s.locals.length - 1, last);
+  end
+  keep(mut s, s.result);
+  line(mut s, "store i64 " + s.result.code + ", ptr " + addr);
+end
+
+func updateList(mut s: State)
+  const t = token(s.src.cursor);
+  advance(mut s.src.cursor);
+  s.receiver = true;
+  expression(mut s, 1, "");
+  s.receiver = false;
+  const target = s.result;
+  const kind = element(target.kind);
+  if (kind === "")
+    s.mutableCall = true;
+    s.depth = 1;
+    method(mut s, target, true);
+    s.depth = 0;
+    s.mutableCall = false;
+    need(mut s.src.cursor, ";");
+    drop(mut s, s.result);
+    return;
+  end
+  if (target.place === "")
+    complain(t, "BLAST_IMMUTABLE A list update needs a writable list.");
+  end
+  need(mut s.src.cursor, ".");
+  const op = identifier(s.src.cursor);
+  if (op !== "push" && op !== "setAt" && op !== "dropLast")
+    complain(t, "Unknown list update " + op + ".");
+  end
+  advance(mut s.src.cursor);
+  need(mut s.src.cursor, "(");
+  let argsCode = "";
+  if (op === "setAt")
+    expression(mut s, 1, "int");
+    requireType(t, s.result.kind, "int");
+    argsCode += ", i64 " + s.result.code;
+    need(mut s.src.cursor, ",");
+  end
+  if (op !== "dropLast")
+    expression(mut s, 1, kind);
+    requireType(t, s.result.kind, kind);
+    argsCode += ", i64 " + s.result.code;
+  end
+  need(mut s.src.cursor, ")");
+  need(mut s.src.cursor, ";");
+  site(mut s, t);
+  writable(mut s, target.place);
+  line(mut s, "call i64 @" + op + "(" + s.location + ", ptr " + s.reg + argsCode + ")");
+  drop(mut s, s.result);
+end
+
+func effect(mut s: State, terminator: string)
+  const start = token(s.src.cursor);
+  const isCall = start.kind === "name" && (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "(" || start.raw === "console");
+  s.mutableCall = isCall;
+  expression(mut s, 1, "");
+  s.mutableCall = false;
+  const target = s.result;
+  const t = token(s.src.cursor);
+  const op = t.raw;
+  if (op === "." && terminator === ";")
+    iterationBlock(mut s, start);
+    return;
+  end
+  if (op === ";" && terminator === ";")
+    if ((!isCall && s.src.cursor.tokens[s.src.cursor.pos - 1].raw !== ")") || target.place !== "")
+      complain(start, "Expected a call or assignment.");
+    end
+    drop(mut s, target);
+  else
+    if (op !== "=" && op !== "+=" && op !== "-=" && op !== "*=" && op !== "/=" && op !== "%=")
+      if (terminator === ")")
+        complain(t, "BLAST_SYNTAX Use an assignment for the step of a for loop.");
+      end
+      missingSemicolon(s.src.cursor);
+    end
+    if (target.place === "")
+      complain(start, "BLAST_IMMUTABLE Cannot assign to a read-only value.");
+    end
+    advance(mut s.src.cursor);
+    expression(mut s, 1, target.kind);
+    const calculate = op !== "=" && (exact(target.kind) || exact(s.result.kind) || op === "/=");
+    if (calculate)
+      numeric(mut s, t, sliceBytes(op, 0, 1), "", target, s.result);
+    end
+    requireType(t, s.result.kind, target.kind);
+    if (op === "=" || calculate)
+      keep(mut s, s.result);
+    end
+    writable(mut s, target.place);
+    const address = s.reg;
+    if (op === "=" || calculate)
+      if (managed(target.kind))
+        releaseAt(mut s, address);
+      end
+      line(mut s, "store i64 " + s.result.code + ", ptr " + address);
+    else if (op === "+=" && target.kind === "string")
+      line(mut s, "call void @bl_append(ptr " + address + ", i64 " + s.result.code + ")");
+      drop(mut s, s.result);
+    else
+      requireType(t, target.kind, "int");
+      integerOp(mut s, t, target.code, s.result.code);
+      line(mut s, "store i64 " + s.reg + ", ptr " + address);
+    end
+  end
+  need(mut s.src.cursor, terminator);
+end
+
+func guard(mut s: State, yes: string, no: string)
+  const t = token(s.src.cursor);
+  need(mut s.src.cursor, "(");
+  expression(mut s, 1, "bool");
+  requireType(t, s.result.kind, "bool");
+  need(mut s.src.cursor, ")");
+  branchTo(mut s, s.result.code, yes, no);
+end
+
+func branch(mut s: State)
+  const done = "join" + string(s.serial);
+  s.serial += 1;
+  let returns = true;
+  let complete = false;
+  while (true)
+    need(mut s.src.cursor, "if");
+    const yes = "then" + string(s.serial);
+    const no = "else" + string(s.serial);
+    guard(mut s, yes, no);
+    mark(mut s, yes);
+    block(mut s);
+    returns = returns && s.exits;
+    jump(mut s, done);
+    mark(mut s, no);
+    if (peek(s.src.cursor) !== "else")
+      break;
+    end
+    const row = token(s.src.cursor).line;
+    advance(mut s.src.cursor);
+    if (peek(s.src.cursor) !== "if" || token(s.src.cursor).line !== row)
+      block(mut s);
+      complete = true;
+      returns = returns && s.exits;
+      break;
+    end
+  end
+  need(mut s.src.cursor, "end");
+  jump(mut s, done);
+  mark(mut s, done);
+  s.exits = returns && complete;
+end
+
+func whileLoop(mut s: State, tag: string)
+  const head = "head" + tag;
+  const start = "body" + tag;
+  const exit = "exit" + tag;
+  jump(mut s, head);
+  mark(mut s, head);
+  guard(mut s, start, exit);
+  mark(mut s, start);
+  mut s.loops.push(Loop(isBlock: false, step: head, exit: exit, depth: s.locals.length));
+  block(mut s);
+  mut s.loops.dropLast();
+  jump(mut s, head);
+  mark(mut s, exit);
+end
+
+func counterLoop(mut s: State, tag: string)
+  const count = s.locals.length;
+  const head = "head" + tag;
+  const start = "body" + tag;
+  const step = "step" + tag;
+  const exit = "exit" + tag;
+  const first = token(s.src.cursor);
+  binding(mut s);
+  requireType(first, s.locals[count].kind, "int");
+  jump(mut s, head);
+  mark(mut s, head);
+  const condition = token(s.src.cursor);
+  expression(mut s, 1, "bool");
+  requireType(condition, s.result.kind, "bool");
+  need(mut s.src.cursor, ";");
+  branchTo(mut s, s.result.code, start, exit);
+  mark(mut s, step);
+  effect(mut s, ")");
+  jump(mut s, head);
+  mark(mut s, start);
+  mut s.loops.push(Loop(isBlock: false, step: step, exit: exit, depth: s.locals.length));
+  block(mut s);
+  mut s.loops.dropLast();
+  jump(mut s, step);
+  mark(mut s, exit);
+  restore(mut s, count);
+end
+
+func forLoop(mut s: State, tag: string)
+  need(mut s.src.cursor, "(");
+  const mode = peek(s.src.cursor);
+  if (mode === "let" && s.src.cursor.pos + 2 < s.src.cursor.tokens.length && s.src.cursor.tokens[s.src.cursor.pos + 2].raw === "=")
+    counterLoop(mut s, tag);
+    return;
+  end
+  if (mode !== "const" && mode !== "let" && mode !== "mut")
+    complain(token(s.src.cursor), "BLAST_SYNTAX Use const, let or mut in a for loop.");
+  end
+  advance(mut s.src.cursor);
+  const t = token(s.src.cursor);
+  identifier(s.src.cursor);
+  advance(mut s.src.cursor);
+  const direction = peek(s.src.cursor);
+  if (mode === "mut" && direction !== "of")
+    complain(t, "BLAST_MUT Use of when changing items in place.");
+  end
+  if (direction !== "of" && direction !== "in")
+    complain(token(s.src.cursor), "Expected of or in.");
+  end
+  advance(mut s.src.cursor);
+  expression(mut s, 1, "");
+  need(mut s.src.cursor, ")");
+  iterate(mut s, tag, t, direction, mode, t.raw, "");
+end
+
+func iterationBlock(mut s: State, start: Token)
+  const tag = string(s.serial);
+  s.serial += 1;
+  need(mut s.src.cursor, ".");
+  const method = identifier(s.src.cursor);
+  if (method !== "times" && method !== "each")
+    complain(start, "A loop block needs times or each.");
+  end
+  advance(mut s.src.cursor);
+  need(mut s.src.cursor, "do");
+  let first = "";
+  let second = "";
+  if (peek(s.src.cursor) === "|")
+    advance(mut s.src.cursor);
+    first = identifier(s.src.cursor);
+    advance(mut s.src.cursor);
+    if (method === "each" && peek(s.src.cursor) === ",")
+      advance(mut s.src.cursor);
+      second = identifier(s.src.cursor);
+      advance(mut s.src.cursor);
+    end
+    need(mut s.src.cursor, "|");
+  end
+  iterate(mut s, tag, start, method, "const", first, second);
+  need(mut s.src.cursor, "end");
+end
+
+func iterate(mut s: State, tag: string, t: Token, direction: string, mode: string, first: string, second: string)
+  const count = s.locals.length;
+  const seq = s.result;
+  let exclusive = "";
+  let buffer = seq.code;
+  const numeric = direction === "times";
+  const isBlock = numeric || direction === "each";
+  let kind = element(seq.kind);
+  let length = "";
+  if (numeric)
+    requireType(t, seq.kind, "int");
+    site(mut s, t);
+    emit(mut s, "call i64 @bl_count(" + s.location + ", i64 " + seq.code + ")");
+    length = s.reg;
+    kind = "int";
+  else
+    if (kind === "")
+      complain(t, "The collection in a loop must be a list.");
+    end
+    if (mode === "mut")
+      if (seq.place === "")
+        complain(t, "BLAST_IMMUTABLE A mut loop needs a writable list or field.");
+      end
+      exclusive = split(seq.place, ".")[0];
+      writable(mut s, seq.place);
+      emit(mut s, "call i64 @bl_reserve(ptr " + s.reg + ", i64 0)");
+      buffer = s.reg;
+    else
+      keep(mut s, seq);
+      slot(mut s);
+      bind(mut s, t, "#seq" + tag, seq.kind, false, true, s.reg);
+      line(mut s, "store i64 " + seq.code + ", ptr " + s.reg);
+    end
+    emit(mut s, "call i64 @bl_len(i64 " + buffer + ")");
+    length = s.reg;
+  end
+  const boundary = s.locals.length;
+  const head = "head" + tag;
+  const start = "body" + tag;
+  const step = "step" + tag;
+  const exit = "exit" + tag;
+  slot(mut s);
+  const index = s.reg;
+  line(mut s, "store i64 0, ptr " + index);
+  jump(mut s, head);
+  mark(mut s, head);
+  emit(mut s, "load i64, ptr " + index);
+  const i = s.reg;
+  emit(mut s, "icmp ult i64 " + i + ", " + length);
+  line(mut s, "br i1 " + s.reg + ", label %" + start + ", label %" + exit);
+  mark(mut s, start);
+  if (mode === "mut")
+    emit(mut s, "call ptr @bl_slot(i64 " + buffer + ", i64 " + i + ")");
+    bind(mut s, t, first, kind, true, false, s.reg);
+  else if (first !== "")
+    slot(mut s);
+    const address = s.reg;
+    if (direction === "in" || numeric)
+      kind = "int";
+      line(mut s, "store i64 " + i + ", ptr " + address);
+    else
+      emit(mut s, "call i64 @bl_get(i64 " + seq.code + ", i64 " + i + ")");
+      if (managed(kind))
+        line(mut s, "call void @bl_keep(i64 " + s.reg + ")");
+      end
+      line(mut s, "store i64 " + s.reg + ", ptr " + address);
+    end
+    bind(mut s, t, first, kind, mode === "let", true, address);
+  end
+  if (second !== "")
+    bind(mut s, t, second, "int", false, false, index);
+  end
+  mut s.loops.push(Loop(isBlock: isBlock, step: step, exit: exit, depth: boundary, exclusive: exclusive));
+  block(mut s);
+  mut s.loops.dropLast();
+  restore(mut s, boundary);
+  jump(mut s, step);
+  mark(mut s, step);
+  emit(mut s, "add i64 " + i + ", 1");
+  line(mut s, "store i64 " + s.reg + ", ptr " + index);
+  jump(mut s, head);
+  mark(mut s, exit);
+  restore(mut s, count);
+end
+
+func shareBindings(mut parent: State, mut worker: State, t: Token, root: string, captures: string)
+  parent.slots += "  " + captures + " = alloca ptr, i64 " + string(parent.locals.length + 1) + "\n";
+  for (const i in parent.locals)
+    const outer = parent.locals[i];
+    let blocked = outer.slot === root || outer.slot === "#borrowed";
+    for (const context of parent.loops)
+      blocked = blocked || context.exclusive === outer.slot;
+    end
+    if (blocked)
+      bind(mut worker, t, outer.name, outer.kind, false, false, "#borrowed");
+    else
+      emit(mut parent, "getelementptr ptr, ptr " + captures + ", i64 " + string(i));
+      line(mut parent, "store ptr " + outer.slot + ", ptr " + parent.reg);
+      emit(mut worker, "getelementptr ptr, ptr %captures, i64 " + string(i));
+      emit(mut worker, "load ptr, ptr " + worker.reg);
+      bind(mut worker, t, outer.name, outer.kind, false, false, worker.reg);
+    end
+  end
+end
+
+func parallelLoop(mut s: State)
+  const siteToken = token(s.src.cursor);
+  need(mut s.src.cursor, "parallel");
+  need(mut s.src.cursor, "for");
+  need(mut s.src.cursor, "(");
+  const mode = peek(s.src.cursor);
+  if (mode !== "const" && mode !== "mut")
+    complain(token(s.src.cursor), "BLAST_MUT Use const or mut in a parallel loop.");
+  end
+  advance(mut s.src.cursor);
+  const item = token(s.src.cursor);
+  identifier(s.src.cursor);
+  advance(mut s.src.cursor);
+  need(mut s.src.cursor, "of");
+  expression(mut s, 1, "");
+  need(mut s.src.cursor, ")");
+  const sequence = s.result;
+  const kind = element(sequence.kind);
+  if (kind === "")
+    complain(item, "BLAST_TYPE A parallel loop needs a list.");
+  end
+  let data = sequence.code;
+  let root = "";
+  if (mode === "mut")
+    if (sequence.place === "")
+      complain(item, "BLAST_IMMUTABLE A mut loop needs a writable list or field.");
+    end
+    root = split(sequence.place, ".")[0];
+    writable(mut s, sequence.place);
+    emit(mut s, "call i64 @bl_reserve(ptr " + s.reg + ", i64 0)");
+    data = s.reg;
+  end
+  const tag = string(s.serial);
+  s.serial += 1;
+  const captures = "%captures" + tag;
+  const fn = s.prefix + "worker" + tag;
+  let worker = state(s.src, s.decls, fn + ".", s.options);
+  worker.canAwait = s.canAwait;
+  worker.slots = "  %frame = alloca %Frame\n";
+  stringConstant(mut worker, "parallel for " + item.raw);
+  line(mut worker, "call void @bl_enter(ptr %frame, ptr %parent, ptr %from, i64 " + worker.reg + ")");
+  shareBindings(mut s, mut worker, item, root, captures);
+  bind(mut worker, item, item.raw, kind, mode === "mut", false, "%item");
+  mut worker.loops.push(Loop(isBlock: false, step: "complete", exit: "", depth: worker.locals.length));
+  block(mut worker);
+  jump(mut worker, "complete");
+  mark(mut worker, "complete");
+  line(mut worker, "ret void");
+  s.src.cursor.pos = worker.src.cursor.pos;
+  need(mut s.src.cursor, "end");
+  s.globals += worker.globals;
+  s.globals += "define internal void " + fn + "(ptr %parent, ptr %from, ptr %captures, ptr %item, i64 %index) {\nentry:\n";
+  s.globals += frameSlots(worker) + worker.output + "}\n";
+  site(mut s, siteToken);
+  line(mut s, "call void @bl_parallel(" + s.location + ", ptr " + fn + ", ptr " + captures + ", i64 " + data + ")");
+  drop(mut s, sequence);
+  s.measured = s.measured || worker.measured;
+  s.crypto = s.crypto || worker.crypto;
+  s.threaded = true;
+end
+
+func loop(mut s: State)
+  const loopKind = peek(s.src.cursor);
+  advance(mut s.src.cursor);
+  const tag = string(s.serial);
+  s.serial += 1;
+  if (loopKind === "while")
+    whileLoop(mut s, tag);
+  else
+    forLoop(mut s, tag);
+  end
+  need(mut s.src.cursor, "end");
+end
+
+func exitStatement(mut s: State, t: Token)
+  let i = s.loops.length;
+  while (i > 0)
+    i -= 1;
+    const context = s.loops[i];
+    if (context.isBlock)
+      advance(mut s.src.cursor);
+      need(mut s.src.cursor, ";");
+      releaseTo(mut s, context.depth);
+      jump(mut s, context.step);
+      mark(mut s, "dead" + string(s.serial));
+      s.serial += 1;
+      return;
+    end
+  end
+  if (s.returns === "")
+    complain(t, "BLAST_RETURN Return belongs in a function.");
+  end
+  advance(mut s.src.cursor);
+  let word = "0";
+  if (peek(s.src.cursor) === ";")
+    requireType(t, "void", s.returns);
+  else
+    expression(mut s, 1, s.returns);
+    requireType(t, s.result.kind, s.returns);
+    if (s.result.kind === "void")
+      complain(t, "BLAST_RETURN Return without a value in a void function.");
+    end
+    keep(mut s, s.result);
+    word = s.result.code;
+  end
+  need(mut s.src.cursor, ";");
+  releaseTo(mut s, 0);
+  if (s.options.bounded)
+    line(mut s, "store i64 " + word + ", ptr %out, align 1");
+    line(mut s, "ret i32 0");
+  else
+    line(mut s, "ret i64 " + word);
+  end
+  mark(mut s, "dead" + string(s.serial));
+  s.serial += 1;
+end
+
+func skipTest(mut s: State, t: Token)
+  for (const decl of s.decls)
+    if (decl.role === "test" && decl.token.file === t.file && decl.start === s.src.cursor.pos + 3)
+      s.src.cursor.pos = decl.finish;
+      return;
+    end
+  end
+  complain(t, "Test blocks belong at the top level.");
+end
+
+export func block(mut s: State)
+  const start = s.locals.length;
+  let done = false;
+  while (peek(s.src.cursor) !== "" && peek(s.src.cursor) !== "end" && peek(s.src.cursor) !== "else")
+    const t = token(s.src.cursor);
+    if (t.raw === "test" && s.src.cursor.tokens[s.src.cursor.pos + 1].kind === "string")
+      skipTest(mut s, t);
+    else if (t.raw === "log" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ".")
+      logStatement(mut s);
+    else if (t.raw === "expect" && s.inTest)
+      expectation(mut s);
+    else if (t.raw === "let" || t.raw === "const")
+      binding(mut s);
+    else if (t.raw === "mut")
+      updateList(mut s);
+    else if (t.raw === "parallel")
+      if (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "(")
+        missingAwait(s, t);
+      end
+      parallelLoop(mut s);
+    else if (t.raw === "while" || t.raw === "for")
+      loop(mut s);
+    else if (t.raw === "if")
+      branch(mut s);
+      done = done || s.exits;
+    else if (t.raw === "return")
+      exitStatement(mut s, t);
+      done = true;
+    else if (t.raw === "break" || t.raw === "continue")
+      if (s.loops.length === 0 || s.loops[s.loops.length - 1].isBlock)
+        complain(t, "This statement needs an enclosing loop.");
+      end
+      const context = s.loops[s.loops.length - 1];
+      if (context.exit === "" && t.raw === "break")
+        complain(t, "BLAST_CONTROL A parallel loop cannot break other workers. Use continue to skip this item.");
+      end
+      releaseTo(mut s, context.depth);
+      if (t.raw === "break")
+        jump(mut s, context.exit);
+      else
+        jump(mut s, context.step);
+      end
+      mark(mut s, "dead" + string(s.serial));
+      s.serial += 1;
+      advance(mut s.src.cursor);
+      need(mut s.src.cursor, ";");
+    else
+      effect(mut s, ";");
+    end
+  end
+  restore(mut s, start);
+  s.exits = done;
+end

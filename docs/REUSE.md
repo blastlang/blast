@@ -1,0 +1,35 @@
+# Building on existing software
+
+Blast’s original code and documentation use the [MIT License](../LICENSE). Third-party material keeps its own license.
+
+## A review that scales
+
+1. Prefer an upstream dependency with a stable interface. If a port is warranted, record the upstream URL, exact revision, individual files, authors, license text, local changes, affected artifacts and upgrade owner.
+2. Read the actual license at the selected revision. Check exceptions, generated files, embedded code, fonts, test fixtures and transitive dependencies. Public availability alone does not grant broad reuse rights. [GitHub's licensing guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
+3. For substantial [MIT](https://opensource.org/license/mit) copies, preserve the original copyright and permission notice. For [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0) redistribution, include the license, mark modified files and retain the applicable notices and attributions. A translation into Blast still needs a provenance review.
+4. Review copyleft, mixed licensing, unclear provenance and platform distribution terms before bundling. Seek permission or implement independently when needed. The [US Copyright Office](https://www.copyright.gov/help/faq/faq-protect.html) distinguishes an idea from its particular expression. Exact obligations depend on the code, use and jurisdiction.
+
+Keep an interoperability test for each reused library. Updating an external implementation should leave the behavior of Blast code predictable.
+
+## Commercial releases
+
+You can sell software built with Blast and keep your application source private. The MIT License imposes no royalty or on-screen credit requirement. Include Blast’s copyright and permission notices when distributing copies or substantial portions of Blast.
+
+The [native driver](../bootstrap/driver.sh) combines application code with runtime code for hosted builds. A practical way to preserve the notices is to ship the [LICENSE](../LICENSE) file with the executable, for example in a third-party notices directory. The same terms apply to the compiler and runtime. Check any additional libraries separately.
+
+Keep the review focused on three questions:
+
+1. What is used by the build tools alone? A compiler's license and the terms on what it emits can differ. For a concrete example, see the output rule in [GPLv3 section 2](https://opensource.org/license/gpl-3.0).
+2. What goes to a customer? Check emitted template bodies, native libraries, runtime helpers, WASM, client bundles, dynamically loaded components, fonts, assets and installers. Keep notices alongside the artifact. Audit exports from every foreign package system.
+3. What runs on hosted infrastructure? Review network-use clauses where applicable, including [AGPLv3 section 13](https://opensource.org/license/agpl-3.0) for modified covered programs. Keep deployment permissions distinct from redistribution.
+
+## Inspect a build
+
+On macOS, run `otool -L` on the executable to inspect its dynamic dependencies. The table records local observations for [the native toolchain](NATIVE.md).
+
+| Artifact | Inputs reviewed | Finding |
+|---|---|---|
+| Native compiler and runtime | [Compiler](../compiler) and [library](../library) sources, the bootstrap seed and local LLVM tools | The inspected Mac Hello World binary depends on libSystem. The optional verifier also links libcrypto. Review each target and distribution independently. |
+| Test environment | Blast, POSIX shell, Clang and host utilities | The standard tests run offline. Check separately installed providers independently. |
+
+These findings describe this build only. A list of dynamic libraries alone cannot detect copied source or every static dependency. Each release still needs a review of the files and dependencies it ships.
