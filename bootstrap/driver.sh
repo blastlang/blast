@@ -167,7 +167,7 @@ module() {
   if [ ! -f "$dir/core.ll" ]; then
     (cd "$base"; "$compiler" --core library/core.blast) > "$dir/core.ll"
   fi
-  cat "$base/library/llvm/$os.ll" "$base/library/llvm/values.ll" "$base/library/llvm/control.ll" \
+  cat "$base/library/llvm/platform/$os.ll" "$base/library/llvm/values.ll" "$base/library/llvm/control.ll" \
     "$base/library/llvm/text.ll" "$base/library/llvm/utf8.ll" "$base/library/llvm/io.ll" \
     "$base/library/llvm/files.ll" "$base/library/llvm/paths.ll" "$base/library/llvm/exact.ll" \
     "$base/library/llvm/threads.ll" "$dir/core.ll" "$dir/body.ll" > "$dir/unit.ll"

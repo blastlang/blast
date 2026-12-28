@@ -1,0 +1,344 @@
+import { canonicalPath, pathKind, listDir, replaceTextFile, createDir } from "std:fs";
+import { readText, writeText } from "std:io";
+import { byteAt, byteLength, sliceBytes, startsWith, endsWith, findText, join, split } from "std:text";
+import { quoted } from "../syntax/diagnostics";
+import { child, Manifest, before, position, insert, packageName, problem, readManifest } from "./manifest";
+
+export type Project
+  root: string;
+  entry: string;
+  manifests: Manifest[];
+  owner: int;
+  hash: string;
+end
+
+export func parent(path: string): string
+  let i = byteLength(path);
+  while (i > 1 && byteAt(path, i - 1) !== 47)
+    i -= 1;
+  end
+  return i > 1 ? sliceBytes(path, 0, i - 1) : "/";
+end
+
+export func contains(root: string, path: string): bool
+  return path === root || startsWith(path, child(root, ""));
+end
+
+export func relative(root: string, path: string): string
+  if (root === path)
+    return ".";
+  end
+  if (!contains(root, path))
+    problem(path, "BLAST_BOUNDARY", "This file leaves the project.");
+  end
+  return sliceBytes(path, byteLength(child(root, "")), byteLength(path));
+end
+
+func entryAt(root: string, start: string, request: string): string
+  let path = start;
+  for (const part of split(request, "/"))
+    if (part === "" || part === ".")
+      continue;
+    end
+    if (part === "..")
+      if (path === root)
+        problem(request, "BLAST_BOUNDARY", "Use a declared dependency to leave the package.");
+      end
+      path = parent(path);
+    else
+      path = child(path, part);
+    end
+  end
+  if (pathKind(path) === "missing")
+    problem(path, "BLAST_MODULE", "Cannot find this source.");
+  end
+  const resolved = canonicalPath(path);
+  if (!contains(root, resolved))
+    problem(path, "BLAST_BOUNDARY", "The resolved file leaves the package.");
+  end
+  if (pathKind(resolved) !== "file" || !endsWith(resolved, ".blast"))
+    problem(path, "BLAST_MODULE", "Expected a regular .blast file.");
+  end
+  return resolved;
+end
+
+export func ownerOf(project: Project, file: string): int
+  let best = -1;
+  for (const i in project.manifests)
+    const root = project.manifests[i].folder;
+    if (contains(root, file) && (best < 0 || byteLength(root) > byteLength(project.manifests[best].folder)))
+      best = i;
+    end
+  end
+  return best;
+end
+
+func member(packages: Manifest[], name: string): int
+  for (const i in packages)
+    if (packages[i].name === name)
+      return i;
+    end
+  end
+  return -1;
+end
+
+export func resolve(project: Project, file: string, request: string): string
+  if (findText(request, "\u0000", 0) >= 0)
+    problem(file, "BLAST_PROVIDER", "Invalid module path.");
+  end
+  if (startsWith(request, "std:"))
+    return request;
+  end
+  const origin = ownerOf(project, file);
+  if (startsWith(request, "workspace:"))
+    const name = sliceBytes(request, 10, byteLength(request));
+    if (origin < 0 || position(project.manifests[origin].dependencies, name) < 0)
+      problem(file, "BLAST_DEPENDENCY", "Declare " + name + " in [blast] before importing it.");
+    end
+    const dependency = member(project.manifests, name);
+    if (dependency < 0)
+      problem(file, "BLAST_DEPENDENCY", "Missing workspace package " + name + ".");
+    end
+    return project.manifests[dependency].entry;
+  end
+  if (!startsWith(request, "./") && !startsWith(request, "../"))
+    problem(file, "BLAST_PROVIDER", "Use a relative import, std: or workspace:.");
+  end
+  const base = origin < 0 ? project.root : project.manifests[origin].folder;
+  const path = endsWith(request, ".blast") ? request : request + ".blast";
+  const result = entryAt(base, parent(file), path);
+  if (ownerOf(project, result) !== origin)
+    problem(file, "BLAST_BOUNDARY", "Use workspace: to cross a package boundary.");
+  end
+  return result;
+end
+
+func directories(workspace: Manifest): string[]
+  let dirs: string[] = [];
+  for (const pattern of workspace.members)
+    const parts = split(pattern, "/");
+    let folder = workspace.folder;
+    for (const i in parts)
+      const part = parts[i];
+      if (i === parts.length - 1 && part === "*")
+        for (const name of listDir(folder))
+          const dir = child(folder, name);
+          if (pathKind(dir) === "directory" && pathKind(child(dir, "dependencies.toml")) === "file" && position(dirs, dir) < 0)
+            insert(mut dirs, dir);
+          end
+        end
+      else
+        if (part === "" || !packageName("a" + part))
+          problem(workspace.folder, "BLAST_MANIFEST", "Invalid member pattern " + pattern + ".");
+        end
+        folder = child(folder, part);
+        if (pathKind(folder) !== "directory" || canonicalPath(folder) !== folder)
+          problem(folder, "BLAST_MANIFEST", "Missing or linked workspace folder.");
+        end
+        if (i === parts.length - 1 && position(dirs, folder) < 0)
+          insert(mut dirs, folder);
+        end
+      end
+    end
+  end
+  if (dirs.length === 0)
+    problem(workspace.folder, "BLAST_MANIFEST", "No package manifests matched workspace.members.");
+  end
+  return dirs;
+end
+
+func add(mut packages: Manifest[], info: Manifest)
+  if (!info.hasPackage || member(packages, info.name) >= 0)
+    problem(info.folder, "BLAST_MANIFEST", "Missing or duplicate package " + info.name + ".");
+  end
+  let package = info;
+  package.entry = entryAt(package.folder, package.folder, package.entry);
+  let i = packages.length;
+  mut packages.push(package);
+  while (i > 0 && before(package.name, packages[i - 1].name))
+    mut packages.setAt(i, packages[i - 1]);
+    i -= 1;
+  end
+  mut packages.setAt(i, package);
+end
+
+func validate(packages: Manifest[], id: int, mut states: int[], mut path: string[])
+  if (states[id] === 2)
+    return;
+  end
+  const item = packages[id];
+  if (states[id] === 1)
+    problem(item.folder, "BLAST_CYCLE", "Package cycle through " + join(path, " -> ") + " -> " + item.name + ".");
+  end
+  if (path.length >= 128)
+    problem(item.folder, "BLAST_DEPTH", "Too many nested packages.");
+  end
+  mut path.push(item.name);
+  mut states.setAt(id, 1);
+  for (const name of item.dependencies)
+    const next = member(packages, name);
+    if (next < 0)
+      problem(item.folder, "BLAST_DEPENDENCY", "Unknown workspace dependency " + name + ".");
+    end
+    validate(packages, next, mut states, mut path);
+  end
+  mut path.dropLast();
+  mut states.setAt(id, 2);
+end
+
+export func standalone(input: string): Project
+  let packages: Manifest[] = [];
+  const file = input === "-" ? child(canonicalPath("."), "-") : canonicalPath(input);
+  return Project(root: parent(file), entry: file, manifests: packages, owner: -1, hash: "");
+end
+
+export func projectAt(input: string, requested: string, locking: bool): Project
+  if (input === "-")
+    if (requested !== "" || locking)
+      problem(input, "BLAST_MANIFEST", "Use a project path for workspace options.");
+    end
+    return standalone(input);
+  end
+  if (pathKind(input) === "missing")
+    problem(input, "BLAST_INPUT", "Cannot find this path.");
+  end
+  const file = canonicalPath(input);
+  const dir = pathKind(file) === "directory";
+  const explicit = !dir && !endsWith(file, "/dependencies.toml");
+  let folder = dir ? file : parent(file);
+  let infos: Manifest[] = [];
+  while (true)
+    const path = child(folder, "dependencies.toml");
+    const kind = pathKind(path);
+    if (kind !== "missing")
+      if (kind !== "file")
+        problem(path, "BLAST_MANIFEST", "Use a regular manifest.");
+      end
+      const info = readManifest(folder);
+      mut infos.push(info);
+      if (info.workspace)
+        break;
+      end
+    end
+    if (folder === "/")
+      break;
+    end
+    folder = parent(folder);
+  end
+  if (infos.length === 0)
+    if (requested !== "" || locking || !explicit)
+      problem(input, "BLAST_MANIFEST", "Specify a .blast file or a project containing dependencies.toml.");
+    end
+    return standalone(file);
+  end
+  const nearest = infos[0];
+  let root = infos[infos.length - 1];
+  if (!root.workspace)
+    root = nearest;
+  end
+  let packages: Manifest[] = [];
+  if (root.hasPackage)
+    add(mut packages, root);
+  end
+  if (root.workspace)
+    for (const location of directories(root))
+      const pkg = readManifest(location);
+      if (pkg.workspace)
+        problem(location, "BLAST_MANIFEST", "A workspace member must be a package.");
+      end
+      add(mut packages, pkg);
+    end
+  end
+  let states: int[] = [];
+  let chain: string[] = [];
+  for (const packageIndex in packages)
+    mut states.push(0);
+  end
+  for (const i in packages)
+    validate(packages, i, mut states, mut chain);
+  end
+  const chosen = requested !== "" ? requested : nearest.hasPackage ? nearest.name : root.preferred;
+  const owner = chosen === "" && (packages.length === 1 || locking) ? 0 : member(packages, chosen);
+  if (owner < 0)
+    problem(input, "BLAST_MANIFEST", "Choose a workspace package with --package or workspace.default.");
+  end
+  if (requested !== "" && explicit)
+    problem(input, "BLAST_MANIFEST", "Use --package with a directory.");
+  end
+  if (requested === "" && nearest.hasPackage && packages[owner].folder !== nearest.folder)
+    problem(input, "BLAST_BOUNDARY", "Package outside workspace members.");
+  end
+  const entry = explicit ? file : packages[owner].entry;
+  const result = Project(root: root.folder, entry: entry, manifests: packages, owner: owner, hash: root.hash);
+  if (ownerOf(result, entry) !== owner)
+    problem(entry, "BLAST_BOUNDARY", "Entry outside the selected package.");
+  end
+  return result;
+end
+
+export func lockText(project: Project): string
+  let out = "# Generated by blast lock. Local workspace resolution.\nformat = 1\nmanifest = " + quoted(project.hash) + "\n";
+  for (const pkg of project.manifests)
+    let deps: string[] = [];
+    for (const dep of pkg.dependencies)
+      mut deps.push(quoted(dep));
+    end
+    out += "\n[[package]]\nname = " + quoted(pkg.name);
+    out += "\nentry = " + quoted(relative(project.root, pkg.entry));
+    out += "\nmanifest = " + quoted(pkg.hash);
+    out += "\ndependencies = [" + join(deps, ",") + "]\n";
+  end
+  return out;
+end
+
+export func lock(project: Project, frozen: bool): bool
+  if (project.hash === "")
+    problem(project.root, "BLAST_LOCK", "This command requires a package manifest.");
+  end
+  const file = child(project.root, "dependencies.lock");
+  const kind = pathKind(file);
+  if (kind !== "file" && kind !== "missing")
+    problem(file, "BLAST_LOCK", "Use a regular lockfile.");
+  end
+  const text = lockText(project);
+  const previous = kind === "missing" ? "" : readText(file);
+  if (previous === text)
+    return false;
+  end
+  if (frozen)
+    problem(file, "BLAST_LOCK", "Missing or stale lockfile. Review dependencies.toml and run blast lock.");
+  end
+  if (kind === "missing")
+    writeText(file, text);
+  else
+    if (!startsWith(previous, "# Generated by blast lock. Local workspace resolution.\n"))
+      problem(file, "BLAST_LOCK", "Refusing to replace an unrecognized lockfile.");
+    end
+    replaceTextFile(file, text);
+  end
+  return true;
+end
+
+export func newProject(path: string)
+  if (pathKind(path) !== "missing")
+    problem(path, "BLAST_EXISTS", "Choose a new package directory.");
+  end
+  const parts = split(path, "/");
+  const name = parts[parts.length - 1];
+  if (!packageName(name))
+    problem(path, "BLAST_MANIFEST", "Use a package name starting with a letter.");
+  end
+  createDir(path);
+  createDir(child(path, "src"));
+  const info = "[package]\nname = " + quoted(name) + "\nentry = \"src/main.blast\"\nprivate = true\n";
+  writeText(child(path, "dependencies.toml"), info);
+  writeText(child(path, "src/greet.blast"), "export func greet(name: string): string\n  return `Hello, ${name}!`;\nend\n\ntest \"greet someone by name\" do\n  expect(greet(\"Nova\")).toEqual(\"Hello, Nova!\");\nend\n");
+  writeText(child(path, "src/main.blast"), "import { greet } from \"./greet\";\n\nconst name = args.length > 0 ? args[0] : \"Blast\";\nprint(greet(name));\n");
+  writeText(child(path, ".gitignore"), "/out/\n/.blast/\n");
+  const root = canonicalPath(path);
+  let packages: Manifest[] = [];
+  const package = readManifest(root);
+  add(mut packages, package);
+  const project = Project(root: root, entry: packages[0].entry, manifests: packages, owner: 0, hash: package.hash);
+  lock(project, false);
+end

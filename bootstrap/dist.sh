@@ -11,24 +11,41 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then
   exit 2
 fi
 cd "$(dirname "$0")/.."
-mkdir "$dest"
-mkdir "$dest/out"
-for file in blast LICENSE SECURITY.md docs/NATIVE.md \
+set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   bootstrap/*.sh compiler/dependencies.toml compiler/dependencies.lock \
   bootstrap/seed/compiler.ll.gz bootstrap/seed/sha256 \
-  compiler/src/*.blast tests/compiler/*.blast \
-  library/*.blast library/llvm/*.ll tests/runtime/*.blast \
+  compiler/src/main.blast compiler/src/syntax/*.blast compiler/src/project/*.blast \
+  compiler/src/check/*.blast compiler/src/ir/*.blast compiler/src/lower/*.blast compiler/src/driver/*.blast \
+  library/core.blast library/llvm/*.ll library/llvm/platform/*.ll tools/crypto.blast \
+  tests/compiler/*.blast tests/runtime/*.blast tests/ui/*/*.blast tests/ui/*/*.stderr \
   examples/*.blast examples/workspace/dependencies.toml examples/workspace/dependencies.lock \
   examples/workspace/apps/*/dependencies.toml examples/workspace/apps/*/src/*.blast \
   examples/workspace/packages/*/dependencies.toml examples/workspace/packages/*/src/*.blast \
   bench/run.sh bench/*.blast \
-  tests/check-native.sh tests/check-language.sh tests/check-laps.sh tests/check-cross.sh tests/check-crypto.sh tests/check-bounded.sh tests/check-telemetry.sh tests/check-sanitizers.sh tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh tests/check-workspace.sh tests/check-bootstrap.sh \
+  tests/check-native.sh tests/check-ui.sh tests/check-language.sh tests/check-laps.sh tests/check-cross.sh \
+  tests/check-crypto.sh tests/check-bounded.sh tests/check-telemetry.sh tests/check-sanitizers.sh \
+  tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh \
+  tests/check-workspace.sh tests/check-bootstrap.sh \
   tests/async-results.sh tests/path-inputs.sh tests/oracles/laps.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
-do
+
+# Check every component before copying a nested source or diagnostic fixture.
+for file in "$@"; do
+  parent=$file
+  while [ "${parent%/*}" != "$parent" ]; do
+    parent=${parent%/*}
+    if [ -L "$parent" ]; then
+      printf 'Refusing a symbolic link in the source path at %s\n' "$parent" >&2
+      exit 1
+    fi
+  done
   if [ ! -f "$file" ] || [ -L "$file" ]; then
     printf 'Expected a regular source file at %s\n' "$file" >&2
     exit 1
   fi
+done
+mkdir "$dest"
+mkdir "$dest/out"
+for file in "$@"; do
   case "$file" in */*) mkdir -p "$dest/${file%/*}" ;; esac
   cp "$file" "$dest/$file"
 done

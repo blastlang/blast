@@ -1,6 +1,6 @@
 # Local projects and workspaces
 
-[Start here](../README.md) · [Example workspace](../examples/workspace/dependencies.toml) · [Resolver](../compiler/src/projects.blast) · [Tests](../tests/check-workspace.sh)
+[Start here](../README.md) · [Example workspace](../examples/workspace/dependencies.toml) · [Resolver](../compiler/src/project/workspace.blast) · [Tests](../tests/check-workspace.sh)
 
 ## Start locally
 
@@ -34,27 +34,4 @@ The [app](../examples/workspace/apps/race-cli/src/main.blast) imports `Lap` and 
 
 ## Standard imports
 
-The [compiler catalog](../compiler/src/symbols.blast) declares the types of [native operations](../library/llvm). The [library checks](../tests/compiler/library.blast) exercise text, lists, numeric helpers and I/O using the native compiler. The following script reads and transforms a string without a package manifest.
-
-```blast
-import { split, join, trim } from "std:text";
-
-let parts = split(trim(" hello,world "), ",");
-mut parts.push("Blast");
-print(join(parts, " · "));
-```
-
-| Import | Functions | Boundaries |
-|---|---|---|
-| `std:text` | `byteLength`, `byteAt`, `sliceBytes`, `findText`, `startsWith`, `endsWith`, `codePoint`, `split`, `join`, `trim`, `replaceAll` | Slice ends are exclusive. Invalid UTF-8 boundaries fail. `trim` handles ASCII whitespace. Separators must be nonempty |
-| `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | Text input requires valid UTF-8. Byte input preserves arbitrary data. Writes require a new file. `write` omits the trailing newline. `warn` writes to stderr. `fail` reports a runtime error |
-| `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | Ranges take byte offset and count. The snapshots own immutable file contents. Keys use the exact path spelling |
-| `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte` | Byte indexes return integers from 0 to 255. Decoding validates UTF-8. Search returns −1 on a miss |
-| `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | All except SHA-256 use an optional [OpenSSL provider](CRYPTOGRAPHY.md) |
-| `std:process` | `envOr`, `exit` | Environment values have a fallback. A test that calls `exit` fails. |
-| `std:thread` | `threadId` | An identifier for the current native thread |
-| `std:time` | `monotonicNanos` | Elapsed time from a monotonic clock in nanoseconds. Resolution depends on the OS |
-| `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `blackBox` | Counts Blast runtime operations. `blackBox` keeps a changing integer visible in an optimized benchmark |
-| `std:math` | `abs`, `min`, `max`, `clamp` | Checked signed integers. A reversed clamp interval fails |
-
-Use `mut items.push(value);`, `mut items.setAt(index, value);` and `mut items.dropLast();` to edit a list. The checker rejects updates to read-only values. Runtime bounds checks stay enabled in optimized builds.
+An import such as `import { trim } from "std:text";` works without a project manifest or a workspace dependency. See the [standard library reference](../library/README.md#standard-imports) for available modules and their behavior.

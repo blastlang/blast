@@ -1,0 +1,136 @@
+import { findText, join } from "std:text";
+import { Decl } from "../check/symbols";
+import { Options, state, slot, bind, line, emit, mark } from "../ir/builder";
+import { Source } from "../project/modules";
+import { need, token } from "../syntax/cursor";
+import { Token, complain, quoted } from "../syntax/diagnostics";
+import { block } from "./statements";
+
+func refuse(t: Token, message: string)
+  complain(t, "BLAST_BOUNDED " + message);
+end
+
+func scalar(kind: string): bool
+  return kind === "int" || kind === "bool";
+end
+
+func inspect(src: Source, decl: Decl)
+  if (decl.role !== "func" || !decl.exposed || decl.asynchronous)
+    refuse(decl.token, "A bounded module contains only exported scalar functions.");
+  end
+  if (!scalar(decl.result))
+    refuse(decl.token, "Use an explicit int or bool result for a bounded function.");
+  end
+  if (decl.names.length > 16 || decl.finish - decl.start - 1 > 512)
+    refuse(decl.token, "A bounded function may have up to 16 inputs and 512 body tokens.");
+  end
+  for (const i in decl.types)
+    if (!scalar(decl.types[i]) || decl.modes[i])
+      refuse(decl.token, "Each input must be a read-only int or bool.");
+    end
+  end
+  const tokens = src.cursor.tokens;
+  let i = decl.start;
+  let depth = 0;
+  let locals = 0;
+  while (i < decl.finish - 1)
+    const at = tokens[i];
+    const raw = at.raw;
+    if (at.kind === "name")
+      if (raw === "while" || raw === "for" || raw === "do" || raw === "parallel" || raw === "mut" || raw === "import" || raw === "async" || raw === "await" || raw === "test")
+        refuse(at, "The bounded profile accepts scalar calculations and branches. Remove " + raw + " from this path.");
+      end
+      if (raw === "if" && (i === decl.start || tokens[i - 1].raw !== "else" || tokens[i - 1].line !== at.line))
+        depth += 1;
+      else if (raw === "end")
+        depth -= 1;
+      else if (raw === "const" || raw === "let")
+        locals += 1;
+      end
+      if (depth > 12 || locals > 64)
+        refuse(at, "The bounded profile allows at most 12 levels of branches and 64 local bindings.");
+      end
+    else if (at.kind === "operator")
+      const supported = " ( ) ; : ! + - * % < > = ? <= >= === !== && || += -= *= %= ";
+      if (findText(supported, " " + raw + " ", 0) < 0)
+        refuse(at, "This operator is outside the bounded integer profile.");
+      end
+    else if (at.kind !== "number")
+      refuse(at, "Only integer and Boolean values are supported in the bounded profile.");
+    end
+    i += 1;
+  end
+end
+
+func routine(src: Source, decls: Decl[], item: Decl, config: Options): string
+  let s = state(src, decls, "@bounded.", config);
+  s.returns = item.result;
+  s.src.cursor.pos = item.start;
+  let header = "define i32 @blast_" + item.name + "(";
+  emit(mut s, "icmp eq ptr %out, null");
+  line(mut s, "br i1 " + s.reg + ", label %invalidOutput, label %start");
+  mark(mut s, "start");
+  for (const i in item.names)
+    const arg = "%a" + string(i);
+    header += "i64 " + arg + ", ";
+    if (item.types[i] === "bool")
+      const ok = "bool" + string(i);
+      emit(mut s, "icmp ugt i64 " + arg + ", 1");
+      line(mut s, "br i1 " + s.reg + ", label %invalidBool, label %" + ok);
+      mark(mut s, ok);
+    end
+    slot(mut s);
+    bind(mut s, item.token, item.names[i], item.types[i], false, false, s.reg);
+    line(mut s, "store i64 " + arg + ", ptr " + s.reg);
+  end
+  block(mut s);
+  need(mut s.src.cursor, "end");
+  if (!s.exits || s.src.cursor.pos !== item.finish)
+    complain(item.token, "BLAST_RETURN Every path through " + item.name + " must return a value.");
+  end
+  if (s.globals !== "" || s.threaded || s.measured)
+    refuse(item.token, "This calculation requested a runtime capability.");
+  end
+  line(mut s, "unreachable");
+  mark(mut s, "invalidOutput");
+  line(mut s, "ret i32 1");
+  mark(mut s, "overflow");
+  line(mut s, "ret i32 2");
+  mark(mut s, "zero");
+  line(mut s, "ret i32 3");
+  mark(mut s, "invalidBool");
+  line(mut s, "ret i32 4");
+  return header + "ptr %out) {\nentry:\n" + s.slots + s.output + "}\n";
+end
+
+export func bounded(files: Source[], decls: Decl[], config: Options): string
+  const src = files[files.length - 1];
+  if (files.length !== 1 || src.bindings.length !== 0)
+    refuse(token(src.cursor), "A bounded unit must be self-contained. Remove its imports.");
+  end
+  if (decls.length === 0 || token(src.cursor).kind !== "eof")
+    refuse(token(src.cursor), "Export a function and put the script or tests in a separate file.");
+  end
+  let code = "";
+  for (const operation of ["sadd", "ssub", "smul"])
+    code += "declare {i64,i1} @llvm." + operation + ".with.overflow.i64(i64,i64)\n";
+  end
+  for (const item of decls)
+    inspect(src, item);
+    code += routine(src, decls, item, config);
+  end
+  return code;
+end
+
+export func exportsOf(decls: Decl[]): string
+  let exports: string[] = [];
+  for (const item of decls)
+    let parameters: string[] = [];
+    for (const i in item.names)
+      mut parameters.push(`{"name":${quoted(item.names[i])},"type":${quoted(item.types[i])}}`);
+    end
+    const name = quoted("blast_" + item.name);
+    mut exports.push(`{"symbol":${name},"parameters":[${join(parameters, ",")}],"result":${quoted(item.result)}}`);
+  end
+  return "[" + join(exports, ",") + "]";
+end

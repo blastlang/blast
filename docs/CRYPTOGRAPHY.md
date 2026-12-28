@@ -1,6 +1,6 @@
 # Verify a signature with Blast
 
-[Blast verifier](../library/crypto.blast) · [Provider binding](../library/llvm/crypto.ll) · [Interoperability tests](../tests/check-crypto.sh)
+[Blast verifier](../tools/crypto.blast) · [Provider binding](../library/llvm/crypto.ll) · [Interoperability tests](../tests/check-crypto.sh)
 
 ## Verify a file
 

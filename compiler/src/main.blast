@@ -1,93 +1,12 @@
-import { bounded, exportsOf } from "./bounded";
-import { generate } from "./emitter";
-import { sha256 } from "std:crypto";
-import { fromText } from "std:bytes";
-import { fail, write, writeText } from "std:io";
-import { readSource } from "./input";
-import { byteLength, join } from "std:text";
-import { scan } from "./lexer";
-import { quoted } from "./diagnostics";
-import { Project, projectAt, lock, newProject, standalone } from "./projects";
-import { child } from "./manifest";
-import { graph } from "./graph";
-import { Source, sources } from "./modules";
-import { Decl, collect, validateImports, validateDecls } from "./symbols";
-import { Options } from "./ir";
-import { severity } from "./logging";
-
-func inputBytes(files: Source[]): string
-  if (files.length === 1)
-    return files[0].text;
-  end
-  let bytes = "Blast modules v1\n";
-  for (const unit of files)
-    bytes += string(byteLength(unit.file)) + ":" + unit.file;
-    bytes += string(byteLength(unit.text)) + ":" + unit.text;
-  end
-  return bytes;
-end
-
-func compile(options: Options, project: Project, destination: string, action: string, json: bool)
-  let config = options;
-  let files = sources(project);
-  let decls: Decl[] = [];
-  let i = 0;
-  while (i < files.length)
-    let src = files[i];
-    collect(mut src, mut decls, i === files.length - 1);
-    validateImports(src, decls);
-    mut files.setAt(i, src);
-    i += 1;
-  end
-  validateDecls(decls);
-  config.source = sha256(fromText(inputBytes(files)));
-  if (action === "bounded")
-    config.bounded = true;
-    const module = bounded(files, decls, config);
-    if (destination !== "")
-      writeText(destination, config.source);
-      writeText(destination + ".file", quoted(files[files.length - 1].file));
-      writeText(destination + ".exports", exportsOf(decls));
-    end
-    write(module);
-    return;
-  end
-  config.suggest = action === "check";
-  config.json = json;
-  const result = generate(files, decls, config);
-  if (action === "graph")
-    graph(project, files, decls, config.source, json);
-    return;
-  end
-  if (destination !== "")
-    writeText(destination, config.source);
-    writeText(destination + ".file", quoted(files[files.length - 1].file));
-    if (result.crypto)
-      writeText(destination + ".crypto", "OpenSSL");
-    end
-    if (config.suggest)
-      const items = json ? "[" + join(result.advice, ",") + "]" : join(result.advice, "\n");
-      writeText(destination + ".hints", items);
-    end
-    if (config.testing)
-      let variants = "";
-      let count = 0;
-      let names: string[] = [];
-      for (const id in decls)
-        const item = decls[id];
-        if (item.role === "test")
-          count += 1;
-          mut names.push(quoted(item.name));
-        else if (config.challenge && item.role === "func" && item.result === "bool")
-          variants += `${id * 2 + 1} ${item.name} true\n${id * 2 + 2} ${item.name} false\n`;
-        end
-      end
-      writeText(destination + ".names", "[" + join(names, ",") + "]");
-      writeText(destination + ".tests", string(count) + "\n" + variants);
-    end
-  end
-  write(result.code);
-end
+import { fail } from "std:io";
+import { compile } from "./driver/compile";
+import { Options } from "./ir/builder";
+import { severity } from "./lower/logging";
+import { readSource } from "./project/input";
+import { child } from "./project/manifest";
+import { projectAt, lock, newProject, standalone } from "./project/workspace";
+import { quoted } from "./syntax/diagnostics";
+import { scan } from "./syntax/lexer";
 
 if (args.length === 2 && args[0] === "--tokens")
   const tokens = scan(readSource(args[1], args[1]), args[1]);

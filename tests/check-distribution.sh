@@ -12,6 +12,12 @@ grep -Fxq 'MIT License' "$toolchain/LICENSE"
 grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
+for source in compiler/src/main.blast compiler/src/*/*.blast library/llvm/platform/*.ll \
+              tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
+  cmp "$source" "$toolchain/$source"
+done
+test ! -e "$toolchain/tools/guides.blast"
+test ! -e "$toolchain/tools/layers.blast"
 result=0
 ./blast dist "$toolchain" > "$work/out" 2> "$work/error" || result=$?
 test "$result" = 2
@@ -24,10 +30,19 @@ test ! -s "$work/links"
 find . -type f > "$work/files"
 while IFS= read -r file; do
   case "$file" in
-    ./blast|./LICENSE|./bootstrap/seed/compiler.ll.gz|./bootstrap/seed/sha256|*.blast|*.ll|*.sh|*.md|*.toml|*.lock|*.txt) ;;
+    ./blast|./LICENSE|./bootstrap/seed/compiler.ll.gz|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|*.ll|*.sh|*.md|*.toml|*.lock|*.txt) ;;
     *) printf 'Unexpected distribution file %s\n' "$file" >&2; exit 1 ;;
   esac
 done < "$work/files"
+mkdir "$work/other-fixtures"
+printf 'print(0);\n' > "$work/other-fixtures/sample.blast"
+ln -s "$work/other-fixtures" tests/ui/linked
+result=0
+./blast dist "$work/linked-copy" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq 'symbolic link in the source path at tests/ui/linked' "$work/error"
+test ! -e "$work/linked-copy"
+unlink tests/ui/linked
 if [ "$(uname -s)" = Darwin ]; then PATH=/usr/bin:/bin; export PATH; fi
 mkdir "$work/user"
 native() {

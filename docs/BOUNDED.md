@@ -1,6 +1,6 @@
 # Bounded functions
 
-[Compiler](../compiler/src/bounded.blast) · [Sensor example](../bench/sensor.blast) · [ABI tests](../tests/check-bounded.sh) · [Performance](PERFORMANCE.md)
+[Compiler](../compiler/src/lower/bounded.blast) · [Sensor example](../bench/sensor.blast) · [ABI tests](../tests/check-bounded.sh) · [Performance](PERFORMANCE.md)
 
 Compile a small integer calculation into an object that an existing application or firmware project can call. The compiler rejects unbounded control flow and runtime dependencies. It inspects the optimized object for undefined symbols before it publishes an artifact. This bounds the work in the accepted source. It gives no wall-clock deadline on a particular processor or operating system.
 

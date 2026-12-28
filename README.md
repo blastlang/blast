@@ -1,6 +1,6 @@
 # Blast
 
-[Get started](#try-blast) · [Examples](examples) · [Language](docs/SYNTAX.md) · [Standard library](docs/WORKSPACES.md) · [Performance](docs/PERFORMANCE.md) · [Contributing](CONTRIBUTING.md)
+[Get started](#try-blast) · [Examples](examples) · [Guides](docs/README.md) · [Language](docs/SYNTAX.md) · [Standard library](library/README.md) · [Performance](docs/PERFORMANCE.md) · [Contributing](CONTRIBUTING.md)
 
 Blast is a general-purpose programming language in development. Start with one line, add types where they help, and build a native executable from the same file. The [compiler](compiler/src/main.blast) is written in Blast and generates machine code through LLVM.
 
@@ -63,7 +63,11 @@ Use `./blast --help` for commands, `./blast self-test` for the native test suite
 
 This is an unversioned development build. The tested host is macOS on Apple silicon. The [cross-target checks](tests/check-cross.sh) inspect generated ELF objects for AArch64 and x86-64 without executing them on those targets.
 
-The [source guide](CONTRIBUTING.md) maps the repository. Run `./blast dist "$work/blast"` with a fresh destination to create a standalone source distribution with the compiler, runtime, examples, tests and benchmarks.
+## Working on Blast
+
+Start with the [compiler map](compiler/README.md) to follow a program from source to native code. The [library reference](library/README.md) connects standard imports to their implementations. The [test guide](tests/README.md) shows where to put an example, a rejected program or an independent expected result.
+
+See the [source guide](CONTRIBUTING.md) for build and verification commands. Run `./blast dist "$work/blast"` with a fresh destination to create a standalone source distribution with the compiler, runtime, examples, tests and benchmarks.
 
 ## License
 

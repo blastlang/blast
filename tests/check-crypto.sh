@@ -14,7 +14,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-crypto.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1
-./blast build library/crypto.blast -o "$work/verify" > /dev/null
+./blast build tools/crypto.blast -o "$work/verify" > /dev/null
 version=$("$work/verify" provider)
 case "$version" in
   'OpenSSL '*) ;;
@@ -77,7 +77,7 @@ test "$result" = 1
 grep -qF 'BLAST_CRYPTO_PROVIDER' "$work/error"
 test ! -s "$work/out"
 result=0
-BLAST_OPENSSL_PREFIX="$work/missing" ./blast build library/crypto.blast -o "$work/missing-provider" > "$work/out" 2> "$work/error" || result=$?
+BLAST_OPENSSL_PREFIX="$work/missing" ./blast build tools/crypto.blast -o "$work/missing-provider" > "$work/out" 2> "$work/error" || result=$?
 test "$result" = 2
 grep -qF 'BLAST_CRYPTO_PROVIDER' "$work/error"
 test ! -e "$work/missing-provider"

@@ -27,7 +27,7 @@ Choose a new directory. The first command builds one optimized executable and ru
 
 ### Local measurements
 
-On macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/llvm/darwin.ll), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
+On macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/llvm/platform/darwin.ll), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
 
 Each row covers **1,048,576 individual calls** and as many controls. All four sets had a 42 ns classifier p99. The last two used the same executable digest. The requested limit only affects how a result is judged.
 

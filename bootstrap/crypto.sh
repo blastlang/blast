@@ -21,8 +21,8 @@ case "$mode" in
   verify)
     [ "$#" = 4 ] || usage
     case "$1" in ml-dsa-65|slh-dsa-sha2-128s) ;; *) usage ;; esac
-    if [ "$style" = json ]; then set -- --json "$base/library/crypto.blast" "$@" "$style"
-    else set -- "$base/library/crypto.blast" "$@" "$style"; fi
+    if [ "$style" = json ]; then set -- --json "$base/tools/crypto.blast" "$@" "$style"
+    else set -- "$base/tools/crypto.blast" "$@" "$style"; fi
     exec "$base/blast" run --no-cache "$@" ;;
   *) usage ;;
 esac

@@ -1,0 +1,267 @@
+import { byteLength, byteAt, sliceBytes, startsWith, replaceAll, findText, codePoint } from "std:text";
+import { Token, complain } from "../syntax/diagnostics";
+
+export type Fraction
+  top: int;
+  bottom: int;
+end
+
+export type Scale
+  kind: string;
+  top: int;
+  bottom: int;
+end
+
+export func exact(kind: string): bool
+  return kind === "decimal" || kind === "Length" || kind === "Duration" || kind === "Speed" || kind === "Frequency" || kind === "Area" || kind === "Acceleration";
+end
+
+export func suffix(kind: string): string
+  if (kind === "Length")
+    return " m";
+  else if (kind === "Duration")
+    return " s";
+  else if (kind === "Speed")
+    return " m/s";
+  else if (kind === "Frequency")
+    return " Hz";
+  else if (kind === "Area")
+    return " m²";
+  else if (kind === "Acceleration")
+    return " m/s²";
+  end
+  return "";
+end
+
+export func scale(t: Token): Scale
+  const unit = t.raw;
+  if (unit === "m" || unit === "km" || unit === "mm" || unit === "cm")
+    const bottom = unit === "cm" ? 100 : unit === "mm" ? 1000 : 1;
+    return Scale(kind: "Length", top: unit === "km" ? 1000 : 1, bottom: bottom);
+  end
+  if (unit === "s" || unit === "ms" || unit === "h" || unit === "min")
+    const top = unit === "h" ? 3600 : unit === "min" ? 60 : 1;
+    return Scale(kind: "Duration", top: top, bottom: unit === "ms" ? 1000 : 1);
+  end
+  if (unit === "hz" || unit === "khz")
+    return Scale(kind: "Frequency", top: unit === "khz" ? 1000 : 1, bottom: 1);
+  end
+  if (unit === "kmh")
+    return Scale(kind: "Speed", top: 5, bottom: 18);
+  end
+  if (unit !== "mps")
+    complain(t, "BLAST_UNIT Unknown metric unit " + unit + ".");
+  end
+  return Scale(kind: "Speed", top: 1, bottom: 1);
+end
+
+type Dimension
+  length: int;
+  time: int;
+end
+
+func dimensions(kind: string): Dimension
+  if (kind === "Length")
+    return Dimension(length: 1, time: 0);
+  else if (kind === "Duration")
+    return Dimension(length: 0, time: 1);
+  else if (kind === "Speed")
+    return Dimension(length: 1, time: -1);
+  else if (kind === "Frequency")
+    return Dimension(length: 0, time: -1);
+  else if (kind === "Area")
+    return Dimension(length: 2, time: 0);
+  else if (kind === "Acceleration")
+    return Dimension(length: 1, time: -2);
+  end
+  return Dimension(length: 0, time: 0);
+end
+
+export func resultType(t: Token, op: string, left: string, right: string): string
+  const a = dimensions(left);
+  const b = dimensions(right);
+  if (op === "*" || op === "/")
+    const direction = op === "*" ? 1 : -1;
+    const length = a.length + b.length * direction;
+    const time = a.time + b.time * direction;
+    for (const kind of ["decimal", "Length", "Duration", "Speed", "Frequency", "Area", "Acceleration"])
+      const target = dimensions(kind);
+      if (target.length === length && target.time === time)
+        return kind;
+      end
+    end
+    complain(t, "BLAST_UNIT No supported unit for " + left + " " + op + " " + right + ".");
+  end
+  if (op === "%")
+    complain(t, "Use % with two integers.");
+  end
+  if (a.length !== b.length || a.time !== b.time)
+    complain(t, "BLAST_UNIT Cannot apply " + op + " to " + left + " and " + right + ". Use matching dimensions.");
+  end
+  if (op === "+" || op === "-")
+    return left === "int" ? right : left;
+  end
+  if ((op === "===" || op === "!==") && left !== right)
+    complain(t, "Strict equality requires the same type.");
+  end
+  return "bool";
+end
+
+func divideDigits(digits: string, by: int): string
+  let rest = 0;
+  let out = "";
+  let i = 0;
+  while (i < byteLength(digits))
+    rest = rest * 10 + byteAt(digits, i) - 48;
+    let digit = 0;
+    while (rest >= by)
+      rest -= by;
+      digit += 1;
+    end
+    if (digit !== 0 || out !== "")
+      out += codePoint(48 + digit);
+    end
+    i += 1;
+  end
+  return rest === 0 ? out : "";
+end
+
+func signed(t: Token, digits: string, negative: bool): int
+  const limit = negative ? "9223372036854775808" : "9223372036854775807";
+  let excess = byteLength(digits) > 19;
+  if (byteLength(digits) === 19)
+    let i = 0;
+    while (i < 19)
+      if (byteAt(digits, i) !== byteAt(limit, i))
+        excess = byteAt(digits, i) > byteAt(limit, i);
+        break;
+      end
+      i += 1;
+    end
+  end
+  if (excess)
+    complain(t, "BLAST_OVERFLOW This literal is outside the signed 64-bit range after reduction.");
+  end
+  return int(negative ? "-" + digits : digits);
+end
+
+export func literalRatio(t: Token, negative: bool): Fraction
+  const raw = replaceAll(replaceAll(t.raw, "_", ""), "E", "e");
+  const minus = startsWith(raw, "-");
+  const begin = minus ? 1 : 0;
+  const mark = findText(raw, "e", 0);
+  const endPos = mark < 0 ? byteLength(raw) : mark;
+  const mantissa = sliceBytes(raw, begin, endPos);
+  const point = findText(mantissa, ".", 0);
+  const all = replaceAll(mantissa, ".", "");
+  let first = 0;
+  while (first < byteLength(all) && byteAt(all, first) === 48)
+    first += 1;
+  end
+  if (first === byteLength(all))
+    return Fraction(top: 0, bottom: 1);
+  end
+  let exponent = 0;
+  if (mark >= 0)
+    let i = mark + 1;
+    const small = byteAt(raw, i) === 45;
+    if (small || byteAt(raw, i) === 43)
+      i += 1;
+    end
+    while (i < byteLength(raw) && exponent <= byteLength(raw) + 20)
+      exponent = exponent * 10 + byteAt(raw, i) - 48;
+      i += 1;
+    end
+    if (small)
+      exponent = -exponent;
+    end
+  end
+  let places = (point < 0 ? 0 : byteLength(mantissa) - point - 1) - exponent;
+  let stop = byteLength(all);
+  while (places > 0 && byteAt(all, stop - 1) === 48)
+    stop -= 1;
+    places -= 1;
+  end
+  if (places > 18)
+    complain(t, "BLAST_INEXACT A decimal supports up to 18 fractional places.");
+  end
+  if (stop - first - places > 19)
+    complain(t, "BLAST_OVERFLOW Decimal magnitude is too large.");
+  end
+  let digits = sliceBytes(all, first, stop);
+  while (places < 0)
+    digits += "0";
+    places += 1;
+  end
+  let divisor = 1;
+  for (const factor of [2, 5])
+    let k = places;
+    while (k > 0)
+      const reduced = divideDigits(digits, factor);
+      if (reduced === "")
+        divisor *= factor;
+      else
+        digits = reduced;
+      end
+      k -= 1;
+    end
+  end
+  return Fraction(top: signed(t, digits, minus || negative), bottom: divisor);
+end
+
+func magnitude(n: int): int
+  return n > 0 ? -n : n;
+end
+
+func divisor(a: int, b: int): int
+  let x = magnitude(a);
+  let y = magnitude(b);
+  while (y !== 0)
+    const r = x % y;
+    x = y;
+    y = r;
+  end
+  return x;
+end
+
+func negativeQuotient(n: int, d: int): int
+  let remaining = n;
+  let result = 0;
+  while (remaining <= d)
+    let amount = d;
+    let multiple = -1;
+    while (remaining - amount <= amount)
+      amount += amount;
+      multiple += multiple;
+    end
+    result += multiple;
+    remaining -= amount;
+  end
+  return result;
+end
+
+export func checkQuotient(t: Token, a: int, b: int, c: int, d: int)
+  if (b === 0 || d === 0)
+    return;
+  end
+  if (c === 0)
+    complain(t, "BLAST_ZERO Division by zero has no result.");
+  end
+  if (a === 0)
+    return;
+  end
+  const sharedTop = divisor(a, c);
+  const sharedBottom = divisor(b, d);
+  const denominator1 = negativeQuotient(-b, sharedBottom);
+  const denominator2 = negativeQuotient(magnitude(c), sharedTop);
+  const limit = -1000000000000000000;
+  if (limit % denominator1 !== 0 || negativeQuotient(limit, denominator1) % denominator2 !== 0)
+    complain(t, "BLAST_INEXACT This quotient needs a rounding policy. Use decimal.divide.");
+  end
+  const numerator1 = negativeQuotient(magnitude(a), sharedTop);
+  const numerator2 = negativeQuotient(-d, sharedBottom);
+  const bound = (a < 0) !== (c < 0) ? -9223372036854775808 : -9223372036854775807;
+  if (numerator1 < negativeQuotient(bound, numerator2))
+    complain(t, "BLAST_OVERFLOW This quotient is outside the decimal range.");
+  end
+end

@@ -1,0 +1,111 @@
+import { endsWith } from "std:text";
+import { managed } from "../check/symbols";
+import { Token, complain } from "../syntax/diagnostics";
+import { State, Value, value, produced, target, site, siteIn, line, emit, drop } from "./builder";
+
+export type Task
+  token: Token;
+  index: int;
+  inputs: Value[];
+end
+
+func groupKind(s: State, tasks: Task[], separate: bool): string
+  const kind = s.decls[tasks[0].index].result;
+  for (const task of tasks)
+    const result = s.decls[task.index].result;
+    if (separate && result === "void")
+      complain(task.token, "BLAST_ASYNC This task has no result to bind.");
+    end
+    if (!separate && (kind !== result || endsWith(result, "[]")))
+      complain(task.token, "BLAST_ASYNC Use const [a, b] = await parallel(...) for different result types or lists.");
+    end
+  end
+  return kind;
+end
+
+func childCases(mut s: State, tasks: Task[], captures: string, mut body: string)
+  let offset = 0;
+  for (const i in tasks)
+    const task = tasks[i];
+    const n = string(i);
+    siteIn(mut s, task.token, "%parent");
+    let call = "  %result" + n + " = call i64 " + target(s, task.index) + "(" + s.location;
+    body += "task" + n + ":\n";
+    for (const input of task.inputs)
+      const pos = string(offset);
+      emit(mut s, "getelementptr i64, ptr " + captures + ", i64 " + pos);
+      line(mut s, "store i64 " + input.code + ", ptr " + s.reg);
+      body += "  %pos" + pos + " = getelementptr i64, ptr %captures, i64 " + pos + "\n";
+      body += "  %arg" + pos + " = load i64, ptr %pos" + pos + "\n";
+      call += ", i64 %arg" + pos;
+      offset += 1;
+    end
+    body += call + ")\n  store i64 %result" + n + ", ptr %out\n  ret void\n";
+  end
+end
+
+export func dispatch(mut s: State, at: Token, tasks: Task[], separate: bool, mut outputs: Value[])
+  const kind = groupKind(s, tasks, separate);
+  const tag = string(s.serial);
+  s.serial += 1;
+  const count = string(tasks.length);
+  const fn = s.prefix + "group" + tag;
+  let worker = "define internal void " + fn + "(ptr %parent, ptr %from, ptr %captures, ptr %out, i64 %index) {\nentry:\n  switch i64 %index, label %bad [";
+  let words = 0;
+  for (const i in tasks)
+    words += tasks[i].inputs.length;
+    worker += " i64 " + string(i) + ", label %task" + string(i);
+  end
+  worker += " ]\nbad:\n  unreachable\n";
+  const buffered = separate || kind === "void";
+  const size = words + (buffered ? tasks.length : 0);
+  let scratch = "null";
+  let temporary = "";
+  if (size > 64)
+    emit(mut s, "call i64 @bl_new(i64 0, i64 " + string(size) + ")");
+    temporary = s.reg;
+    emit(mut s, "call ptr @bl_data(i64 " + temporary + ")");
+    scratch = s.reg;
+  else if (size > 0)
+    scratch = "%taskScratch";
+    if (size > s.taskWords)
+      s.taskWords = size;
+    end
+  end
+  childCases(mut s, tasks, scratch, mut worker);
+  s.globals += worker + "}\n";
+  let results = "";
+  let list = "";
+  if (buffered)
+    emit(mut s, "getelementptr i64, ptr " + scratch + ", i64 " + string(words));
+    results = s.reg;
+  else
+    const layout = managed(kind) ? "1" : "0";
+    emit(mut s, "call i64 @bl_new(i64 " + layout + ", i64 " + count + ")");
+    list = s.reg;
+    emit(mut s, "call ptr @bl_data(i64 " + list + ")");
+    results = s.reg;
+  end
+  site(mut s, at);
+  line(mut s, "call void @bl_dispatch(" + s.location + ", ptr " + fn + ", ptr " + scratch + ", ptr " + results + ", i64 " + count + ")");
+  for (const i in tasks)
+    for (const input of tasks[i].inputs)
+      drop(mut s, input);
+    end
+    if (separate)
+      emit(mut s, "getelementptr i64, ptr " + results + ", i64 " + string(i));
+      emit(mut s, "load i64, ptr " + s.reg);
+      mut outputs.push(produced(s.decls[tasks[i].index].result, s.reg));
+    end
+  end
+  if (temporary !== "")
+    line(mut s, "call void @bl_drop(i64 " + temporary + ")");
+  end
+  if (buffered)
+    s.result = value("void", "0");
+  else
+    s.result = produced(kind + "[]", list);
+  end
+  s.effects += 1;
+  s.threaded = true;
+end

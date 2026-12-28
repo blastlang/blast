@@ -6,6 +6,24 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-source.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 ./blast check --frozen compiler
+./blast test --mutate tools/layers.blast
+./blast graph --frozen compiler > "$work/modules"
+./blast tools/layers.blast < "$work/modules"
+
+# This package is valid Blast. Only the compiler's dependency rule rejects it.
+bad="$work/reversed"
+mkdir -p "$bad/src/syntax" "$bad/src/lower"
+cp compiler/dependencies.toml compiler/dependencies.lock "$bad/"
+printf '%s\n' 'export func value(): int return 7; end' > "$bad/src/lower/expressions.blast"
+printf '%s\n' 'import { value } from "../lower/expressions";' 'export func read(): int return value(); end' > "$bad/src/syntax/lexer.blast"
+printf '%s\n' 'import { read } from "./syntax/lexer";' 'print(read());' > "$bad/src/main.blast"
+./blast graph --frozen "$bad" > "$work/reversed.graph"
+result=0
+./blast tools/layers.blast < "$work/reversed.graph" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+test ! -s "$work/out"
+grep -Fq 'Invalid compiler import: src/syntax/lexer.blast -> src/lower/expressions.blast' "$work/error"
+
 for file in examples/*.blast; do
   ./blast check "$file"
 done

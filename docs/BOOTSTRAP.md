@@ -27,7 +27,7 @@ cd "$folder/blast"
 ./blast bench files --json
 ```
 
-The [distribution builder](../bootstrap/dist.sh) copies an explicit set of compiler, runtime, example, test and benchmark files. It includes the license and security policy, and leaves out generated binaries and development tools. On the tested Mac, `/bin/sh tests/check-distribution.sh` in the development checkout verifies this workflow with a fresh home directory and only `/usr/bin:/bin` on the path. It deliberately damages the copy of the seed digest, expects a rejection before any executable appears, restores the digest and tests the clean build.
+The [distribution builder](../bootstrap/dist.sh) copies an explicit set of compiler, runtime, example, test and benchmark files. It includes the [signature verification command](../tools/crypto.blast), license and security policy. Generated binaries, the layer checker and the guide checker stay in the development checkout. On the tested Mac, `/bin/sh tests/check-distribution.sh` verifies this workflow with a fresh home directory and only `/usr/bin:/bin` on the path. It deliberately damages the copy of the seed digest, expects a rejection before any executable appears, restores the digest and tests the clean build.
 
 ## What bootstrapping checks
 
@@ -50,12 +50,12 @@ When the compiler changes, `--from` accepts a trusted intermediate compiler. `--
 
 The compiler, standard library entry points, examples, benchmarks and [guide checker](../tools/guides.blast) use Blast. A POSIX shell starts the compiler, runs external tools and supervises tests. The platform runtime uses LLVM IR. A compressed LLVM module starts the first compiler. Neither a JavaScript engine nor a package manager is part of the build or test path.
 
-Use `/bin/sh tests/check-source.sh` for the development checkout. The [distribution test](../tests/check-distribution.sh) builds in a fresh directory and checks for missing or unexpected files. It rejects symbolic links in the default compiler path and verifies that a damaged seed cannot install a compiler.
+Use `/bin/sh tests/check-source.sh` for the development checkout. The [distribution test](../tests/check-distribution.sh) builds in a fresh directory and checks for missing or unexpected files. It checks that the builder rejects a linked source directory, that the launcher rejects symbolic links in the default compiler path and that a damaged seed cannot install a compiler.
 
 This development build remains unversioned. This bootstrap has been exercised on macOS arm64. Check the system requirements in the [native guide](NATIVE.md) before trying another host.
 
 ## Diagnostics and performance
 
-The [lexer](../compiler/src/lexer.blast) tracks byte positions. `tokens` reports one-based UTF-8 byte columns. The [diagnostic renderer](../compiler/src/diagnostics.blast) converts compiler ranges to zero-based UTF-16 offsets and one-based line and column numbers. A proposed edit from `check --json` appears as a verified fix only after a second check of the program with the edit applied in a temporary overlay. The source file stays untouched. Native runtime frames report one-based UTF-8 byte columns.
+The [lexer](../compiler/src/syntax/lexer.blast) tracks byte positions. `tokens` reports one-based UTF-8 byte columns. The [diagnostic renderer](../compiler/src/syntax/diagnostics.blast) converts compiler ranges to zero-based UTF-16 offsets and one-based line and column numbers. A proposed edit from `check --json` appears as a verified fix only after a second check of the program with the edit applied in a temporary overlay. The source file stays untouched. Native runtime frames report one-based UTF-8 byte columns.
 
 A named script may reuse a linked executable in a private `out/runs` directory. Blast still loads and checks the source graph. The cache checks the complete emitted module, host toolchain identity, build settings and binary digest. A changed import, diagnostic configuration that changes generated code or damaged artifact causes a fresh build. Up to 256 path slots are shared by the checkout. Use `./blast run --no-cache file.blast` or `BLAST_NO_CACHE=1` to avoid retaining binaries. Standard input, native tests, programs using the optional OpenSSL provider and release builds bypass the cache. Set `BLAST_MEMORY_AUDIT=1` to count runtime allocations, check reserved capacity before writes and fail on live managed objects at normal process exit.

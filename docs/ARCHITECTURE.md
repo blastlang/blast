@@ -1,6 +1,6 @@
 # How the native compiler works
 
-[Build the compiler](BOOTSTRAP.md) · [Try a program](NATIVE.md) · [Check a change](../CONTRIBUTING.md)
+[Compiler map](../compiler/README.md) · [Build the compiler](BOOTSTRAP.md) · [Try a program](NATIVE.md) · [Check a change](../CONTRIBUTING.md)
 
 ## The compiler today
 
@@ -8,11 +8,11 @@ Start with [motion.blast](../examples/motion.blast). The expression `108.kmh / 1
 
 | Stage | Work performed | Implementation |
 |---|---|---|
-| Load | Resolve manifests, imports and file boundaries, then compute a source digest | [Projects](../compiler/src/projects.blast), [modules](../compiler/src/modules.blast) and [entry](../compiler/src/main.blast) |
-| Scan | Recognize numbers, unit names, operators and source positions | [Lexer](../compiler/src/lexer.blast) |
-| Declare | Collect exported names, record layouts, signatures and module bindings | [Symbols](../compiler/src/symbols.blast) |
-| Parse and check | Group operands by precedence and derive `Length` from `Speed / Frequency` | [Expressions](../compiler/src/expressions.blast), [statements](../compiler/src/statements.blast) and [numeric rules](../compiler/src/numbers.blast) |
-| Generate | Emit LLVM IR, checked arithmetic and source information for failures | [Emitter](../compiler/src/emitter.blast), [arithmetic](../compiler/src/arithmetic.blast) and [IR helpers](../compiler/src/ir.blast) |
+| Load | Resolve manifests, imports and file boundaries, then compute a source digest | [Projects](../compiler/src/project/workspace.blast), [modules](../compiler/src/project/modules.blast) and [compiler driver](../compiler/src/driver/compile.blast) |
+| Scan | Recognize numbers, unit names, operators and source positions | [Lexer](../compiler/src/syntax/lexer.blast) |
+| Declare | Collect exported names, record layouts, signatures and module bindings | [Symbols](../compiler/src/check/symbols.blast) |
+| Parse and check | Group operands by precedence and derive `Length` from `Speed / Frequency` | [Expressions](../compiler/src/lower/expressions.blast), [statements](../compiler/src/lower/statements.blast) and [numeric rules](../compiler/src/check/numbers.blast) |
+| Generate | Emit LLVM IR, checked arithmetic and source information for failures | [Emitter](../compiler/src/lower/hosted.blast), [arithmetic](../compiler/src/ir/arithmetic.blast) and [IR helpers](../compiler/src/ir/builder.blast) |
 | Compile and link | Run LLVM through `clang -x ir`. Use a development build for `run` and an optimized file for `build` | [Driver](../bootstrap/driver.sh) |
 | Execute | Calculate the distance, print `0.25 m` and preserve Blast frames on failure | [Runtime](../library/core.blast) and [exact arithmetic](../library/llvm/exact.ll) |
 
@@ -25,12 +25,14 @@ echo 'print(108.kmh / 120.hz);' | ./blast -
 echo 'print(108.kmh + 120.hz);' | ./blast check --json -
 ```
 
+The [diagnostic test](../tests/ui/units/speed-plus-frequency.blast) pairs this invalid expression with its [expected error](../tests/ui/units/speed-plus-frequency.stderr). See [how to add a case](../tests/README.md#add-a-diagnostic-case).
+
 ## Source boundaries
 
 | Directory | Responsibility | Dependency rule |
 |---|---|---|
 | [compiler](../compiler) | Parse, check and lower the language, including workspace resolution | Rebuild the compiler from the previous native generation |
-| [library](../library) | Implement standard functions, runtime values and the platform ABI | Keep type signatures in [symbols.blast](../compiler/src/symbols.blast) consistent with definitions |
+| [library](../library/README.md) | Implement standard functions, runtime values and the platform ABI | Keep type signatures in [builtins.blast](../compiler/src/check/builtins.blast) consistent with definitions |
 | [bootstrap](../bootstrap) and [blast](../blast) | Select commands, supervise tests, invoke LLVM and verify the seed | Leave language rules in Blast |
 | [tests](../tests) and [bench](../bench) | Check behavior and track performance | Keep expected outputs independent of the implementation under test |
 | [examples](../examples) | Small runnable programs and workspaces | Use implemented features |
@@ -40,10 +42,10 @@ echo 'print(108.kmh + 120.hz);' | ./blast check --json -
 
 ## Values and exclusive changes
 
-The [record checker](../compiler/src/symbols.blast) registers declarations before validating their layouts. The [value runtime](../library/llvm/values.ll) uses deterministic ownership counts and copy-on-write storage for nested values. Copies may share storage until the program edits one of them. Check the original, the edited copy and an undo whenever this code changes.
+The [record checker](../compiler/src/check/symbols.blast) registers declarations before validating their layouts. The [value runtime](../library/llvm/values.ll) uses deterministic ownership counts and copy-on-write storage for nested values. Copies may share storage until the program edits one of them. Check the original, the edited copy and an undo whenever this code changes.
 
-The [call checker](../compiler/src/expressions.blast) treats a writable argument as a local followed by a path of known fields. Two writes overlap when they share a root and one path is a prefix of the other. A normal argument that could observe a change through another parameter gets a snapshot before the call. The checker currently limits mutable calls to statements and protects the owner of a list during in-place iteration. The compiler lowers `parallel for` to a [native worker function](../compiler/src/statements.blast). Workers can edit their own element. Captured values are read-only. The [thread runtime](../library/llvm/threads.ll) joins workers before the next statement.
+The [call checker](../compiler/src/lower/expressions.blast) treats a writable argument as a local followed by a path of known fields. Two writes overlap when they share a root and one path is a prefix of the other. A normal argument that could observe a change through another parameter gets a snapshot before the call. The checker currently limits mutable calls to statements and protects the owner of a list during in-place iteration. The compiler lowers `parallel for` to a [native worker function](../compiler/src/lower/statements.blast). Workers can edit their own element. Captured values are read-only. The [thread runtime](../library/llvm/threads.ll) joins workers before the next statement.
 
-The [task emitter](../compiler/src/tasks.blast) lowers `await parallel(...)` to the same scheduler. All argument expressions finish before dispatch. The parent owns temporary arguments through the join. A worker stores its result in a distinct slot, and the caller takes ownership in source order. Small groups share at most 64 words of scratch space per function activation. Larger groups use a temporary managed buffer. A homogeneous result list receives values directly. Nested dispatch stays on the current worker. Each child carries the original call site for diagnostics. A worker cannot declare the whole process successful with `exit(0)`.
+The [task emitter](../compiler/src/ir/tasks.blast) lowers `await parallel(...)` to the same scheduler. All argument expressions finish before dispatch. The parent owns temporary arguments through the join. A worker stores its result in a distinct slot, and the caller takes ownership in source order. Small groups share at most 64 words of scratch space per function activation. Larger groups use a temporary managed buffer. A homogeneous result list receives values directly. Nested dispatch stays on the current worker. Each child carries the original call site for diagnostics. A worker cannot declare the whole process successful with `exit(0)`.
 
 A direct `await` is an ordinary call after type checking. There are no detached tasks or suspended stack frames.

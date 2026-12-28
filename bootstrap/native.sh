@@ -48,7 +48,7 @@ cd "$base"
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-bootstrap.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
-platform="library/llvm/$os.ll"
+platform="library/llvm/platform/$os.ll"
 if [ -z "$from" ] || [ "$check_seed" = yes ]; then
   gzip -dc bootstrap/seed/compiler.ll.gz > "$work/seed.ll"
   actual=$(blast_digest < "$work/seed.ll")

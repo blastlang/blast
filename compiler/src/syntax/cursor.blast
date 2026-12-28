@@ -1,0 +1,57 @@
+import { byteLength, findText } from "std:text";
+import { Token, complain, propose } from "./diagnostics";
+
+export type Cursor
+  tokens: Token[];
+  pos: int;
+end
+
+export func token(c: Cursor): Token
+  return c.tokens[c.pos];
+end
+
+export func peek(c: Cursor): string
+  return token(c).raw;
+end
+
+export func advance(mut c: Cursor)
+  if (token(c).kind === "eof")
+    complain(token(c), "BLAST_SYNTAX Unexpected end of file.");
+  end
+  c.pos += 1;
+end
+
+export func missingSemicolon(c: Cursor)
+  if (c.pos === 0)
+    complain(token(c), "BLAST_SEMICOLON Expected ; after the statement.");
+  end
+  let at = c.tokens[c.pos - 1];
+  const width = byteLength(at.raw);
+  at.column += width;
+  at.offset += width;
+  at.raw = "";
+  propose(at, "syntax", "BLAST_SEMICOLON", "Expected ; after the statement.", ";");
+end
+
+export func need(mut c: Cursor, expected: string)
+  if (peek(c) !== expected)
+    if (expected === ";")
+      missingSemicolon(c);
+    end
+    const found = peek(c) === "" ? "the end of the file" : peek(c);
+    complain(token(c), "BLAST_SYNTAX Expected " + expected + ". Found " + found + ".");
+  end
+  advance(mut c);
+end
+
+export func identifier(c: Cursor): string
+  const t = token(c);
+  if (t.kind !== "name")
+    complain(t, "BLAST_SYNTAX Expected a name.");
+  end
+  const reserved = "|if|else|while|for|in|of|return|end|mut|func|let|const|true|false|type|do|as|import|export|break|continue|null|await|async|parallel|this|";
+  if (findText(reserved, "|" + t.raw + "|", 0) >= 0)
+    complain(t, "A reserved word cannot be used as a name here.");
+  end
+  return t.raw;
+end

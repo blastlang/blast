@@ -81,7 +81,7 @@ Use `./blast examples/player.blast` and `./blast test examples/player.blast`. A 
 
 In the current runner, assigning a record or list makes an independent value, including nested lists. That can cost a full copy. A normal argument sees the value it had at the call. `move(mut p, p.x);` saves the old coordinate before `move` can change it. Two writes to different fields can coexist, as in `swap(mut p.x, mut p.y);`. Passing both `mut p` and `mut p.x` to one call fails before the program runs.
 
-The [current checker](../compiler/src/symbols.blast) accepts named records, required fields, scalar literal defaults, typed object literals and positional function arguments. A mutating call stands alone as a statement. During `for (mut item of inventory.items)` the body can change the item and cannot otherwise access `inventory`. Recursive record layouts, direct indexed writes and named arguments to ordinary functions remain open. See the [record tests](../tests/compiler/records.blast) and [overlapping write checks](../tests/check-native.sh).
+The [current checker](../compiler/src/check/symbols.blast) accepts named records, required fields, scalar literal defaults, typed object literals and positional function arguments. A mutating call stands alone as a statement. During `for (mut item of inventory.items)` the body can change the item and cannot otherwise access `inventory`. Recursive record layouts, direct indexed writes and named arguments to ordinary functions remain open. Compare the [record tests](../tests/compiler/records.blast) with the rejected [overlapping writes](../tests/ui/borrow/parent-and-field.blast) and their [diagnostic](../tests/ui/borrow/parent-and-field.stderr).
 
 ## Async calls
 

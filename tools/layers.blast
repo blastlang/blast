@@ -1,0 +1,70 @@
+import { fail, readStdin } from "std:io";
+import { endsWith, split, startsWith } from "std:text";
+
+// Use the resolved paths from `./blast graph --frozen compiler`.
+func layer(path: string): int
+  if (startsWith(path, "std:"))
+    return 0;
+  end
+  const folders = ["syntax", "project", "check", "ir", "lower", "driver"];
+  if (path === "src/main.blast")
+    return folders.length + 1;
+  end
+  const parts = split(path, "/");
+  if (parts.length === 3 && parts[0] === "src" && endsWith(parts[2], ".blast"))
+    for (const i in folders)
+      if (parts[1] === folders[i])
+        return i + 1;
+      end
+    end
+  end
+  return -1;
+end
+
+func allowed(source: string, dependency: string): bool
+  const owner = layer(source);
+  const target = layer(dependency);
+  return owner > 0 && target >= 0 && target <= owner;
+end
+
+test "the entry point and lower layers can import their dependencies" do
+  expect(allowed("src/main.blast", "src/driver/compile.blast")).toEqual(true);
+  expect(allowed("src/driver/compile.blast", "src/driver/graph.blast")).toEqual(true);
+  expect(allowed("src/ir/builder.blast", "src/check/symbols.blast")).toEqual(true);
+  expect(allowed("src/syntax/lexer.blast", "std:text")).toEqual(true);
+end
+
+test "a lower layer cannot depend on its consumer" do
+  expect(allowed("src/syntax/lexer.blast", "src/lower/expressions.blast")).toEqual(false);
+  expect(allowed("src/check/symbols.blast", "src/ir/builder.blast")).toEqual(false);
+  expect(allowed("src/project/modules.blast", "src/main.blast")).toEqual(false);
+  expect(allowed("src/main.blast", "src/unknown/extra.blast")).toEqual(false);
+end
+
+let entry = false;
+let count = 0;
+for (const row of split(readStdin(), "\n"))
+  if (row === "")
+    continue;
+  end
+  const parts = split(row, " -> ");
+  const source = parts[0];
+  if (parts.length > 2 || layer(source) < 1)
+    fail(`Unknown compiler module in graph: ${row}`);
+  end
+  if (source === "src/main.blast")
+    entry = true;
+  end
+  if (parts.length === 2)
+    for (const dependency of split(parts[1], ", "))
+      if (!allowed(source, dependency))
+        fail(`Invalid compiler import: ${source} -> ${dependency}`);
+      end
+    end
+  end
+  count += 1;
+end
+if (!entry)
+  fail("Expected the module graph for compiler/src/main.blast.");
+end
+print(`Checked imports for ${count} compiler modules.`);

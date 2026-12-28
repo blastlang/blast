@@ -1,0 +1,157 @@
+import { fromText } from "std:bytes";
+import { sha256 } from "std:crypto";
+import { warn, writeText } from "std:io";
+import { envOr, exit } from "std:process";
+import { byteLength, byteAt, codePoint, sliceBytes, startsWith, findText } from "std:text";
+
+export type Token
+  kind: string;
+  raw: string;
+  leading: string;
+  file: string;
+  line: int;
+  column: int;
+  source: string = "";
+  offset: int = 0;
+end
+
+export func quoted(text: string): string
+  const digits = "0123456789abcdef";
+  let out = "\"";
+  let i = 0;
+  let first = 0;
+  while (i < byteLength(text))
+    const b = byteAt(text, i);
+    if (b < 32 || b === 34 || b === 92)
+      out += sliceBytes(text, first, i);
+      if (b < 32)
+        out += b < 16 ? "\\u000" : "\\u001";
+        out += sliceBytes(digits, b % 16, b % 16 + 1);
+      else
+        out += "\\" + codePoint(b);
+      end
+      first = i + 1;
+    end
+    i += 1;
+  end
+  return out + sliceBytes(text, first, i) + "\"";
+end
+
+func units(text: string, first: int, limit: int): int
+  let count = 0;
+  let i = first;
+  while (i < limit)
+    const c = byteAt(text, i);
+    if (c < 128 || c >= 192)
+      count += c >= 240 ? 2 : 1;
+    end
+    i += 1;
+  end
+  return count;
+end
+
+func location(offset: int, line: int, column: int): string
+  return `{"offset":${offset},"line":${line},"column":${column}}`;
+end
+
+export func range(t: Token): string
+  const offset = units(t.source, 0, t.offset);
+  const first = t.offset - t.column + 1;
+  const col = first < 0 ? t.column : units(t.source, first, t.offset) + 1;
+  const width = units(t.raw, 0, byteLength(t.raw));
+  return `{"start":${location(offset, t.line, col)},"end":${location(offset + width, t.line, col + width)}}`;
+end
+
+func formatted(t: Token, stage: string, code: string, message: string, detail: string): string
+  const diagnostic = `{"code":${quoted(code)},"severity":"error","message":${quoted(message)},"range":${range(t)}${detail}}`;
+  return `{"schema":1,"ok":false,"file":${quoted(t.file)},"stage":${quoted(stage)},"diagnostics":[${diagnostic}]}`;
+end
+
+export func propose(t: Token, stage: string, code: string, message: string, text: string)
+  const dir = envOr("BLAST_PROPOSE_EDIT", "");
+  if (dir !== "" && t.source !== "")
+    const after = t.offset + byteLength(t.raw);
+    const candidate = sliceBytes(t.source, 0, t.offset) + text + sliceBytes(t.source, after, byteLength(t.source));
+    const extra = `,"fix":{"range":${range(t)},"text":${quoted(text)},"verified":"types"}`;
+    writeText(dir + "/name", t.file);
+    writeText(dir + "/digest", sha256(fromText(t.source)));
+    writeText(dir + "/candidate", candidate);
+    writeText(dir + "/proposal", formatted(t, stage, code, message, extra) + "\n");
+  end
+  report(t, stage, code, message, "", 1);
+end
+
+export func report(t: Token, stage: string, code: string, message: string, detail: string, status: int)
+  if (envOr("BLAST_DIAGNOSTICS", "text") === "json")
+    warn(formatted(t, stage, code, message, detail));
+  else
+    const first = t.offset - t.column + 1;
+    const col = first < 0 ? t.column : units(t.source, first, t.offset) + 1;
+    warn(`${t.file}:${t.line}:${col} · ${code} · ${message}`);
+  end
+  exit(status);
+end
+
+export func lexError(source: string, file: string, offset: int, line: int, column: int, message: string)
+  const raw = offset === byteLength(source) ? "" : " ";
+  const at = Token(kind: "error", raw: raw, leading: "", file: file, line: line, column: column, source: source, offset: offset);
+  report(at, "syntax", "BLAST_LEX", message, "", 1);
+end
+
+export func problemAt(file: string, line: int, code: string, message: string)
+  const at = Token(kind: "error", raw: "", leading: "", file: file, line: line, column: 1);
+  report(at, "project", code, message, "", 1);
+end
+
+export func complain(t: Token, message: string)
+  if (startsWith(message, "BLAST_"))
+    const space = findText(message, " ", 0);
+    if (space > 0)
+      const code = sliceBytes(message, 0, space);
+      const stage = code === "BLAST_SEMICOLON" || code === "BLAST_END" || code === "BLAST_SYNTAX" || code === "BLAST_LEX" ? "syntax" : "types";
+      report(t, stage, code, sliceBytes(message, space + 1, byteLength(message)), "", 1);
+    end
+  end
+  report(t, "types", "BLAST_TYPE", message, "", 1);
+end
+
+func oneEdit(a: string, b: string): bool
+  const n = byteLength(a);
+  const m = byteLength(b);
+  if (n > m)
+    return oneEdit(b, a);
+  end
+  if (m - n > 1 || n === 0 || n > 128)
+    return false;
+  end
+  let i = 0;
+  while (i < n && byteAt(a, i) === byteAt(b, i))
+    i += 1;
+  end
+  if (i === n)
+    return n !== m;
+  end
+  if (n !== m)
+    return sliceBytes(a, i, n) === sliceBytes(b, i + 1, m);
+  end
+  if (sliceBytes(a, i + 1, n) === sliceBytes(b, i + 1, n))
+    return true;
+  end
+  return i + 1 < n && byteAt(a, i) === byteAt(b, i + 1) && byteAt(a, i + 1) === byteAt(b, i) && sliceBytes(a, i + 2, n) === sliceBytes(b, i + 2, m);
+end
+
+export func misspelled(t: Token, code: string, message: string, candidates: string[])
+  let best = "";
+  for (const name of candidates)
+    if (oneEdit(t.raw, name))
+      if (best !== "")
+        complain(t, code + " " + message);
+      end
+      best = name;
+    end
+  end
+  if (best === "")
+    complain(t, code + " " + message);
+  end
+  propose(t, "types", code, message + " Did you mean " + best + "?", best);
+end
