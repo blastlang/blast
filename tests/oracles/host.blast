@@ -1,0 +1,84 @@
+import "std:io" { readStdin }
+import "std:json" { parseJSON }
+
+type Rebuild
+  schema: int
+  ok: bool
+  stage: text
+  stages: int
+  backend: text
+  target: text
+  generatedSha256: text
+  objectSha256: text
+  nativeObjectsMatch: bool
+  seedSha256: text
+end
+
+func digest?(value: text)
+  if value.length !== 64
+    return false
+  end
+
+  for i of 0..<64
+    if !"0123456789abcdef".contains?(value[i])
+      return false
+    end
+  end
+
+  return true
+end
+
+func matches?(build: Rebuild, host: text, seed: text)
+  return build.schema === 1 &&
+    build.ok &&
+    build.stage === "bootstrap" &&
+    build.stages === 3 &&
+    build.backend === "blast" &&
+    build.target === host &&
+    build.nativeObjectsMatch &&
+    build.generatedSha256 === seed &&
+    build.seedSha256 === seed &&
+    digest?(seed) &&
+    digest?(build.objectSha256)
+end
+
+const build = parseJSON<Rebuild>(readStdin())
+
+if !matches?(build, args[0], args[1])
+  throw "The rebuilt compiler did not match the host and recorded seed."
+end
+
+printJSON({
+  schema: 1,
+  revision: args[2],
+  host: build.target,
+  seed: build.seedSha256,
+  object: build.objectSha256,
+  stages: build.stages,
+  nativeSuite: "passed",
+  hardware: "unconfirmed"
+})
+
+test "changing the target or either seed invalidates the result" do
+  const seed = "a".repeat(64)
+
+  const sample = Rebuild(
+    schema: 1,
+    ok: true,
+    stage: "bootstrap",
+    stages: 3,
+    backend: "blast",
+    target: "linux-aarch64",
+    generatedSha256: seed,
+    objectSha256: "0".repeat(64),
+    nativeObjectsMatch: true,
+    seedSha256: seed
+  )
+
+  expect(matches?(sample, "linux-aarch64", seed)).toEqual(true)
+  expect(matches?(sample, "linux-x86_64", seed)).toEqual(false)
+  expect(matches?(sample.with(nativeObjectsMatch: false), "linux-aarch64", seed)).toEqual(false)
+  expect(matches?(sample.with(seedSha256: "def"), "linux-aarch64", seed)).toEqual(false)
+  expect(matches?(sample.with(generatedSha256: "def"), "linux-aarch64", seed)).toEqual(false)
+  expect(matches?(sample.with(objectSha256: "z".repeat(64)), "linux-aarch64", seed)).toEqual(false)
+end

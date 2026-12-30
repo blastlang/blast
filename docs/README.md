@@ -7,6 +7,7 @@
 | Run a script or build an executable | [Native builds](NATIVE.md) |
 | Get completion, diagnostics and navigation while you type | [Editor setup](EDITOR.md) |
 | Build a task tracker with a CLI, local store and browser view | [Local applications](APPS.md) |
+| Commit related records and upgrade a schema | [Local transactions and migrations](DATABASE.md) |
 | Translate familiar collection queries and async calls | [Writing Blast after TypeScript](TYPESCRIPT.md) |
 | Use records, exact decimals, units and parallel loops | [Language syntax](SYNTAX.md) |
 | Understand what the compiler can infer and when a value is present | [Type inference and narrowing](TYPES.md) |
@@ -14,6 +15,7 @@
 | Extract structured data, documents and spreadsheets | [Files](FILES.md) |
 | Work with text, numbers and other built-in operations | [Standard library](../library/README.md) |
 | Create a project or share a package | [Projects and workspaces](WORKSPACES.md) |
+| Build a timing app and change a race rule | [Independent project trial](PROJECT-TRIAL.md) |
 | Write tests and see which mistakes they catch | [Testing](TESTING.md) and [scoring lab](LAB.md) |
 | Export a calculation for another host | [Bounded functions](BOUNDED.md) |
 | Verify a signature with a local provider | [Cryptography](CRYPTOGRAPHY.md) |

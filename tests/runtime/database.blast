@@ -1,0 +1,91 @@
+import "std:database" { database, openDatabase, migrate }
+
+type Ledger
+  cash: int
+  reserve: int
+end
+
+type Account
+  available: int
+  saved: int
+  currency: text
+end
+
+func transfer(row: Ledger): Ledger
+  return row.with(cash: row.cash - 1, reserve: row.reserve + 1)
+end
+
+func change(row: Ledger): Account
+  return Account(available: row.cash, saved: row.reserve, currency: "EUR")
+end
+
+func interrupted(row: Ledger): Ledger
+  const debited = row.with(cash: row.cash - 1)
+
+  throw `Stopped after debit to ${debited.cash}.`
+end
+
+func refused(row: Ledger): Account
+  throw `Cannot upgrade balance ${row.cash}.`
+end
+
+func race(path: text, row: Ledger): Ledger
+  const other = openDatabase<Ledger>(path, 1)
+  const committed = other.transaction(transfer)
+
+  if committed.revision < 1
+    throw "Lost the competing transaction."
+  end
+
+  return row.with(cash: 0)
+end
+
+const mode = args[0]
+const path = args[1]
+
+if mode === "create"
+  const initial = database(path, Ledger(cash: 500, reserve: 0))
+
+  printJSON(initial.snapshot())
+else if mode === "migrate"
+  const updated = migrate<Ledger, Account>(path, 1, change)
+
+  printJSON(updated.snapshot())
+else if mode === "retry"
+  const updated = migrate<Ledger, Account>(path, 1, refused)
+
+  printJSON(updated.snapshot())
+else if mode === "v2"
+  const updated = openDatabase<Account>(path, 2)
+
+  printJSON(updated.read())
+else
+  const accounts = openDatabase<Ledger>(path, 1)
+
+  if mode === "read"
+    printJSON(accounts.snapshot())
+  else if mode === "transfer"
+    printJSON(accounts.transaction(transfer))
+  else if mode === "interrupt"
+    printJSON(accounts.transaction(interrupted))
+  else if mode === "stale"
+    const start = accounts.snapshot()
+
+    print(accounts.commit(start, transfer(start.data)))
+    print(accounts.commit(start, Ledger(cash: 12, reserve: 488)))
+  else if mode === "conflict"
+    printJSON(accounts.transaction { |row| race(path, row) })
+  else if mode === "many"
+    for i of 0..<int(args[2])
+      let applied = false
+
+      while !applied
+        const expected = accounts.snapshot()
+
+        applied = accounts.commit(expected, transfer(expected.data))
+      end
+    end
+  else
+    throw "Unknown action."
+  end
+end

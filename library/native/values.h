@@ -1,5 +1,8 @@
 // Layout -1 and -2 hold UTF-8 and raw bytes. Layouts 0 and 1 hold
 // unowned and owned words. Records carry a per-field ownership bitmap.
+enum { STREAM_LAYOUT = -3 };
+static void destroy_stream(Word input);
+
 typedef struct {
   Word owners, length, capacity, layout;
 } Buffer;
@@ -113,7 +116,9 @@ Word bl_drop(Word value) {
     Buffer *b = pending;
     pending = buffer(b->capacity);
 
-    if (b->layout > 0) {
+    if (b->layout == STREAM_LAYOUT) {
+      destroy_stream(WORD(b));
+    } else if (b->layout > 0) {
       for (Word i = 0; i < b->length; ++i) {
         if (owned(b->layout, i)) pending = release_to(pending, bl_get(WORD(b), i));
       }
@@ -256,7 +261,8 @@ Word bl_equal(Word a, Word b) {
 
   Word layout = buffer(a)->layout;
 
-  if (layout == WORD(function_layout) || layout == WORD(cancellation_layout) ||
+  if (layout == STREAM_LAYOUT || layout == WORD(function_layout) ||
+      layout == WORD(cancellation_layout) ||
       layout == WORD(lazy_scalar_layout) ||
       layout == WORD(lazy_managed_layout)) return 0;
   if (layout <= 0) return memcmp(TEXT(a), TEXT(b), byte_count(layout, bl_len(a))) == 0;

@@ -133,7 +133,9 @@ fi
 /bin/sh tests/check-cache.sh
 /bin/sh tests/check-workspace.sh
 /bin/sh tests/check-files.sh self
+/bin/sh tests/check-streams.sh
 /bin/sh tests/check-store.sh
+/bin/sh tests/check-database.sh
 /bin/sh tests/check-http.sh
 /bin/sh tests/check-board.sh
 /bin/sh tests/check-documents.sh

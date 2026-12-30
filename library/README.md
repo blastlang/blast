@@ -20,6 +20,8 @@ This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) 
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes` and [format-specific readers](../docs/FILES.md) | Extract data, text or the original bytes from a local file. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
+| `std:database` | `Database<T>`, `Snapshot<T>`, `database`, `openDatabase`, `migrate` | [Commit a transaction or change a schema](../docs/DATABASE.md) within one local file. |
+| `std:streams` | `Reader`, `reader`, `JSONLines<T>`, `jsonLines` | [Stream bytes, UTF-8 lines and typed JSON Lines](../docs/FILES.md#read-a-stream) with bounded input buffers. |
 | `std:http` | `Server`, `Request`, `Response`, `serve`, `plain`, `html`, `json`, `redirect`, `escapeHTML` | [Serve a local tool](../docs/APPS.md#handle-a-request) on IPv4 loopback. |
 | `std:url` | `encodeComponent`, `decodeComponent`, `encodeForm`, `decodeForm` | Encode and decode UTF-8 [components and form fields](url.blast). Only form decoding converts a literal plus to a space. |
 | `std:text` | [Text operations](#text) | Index text by scalar or work with byte offsets explicitly. |

@@ -61,6 +61,7 @@ A feature needs a working program and a failure case that distinguishes the inte
 | `/bin/sh tests/check-core.sh` | Check collection queries, text, arithmetic, binary values and error recovery |
 | `/bin/sh tests/check-documents.sh` | Generate local fixtures and check extracted values and errors across file formats |
 | `/bin/sh tests/check-source.sh` | Check compiler imports and examples, validate the guides and reject damaged fixtures |
+| `/bin/sh tests/check-bootstrap.sh --report` | Rebuild from the seed, run the full native suite and produce a [host report](docs/PROJECT-TRIAL.md#verify-a-linux-host) |
 | `/bin/sh tests/check-laps.sh --all` | Check 3.6 billion inputs against an independent scoring rule and challenge six deliberate faults |
 
 When the compiler or runtime changes, follow the [bootstrap guide](docs/BOOTSTRAP.md) to regenerate and compare a candidate seed. A seed change belongs with the source that produced it. Keep generated executables and benchmark scratch files in `out/` or a private temporary directory.

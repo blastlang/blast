@@ -62,7 +62,7 @@ The [store](../library/store.blast) infers `Store<Counter>` from the initial val
 
 Two writers may read the same version. `update` retries a conflicting edit against the newer snapshot, with up to 64 attempts. Keep the transformation free of external effects. Send a receipt or print a confirmation after the call returns. For a browser form tied to a particular revision, use `compareAndSet(expected, replacement)`. It returns `false` on a conflict so the caller can ask the user to reload.
 
-A store rewrites a complete JSON file. Cooperating writers on the same machine publish a finished replacement in the same directory. Use a directory you control and regular files on a local filesystem. Independent editors do not participate in the write protocol. For cross-machine writes, queries over large datasets, transactions across multiple files or crash recovery guarantees, use a database.
+A store rewrites a complete JSON file. Cooperating writers on the same machine publish a finished replacement in the same directory. Use a directory you control and regular files on a local filesystem. Independent editors do not participate in the write protocol. Use [local transactions and migrations](DATABASE.md) to keep a schema and related records together. Cross-machine writes, large queries and transactions across multiple files require a database designed for those workloads.
 
 ## Handle a request
 

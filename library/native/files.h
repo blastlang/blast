@@ -467,6 +467,32 @@ Word rt_commitText(SITE, Word path, Word expected, Word contents) {
   return status;
 }
 
+// The data file has already been synchronized and atomically published.
+// A later error syncing the directory leaves the outcome uncertain.
+Word bl_database_commit(SITE, Word path, Word expected, Word contents) {
+  if (!rt_commitText(HERE, path, expected, contents)) return 0;
+
+  const char *name = TEXT(path);
+  const char *slash = strrchr(name, '/');
+  int directory;
+  if (!slash) {
+    directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  } else {
+    size_t length = slash == name ? 1 : (size_t)(slash - name);
+    char *parent = strndup(name, length);
+    if (!parent) no_memory();
+    directory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(parent);
+  }
+  if (directory < 0) FAIL(48);
+  int status;
+  do {
+    status = fsync(directory);
+  } while (status && errno == EINTR);
+  if (close(directory) || status) FAIL(48);
+  return 1;
+}
+
 Word rt_replaceTextFile(SITE, Word path, Word contents) {
   return replace_file(HERE, path, contents, false);
 }

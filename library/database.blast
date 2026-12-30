@@ -1,0 +1,132 @@
+import "std:fs" { readTextIfPresent }
+import "std:internal" { databaseCommit }
+import "std:json" { parseJSON }
+
+export type Snapshot<T: JSONData>
+  schema: int
+  revision: int
+  data: T
+end
+
+func current(path: text): text
+  if const contents = readTextIfPresent(path)
+    return contents
+  end
+
+  throw "The database is missing."
+end
+
+func version(source: text): int
+  const schema = parseJSON(source).get("schema")?.int() ?? 0
+
+  if schema < 1
+    throw "Invalid database schema."
+  end
+
+  return schema
+end
+
+func decode<T: JSONData>(source: text, schema: int): Snapshot<T>
+  const actual = version(source)
+
+  if actual !== schema
+    throw `Expected database schema ${schema}. Found ${actual}.`
+  end
+
+  const row = parseJSON<Snapshot<T>>(source)
+
+  if row.revision < 0
+    throw "Invalid database revision."
+  end
+
+  return row
+end
+
+func publish<T: JSONData>(path: text, expected: text?, row: Snapshot<T>): bool
+  return databaseCommit(path, expected, toJSON(row) + "\n")
+end
+
+export type Database<T: JSONData>
+  private path: text
+  private schema: int
+
+  func snapshot(): Snapshot<T>
+    return decode<T>(current(this.path), this.schema)
+  end
+
+  func read(): T
+    return this.snapshot().data
+  end
+
+  func commit(expected: Snapshot<T>, replacement: T): bool
+    const source = current(this.path)
+    const found = decode<T>(source, this.schema)
+
+    if found !== expected
+      return false
+    end
+
+    const next = found.with(revision: found.revision + 1, data: replacement)
+
+    return publish(this.path, source, next)
+  end
+
+  func transaction(change: (T) => T): Snapshot<T>
+    const source = current(this.path)
+    const before = decode<T>(source, this.schema)
+    const after = before.with(revision: before.revision + 1, data: change(before.data))
+
+    if !publish(this.path, source, after)
+      throw "Transaction conflict. Reload the latest snapshot."
+    end
+
+    return after
+  end
+end
+
+export func openDatabase<T: JSONData>(path: text, schema: int): Database<T>
+  const saved = decode<T>(current(path), schema)
+
+  return Database<T>(path, schema: saved.schema)
+end
+
+export func database<T: JSONData>(path: text, initial: T): Database<T>
+  if readTextIfPresent(path).nil?
+    const first = Snapshot<T>(schema: 1, revision: 0, data: initial)
+
+    if publish(path, nil, first)
+      return Database<T>(path, schema: 1)
+    end
+  end
+
+  return openDatabase<T>(path, 1)
+end
+
+export func migrate<Old: JSONData, New: JSONData>(
+  path: text,
+  from: int,
+  change: (Old) => New
+): Database<New>
+  if from < 1
+    throw "Start migrations at schema 1."
+  end
+
+  const source = current(path)
+  const target = from + 1
+
+  if version(source) !== target
+    const before = decode<Old>(source, from)
+
+    const after = Snapshot<New>(
+      schema: target,
+      revision: before.revision + 1,
+      data: change(before.data)
+    )
+
+    if !publish(path, source, after)
+      throw "Migration conflict. Reload the latest snapshot."
+    end
+  end
+
+  return openDatabase<New>(path, target)
+end

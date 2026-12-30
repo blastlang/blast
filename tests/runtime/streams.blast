@@ -1,0 +1,125 @@
+import "std:bytes" { pack }
+import "std:fs" { replaceTextFile }
+import "std:perf" { liveObjects }
+import "std:streams" { Reader, jsonLines, reader }
+
+type Reading
+  sensor: text
+  value: int
+end
+
+func first(path: text): text
+  const source = reader(path)
+
+  return source.line() ?? "no line"
+end
+
+func scan(path: text, size: int): int
+  const source = reader(path)
+
+  let total = 0
+
+  while const chunk = source.chunk(size)
+    total += chunk.length
+  end
+
+  return total
+end
+
+func trip(path: text)
+  const source = reader(path)
+
+  if const line = source.line()
+    throw line
+  end
+end
+
+async func consume(source: Reader): int
+  let count = 0
+
+  while const block = source.chunk(31)
+    count += block.length
+  end
+
+  return count
+end
+
+const mode = args[0]
+const path = args[1]
+
+if mode === "chunks"
+  print(scan(path, int(args[2])))
+else if mode === "early"
+  const before = liveObjects()
+
+  for i of 0..<256
+    if first(path) !== "first"
+      throw "missing prefix"
+    end
+
+    try
+      trip(path)
+    catch error
+      if error.message !== "first"
+        throw error
+      end
+    end
+  end
+
+  print(liveObjects() - before)
+else if mode === "lines"
+  const source = reader(path)
+
+  while const line = source.lineWithin(int(args[2]))
+    printJSON(line)
+  end
+
+  print(source.line().nil?)
+else if mode === "typed"
+  const rows = jsonLines<Reading>(path)
+
+  while const row = rows.next()
+    printJSON(row)
+  end
+else if mode === "values"
+  const rows = jsonLines<JSON>(path)
+
+  while const row = rows.next()
+    printJSON(row)
+  end
+else if mode === "first"
+  const rows = jsonLines<Reading>(path)
+
+  if const item = rows.next()
+    print(item.sensor)
+  end
+
+  rows.close()
+else if mode === "shared"
+  const source = reader(path)
+  const counts = await parallel(consume(source), consume(source), consume(source))
+
+  print(counts[0] + counts[1] + counts[2])
+else if mode === "replace"
+  const source = reader(path)
+
+  replaceTextFile(path, "replacement\n")
+
+  print(source.line() ?? "missing")
+  print(first(path))
+else if mode === "close"
+  const source = reader(path)
+  const copy = source
+
+  print(source.closed?)
+  source.close()
+  copy.close()
+  print(copy.closed?)
+  print(copy.line() ?? "unexpected")
+else if mode === "binary"
+  const source = reader(path)
+
+  print((source.chunk(3) ?? pack([])) === pack([0, 255, 1]))
+  print((source.chunk(1) ?? pack([])) === pack([10]))
+  print(source.chunk(1).nil?)
+end

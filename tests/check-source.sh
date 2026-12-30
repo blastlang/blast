@@ -36,6 +36,12 @@ for file in examples/*.blast; do
   ./blast check "$file"
 done
 ./blast test tools/guides.blast
+./blast test --mutate --json tests/oracles/host.blast > "$work/host-tests"
+for name in 'matches?' 'digest?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/host-tests"
+  done
+done
 ./blast build tools/guides.blast -o "$work/guides"
 mkdir "$work/snippets"
 "$work/guides" --examples "$work/snippets"

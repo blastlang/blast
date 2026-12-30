@@ -113,6 +113,51 @@ printJSON(fields)
 
 This prints `{"id":17,"lines":[{"quantity":0}],"quantity":0}`. Zero counts as a value, so the fallback of one only applies to a missing entry.
 
+## Read a stream
+
+Import `reader` and `jsonLines` from `"std:streams"` when the entire input need not live in memory. The [sensor example](../examples/stream.blast) stops on the first matching record.
+
+```blast
+import "std:streams" { jsonLines }
+
+type Reading
+  sensor: text
+  value: int
+  note: text?
+end
+
+const readings = jsonLines<Reading>(args[0])
+
+while const row = readings.next()
+  if row.sensor === "north"
+    print(row.value)
+
+    break
+  end
+end
+
+readings.close()
+```
+
+```sh
+work="$(mktemp -d)"
+printf '%s\n' '{"sensor":"west","value":9}' '{"sensor":"north","value":0}' > "$work/readings.jsonl"
+./blast examples/stream.blast "$work/readings.jsonl" north
+```
+
+The example returns `{"sensor":"north","value":0,"note":null}`. A missing match prints `null`. A malformed field reports its one-based row and JSON path. A blank line is invalid. `next()` returns `nil` at end of input. A nullable field is fine. For a source that permits an entire row of `null`, use `jsonLines<JSON>(path)` to keep that value distinct from end of input.
+
+| Read | Result |
+|---|---|
+| `reader(path).chunk(n)` | Up to `min(n, 65536)` bytes, or `nil` at the end. A chunk may end in the middle of a Unicode scalar. |
+| `input.line()` | One UTF-8 line without its LF, CRLF or CR ending. A blank line gives empty text. |
+| `input.lineWithin(n)` or `readings.nextWithin(n)` | A positive byte limit for one line, excluding its ending. The default is 1 MiB. |
+| `input.closed?` and `input.close()` | Check or close a shared cursor. Closing twice is safe. Reading a closed cursor raises `BLAST_CLOSED`. |
+
+Open once outside the loop. Copies share the descriptor, buffered bytes and position. The last reference releases the descriptor on a normal return, early return or caught failure. Use `close()` in `finally` when another reference might survive. File replacement leaves the open descriptor on the original input. When several tasks read the same cursor, each complete operation takes the next available piece. Task assignment depends on scheduling.
+
+The reader keeps a 64 KiB buffer and builds one bounded line at a time. Invalid UTF-8 and an overlong line close the reader. A JSON decoding error consumes just that row. Retaining rows, collecting chunks or choosing a large line limit can raise memory use. [Stream checks](../tests/check-streams.sh) exercise the chunk boundary, low descriptor limits and early exit before a malformed tail.
+
 ## Rows and worksheets
 
 ```blast
