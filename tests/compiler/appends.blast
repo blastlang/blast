@@ -1,0 +1,101 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:text" { codePoint, sliceBytes }
+
+func piece(mut output: text, input: text, first: int, stop: int)
+  output += sliceBytes(input, first, stop)
+end
+
+func number(mut output: text, value: int)
+  output += text(value)
+end
+
+test "partial and full self-appends survive relocation and retain independent copies" do
+  let current = "Q💡".repeat(12)
+
+  const original = current
+
+  piece(mut current, current, 1, 5)
+
+  expect(current).toEqual(original + "💡")
+  expect(original).toEqual("Q💡".repeat(12))
+
+  current += sliceBytes(current, 0, current.byteLength)
+  current += sliceBytes(current, 0, 0)
+
+  expect(current).toEqual((original + "💡").repeat(2))
+
+  let single = "é".repeat(25)
+
+  single += sliceBytes(single, 2, 48)
+
+  expect(single).toEqual("é".repeat(48))
+end
+
+test "invalid bounds leave both strings unchanged and still identify the failing slice" do
+  const original = "before".repeat(3)
+  const input = "x🌍y"
+
+  let value = original
+
+  for edges of [[-1, 0], [2, 5], [1, 4], [5, 1], [5, 7], [7, 7]]
+    let reason = ""
+
+    try
+      piece(mut value, input, edges[0], edges[1])
+    catch error
+      reason = error.code
+    end
+
+    expect(reason).toEqual("BLAST_SLICE")
+    expect(value).toEqual(original)
+    expect(input).toEqual("x🌍y")
+  end
+
+  piece(mut value, input, 1, 5)
+
+  expect(value).toEqual(original + "🌍")
+end
+
+test "integer formatting keeps the sign of the minimum and does not mutate a snapshot" do
+  const prefix = "start".repeat(2)
+
+  let output = prefix
+
+  for n of [-9223372036854775808, 0, 9223372036854775807, -1]
+    output += ":"
+
+    number(mut output, n)
+  end
+
+  expect(prefix).toEqual("startstart")
+  expect(output).toEqual("startstart:-9223372036854775808:0:9223372036854775807:-1")
+end
+
+func writePieces()
+  const input = "x\u0000𝄞y"
+
+  let output = ""
+
+  for i of 0..<4096
+    piece(mut output, input, 1, 6)
+    number(mut output, -811)
+  end
+
+  if output !== "\u0000𝄞-811".repeat(4096)
+    throw "A slice or integer was lost"
+  end
+end
+
+test "short appends grow the destination without allocating a temporary per call" do
+  const before = heapAllocs()
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  writePieces()
+
+  const allocated = heapAllocs() - before
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+  expect(allocated < 32).toEqual(true)
+end

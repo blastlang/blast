@@ -145,6 +145,12 @@ for name in 'indexed?' 'prefix?'; do
 done
 ./blast bench tables --json > "$work/samples.json"
 ./blast tests/oracles/tables.blast < "$work/samples.json"
+./blast test --mutate --json bench/json.blast > "$work/json-mutations"
+for value in true false; do
+  grep -Fq '"name":"matches?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/json-mutations"
+done
+./blast bench json --json > "$work/samples.json"
+./blast tests/oracles/json.blast < "$work/samples.json"
 ./blast test --mutate --json bench/frames.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"

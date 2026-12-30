@@ -1,0 +1,74 @@
+import "./appends" { directAppends }
+import "./program" { Instruction }
+
+func call(name: text, args: text[], result: text = ""): Instruction
+  return Instruction(op: "call", target: name, args, result)
+end
+
+func track(index: text, name: text): Instruction
+  return Instruction(op: "offset", args: ["roots", index], result: name)
+end
+
+func save(slot: text, value: text): Instruction
+  return Instruction(op: "store", args: [slot, value])
+end
+
+test "accept only an immediate append and release of the same fresh value" do
+  const convert = call("bl_int_text", ["n"], "digits")
+  const append = call("bl_append", ["slot", "digits"])
+  const drop = call("bl_drop", ["digits"])
+  const wrong = [convert, call("bl_concat", ["slot", "digits"]), drop]
+
+  expect(directAppends(wrong)).toEqual(wrong)
+  expect(directAppends([convert, append, drop])).toEqual([call("bl_append_int", ["slot", "n"])])
+
+  for steps of [
+    [convert, append],
+    [convert, append, call("bl_keep", ["digits"])],
+    [convert, append, call("bl_drop", ["other"])],
+    [convert, append.with(result: "out"), drop],
+    [convert, append, drop.with(result: "out")],
+    [convert, append, drop, call("bl_print", ["frame", "at", "digits"])],
+    [convert, append.with(args: ["digits", "digits"]), drop],
+    [convert, call("bl_keep", ["digits"]), append, drop]
+  ]
+    expect(directAppends(steps)).toEqual(steps)
+  end
+end
+
+test "a protected slice retains its location and the exact argument order" do
+  const read = call(
+    "rt_sliceBytes",
+    ["frame", "&site", "source", "from", "stop"],
+    "s"
+  ).with(line: 71)
+
+  const use = call("bl_append", ["slot", "s"])
+  const drop = call("bl_drop", ["s"])
+
+  const expected = call(
+    "bl_append_slice",
+    ["frame", "&site", "slot", "source", "from", "stop"]
+  ).with(line: 71)
+
+  const open = track("2", "a")
+  const close = track("2", "b")
+  const watch = save("a", "s")
+  const clear = save("b", "0")
+  const live = [read, open, watch, use, close, clear, drop]
+
+  expect(directAppends([read, use, drop])).toEqual([expected])
+  expect(directAppends(live)).toEqual([expected])
+
+  for steps of [
+    [read, open, watch, use, track("1", "b"), clear, drop],
+    [read, open, watch, use, close, save("a", "0"), drop],
+    [read, open, watch, use, close, save("b", "s"), drop],
+    [read, open, save("a", "other"), use, close, clear, drop],
+    [read, open, watch, use, close, clear, drop, save("a", "other")],
+    [read, open, watch, use, close, clear, drop, save("b", "other")],
+    [read, open, watch, use, close, clear, drop, save("elsewhere", "s")]
+  ]
+    expect(directAppends(steps)).toEqual(steps)
+  end
+end

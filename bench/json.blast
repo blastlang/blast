@@ -1,0 +1,149 @@
+import "std:io" { fail }
+import "std:json" { parseJSON }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:time" { monotonicNanos }
+
+import "./series" { Series, record, reportSeries }
+
+type Entry
+  id: int
+  label: text
+  active: bool
+end
+
+func records(count: int): Entry[]
+  const labels = ["Oak", "茶☕", "a\nb", "a\"b\\c"]
+
+  return (0..<count).map { |i| Entry(id: i - 1000, label: labels[i % 4], active: i % 3 === 0) }
+end
+
+// Construct the two documents independently of both JSON operations.
+func fixture(count: int, spaced: bool): text
+  const labels = [`"Oak"`, `"茶☕"`, `"a\\u000ab"`, `"a\\"b\\\\c"`]
+  const gap = spaced ? "\r\n  " : ""
+
+  let document = "["
+
+  for i of 0..<count
+    if i > 0
+      document += ","
+    end
+
+    document += gap + `{"id":`
+    document += text(i - 1000)
+    document += `,"label":` + labels[i % 4]
+    document += i % 3 === 0 ? `,"active":true}` : `,"active":false}`
+  end
+
+  return document + "]"
+end
+
+func matches?(rows: Entry[], count: int)
+  if rows.length !== count
+    return false
+  end
+
+  const labels = ["Oak", "茶☕", "a\nb", "a\"b\\c"]
+
+  for i in rows
+    const row = rows[i]
+
+    if row.id !== i - 1000 || row.label !== labels[i % 4] || row.active !== (i % 3 === 0)
+      return false
+    end
+  end
+
+  return true
+end
+
+test "records keep every field, position and escape" do
+  const rows = records(5)
+
+  expect(matches?(rows, 5)).toEqual(true)
+  expect(matches?(rows, 6)).toEqual(false)
+  expect(matches?([rows[1], rows[0]], 2)).toEqual(false)
+  expect(matches?([rows[0].with(active: false)], 1)).toEqual(false)
+  expect(matches?([rows[0].with(label: "oak")], 1)).toEqual(false)
+  expect(fixture(1, false)).toEqual(`[{"id":-1000,"label":"Oak","active":true}]`)
+  expect(fixture(1, true)).toEqual("[\r\n  " + `{"id":-1000,"label":"Oak","active":true}]`)
+end
+
+func encode(mut series: Series, entries: Entry[], expected: text)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const output = toJSON(entries)
+  const size = blackBox(output.byteLength)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if size !== expected.byteLength || output !== expected
+    fail("JSON encoding changed the contents.")
+  end
+end
+
+func check(mut series: Series, input: text, expected: text)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const document = parseJSON(input)
+  const size = blackBox(toJSON(document).byteLength)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if size !== expected.byteLength || toJSON(document) !== expected
+    fail("JSON validation changed a field, escape or value.")
+  end
+end
+
+func decode(mut series: Series, input: text, count: int)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const entries = parseJSON<Entry[]>(input)
+  const length = blackBox(entries.length)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if length !== count || !matches?(entries, count)
+    fail("Typed JSON decoding changed a record.")
+  end
+end
+
+func run(count: int): Series[]
+  const entries = records(count)
+  const input = fixture(count, true)
+  const expected = fixture(count, false)
+
+  let writing = Series(name: "encode")
+  let checking = Series(name: "validate")
+  let reading = Series(name: "decode")
+
+  55.times do |i|
+    encode(mut writing, entries, expected)
+    check(mut checking, input, expected)
+    decode(mut reading, input, count)
+  end
+
+  if !matches?(entries, count) ||
+    input !== fixture(count, true) ||
+    expected !== fixture(count, false)
+    fail("A JSON operation changed its input.")
+  end
+
+  return [writing, checking, reading]
+end
+
+if args.length !== 3
+  fail("Use blast bench json or blast bench json --json.")
+end
+
+const count = 2048
+
+reportSeries(args, count, run(count))

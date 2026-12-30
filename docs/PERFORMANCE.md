@@ -150,6 +150,19 @@ The host was an Apple M4 Max running macOS 27.2.1, Darwin 27.2.0 Arm64. Blast us
 
 Removal detached four buffers in the final build. The original detached three and allocated fresh indexes. The other operations made zero buffer copies in all three builds. Across 12 processes per build, mean / largest peak resident memory from `/usr/bin/time -l` was 11,631,275 / 13,254,656 bytes, 11,494,741 / 13,221,888 bytes and 10,102,101 / 11,485,184 bytes in commit order.
 
+## JSON
+
+```sh
+./blast bench json
+./blast bench json --json | ./blast tests/oracles/json.blast
+```
+
+The [workload](../bench/json.blast) uses 2,048 records with signed integers, Booleans and four kinds of labels. The labels exercise ASCII, multibyte text, a line break and a quote with a backslash. It constructs both the compact reference and the indented input without using the JSON reader or writer.
+
+Each run records four warmups and 51 samples per operation. Encoding measures `toJSON(entries)`. Validation parses the indented document into `JSON` and reads the compact byte length. Typed decoding parses the same input into `Entry[]`. Each interval includes one result barrier. After each interval the program compares all bytes or checks each field in order.
+
+The [report checker](../tests/oracles/json.blast) verifies the sample counts, ranks, means and memory accounting. Allocation and copy counts sum the 51 measured samples. Retained storage describes one result, including spare capacity. The encoder can grow the output buffer. A separate allocation per record fails the check.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.

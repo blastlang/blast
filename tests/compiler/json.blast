@@ -1,5 +1,6 @@
 import "std:json" { parseJSON }
 import "std:perf" { liveObjects, managedBytes, heapAllocs, bufferCopies }
+import "std:text" { codePoint }
 
 type Package
   id: text
@@ -267,6 +268,40 @@ test "exactly one JSON kind matches and a missing lookup has none" do
   expect(row[6].bool?).toEqual(true)
   expect(row[7].number?).toEqual(true)
   expect(row[2].kind()).toEqual("string")
+end
+
+test "strings and keys escape every control byte and leave complete scalars alone" do
+  const controls = (0..<32).map { |c| codePoint(c) }.join("")
+
+  const escaped = [
+    "\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007",
+    "\\u0008\\u0009\\u000a\\u000b\\u000c\\u000d\\u000e\\u000f",
+    "\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017",
+    "\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f"
+  ].join("")
+
+  const input = "\\世界\"/" + controls + "💡\n"
+  const quoted = "\"\\\\世界\\\"/" + escaped + "💡\\u000a\""
+
+  expect(toJSON(input)).toEqual(quoted)
+  expect(toJSON([input: input])).toEqual("{" + quoted + ":" + quoted + "}")
+  expect(parseJSON(quoted).text()).toEqual(input)
+  expect(parseJSON(quoted).text().byteLength).toEqual(input.byteLength)
+  expect(toJSON(["", "\\", "\""])).toEqual(`["","\\\\","\\""]`)
+end
+
+test "one document shares its growing buffer across all scalar fields" do
+  const labels = ["a", "\n", "\u0000", "\"🛰\\"]
+  const rows = (0..<2048).map { |i| labels[i % 4] }
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const encoded = toJSON(rows)
+  const allocations = heapAllocs() - before
+  const detached = bufferCopies() - copies
+
+  expect(parseJSON<text[]>(encoded)).toEqual(rows)
+  expect(allocations < 32).toEqual(true)
+  expect(detached <= 1).toEqual(true)
 end
 
 func title(message: JSON): text

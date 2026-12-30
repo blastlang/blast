@@ -34,21 +34,27 @@ Word bl_concat(Word left, Word right) {
   return value;
 }
 
-Word bl_append(Word slot, Word tail) {
+static Word append_span(Word slot, Word tail, Word first, Word length) {
+  if (!length) return 0;
+
+  // Reservation can move a unique buffer or detach a shared one. The
+  // source bytes always end before the new part of the destination.
   bool self = *PTR(slot) == tail;
-  Word m = bl_len(tail);
-  Word result = bl_reserve(slot, m);
+  Word result = bl_reserve(slot, length);
   Word n = bl_len(result);
 
-  memcpy(TEXT(result) + n, TEXT(self ? result : tail), m);
-  TEXT(result)[n + m] = 0;
-  buffer(result)->length = n + m;
+  memcpy(TEXT(result) + n, TEXT(self ? result : tail) + first, length);
+  TEXT(result)[n + length] = 0;
+  buffer(result)->length = n + length;
   return 0;
 }
 
-Word bl_int_text(Word x) {
-  char digits[24];
-  size_t pos = sizeof(digits);
+Word bl_append(Word slot, Word tail) {
+  return append_span(slot, tail, 0, bl_len(tail));
+}
+
+static size_t integer_digits(char digits[24], Word x) {
+  size_t pos = 24;
   UWord magnitude = x < 0 ? -(UWord)x : (UWord)x;
 
   do {
@@ -58,7 +64,27 @@ Word bl_int_text(Word x) {
 
   if (x < 0) digits[--pos] = '-';
 
+  return pos;
+}
+
+Word bl_int_text(Word x) {
+  char digits[24];
+  size_t pos = integer_digits(digits, x);
+
   return bl_text(digits + pos, sizeof(digits) - pos);
+}
+
+Word bl_append_int(Word slot, Word x) {
+  char digits[24];
+  size_t pos = integer_digits(digits, x);
+  Word length = (Word)(sizeof(digits) - pos);
+  Word result = bl_reserve(slot, length);
+  Word n = bl_len(result);
+
+  memcpy(TEXT(result) + n, digits + pos, length);
+  TEXT(result)[n + length] = 0;
+  buffer(result)->length = n + length;
+  return 0;
 }
 
 Word bl_int(SITE, Word text) {
@@ -123,10 +149,20 @@ Word rt_countScalars(SITE, Word text, Word first, Word stop) {
   return count;
 }
 
-Word rt_sliceBytes(SITE, Word text, Word a, Word b) {
+static void check_slice(SITE, Word text, Word a, Word b) {
   if (b < a || !boundary(text, a) || !boundary(text, b)) FAIL(6);
+}
+
+Word rt_sliceBytes(SITE, Word text, Word a, Word b) {
+  check_slice(HERE, text, a, b);
 
   return bl_slice(text, a, b);
+}
+
+Word bl_append_slice(SITE, Word slot, Word text, Word a, Word b) {
+  check_slice(HERE, text, a, b);
+
+  return append_span(slot, text, a, b - a);
 }
 
 Word rt_findText(SITE, Word text, Word needle, Word start) {

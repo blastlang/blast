@@ -1,6 +1,6 @@
 import "std:math" { min, max, quotient }
 import "std:process" { envOr }
-import "std:text" { byteAt, byteLength, codePoint, sliceBytes, findText }
+import "std:text" { byteAt, byteLength, sliceBytes, findText }
 
 import "./binary" {
   rt_byteGet, rt_u16LE, rt_u16BE, rt_u32LE, rt_u32BE, rt_i64LE, rt_i64BE,
@@ -132,31 +132,31 @@ export func bl_bool(v: bool): text
   return "false"
 end
 
-export func bl_json(s: text): text
+// Append one quoted string to the enclosing document. Keep clean UTF-8
+// runs intact. Only ASCII delimiters and control characters need escaping.
+export func bl_append_json(mut out: text, s: text)
   const digits = "0123456789abcdef"
 
-  let out = "\""
-  let i = 0
   let first = 0
+  let i = 0
+
+  out += "\""
 
   while i < byteLength(s)
     const c = byteAt(s, i)
 
     if c < 32 || c === 34 || c === 92
-      out += sliceBytes(s, first, i)
+      if first < i
+        out += sliceBytes(s, first, i)
+      end
 
       if c < 32
-        out += "\\u00"
+        const last = c % 16
 
-        if c < 16
-          out += "0"
-        else
-          out += "1"
-        end
-
-        out += sliceBytes(digits, c % 16, c % 16 + 1)
+        out += c < 16 ? "\\u000" : "\\u001"
+        out += sliceBytes(digits, last, last + 1)
       else
-        out += "\\" + codePoint(c)
+        out += c === 34 ? "\\\"" : "\\\\"
       end
 
       first = i + 1
@@ -165,9 +165,23 @@ export func bl_json(s: text): text
     i += 1
   end
 
-  out += sliceBytes(s, first, i)
+  if first === 0
+    out += s
+  else if first < i
+    out += sliceBytes(s, first, i)
+  end
 
-  return out + "\""
+  out += "\""
+end
+
+// A compiler installed before direct appends still calls this entry point
+// while building a newer compiler against the current core library.
+export func bl_json(s: text): text
+  let out = ""
+
+  bl_append_json(mut out, s)
+
+  return out
 end
 
 export func bl_expected(got: text, wanted: text): text

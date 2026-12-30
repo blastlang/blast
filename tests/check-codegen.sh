@@ -16,6 +16,12 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
 done
 printf '%s\n' 'IR control flow, register allocation and 24 assertion-based mutation checks passed.'
 
+./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
+for value in true false; do
+  grep -Fq '"name":"consumes?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/appends.json"
+done
+./blast test tests/compiler/appends.blast
+
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
 cat > "$work/expected" <<'RESULT'
@@ -102,6 +108,7 @@ x4a2
 {"sale":3,"void":1}
 {"1":3,"2":3,"0":2}
 {"a":2,"b":1}
+{"saved":"🟢-🟢-","label":"🟢-🟢-🟢-9223372036854775808","reason":"BLAST_SLICE"}
 [["a"],["b"]]
 {"part":"🌍e","byte":0,"last":9223372036854775807,"missing":null}
 {"credit":[0,2,4],"debit":[-1]}
@@ -116,6 +123,8 @@ source=tests/compiler/targets.blast
 ./blast emit "$source" > "$work/ir"
 grep -q '^refs ' "$work/ir"
 grep -q '^words ' "$work/ir"
+grep -Fq 'call bl_append_int(' "$work/ir"
+grep -Fq 'call bl_append_slice(' "$work/ir"
 if grep -q 'unreferencedConstantMarker' "$work/ir"; then
   printf '%s\n' 'An unused nested constant survived simplification.' >&2
   exit 1

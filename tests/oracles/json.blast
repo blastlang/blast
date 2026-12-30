@@ -1,0 +1,33 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["encode", "validate", "decode"]
+const results = observations(summary, names.length)
+
+if summary.rows.int() !== 2048
+  fail("Unexpected JSON record count.")
+end
+
+for i in results
+  const row = results[i]
+  const allocations = row.allocations.int()
+  const copies = row.bufferCopies.int()
+  const bytes = row.resultBytes.int()
+
+  if row.name.text() !== names[i] || copies < 0 || copies > allocations
+    fail("Unexpected JSON operation or copy count.")
+  end
+
+  if allocations < 51 || allocations % 51 !== 0 || copies % 51 !== 0 || bytes < 2048 * 32
+    fail("Expected consistent accounting and a complete JSON result.")
+  end
+
+  if i === 0 && (allocations > 32 * 51 || copies > 51)
+    fail("The JSON encoder allocated additional per-record storage.")
+  end
+end
+
+print("Verified 153 JSON measurements across encoding, validation and typed decoding.")

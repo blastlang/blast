@@ -99,6 +99,12 @@ The [verifier](../compiler/src/ir/verify.blast) runs before and after simplifica
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
+## Building text
+
+The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.
+
+The [text runtime](../library/native/text.h) checks both UTF-8 boundaries before changing a destination. When a string supplies its own bytes, the copy uses the buffer after any growth or detachment. The [JSON encoder](../compiler/src/ir/json.blast) also [quotes text](../library/core.blast) directly into the surrounding document.
+
 ## Checked native loops
 
 The compiler checks for an empty range before executing its body. A half-open walk compares the next item with the limit. A closed walk finishes at the endpoint before incrementing, even when a `continue` reaches the largest signed integer. A list walk computes the data address once. The retained snapshot or exclusive mutable borrow keeps that address valid for the traversal.

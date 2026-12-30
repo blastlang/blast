@@ -1,0 +1,127 @@
+import "./program" { Instruction }
+
+// The producer's only consumer must be an immediate append followed by
+// release. Neither of these two operations may return another live value.
+func consumes?(name: text, append: Instruction, release: Instruction)
+  return append.op === "call" && append.target === "bl_append" && append.result.empty? &&
+    append.args[1] === name &&
+    release.op === "call" && release.target === "bl_drop" && release.result.empty? &&
+    release.args[0] === name
+end
+
+// In a protected routine the builder also registers the result in the
+// error frame and clears that exact entry before releasing it. No other
+// operation may intervene while a temporary is registered.
+func width(steps: Instruction[], i: int): int
+  const value = steps[i]
+
+  if value.op !== "call" || (value.target !== "rt_sliceBytes" && value.target !== "bl_int_text")
+    return 0
+  end
+
+  if value.result.empty? || i + 2 >= steps.length
+    return 0
+  end
+
+  if consumes?(value.result, steps[i + 1], steps[i + 2])
+    return 3
+  end
+
+  if i + 6 >= steps.length || !consumes?(value.result, steps[i + 3], steps[i + 6])
+    return 0
+  end
+
+  const start = steps[i + 1]
+  const store = steps[i + 2]
+  const endSlot = steps[i + 4]
+  const clear = steps[i + 5]
+
+  if start.op !== "offset" || start.args[0] !== "roots" ||
+    endSlot.op !== "offset" || start.args !== endSlot.args ||
+    store.op !== "store" || store.args[0] !== start.result || store.args[1] !== value.result ||
+    clear.op !== "store" || clear.args[0] !== endSlot.result || clear.args[1] !== "0"
+    return 0
+  end
+
+  return 7
+end
+
+// Preserve the producer's location for a failed byte range check.
+func direct(value: Instruction, slot: text): Instruction
+  const args = value.args
+
+  if value.target === "bl_int_text"
+    return value.with(result: "", target: "bl_append_int", args: [slot, args[0]])
+  end
+
+  return value.with(
+    result: "", target: "bl_append_slice",
+    args: [args[0], args[1], slot, args[2], args[3], args[4]]
+  )
+end
+
+export func directAppends(steps: Instruction[]): Instruction[]
+  // Most routines contain no candidate. Avoid constructing two lookup
+  // tables or walking their operands in that case.
+  let first = 0
+
+  while first < steps.length && width(steps, first) === 0
+    first += 1
+  end
+
+  if first === steps.length
+    return steps
+  end
+
+  let sites: int[by int] = []
+  let uses: int[by text] = []
+
+  for i of first..<steps.length
+    const length = width(steps, i)
+
+    if length > 0
+      mut sites.setAt(i, length)
+      mut uses.setAt(steps[i].result, 0)
+
+      if length === 7
+        mut uses.setAt(steps[i + 1].result, 0)
+        mut uses.setAt(steps[i + 4].result, 0)
+      end
+    end
+  end
+
+  for step of steps
+    for arg of step.args
+      const count = uses.getOr(arg, -1)
+
+      if count >= 0
+        mut uses.setAt(arg, count + 1)
+      end
+    end
+  end
+
+  let output: Instruction[] = []
+  let i = 0
+
+  while i < steps.length
+    const step = steps[i]
+    const length = sites.getOr(i, 0)
+
+    if length === 3 && uses[step.result] === 2
+      mut output.push(direct(step, steps[i + 1].args[0]))
+
+      i += 3
+    else if length === 7 && uses[step.result] === 3 &&
+      uses[steps[i + 1].result] === 1 && uses[steps[i + 4].result] === 1
+      mut output.push(direct(step, steps[i + 3].args[0]))
+
+      i += 7
+    else
+      mut output.push(step)
+
+      i += 1
+    end
+  end
+
+  return output
+end
