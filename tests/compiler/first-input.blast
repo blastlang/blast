@@ -1,0 +1,158 @@
+import "std:collections" { queue, set }
+import "std:perf" { liveObjects, managedBytes }
+
+type Counter
+  count: int
+
+  mut func next(): int
+    this.count += 1
+
+    return this.count
+  end
+end
+
+func step(mut n: int): int
+  n += 1
+
+  return n
+end
+
+func printed(mut n: int): text
+  return text(step(mut n))
+end
+
+func hold<T>(value: T): T
+  return value
+end
+
+func pair(first: int, second: int): int[]
+  return [first, second]
+end
+
+test "a read-only first argument preserves a presence check for the next input" do
+  let n: int? = 2
+
+  if n.present?
+    const result = pair(hold(1), n)
+
+    expect(result).toEqual([1, 2])
+  else
+    throw "expected present input"
+  end
+end
+
+test "the first argument runs once before later reads in written order" do
+  let n = 0
+
+  const left = pair(step(mut n), n + 10)
+  const right = pair(second: step(mut n), first: n + 10)
+  const encoded = toJSON(hold(printed(mut n)))
+  const parsed = int.parse(printed(mut n))
+
+  expect(left).toEqual([1, 11])
+  expect(right).toEqual([12, 2])
+  expect(encoded).toEqual("\"3\"")
+  expect(parsed).toEqual(4)
+  expect(n).toEqual(4)
+end
+
+func accepted(value: bool): bool
+  return value
+end
+
+test "a condition may receive an edit through a read-only call" do
+  let seen = set<int>()
+  let output: int[] = []
+
+  for n of [3, 1, 3, 2, 1]
+    if accepted((mut seen.add(n)))
+      mut output.push(n)
+    end
+  end
+
+  expect(output).toEqual([3, 1, 2])
+  expect(seen.values()).toEqual(output)
+end
+
+func nextText(mut names: text[]): text
+  const value = names.last ?? "empty"
+
+  mut names.dropLast()
+
+  return value
+end
+
+func update(mut values: text[]): text
+  const prior = values
+  const label = hold(hold(nextText(mut values)))
+
+  return label + ":" + text(values.length) + ":" + prior[1]
+end
+
+test "read-only wrappers receive a managed result through a mutable input" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    let values = ["kept", "item" + text(i)]
+
+    const label = update(mut values)
+
+    expect(values).toEqual(["kept"])
+    expect(label).toEqual("item" + text(i) + ":1:item" + text(i))
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "optional payloads survive a call and use a fallback only when absent" do
+  let pending = queue(["first", "last"])
+
+  const first = hold(mut pending.dequeue())
+  const last = hold(mut pending.dequeue() ?? "none")
+  const empty = hold(mut pending.dequeue() ?? "none")
+
+  expect(first).toEqual("first")
+  expect(last).toEqual("last")
+  expect(empty).toEqual("none")
+end
+
+func interrupt(mut n: int): int
+  n += 1
+
+  throw "stopped"
+end
+
+func later(): int
+  throw "read too far"
+end
+
+test "an error skips later arguments and preserves the completed edit" do
+  let n = 0
+  let result = [9, 10]
+
+  try
+    result = pair(interrupt(mut n), later())
+  catch error
+    expect(error.message).toEqual("stopped")
+  end
+
+  expect(n).toEqual(1)
+  expect(result).toEqual([9, 10])
+end
+
+let c = Counter(count: 0)
+
+print(mut c.next())
+printJSON(mut c.next())
+console.log(text(mut c.next()))
+
+let n = 3
+
+match true
+  true => print(step(mut n))
+  false => print("no")
+end
+
+print(n)

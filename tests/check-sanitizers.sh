@@ -94,7 +94,8 @@ for sanitizer in address thread; do
     tests/compiler/slots.blast tests/compiler/temporary-numbers.blast tests/compiler/parse-integer.blast \
     tests/compiler/grouping.blast tests/compiler/optional-paths.blast \
     tests/compiler/unit-defaults.blast tests/compiler/terminal.blast tests/compiler/projections.blast \
-    tests/compiler/methods.blast tests/compiler/assignments.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
+    tests/compiler/methods.blast tests/compiler/assignments.blast tests/compiler/first-input.blast \
+    tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     library/time_tests.blast tests/compiler/ticks.blast \
     examples/history.blast bench/replay.blast; do

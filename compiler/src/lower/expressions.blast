@@ -365,11 +365,11 @@ end
 
 // A trailing block closes the call. A following member, index or operator
 // belongs to its result. Parenthesized arguments keep their full expression.
-func inputValue(mut s: State, trailing: bool, hint: text, data: text = "")
+func inputValue(mut s: State, trailing: bool, hint: text, direct: bool, data: text = "")
   if trailing
     closure(mut s, token(s.src.cursor), hint, false)
   else
-    parseExpression(mut s, 1, hint, data)
+    parseExpression(mut s, 1, hint, data, direct: direct)
   end
 
   promote(mut s, hint)
@@ -513,6 +513,10 @@ func callInputs(
     const labelled = at.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
     const checkAt = labelled ? at : t
 
+    // Only the first argument written can finish a mutation before
+    // another input is borrowed. A receiver already counts as an input.
+    const direct = s.mutableDepth === s.depth && values.empty? && !modes.contains?(true)
+
     let i = values.length
 
     if trailing && index >= 0 && !types.empty? && callable(types[types.length - 1])
@@ -537,7 +541,7 @@ func callInputs(
       complain(t, "Too many arguments to " + t.raw + ".")
     end
 
-    const exclusive = peek(s.src.cursor) === "mut"
+    const exclusive = !direct && peek(s.src.cursor) === "mut"
 
     if exclusive !== modes[i]
       complain(token(s.src.cursor), "BLAST_MUT The mut marker must agree with the parameter.")
@@ -566,7 +570,7 @@ func callInputs(
         context = fallbackHint(s, at, types[i], params, solved)
       end
 
-      inputValue(mut s, trailing, context, exclusive ? "" : dataHint(types[i]))
+      inputValue(mut s, trailing, context, direct, exclusive ? "" : dataHint(types[i]))
       infer(types[i], s.result.kind, params, mut solved)
 
       const wanted = expectedType(types[i], params, solved)
@@ -580,7 +584,7 @@ func callInputs(
     else if (types[i] === "#number" || types[i] === "#exact") && number === ""
       // The first argument written supplies the numeric type. A named
       // limit can precede the value it constrains.
-      inputValue(mut s, trailing, "")
+      inputValue(mut s, trailing, "", direct)
 
       const kind = s.result.kind
 
@@ -600,7 +604,7 @@ func callInputs(
       const same = types[i] === "#number" || types[i] === "#exact"
       const expected = same ? number : types[i]
 
-      inputValue(mut s, trailing, expected)
+      inputValue(mut s, trailing, expected, direct)
       requireType(checkAt, s.result.kind, expected)
     end
 
@@ -1283,7 +1287,7 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
   const at = token(s.src.cursor)
 
   if at.raw !== "null" && at.raw !== "{" && !(at.raw === "[" && jsonArray(s.src.cursor))
-    expression(mut s, 1, "")
+    parseExpression(mut s, 1, "", direct: s.mutableDepth === s.depth)
 
     if checked
       requireData(s.decls, s.result.kind, at)
@@ -1478,6 +1482,12 @@ func parseInteger(mut s: State, at: Token)
 end
 
 func call(mut s: State, t: Token, hint: text)
+  if t.raw === "int" && peek(s.src.cursor) === "."
+    parseInteger(mut s, t)
+
+    return
+  end
+
   if s.options.bounded
     complain(
       t,
@@ -1529,7 +1539,7 @@ func call(mut s: State, t: Token, hint: text)
     end
 
     need(mut s.src.cursor, "(")
-    expression(mut s, 1, "")
+    parseExpression(mut s, 1, "", direct: s.mutableDepth === s.depth)
     need(mut s.src.cursor, ")")
 
     if name === "float"
@@ -2503,6 +2513,25 @@ func callsLocal(s: State, name: text): bool
   return index >= 0 && callable(payload(s.locals[index].kind))
 end
 
+func namedCall(s: State, t: Token): bool
+  const next = peek(s.src.cursor)
+
+  if next === "."
+    return (t.raw === "int" && local(s, t.raw) < 0) ||
+      (t.raw === "console" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log")
+  end
+
+  if t.kind !== "name"
+    return false
+  end
+
+  if next === "(" || trailingBlock(s, s.src.cursor.pos)
+    return !callsLocal(s, t.raw)
+  end
+
+  return next === "<" && local(s, t.raw) < 0 && typeApplication(s, t.raw)
+end
+
 // A presence test, a replacement and a mutable optional argument use
 // the whole slot even when a previous check proved it has a value.
 func needsOptional?(s: State, hint: text)
@@ -2561,8 +2590,8 @@ export func change(mut s: State, target: Value, hint: text = "")
   s.mutableDepth = -1
 end
 
-// Only grouping and negation pass the right to write to their operand.
-// Arguments, indexes and subsequent operators always start as reads.
+// Grouping, negation and the first input of a read-only function
+// preserve the start of the expression. Later operands are reads.
 func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
   const t = token(s.src.cursor)
 
@@ -2708,19 +2737,9 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
     t.raw === "false"
   )
     scalar(mut s, t)
-  else if t.raw === "int" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
-    parseInteger(mut s, t)
   else if t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
     rounded(mut s, t)
-  else if (
-    t.raw === "console" &&
-    peek(s.src.cursor) === "." &&
-    s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log"
-  )
-    call(mut s, t, hint)
-  else if t.kind === "name" && (((peek(s.src.cursor) === "(" ||
-    trailingBlock(s, s.src.cursor.pos)) && !callsLocal(s, t.raw)) ||
-    (peek(s.src.cursor) === "<" && local(s, t.raw) < 0 && typeApplication(s, t.raw)))
+  else if namedCall(s, t)
     if direct
       s.mutableDepth = s.depth
     end

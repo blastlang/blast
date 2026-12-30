@@ -76,7 +76,7 @@ end
 
 This prints 3, 1 and 2. Write `if !mut seen.add(id)` to print the repeats instead. In `while advance(mut cursor)`, the call runs once per check, including the last check that returns `false`.
 
-Keep the call first. Parentheses and `!` are fine. For two changes, give each result a name or use separate branches to control when the second call runs. A write inside [another call](../tests/ui/borrow/condition-input.blast) or [after a short-circuit operator](../tests/ui/borrow/condition-twice.blast) is an error. A call that can replace an optional value also [clears the earlier presence check](../tests/ui/presence/condition-changed.blast). See the [condition tests](../tests/compiler/conditions.blast).
+Keep the call first. Parentheses and `!` are fine. A function with no mutable parameters can also take that call as its first argument. A [later argument](../tests/ui/borrow/condition-input.blast) or the [right side of a short-circuit operator](../tests/ui/borrow/condition-twice.blast) needs a separate step. Replacing an optional value [clears the earlier presence check](../tests/ui/presence/condition-changed.blast). See the [condition tests](../tests/compiler/conditions.blast).
 
 ## Named arguments and defaults
 
@@ -373,7 +373,21 @@ print(current)
 
 This prints `review` and `idle`. You can also assign a method result directly, as in `current = mut jobs.dequeue()`. A [cursor](../tests/compiler/records.blast) can advance and return a value the same way. The variable on the left must be writable. If the call throws, [its own edits stand and the assignment is skipped](../tests/compiler/assignments.blast).
 
-Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. When a fallback needs to mutate something, use an `if` so the call runs only when needed. The compiler also rejects [a nested write](../tests/ui/borrow/mut-return-nested.blast) and [a second write in the same expression](../tests/ui/borrow/assignment-two.blast).
+If the next operation just uses the result, pass it straight in. Blast evaluates arguments from left to right, even with [named arguments](#named-arguments-and-defaults).
+
+```blast
+import "std:collections" { queue }
+
+let jobs = queue(["review", "publish"])
+
+print(mut jobs.dequeue() ?? "idle")
+print(mut jobs.dequeue() ?? "idle")
+print(mut jobs.dequeue() ?? "idle")
+```
+
+This prints `review`, `publish`, then `idle`. A [leading call](../tests/compiler/first-input.blast) finishes before the next argument runs. The outer function must have no mutable parameters. A method already has a first argument, its receiver.
+
+Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). Use `if` when the fallback itself needs to mutate a value.
 
 During `for mut item of inventory.items` the body can update the item and cannot otherwise access `inventory`. Use `mut list.setAt(i, value)` to replace a list entry. See the [record tests](../tests/compiler/records.blast) and [player example](../examples/player.blast).
 
