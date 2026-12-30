@@ -1,0 +1,229 @@
+import "std:bytes" { fromText, pack }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:text" { codePoint }
+
+test "text iteration yields complete scalars with zero-based positions" do
+  const input = "A🌍e\u0301\u0000é四"
+  const expected = ["A", "🌍", "e", "\u0301", "\u0000", "é", "四"]
+
+  let chars: text[] = []
+  let indexes: int[] = []
+  let visits = 0
+
+  for ch of input
+    mut chars.push(ch)
+  end
+
+  for i in input
+    mut indexes.push(i)
+  end
+
+  input.each do |ch, i|
+    expect(i).toEqual(visits)
+    expect(ch).toEqual(expected[i])
+
+    visits += 1
+  end
+
+  expect(chars).toEqual(expected)
+  expect(indexes).toEqual([0, 1, 2, 3, 4, 5, 6])
+  expect(visits).toEqual(7)
+end
+
+test "bytes include zero, malformed text and every unsigned octet" do
+  const expected = (0..<256).map { |i| i }
+  const data = pack(expected)
+
+  let values: int[] = []
+  let positions: int[] = []
+  let total = 0
+
+  for b of data
+    mut values.push(b)
+  end
+
+  for i in data
+    mut positions.push(i)
+  end
+
+  data.each do |b, i|
+    expect(b).toEqual(i)
+
+    total += b
+  end
+
+  expect(values).toEqual(expected)
+  expect(positions).toEqual(expected)
+  expect(total).toEqual(32640)
+end
+
+test "the source is a snapshot and each editable binding is a local copy" do
+  let word = "🌎aé"
+  let data = pack([9, 3, 7])
+  let result = ""
+  let sum = 0
+
+  for let ch of word
+    word = "later"
+    ch += "!"
+    result += ch
+  end
+
+  for let value of data
+    data = pack([])
+    value += 2
+    sum += value
+  end
+
+  expect(result).toEqual("🌎!a!é!")
+  expect(word).toEqual("later")
+  expect(sum).toEqual(25)
+  expect(data.length).toEqual(0)
+end
+
+func prefix(input: text): text
+  let result = ""
+
+  for ch of input
+    if ch === "🌍"
+      continue
+    end
+
+    if ch === ":"
+      return result
+    end
+
+    result += ch
+  end
+
+  return result
+end
+
+test "empty inputs, early exit, continue and a return from each" do
+  let visits = 0
+  let positions: int[] = []
+
+  "".each do
+    visits += 1
+  end
+
+  pack([]).each do |b|
+    visits += b + 1
+  end
+
+  for ch of ""
+    visits += 1
+  end
+
+  expect(visits).toEqual(0)
+
+  "Æ🌍b🪐".each do |ch, i|
+    if ch === "🌍"
+      return
+    end
+
+    mut positions.push(i)
+  end
+
+  for b of pack([1, 2, 3, 4])
+    if b === 3
+      break
+    end
+
+    visits += b
+  end
+
+  "é🙂".each do
+    visits += 1
+  end
+
+  expect(positions).toEqual([0, 2, 3])
+  expect(visits).toEqual(5)
+  expect(prefix("🌍é🌍cd:more")).toEqual("écd")
+end
+
+test "ASCII characters stay valid when the loop ends or an alias changes" do
+  const expected = (0..<128).map { |i| codePoint(i) }
+  const input = expected.join()
+
+  let saved: text[] = []
+
+  for ch of input
+    mut saved.push(ch)
+  end
+
+  expect(saved).toEqual(expected)
+  expect(input.chars()).toEqual(expected)
+
+  for i in expected
+    expect(input[i]).toEqual(expected[i])
+  end
+
+  let edited = saved
+
+  mut edited.setAt(65, edited[65] + "!")
+  expect(edited[65]).toEqual("A!")
+  expect(saved[65]).toEqual("A")
+  expect("A".first).toEqual("A")
+  expect(input.last).toEqual(codePoint(127))
+end
+
+test "ASCII and byte loops allocate no per-item buffers or collection" do
+  const message = "aB0.".repeat(32_768)
+  const data = fromText(message)
+  const start = heapAllocs()
+  const before = bufferCopies()
+
+  let letters = 0
+  let punctuation = 0
+  let positions = 0
+
+  for ch of message
+    if ch === "a"
+      letters += 1
+    end
+  end
+
+  for b of data
+    if b < 48
+      punctuation += 1
+    end
+  end
+
+  for i in "🌍a🪐z"
+    positions += i
+  end
+
+  const allocated = heapAllocs() - start
+  const detached = bufferCopies() - before
+
+  expect(letters).toEqual(32768)
+  expect(punctuation).toEqual(32768)
+  expect(positions).toEqual(6)
+  expect(allocated).toEqual(0)
+  expect(detached).toEqual(0)
+end
+
+test "errors release the active scalar and temporary source" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    let caught = ""
+
+    try
+      for ch of "a🌍x".repeat(4)
+        if ch === "🌍"
+          throw "stopped " + ch
+        end
+      end
+    catch error
+      caught = error.message
+    end
+
+    expect(caught).toEqual("stopped 🌍")
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -98,6 +98,7 @@ x4a2
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
 [{"done":{"value":3}},{"skipped":{"reason":"blank"}},{"skipped":{"reason":"BLAST_INPUT"}},{"done":{"value":0}},"pending"]
 [[-2,-1],[0,1],[2]]
+{"seen":["a0","🚀","x2"],"checksum":280}
 {"sale":3,"void":1}
 {"1":3,"2":3,"0":2}
 {"a":2,"b":1}

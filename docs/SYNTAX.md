@@ -186,6 +186,22 @@ print("🚀".byteLength)
 
 `text` holds UTF-8. Indexes and `length` count Unicode scalar values, so a combining sequence can occupy more than one position. `byteLength` counts encoded bytes. The last two lines print 1 and 4. `split()` collapses whitespace. `split(",")` keeps empty fields. See [text operations](../library/README.md#text).
 
+Use `for ch of word` for Unicode scalars or `for byte of data` for unsigned bytes. Both forms accept `in` to visit positions. The second parameter of `each` has the same meaning.
+
+```blast
+import "std:bytes" { fromText }
+
+"🌍a".each do |ch, i|
+  printJSON({i, ch})
+end
+
+for byte of fromText("é")
+  print(byte)
+end
+```
+
+This prints `{"i":0,"ch":"🌍"}`, `{"i":1,"ch":"a"}`, `195` and `169`. A loop reads the value it started with, even if you reassign the source. Use `for let` to change a local copy. Text and bytes are immutable. See the [iteration tests](../tests/compiler/scan.blast).
+
 | Type | Example | Behavior |
 |---|---|---|
 | `bool` | `true`, `false` | Conditions require a Boolean. Equality is written `===` and inequality `!==`. |

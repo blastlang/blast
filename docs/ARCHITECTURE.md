@@ -49,6 +49,8 @@ The [diagnostic test](../tests/ui/units/speed-plus-frequency.blast) pairs this i
 
 [Slices](../compiler/src/ir/slices.blast) evaluate the bounds once. A literal range supplies its endpoints directly. The [range helpers](../library/range.blast) check offsets before adding them to the starting value, even when the source count exceeds the largest integer. [Text](../library/text.blast) walks to the requested scalar boundaries. A full list, text or byte slice can share its buffer. A partial slice keeps only its selected data. [Tests](../tests/compiler/slices.blast) check the lifetime of nested rows after the input goes out of scope.
 
+A [text loop](../compiler/src/lower/statements.blast) keeps a byte cursor alongside the scalar position. It advances both at the loop step, including after `continue`. Iterating over positions skips the character read. The [text library](../library/text.blast) keeps the 128 ASCII characters as constant values, so an ASCII scan can hand out stable characters without allocating. Other characters can outlive the iteration in a small text buffer. A byte loop reads unsigned integers from the original buffer.
+
 ## Module bindings
 
 The [loader](../compiler/src/project/modules.blast) visits dependencies before their importers. The [declaration pass](../compiler/src/check/symbols.blast) resolves each import before reading signatures in that file. A default and a named export can point to the same declaration. Either way, the defining file and original name determine the type's identity. A local alias changes only how the importer spells it.

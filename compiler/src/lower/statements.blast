@@ -899,6 +899,8 @@ func iterate(
 
   const numeric = direction === "times"
   const isBlock = numeric || direction === "each"
+  const scalars = seq.kind === "text"
+  const octets = seq.kind === "bytes"
 
   let kind = element(seq.kind)
 
@@ -914,8 +916,14 @@ func iterate(
     length = s.reg
     kind = "int"
   else
-    if kind === ""
-      complain(t, "The collection in a loop must be a list or a table.")
+    if scalars || octets
+      if mode === "mut"
+        complain(t, "BLAST_MUT Text and bytes are read-only. Use let for a local copy.")
+      end
+
+      kind = scalars ? "text" : "int"
+    else if kind === ""
+      complain(t, "A loop needs a list, table, range, text or bytes.")
     end
 
     if mode === "mut"
@@ -949,7 +957,9 @@ func iterate(
 
     // The retained snapshot or the exclusive mutable borrow keeps the
     // backing storage stable until this traversal finishes.
-    if mode === "mut" || (first !== "" && (direction !== "in" || key !== ""))
+    if !scalars &&
+      !octets &&
+      (mode === "mut" || (first !== "" && (direction !== "in" || key !== "")))
       invoke(mut s, "bl_data", [buffer])
 
       buffer = s.reg
@@ -965,12 +975,42 @@ func iterate(
 
   const index = s.reg
 
+  // Text positions count scalars. Keep the byte cursor separately to
+  // visit each encoding once, including when the body skips an item.
+  let cursor = ""
+  let position = ""
+  let next = ""
+
+  if scalars || octets
+    site(mut s, t)
+  end
+
+  if scalars
+    slot(mut s)
+
+    cursor = s.reg
+
+    store(mut s, cursor, "0")
+  end
+
   store(mut s, index, "0")
   branchTo(mut s, length, start, exit)
   mark(mut s, start)
   instruction(mut s, "load", [index])
 
   const i = s.reg
+
+  if scalars
+    instruction(mut s, "load", [cursor])
+
+    position = s.reg
+
+    if first === "" || direction === "in"
+      invoke(mut s, "rt_nextScalar", ["frame", s.location, buffer, position])
+
+      next = s.reg
+    end
+  end
 
   if mode === "mut"
     instruction(mut s, "offset", [buffer, i])
@@ -984,6 +1024,16 @@ func iterate(
       kind = "int"
 
       store(mut s, address, i)
+    else if scalars
+      invoke(mut s, "rt_charAtByte", ["frame", s.location, buffer, position])
+      store(mut s, address, s.reg)
+      invoke(mut s, "bl_len", [s.reg])
+      instruction(mut s, "add", [position, s.reg])
+
+      next = s.reg
+    else if octets
+      invoke(mut s, "rt_byteAt", ["frame", s.location, buffer, i])
+      store(mut s, address, s.reg)
     else
       instruction(mut s, "offset", [buffer, i])
       instruction(mut s, "load", [s.reg])
@@ -1023,7 +1073,14 @@ func iterate(
   mark(mut s, step)
   instruction(mut s, "add", [i, "1"])
   store(mut s, index, s.reg)
-  instruction(mut s, "ult", [s.reg, length])
+
+  if scalars
+    store(mut s, cursor, next)
+    instruction(mut s, "ult", [next, length])
+  else
+    instruction(mut s, "ult", [s.reg, length])
+  end
+
   branchTo(mut s, s.reg, start, exit)
   mark(mut s, exit)
   restore(mut s, count)

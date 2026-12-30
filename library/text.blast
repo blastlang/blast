@@ -1,6 +1,27 @@
-import "std:text" { byteAt, byteLength, codePoint, countScalars, findText, sliceBytes }
+import "std:text" { byteAt, byteLength, countScalars, findText, sliceBytes }
 
 import "./range" { rt_sliceStop }
+
+// Each ASCII scalar is immutable. A loop can hand out the same value
+// every time it sees that byte, even when a caller saves it for later.
+const ascii = [
+  "\u0000", "\u0001", "\u0002", "\u0003", "\u0004", "\u0005", "\u0006", "\u0007",
+  "\u0008", "\u0009", "\u000a", "\u000b", "\u000c", "\u000d", "\u000e", "\u000f",
+  "\u0010", "\u0011", "\u0012", "\u0013", "\u0014", "\u0015", "\u0016", "\u0017",
+  "\u0018", "\u0019", "\u001a", "\u001b", "\u001c", "\u001d", "\u001e", "\u001f",
+  " ", "!", "\"", "#", "$", "%", "&", "'",
+  "(", ")", "*", "+", ",", "-", ".", "/",
+  "0", "1", "2", "3", "4", "5", "6", "7",
+  "8", "9", ":", ";", "<", "=", ">", "?",
+  "@", "A", "B", "C", "D", "E", "F", "G",
+  "H", "I", "J", "K", "L", "M", "N", "O",
+  "P", "Q", "R", "S", "T", "U", "V", "W",
+  "X", "Y", "Z", "[", "\\", "]", "^", "_",
+  "`", "a", "b", "c", "d", "e", "f", "g",
+  "h", "i", "j", "k", "l", "m", "n", "o",
+  "p", "q", "r", "s", "t", "u", "v", "w",
+  "x", "y", "z", "{", "|", "}", "~", "\u007f"
+]
 
 func changeASCII(s: text, first: int, offset: int): text
   let start = 0
@@ -14,7 +35,7 @@ func changeASCII(s: text, first: int, offset: int): text
         result += sliceBytes(s, start, i)
       end
 
-      result += codePoint(c + offset)
+      result += ascii[c + offset]
       start = i + 1
     end
   end
@@ -23,7 +44,11 @@ func changeASCII(s: text, first: int, offset: int): text
     return s
   end
 
-  return result + sliceBytes(s, start, byteLength(s))
+  if start < byteLength(s)
+    result += sliceBytes(s, start, byteLength(s))
+  end
+
+  return result
 end
 
 export func rt_lowerASCII(s: text): text
@@ -36,7 +61,7 @@ end
 
 // Text enters the runtime as validated UTF-8. Walk only from the beginning
 // of a scalar. A combining mark and its base are two separate scalars.
-func next(s: text, pos: int): int
+export func rt_nextScalar(s: text, pos: int): int
   const lead = byteAt(s, pos)
 
   if lead < 0x80
@@ -88,7 +113,7 @@ export func rt_codePoints(s: text): int[]
   while pos < byteLength(s)
     mut values.push(scalar(s, pos))
 
-    pos = next(s, pos)
+    pos = rt_nextScalar(s, pos)
   end
 
   return values
@@ -133,7 +158,7 @@ func skipSpaces(s: text, start: int): int
   let pos = start
 
   while pos < byteLength(s) && space(s, pos)
-    pos = next(s, pos)
+    pos = rt_nextScalar(s, pos)
   end
 
   return pos
@@ -199,7 +224,7 @@ func seek(s: text, start: int, count: int): int
       return -1
     end
 
-    pos = next(s, pos)
+    pos = rt_nextScalar(s, pos)
     remaining -= 1
   end
 
@@ -228,6 +253,16 @@ export func rt_textSlice(s: text, first: int, last: int, inclusive: bool): text?
   return sliceBytes(s, start, stop)
 end
 
+export func rt_charAtByte(s: text, pos: int): text
+  const lead = byteAt(s, pos)
+
+  if lead < 0x80
+    return ascii[lead]
+  end
+
+  return sliceBytes(s, pos, rt_nextScalar(s, pos))
+end
+
 export func rt_charAt(s: text, index: int): text?
   if index < 0 || index >= byteLength(s)
     return nil
@@ -239,7 +274,7 @@ export func rt_charAt(s: text, index: int): text?
     return nil
   end
 
-  return sliceBytes(s, pos, next(s, pos))
+  return rt_charAtByte(s, pos)
 end
 
 export func rt_lastChar(s: text): text?
@@ -249,7 +284,7 @@ export func rt_lastChar(s: text): text?
     return nil
   end
 
-  return sliceBytes(s, previous(s, stop), stop)
+  return rt_charAtByte(s, previous(s, stop))
 end
 
 export func rt_chars(s: text): text[]
@@ -257,11 +292,11 @@ export func rt_chars(s: text): text[]
   let pos = 0
 
   while pos < byteLength(s)
-    const stop = next(s, pos)
+    const character = rt_charAtByte(s, pos)
 
-    mut values.push(sliceBytes(s, pos, stop))
+    mut values.push(character)
 
-    pos = stop
+    pos += byteLength(character)
   end
 
   return values
@@ -275,7 +310,7 @@ export func rt_words(s: text): text[]
     let pos = start
 
     while pos < byteLength(s) && !space(s, pos)
-      pos = next(s, pos)
+      pos = rt_nextScalar(s, pos)
     end
 
     mut values.push(sliceBytes(s, start, pos))
