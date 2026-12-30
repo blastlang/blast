@@ -123,6 +123,33 @@ For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
 
+### Table measurements
+
+On the 32,768 inputs above, removing the last 16 rows from a shared table averaged 18.54 µs after the changes. The original implementation rebuilt its index on every removal and averaged 1,864.42 µs. The smaller columns reduced retained storage, with a cost on insertion compared with bucket reuse alone.
+
+Each cell shows mean / maximum in microseconds for 612 measured operations. All three checkouts used the same workload. We ran all six possible orders twice with one process per build in each round. Each process discarded four warmups and retained all 51 timings, including interruptions.
+
+| Operation | Original `a31b813` | Reuse buckets `203ba63` | Smaller columns `1c8a73d` |
+|---|---:|---:|---:|
+| Insert integers | 726.58 / 1,307.83 | 669.63 / 1,281.63 | 707.82 / 1,254.42 |
+| Insert text | 1,127.70 / 2,262.92 | 1,010.88 / 1,836.38 | 1,049.65 / 1,821.92 |
+| Distinct integers | 720.70 / 1,330.42 | 676.78 / 1,869.83 | 596.58 / 1,181.21 |
+| Distinct text | 618.48 / 1,136.04 | 447.09 / 1,015.08 | 401.35 / 899.58 |
+| Distinct by key | 387.33 / 870.29 | 357.38 / 841.17 | 316.77 / 842.58 |
+| Remove last 16 | 1,864.42 / 2,918.71 | 17.86 / 177.42 | 18.54 / 83.88 |
+
+The host was an Apple M4 Max running macOS 27.2.1, Darwin 27.2.0 Arm64. Blast used native code with managed accounting enabled. The runtime used Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing`. The reported clock resolution was 42 ns.
+
+| Operation | Allocations before / after | Retained bytes before / after |
+|---|---:|---:|
+| Insert integers or text | 45 / 45 | 1,572,892 / 1,048,732 |
+| Distinct integers | 45 / 31 | 524,257 / 262,177 |
+| Distinct text | 39 / 27 | 131,041 / 65,569 |
+| Distinct by key | 51 / 39 | 131,041 / 65,569 |
+| Remove last 16 | 19 / 4 | 1,048,732 / 1,048,732 |
+
+Removal detached four buffers in the final build. The original detached three and allocated fresh indexes. The other operations made zero buffer copies in all three builds. Across 12 processes per build, mean / largest peak resident memory from `/usr/bin/time -l` was 11,631,275 / 13,254,656 bytes, 11,494,741 / 13,221,888 bytes and 10,102,101 / 11,485,184 bytes in commit order.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
@@ -326,6 +353,23 @@ Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index]
 ```
 
 The [benchmark](../bench/text.blast) counts Unicode scalars in one MiB of ASCII, mixed UTF-8 and four-byte scalars. It reads one scalar near the end of each input and takes a six-scalar slice across two repetitions of the mixed pattern. It also tests three searches that must fail and a named capture at the end of a mixed input. Each pattern is compiled before the clock starts. Each workload checks all 55 answers. The first four are warmups. The [independent checker](../tests/oracles/text.blast) verifies the remaining 51 observations against the reported mean, median, p95 and maximum without calling the benchmark’s statistics code. A reading of zero can be below the resolution of the clock.
+
+### Reading positions in UTF-8
+
+The [text implementation](../library/text.blast) advances by at most the number of remaining scalars in bytes. It moves back to a valid boundary, counts that block and repeats. The last few scalars use a direct walk. A lookup near the end still scans the preceding bytes.
+
+The builds used the same benchmark from `e4a076a`. Each one-MiB input contains 65,536 copies of a 16-byte pattern. Positions are zero-based. The mixed window crosses two copies of `é語🚀0123456` and yields `456é語🚀`. The checker accepted every run. Each cell shows mean / maximum in microseconds.
+
+| Operation | Scalar walk `a2a15fb` | Block count `e4a076a` |
+|---|---:|---:|
+| ASCII position 1,048,569 | 1,832.41 / 2,436.96 | 36.55 / 168.42 |
+| Mixed position 655,352 | 1,310.06 / 1,841.67 | 35.34 / 176.96 |
+| Four-byte position 262,142 | 649.11 / 1,070.63 | 36.28 / 167.92 |
+| Mixed slice `655347..<655353` | 1,335.14 / 2,036.00 | 36.45 / 185.29 |
+
+We ran 12 pairs on an Apple M4 Max with macOS 27.2.1, Darwin 27.2.0 Arm64. Each build ran first six times. Each process measured 51 samples after four warmups for 612 timings per operation and build. The clock resolution was 42 ns. Blast used native code with managed accounting off. Apple Clang 21.0.0 compiled the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Mean / largest peak resident memory for the entire benchmark process was 4,530,176 / 4,734,976 bytes before and 4,078,251 / 4,734,976 bytes after.
+
+### Earlier measurements
 
 Two alternating comparisons used an Apple M4 Max running Darwin 27.2.0 arm64. Both used Blast native code with Apple Clang 21.0.0 and `-std=c11 -O2 -fno-strict-aliasing` for the runtime. The clock reported 42 ns resolution. Each comparison ran the earlier build, the changed build twice, then the earlier build again. There were 102 measured observations per build per workload. A Linux guest was running concurrently. These measurements include interruptions.
 
