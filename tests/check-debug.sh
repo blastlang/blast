@@ -140,7 +140,7 @@ static _Noreturn void debugStop(int status) {
 }
 #define _Exit(code) debugStop(code)
 HEADER
-compiler=${BLASTC:-"$PWD/out/blastc"}
+compiler=$(blast_require_compiler "$PWD")
 BLAST_LIBRARY="$PWD/library" "$compiler" --driver build info "$work/unit" "$source" "" no no debug "$blast_host"
 "$compiler" --core library/core.blast "$work/core" obj "$blast_host"
 cc -std=c11 -O2 -fno-omit-frame-pointer -fno-strict-aliasing -include "$work/stop.h" \

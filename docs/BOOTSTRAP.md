@@ -4,7 +4,9 @@
 
 ## Run it
 
-The default `./blast` command uses the native compiler. The first run installs `out/blastc` locally when it is missing. An existing executable is left untouched. Set `BLASTC` to select an alternative executable. The earlier `./blast self` spelling remains an alias.
+The first `./blast` run checks the seed and builds a native compiler under `out/`. The name includes the host and the seed digest. Switching revisions selects the corresponding compiler, even if a previous build left an `out/blastc` behind. Only a completed compiler becomes visible to other commands.
+
+Set `BLASTC` to use a specific executable. The earlier `./blast self` spelling remains an alias.
 
 ```sh
 ./blast examples/hello.blast
@@ -23,6 +25,7 @@ folder="$(mktemp -d)"
 ./blast dist "$folder/blast"
 cd "$folder/blast"
 ./blast bootstrap --check-seed -o out/blastc
+export BLASTC="$PWD/out/blastc"
 ./blast self-test
 ./blast bench files --json
 ```

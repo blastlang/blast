@@ -100,7 +100,7 @@ elif [ -n "$sweep" ]; then
   seeds=$("$work/review")
   mkdir "$sweep"
   cp "$work/build.json" "$sweep/build.json"
-  compiler_digest=$(blast_digest < "${BLASTC:-$base/out/blastc}")
+  compiler_digest=$(blast_digest < "$(blast_compiler_path "$base")")
   benchmark_digest=$(blast_digest < "$work/measure")
   {
     uname -smr

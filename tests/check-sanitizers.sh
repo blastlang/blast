@@ -18,7 +18,7 @@ instrument() {
   if [ "${3:-}" = test ]; then
     if [ "${4:-}" = files ]; then extra="-DBLAST_DOCUMENTS -lz"; fi
     if [ "$2" = tests/compiler/http.blast ]; then extra="-DBLAST_HTTP"; fi
-    compiler=${BLASTC:-"$PWD/out/blastc"}
+    compiler=$(blast_require_compiler "$PWD")
     {
       printf '%s\n' '#include "runtime.c"'
       "$compiler" --core "library/${4:-core}.blast"

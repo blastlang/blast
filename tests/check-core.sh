@@ -3,6 +3,8 @@ set -eu
 umask 077
 export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
 cd "$(dirname "$0")/.."
+. ./bootstrap/platform.sh
+compiler=$(blast_require_compiler "$PWD")
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-core.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
@@ -48,7 +50,7 @@ for fault in ties reverse sign; do
   esac
   sed "$edit" library/sort.blast > "$work/faults/library/sort.blast"
   result=0
-  BLASTC="${BLASTC:-$PWD/out/blastc}" "$work/faults/blast" test --json tests/compiler/sorting.blast > "$work/report" 2> "$work/error" || result=$?
+  BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/sorting.blast > "$work/report" 2> "$work/error" || result=$?
   test "$result" = 1 && test ! -s "$work/error" || { cat "$work/error" "$work/report" >&2; exit 1; }
   grep -Fq '"failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   if [ "$fault" = sign ]; then

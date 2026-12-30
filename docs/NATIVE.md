@@ -21,7 +21,7 @@ work="$(mktemp -d)"
 ./blast bench telemetry --sweep "$work/measurements" --max-ns 500
 ```
 
-The first run builds `out/blastc` when it is missing. Expect the initial build to take longer. Use trusted sources and a trusted seed. This development tool can execute native programs with your account’s permissions. Review the [security policy](../SECURITY.md) before running unfamiliar changes.
+The first run builds and checks the compiler for this host and seed. Later commands reuse the matching executable under `out/`. A new seed triggers a fresh build. Use trusted sources and a trusted seed. This development tool can execute native programs with your account’s permissions. Review the [security policy](../SECURITY.md) before running unfamiliar changes.
 
 The sweep measures 1,048,576 individual sensor classifications across eight seeds. It keeps every reading and exits with a failure if any call exceeds the selected limit. Each observation includes clock overhead and any interruptions. Read `summary.json` in the new directory, then use `./blast bench telemetry --seed N --row R` to replay a slow input.
 
@@ -44,7 +44,7 @@ For a complete local application, try the [project board](../examples/board/src/
 ./blast graph examples/workspace
 ```
 
-Run `./blast bootstrap --check-seed -o out/blastc` in a clean checkout. Blast creates `out/` after the checks pass. Other output directories must already exist. Use a fresh path. The default compiler path rejects symbolic links at `out` and `out/blastc`. Set `BLASTC` to select a trusted alternative.
+Run `./blast bootstrap --check-seed -o out/blastc` in a clean checkout. Blast creates `out/` after the checks pass. Other output directories must already exist. Use a fresh path. Use `export BLASTC="$PWD/out/blastc"` to select that build. The default launcher leaves this file alone and rejects symbolic links at `out`, `out/blastc` and the cached executable.
 
 The [bootstrapper](../bootstrap/native.sh) checks the four decompressed assembly sources against their [recorded digest](../bootstrap/seed/sha256). This detects accidental changes. Trust in the compiler and seed comes from how you obtained them. The system assembler builds the source for your host. The linker combines it with the platform runtime. Blast then rebuilds its [compiler](../compiler/src/main.blast). Three generations must produce identical host assembly, compiler objects and core objects. Each generation runs an example and rejects a program with a type error. `--check-seed` also compares the assembly for every target against the archived sources.
 

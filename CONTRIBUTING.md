@@ -34,7 +34,7 @@ For a breaking change, add `!` before the colon and explain the migration in the
 
 ## Change the compiler
 
-A checkout can contain an older `out/blastc`. Rebuild the edited compiler at a fresh path and select it explicitly.
+The launcher caches a compiler for each host and seed digest. Local source edits can leave the seed unchanged. Rebuild the edited compiler at a fresh path and select it explicitly.
 
 ```sh
 work="$(mktemp -d)"

@@ -3,8 +3,6 @@
 set -eu
 umask 077
 base=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
-compiler=${BLASTC:-"$base/out/blastc"}
-case "$compiler" in /*) ;; *) compiler=$PWD/$compiler ;; esac
 usage() {
   cat <<'USAGE'
 Blast · native development toolchain
@@ -58,13 +56,7 @@ tool_error() {
   exit 2
 }
 . "$base/bootstrap/platform.sh"
-if [ -z "${BLASTC:-}" ]; then blast_check_local_compiler "$base"; fi
-if [ ! -x "$compiler" ]; then
-  if [ -n "${BLASTC:-}" ] || [ -e "$compiler" ] || [ -L "$compiler" ]; then
-    tool_error "Expected a native compiler executable at $compiler."
-  fi
-  /bin/sh "$base/bootstrap/native.sh" -o "$compiler" > /dev/null
-fi
+compiler=$(blast_require_compiler "$base")
 minimum=info
 reuse=yes
 if [ "${BLAST_NO_CACHE:-0}" = 1 ]; then reuse=no; fi

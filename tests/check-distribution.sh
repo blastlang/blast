@@ -89,6 +89,10 @@ native bootstrap -o out/blastc > "$work/out" 2> "$work/error" || result=$?
 test "$result" = 1
 test ! -e out/blastc
 grep -qF 'recorded digest' "$work/error"
+result=0
+native examples/hello.blast > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+grep -qF 'Invalid bootstrap seed digest' "$work/error"
 cp "$work/digest" bootstrap/seed/sha256
 test ! -e out
 # Corruption on another platform must fail before any compiler runs.
@@ -111,9 +115,45 @@ test "$(wc -l < "$work/report" | tr -d ' ')" = 1
 grep -qF '"nativeObjectsMatch":true' "$work/report"
 grep -qF '"seedSha256":"'"$(cat "$work/digest")"'"' "$work/report"
 cat "$work/report"
+
+# The launcher must not pick up an unrelated compiler left by a checkout.
+# Two commands can install the same verified seed without a partial read.
+mv out/blastc "$work/explicit"
+cp /usr/bin/false out/blastc
+. ./bootstrap/platform.sh
+cached=$(unset BLASTC; blast_compiler_path "$PWD")
+test "$cached" = "$PWD/out/blastc-$blast_host-$(cat "$work/digest")"
+ln -s /usr/bin/false "$cached"
+result=0
+native examples/hello.blast > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+grep -qF 'symbolic link' "$work/error"
+unlink "$cached"
+printf 'Hello, World!\n' > "$work/want"
+BLASTC="$work/explicit" ./blast examples/hello.blast > "$work/out"
+cmp "$work/want" "$work/out"
+test ! -e "$cached"
+native examples/hello.blast > "$work/first" &
+one=$!
+native examples/hello.blast > "$work/second" &
+two=$!
+wait "$one"
+wait "$two"
+cmp "$work/want" "$work/first"
+cmp "$work/want" "$work/second"
+cmp /usr/bin/false out/blastc
+test -x "$cached"
+test ! -L "$cached"
+test -z "$(find out -name '.bootstrap.*')"
+printf '%064d\n' 0 > bootstrap/seed/sha256
+result=0
+native examples/hello.blast > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -qF 'recorded digest' "$work/error"
+test ! -e "out/blastc-$blast_host-$(cat bootstrap/seed/sha256)"
+cp "$work/digest" bootstrap/seed/sha256
 native check --frozen compiler
 native examples/hello.blast > "$work/out"
-printf 'Hello, World!\n' > "$work/want"
 cmp "$work/out" "$work/want"
 native self-test
 native bench kernels --json > "$work/series"

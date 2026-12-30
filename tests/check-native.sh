@@ -7,12 +7,9 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-native-tests.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
-if [ -z "${BLASTC:-}" ]; then
-  . ./bootstrap/platform.sh
-  blast_check_local_compiler "$PWD"
-  if [ ! -x out/blastc ]; then ./blast bootstrap --check-seed -o out/blastc; fi
-fi
-export BLASTC=${BLASTC:-"$PWD/out/blastc"}
+. ./bootstrap/platform.sh
+compiler=$(blast_require_compiler "$PWD")
+export BLASTC="$compiler"
 if [ "$(uname -s)" = Darwin ]; then PATH=/usr/bin:/bin; export PATH; fi
 export BLAST_DIAGNOSTICS=text
 expect_lines() {

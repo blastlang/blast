@@ -109,7 +109,7 @@ fi
   printf '%s\n' "RSS units from /usr/bin/time: $rss" 'Blast native, runtime -std=c11 -O2 -fno-strict-aliasing'
   cc --version | head -n 1
   printf 'Compiler SHA-256: '
-  blast_digest < "${BLASTC:-$base/out/blastc}"
+  blast_digest < "$(blast_compiler_path "$base")"
   printf 'Workload SHA-256: '
   blast_digest < "$base/bench/kernels.blast"
   if [ "$compare" = yes ]; then
