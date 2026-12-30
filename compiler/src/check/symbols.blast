@@ -293,13 +293,19 @@ export func managed(kind: text): bool
   return kind !== "float" && kind !== "int" && kind !== "bool" && kind !== "void" && kind !== "nil"
 end
 
-func skipBody(mut c: Cursor)
+func skipBody(mut c: Cursor, probing: bool)
   let depth = 1
   let last = ""
   let previousLine = 0
 
   while depth > 0
     const raw = peek(c)
+
+    // An editor query can reach an argument before the enclosing block
+    // has its end. Normal checking still requires every closing token.
+    if probing && raw === ""
+      return
+    end
 
     // A JSON field can share its spelling with a block keyword.
     const field = token(c).kind === "name" &&
@@ -885,7 +891,7 @@ func collectOne(
   const start = src.cursor.pos
 
   if role === "func"
-    skipBody(mut src.cursor)
+    skipBody(mut src.cursor, src.callOffset >= 0)
   end
 
   mut decls.push(Decl(
@@ -916,7 +922,7 @@ func collectOne(
   end
 end
 
-func collectTest(mut c: Cursor, mut decls: Decl[])
+func collectTest(mut c: Cursor, mut decls: Decl[], probing: bool)
   const t = token(c)
 
   advance(mut c)
@@ -934,7 +940,7 @@ func collectTest(mut c: Cursor, mut decls: Decl[])
 
   const start = c.pos
 
-  skipBody(mut c)
+  skipBody(mut c, probing)
 
   let names: text[] = []
   let modes: bool[] = []
@@ -991,7 +997,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
   )
     if peek(src.cursor) === "test"
-      collectTest(mut src.cursor, mut decls)
+      collectTest(mut src.cursor, mut decls, src.callOffset >= 0)
 
       continue
     end
@@ -1060,7 +1066,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const word = peek(c)
 
     if word === "test" && c.tokens[c.pos + 1].kind === "string"
-      collectTest(mut c, mut decls)
+      collectTest(mut c, mut decls, src.callOffset >= 0)
     else if !main
       complain(
         token(c),
@@ -1073,7 +1079,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
       advance(mut c)
 
       if block
-        skipBody(mut c)
+        skipBody(mut c, src.callOffset >= 0)
       end
     end
   end

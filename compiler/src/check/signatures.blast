@@ -1,0 +1,216 @@
+import "../project/modules" { Source }
+import "../syntax/cursor" { token }
+import "./builtins" { StandardInputs, standardDetail, standardType }
+import "./collections" { element, keyType, tableType }
+import "./optional" { maybe }
+import "./references" { describe, parameterDetail }
+import "./parameters" { label }
+import "./symbols" { Decl, Variant }
+
+// Parameter labels must be substrings of the displayed signature. Keep
+// their names separate for completion, including a writable input's mut.
+export type Parameter
+  name: text
+  detail: text
+  writable: bool = false
+end
+
+export type Alternative
+  label: text
+  parameters: text[]
+end
+
+export type Call
+  label: text
+  parameters: Parameter[]
+  fields: bool = false
+  alternate: Alternative? = nil
+  positional: int = 0
+end
+
+export func requested(src: Source): bool
+  return src.callOffset >= 0 && token(src.cursor).offset === src.callOffset
+end
+
+export func declared(decl: Decl): Call
+  let parameters: Parameter[] = []
+
+  for i in decl.names
+    if i === 0 && decl.name.contains?(".")
+      continue
+    end
+
+    const detail = parameterDetail(decl, i)
+
+    mut parameters.push(Parameter(name: decl.names[i], detail, writable: decl.modes[i]))
+  end
+
+  return Call(label: describe(decl), parameters)
+end
+
+export func provided(name: text, types: text[], names: text[]?, result: text): Call
+  let parameters: Parameter[] = []
+
+  if names !== nil
+    const inputs = StandardInputs(names, types)
+
+    for i in names
+      if names[i] !== "this"
+        const detail = names[i] + ": " + standardType(types[i])
+
+        mut parameters.push(Parameter(name: names[i], detail))
+      end
+    end
+
+    let alternate: Alternative? = nil
+
+    if (names.first ?? "") === "this" && (name === "split" || name === "join")
+      alternate = Alternative(label: "func " + name + "(): " + standardType(result), parameters: [])
+    end
+
+    return Call(label: standardDetail(name, inputs, result), parameters, alternate)
+  end
+
+  // Indirect calls and positional intrinsics have no argument labels.
+  for kind of types
+    mut parameters.push(Parameter(name: "", detail: label(kind)))
+  end
+
+  const args = parameters.map { |entry| entry.detail }.join(", ")
+  const suffix = result === "void" ? "" : ": " + label(result)
+
+  return Call(label: "func " + name + "(" + args + ")" + suffix, parameters)
+end
+
+export func intrinsic(name: text): Call
+  const input = name === "int" ? "text | float" :
+    name === "float" ? "int | decimal | text" :
+    name === "decimal" ? "int" : "value"
+
+  const result = name === "print" || name === "printJSON" ? "void" :
+    name === "toJSON" || name === "string" ? "text" : name
+
+  return provided(name, [input], nil, result)
+end
+
+export func collection(name: text, kind: text): Call
+  const item = element(kind)
+  const index = keyType(kind)
+  const key = index === "" ? "int" : index
+
+  if name === "get"
+    return provided(name, [key], nil, maybe(item))
+  else if name === "getOr"
+    return provided(name, [key, item], nil, item)
+  else if name === "keys" || name === "values"
+    return provided(name, [], nil, (name === "keys" ? key : item) + "[]")
+  else if name === "has" || name === "has?"
+    return provided(name, [key], nil, "bool")
+  else if name === "contains?"
+    return provided(name, [item], nil, "bool")
+  else if name === "setAt"
+    return provided(name, [key, item], nil, "void")
+  else if name === "push"
+    return provided(name, [item], nil, "void")
+  else if name === "remove"
+    return provided(name, [key], nil, "void")
+  end
+
+  return provided(name, [], nil, "void")
+end
+
+export func batches(name: text, kind: text): Call
+  const chunk = kind === "Range" ? "int[]" : label(kind)
+  const suffix = name === "batches" ? ": " + chunk + "[]" : ""
+  const size = Parameter(name: "", detail: "int")
+  const signal = Parameter(name: "cancel", detail: "cancel: Cancellation")
+  const prefix = "func " + name + "(int"
+  const alternate = Alternative(label: prefix + ")" + suffix, parameters: ["int"])
+
+  return Call(
+    label: prefix + ", " + signal.detail + ")" + suffix,
+    parameters: [size, signal],
+    alternate,
+    positional: 1
+  )
+end
+
+// A named callback receives the same item as a block. Its optional
+// second argument is the key for a table and the index otherwise.
+export func callback(name: text, kind: text): Call
+  const item = kind === "Range" ? "int" : element(kind)
+  const key = keyType(kind)
+  const input = label(item)
+  const index = key === "" ? "int" : key
+
+  let output = "bool"
+  let result = "bool"
+
+  if name === "map" || name === "mapValues" || name === "flatMap" || name === "filterMap"
+    output = name === "flatMap" ? "T[]" : name === "filterMap" ? "T?" : "T"
+    result = name === "mapValues" ? tableType("T", key) : "T[]"
+  else if name === "groupBy"
+    output = "K"
+    result = tableType(label(item + "[]"), "K")
+  else if name === "sum"
+    output = "number"
+    result = "number"
+  else if name === "minBy" || name === "maxBy"
+    output = "number"
+    result = label(maybe(item))
+  else if name === "find"
+    result = label(maybe(item))
+  else if name === "count"
+    result = "int"
+  else if name === "select"
+    result = kind === "Range" ? "int[]" : label(kind)
+  end
+
+  const first = "(" + input + ") => " + output
+  const both = "(" + input + ", " + index + ") => " + output
+  const head = "func " + name + "("
+  const tail = "): " + result
+  const alternate = Alternative(label: head + both + tail, parameters: [both])
+
+  return Call(
+    label: head + first + tail,
+    parameters: [Parameter(name: "", detail: first)],
+    alternate
+  )
+end
+
+export func constructor(
+  decl: Decl, shape: Variant, member: int, outside: bool, updating: bool
+): Call
+  let name = label(decl.key)
+  let parameters: Parameter[] = []
+
+  if const params = decl.params
+    if params.origin < 0
+      name += "<" + params.names.join(", ") + ">"
+    end
+  end
+
+  if member >= 0
+    name += "." + decl.names[member]
+  else if updating
+    name += ".with"
+  end
+
+  for i in shape.names
+    const field = shape.names[i]
+
+    if outside && decl.privateFields.contains?(field)
+      continue
+    end
+
+    const detail = member < 0 && !updating ? parameterDetail(decl, i) :
+      field + ": " + label(decl.types[shape.start + i])
+
+    mut parameters.push(Parameter(name: field, detail))
+  end
+
+  const inputs = parameters.map { |entry| entry.detail }.join(", ")
+
+  return Call(label: name + "(" + inputs + ")", parameters, fields: true)
+end

@@ -1,4 +1,7 @@
+import "../syntax/cursor" { Cursor, endsStatement }
 import "../syntax/diagnostics" { Position, endpoint }
+import "../syntax/lexer" { scan }
+import "./call_site" { CallSite, callSite }
 import "./documents" { byteOffset, document, fileURI, replace }
 
 test "a position counts UTF-16 units and treats CRLF as a single line break" do
@@ -35,4 +38,47 @@ test "edits in one change apply in order to the current buffer" do
   expect(updated.changed(5, [{text: ""}]).source).toEqual("")
   expect(replace("🪐x", second, "done")).toEqual("🪐done")
   expect(fileURI("/path with space/π.blast")).toEqual("file:///path%20with%20space/%CF%80.blast")
+end
+
+func site(example: text): CallSite?
+  const parts = example.split("|")
+
+  return callSite(parts.join(""), parts[0].byteLength)
+end
+
+test "a new call starts a statement after a line break" do
+  const tokens = scan("go(1)\r\ngo(2)", "editor.blast")
+
+  expect(endsStatement(Cursor(tokens, pos: 3))).toEqual(false)
+  expect(endsStatement(Cursor(tokens, pos: 4))).toEqual(true)
+  expect(site("go(1)\r\ngo(|)")?.offset ?? -1).toEqual(9)
+end
+
+test "a call keeps its outer slots through nested punctuation" do
+  const outer = site("fn(pair<int, text>(x, y), a[1, 2], ma|x: 8, min: 1)")
+  const inner = site("fn(pair<int, text>(x, |), 42)")
+  const compared = site("fn(x < y ? 1 : 0, |)")
+  const matched = site("fn(match x ready => 1 other => 2 end, |)")
+  const template = site("fn(`${g(1, 2)}, ${3}`, |)")
+
+  expect(outer?.offset ?? -1).toEqual(2)
+  expect(outer?.current ?? -1).toEqual(2)
+  expect(outer?.prefix ?? "").toEqual("ma")
+  expect(inner?.offset ?? -1).toEqual(18)
+  expect(inner?.current ?? -1).toEqual(1)
+  expect(compared?.current ?? -1).toEqual(1)
+  expect(matched?.current ?? -1).toEqual(1)
+  expect(template?.current ?? -1).toEqual(1)
+end
+
+test "a caret inside a comment or literal cannot edit a label" do
+  expect(site("f(// no, |label\n)").nil?).toEqual(true)
+  expect(site("f(/* no, |label */)").nil?).toEqual(true)
+  expect(site("f(`no, |label`)").nil?).toEqual(true)
+  expect(site("f(\"no, |label\")").nil?).toEqual(true)
+  expect(site("f(1) |").nil?).toEqual(true)
+  expect(site("f(1, // comma,\r\n|)")?.atName ?? false).toEqual(true)
+  expect(site("f(1, /* comma, */ |)")?.atName ?? false).toEqual(true)
+  expect(site("f(max: |)")?.atName ?? true).toEqual(false)
+  expect(site("f(`${g(|)}`)")?.atName ?? false).toEqual(true)
 end

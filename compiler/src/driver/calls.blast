@@ -1,0 +1,222 @@
+import "std:text" { byteAt, findText, sliceBytes }
+
+import "../check/signatures" { Call }
+import "./call_site" { CallSite, callSite }
+import "./compile" { functionAt }
+import "./documents" { Document, byteOffset, projectFor }
+
+func occupied(call: Call, site: CallSite): bool[]
+  let taken = call.parameters.map { |part| false }
+
+  for i in site.inputs
+    const input = site.inputs[i]
+
+    if i === site.current || !input.present
+      continue
+    end
+
+    if input.labelled || call.fields
+      for j in call.parameters
+        if call.parameters[j].name === input.name
+          taken[j] = true
+        end
+      end
+    else if i < taken.length
+      taken[i] = true
+    end
+  end
+
+  return taken
+end
+
+export func active(call: Call, site: CallSite): int
+  const input = site.inputs[site.current]
+  const taken = occupied(call, site)
+
+  let first = -1
+
+  for i in call.parameters
+    const name = call.parameters[i].name
+
+    if name !== "" && (input.labelled || call.fields) && input.name === name
+      return i
+    end
+
+    if !taken[i] && first < 0
+      first = i
+    end
+  end
+
+  if !site.prefix.empty?
+    for i in call.parameters
+      if !taken[i] && call.parameters[i].name.startsWith?(site.prefix)
+        return i
+      end
+    end
+  end
+
+  return first
+end
+
+export func labels(call: Call, site: CallSite, prefix: text, range: JSON): JSON[]
+  if !site.atName || site.current < call.positional
+    return []
+  end
+
+  // A label inserted before a positional argument would invalidate it.
+  if !call.fields
+    for i of (site.current + 1)..<site.inputs.length
+      if site.inputs[i].present && !site.inputs[i].labelled
+        return []
+      end
+    end
+  end
+
+  const taken = occupied(call, site)
+  const editing = site.inputs[site.current].labelled
+
+  let items: JSON[] = []
+
+  for i in call.parameters
+    const part = call.parameters[i]
+    const name = part.name
+
+    if taken[i] || name.empty? || !name.startsWith?(prefix)
+      continue
+    end
+
+    const suffix = editing ? "" : part.writable ? ": mut " : ": "
+    const edit: JSON = {range, newText: name + suffix}
+
+    mut items.push({label: name, kind: 5, detail: part.detail, textEdit: edit})
+  end
+
+  return items
+end
+
+type Resolved
+  call: Call
+  site: CallSite
+end
+
+func resolveCall(
+  doc: Document, open: Document[by text], cursor: int, completing: bool
+): Resolved?
+  try
+    let entry = doc
+    let found: CallSite? = nil
+
+    try
+      found = callSite(entry.source, cursor)
+    catch error
+      if error.code !== "BLAST_FAILURE" || cursor >= doc.source.byteLength
+        throw error
+      end
+
+      // A broken literal after this line cannot change the callee. Keep
+      // the rest of the line so we can still see labels to the right.
+      let stop = cursor
+
+      while stop < doc.source.byteLength && byteAt(doc.source, stop) !== 10 &&
+        byteAt(doc.source, stop) !== 13
+        stop += 1
+      end
+
+      if stop === doc.source.byteLength
+        return nil
+      end
+
+      entry = doc.with(source: sliceBytes(doc.source, 0, stop))
+      found = callSite(entry.source, cursor)
+    end
+
+    const site = found
+
+    if site === nil || (completing && !site.atName)
+      return nil
+    end
+
+    if const call = functionAt(projectFor(entry, open), site.offset)
+      return Resolved(call, site)
+    end
+  catch error
+    if error.code !== "BLAST_FAILURE"
+      throw error
+    end
+  end
+
+  return nil
+end
+
+func units(value: text): int
+  return value.codePoints().sum { |point| point > 65535 ? 2 : 1 }
+end
+
+// Some signatures contain the same type twice. Give capable clients an
+// exact span for each occurrence, including after a non-BMP default.
+func signature(label: text, parts: text[], offsets: bool): JSON
+  let parameters: JSON[] = []
+
+  if offsets && !parts.empty?
+    const open = findText(label, "(" + parts.join(", ") + ")", 0)
+
+    if open >= 0
+      let start = units(sliceBytes(label, 0, open + 1))
+
+      for part of parts
+        const stop = start + units(part)
+
+        mut parameters.push({label: [start, stop]})
+
+        start = stop + 2
+      end
+
+      return {label, parameters}
+    end
+  end
+
+  for part of parts
+    mut parameters.push({label: part})
+  end
+
+  return {label, parameters}
+end
+
+export func signatureHelp(
+  doc: Document,
+  open: Document[by text],
+  position: JSON,
+  offsets: bool
+): JSON
+  const found = resolveCall(doc, open, byteOffset(doc.source, position), false)
+
+  if found === nil
+    return null
+  end
+
+  const call = found.call
+  const parameters = call.parameters.map { |part| part.detail }
+  const current = active(call, found.site)
+
+  let signatures = [signature(call.label, parameters, offsets)]
+
+  if const alternate = call.alternate
+    mut signatures.push(signature(alternate.label, alternate.parameters, offsets))
+  end
+
+  if current < 0
+    return {signatures, activeSignature: 0}
+  end
+
+  return {signatures, activeSignature: 0, activeParameter: current}
+end
+
+export func argumentSuggestions(
+  doc: Document, open: Document[by text], cursor: int, prefix: text, range: JSON
+): JSON[]
+  if const found = resolveCall(doc, open, cursor, true)
+    return labels(found.call, found.site, prefix, range)
+  end
+
+  return []
+end

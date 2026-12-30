@@ -11,7 +11,7 @@ trap 'exit 1' INT TERM HUP
   cat "$work/mutations" >&2
   exit 1
 }
-for name in before packageName keyByte contains lock closesType; do
+for name in before packageName keyByte contains lock closesType endsStatement startsMatch comment; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/mutations"
   done
@@ -45,7 +45,7 @@ while [ "$i" -lt 128 ]; do
 done
 cp "$folder/parts/p127.blast" "$work/last"
 
-for mode in versioned fallback project completion files imports drafts constants standard; do
+for mode in versioned fallback project completion files imports drafts constants standard calls offsets; do
   "$work/client" send "$mode" "$view" > "$work/input"
   ./blast lsp < "$work/input" > "$work/output" 2> "$work/error" || {
     cat "$work/error" >&2
@@ -81,4 +81,4 @@ bad_frame "$(awk 'BEGIN { for (i=0;i<8193;i++) printf "a" }')" 'Editor message h
 ./blast lsp </dev/null > "$work/output" 2> "$work/error"
 test ! -s "$work/output"
 test ! -s "$work/error"
-printf '%s\n' 'Editor buffers, import and member completion, navigation and verified actions passed.'
+printf '%s\n' 'Editor buffers, completion, signature help, navigation and verified actions passed.'

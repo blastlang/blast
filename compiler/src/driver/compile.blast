@@ -6,6 +6,7 @@ import "std:text" { byteLength, join }
 
 import "../check/instances" { validateDecls }
 import "../check/members" { Member }
+import "../check/signatures" { Call }
 import "../check/symbols" { Decl, collect }
 import "../codegen/native" { Emission, emit }
 import "../ir/builder" { Options }
@@ -127,31 +128,44 @@ export func recoverIndex(project: Project, file: text, offset: int): Navigation?
 end
 
 type Suggestions
-  members: Member[]
+  members: Member[]?
+  call: Call?
 end
 
-export func complete(project: Project, offset: int): Member[]
+// Unfinished arguments may follow the cursor. Stop at the exact call or
+// selector the checker reached, before it needs those arguments to exist.
+func probe(project: Project, memberOffset: int, callOffset: int): Suggestions?
   try
     let files = sources(project)
     let config = Options(core: false, testing: false, challenge: false, source: "", minimum: 2)
 
     const entry = files.length - 1
-    const decls = declarations(mut files, mut config)
 
-    files[entry].memberOffset = offset
+    files[entry].memberOffset = memberOffset
+    files[entry].callOffset = callOffset
+
+    const decls = declarations(mut files, mut config)
 
     generate(files, decls, config)
   catch error
-    if error.code === "BLAST_FAILURE" && error.message.startsWith?("{\"members\":")
-      return parseJSON<Suggestions>(error.message).members
-    end
-
     if error.code !== "BLAST_FAILURE"
       throw error
     end
+
+    if error.message.startsWith?("{\"members\":") || error.message.startsWith?("{\"call\":")
+      return parseJSON<Suggestions>(error.message)
+    end
   end
 
-  return []
+  return nil
+end
+
+export func complete(project: Project, offset: int): Member[]
+  return probe(project, offset, -1)?.members ?? []
+end
+
+export func functionAt(project: Project, offset: int): Call?
+  return probe(project, -1, offset)?.call
 end
 
 export func compile(

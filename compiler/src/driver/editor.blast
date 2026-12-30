@@ -2,6 +2,7 @@ import "std:bytes" { fromText }
 import "std:json" { parseJSON }
 import "std:process" { exit }
 
+import "./calls" { signatureHelp }
 import "./completion" { suggestions }
 import "./documents" { Document, document }
 import "./navigation" { navigate }
@@ -39,6 +40,7 @@ type Editor
   initialized: bool = false
   shutdown: bool = false
   versioned: bool = false
+  labelOffsets: bool = false
 
   mut func refresh(changed: Document)
     for uri in this.open
@@ -99,13 +101,16 @@ type Editor
   mut func initialize(id: JSON, params: JSON)
     const caps = params.get("capabilities") ?? JSON({})
     const edits = caps.get("workspace")?.get("workspaceEdit")
+    const help = caps.get("textDocument")?.get("signatureHelp")?.get("signatureInformation")
+    const parameters = help?.get("parameterInformation")
     const serverInfo: JSON = {name: "Blast"}
     const sync: JSON = {openClose: true, change: 2, save: true}
 
     const capabilities: JSON = {
       positionEncoding: "utf-16",
       textDocumentSync: sync,
-      completionProvider: {triggerCharacters: [".", "{"]},
+      completionProvider: {triggerCharacters: [".", "{", "(", ","]},
+      signatureHelpProvider: {triggerCharacters: ["(", ",", ":"]},
       documentSymbolProvider: true,
       hoverProvider: true,
       definitionProvider: true,
@@ -114,6 +119,7 @@ type Editor
     }
 
     this.versioned = edits?.get("documentChanges")?.bool() ?? false
+    this.labelOffsets = parameters?.get("labelOffsetSupport")?.bool() ?? false
     this.initialized = true
 
     answer(id, {serverInfo, capabilities})
@@ -134,6 +140,10 @@ type Editor
       const doc = this.open[params.textDocument.uri.text()]
 
       answer(id, JSON(suggestions(doc, this.open, params.position)))
+    else if method === "textDocument/signatureHelp"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      answer(id, signatureHelp(doc, this.open, params.position, this.labelOffsets))
     else if method === "textDocument/formatting"
       const doc = this.open[params.textDocument.uri.text()]
 

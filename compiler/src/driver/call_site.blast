@@ -1,0 +1,211 @@
+import "std:text" { byteAt, sliceBytes }
+
+import "../syntax/cursor" { startsMatch }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { scan }
+
+type Input
+  name: text
+  labelled: bool
+  present: bool
+end
+
+export type CallSite
+  offset: int
+  inputs: Input[]
+  current: int
+  atName: bool
+  prefix: text
+end
+
+// Comments occupy gaps between tokens. Quoted strings and the individual
+// text segments of a template already have boundaries from the lexer.
+func comment(source: text, start: int, cursor: int): bool
+  let i = start
+  let mode = 0
+
+  while i < cursor
+    const c = byteAt(source, i)
+
+    if mode === 1
+      if c === 10 || c === 13
+        mode = 0
+      end
+    else if mode === 2
+      if c === 42 && i + 1 < cursor && byteAt(source, i + 1) === 47
+        mode = 0
+        i += 1
+      end
+    else if c === 47 && i + 1 < cursor
+      const next = byteAt(source, i + 1)
+
+      if next === 47 || next === 42
+        mode = next === 47 ? 1 : 2
+        i += 1
+      end
+    end
+
+    i += 1
+  end
+
+  return mode !== 0
+end
+
+func opening(tokens: Token[], source: text, cursor: int): int
+  let stack: int[] = []
+  let stop = 0
+
+  for i in tokens
+    const t = tokens[i]
+
+    if t.offset >= cursor
+      break
+    end
+
+    stop = t.offset + t.raw.byteLength
+
+    if stop > cursor && t.kind !== "name"
+      return -1
+    end
+
+    if t.kind === "open" || t.kind === "interpolation" ||
+      t.raw === "(" || t.raw === "{" || t.raw === "["
+      mut stack.push(i)
+    else if t.kind === "close" || t.raw === ")" || t.raw === "}" || t.raw === "]"
+      if stack.empty?
+        return -1
+      end
+
+      mut stack.dropLast()
+    end
+  end
+
+  if stack.empty? || comment(source, stop, cursor)
+    return -1
+  end
+
+  while !stack.empty?
+    const top = stack[stack.length - 1]
+    const raw = tokens[top].raw
+
+    if raw === "{" || (raw === "(" && top > 0 && (tokens[top - 1].kind === "name" ||
+      [">", ")", "]", "}"].contains?(tokens[top - 1].raw)))
+      return top
+    end
+
+    if raw !== "(" && raw !== "["
+      break
+    end
+
+    mut stack.dropLast()
+  end
+
+  return -1
+end
+
+// A comma in parse<Pair<int, text>>(source) belongs to the type.
+// Require a matching close and legal type tokens so x < y stays a comparison.
+func typeEnd(tokens: Token[], first: int): int
+  const last = tokens.length - 1
+
+  if first === 0 || tokens[first - 1].kind !== "name" ||
+    tokens[first - 1].offset + tokens[first - 1].raw.byteLength !== tokens[first].offset
+    return first
+  end
+
+  let depth = 1
+
+  for i of (first + 1)..<last
+    const t = tokens[i]
+
+    if t.raw === "<"
+      depth += 1
+    else if t.raw === ">"
+      depth -= 1
+
+      if depth === 0
+        const after = tokens[i + 1].raw
+
+        if ["(", ".", ",", ")", "]", "}", ""].contains?(after)
+          return i
+        end
+
+        return first
+      end
+    else if t.kind !== "name" && ![",", "?", "[", "]", "(", ")", "=>"].contains?(t.raw)
+      break
+    end
+  end
+
+  return first
+end
+
+// Group the arguments up to the matching close or the end of an
+// unfinished call. Keep labels on either side of the cursor.
+func arguments(tokens: Token[], start: int, cursor: int): CallSite
+  let inputs: Input[] = []
+  let first = start + 1
+  let i = first
+  let depth = 0
+  let current = -1
+  let atName = false
+  let prefix = ""
+
+  while i < tokens.length
+    const t = tokens[i]
+    const op = t.raw
+    const close = op === ")" || op === "]" || op === "}" || t.kind === "close"
+
+    const blockEnd = op === "end" && tokens[i + 1].raw !== ":" &&
+      tokens[i - 1].raw !== "." && tokens[i - 1].raw !== "?."
+
+    if t.kind === "eof" || (depth === 0 && (close || op === "," || op === ";" || blockEnd))
+      const label = first < i && tokens[first].kind === "name"
+      const labelled = label && first + 1 < i && tokens[first + 1].raw === ":"
+      const name = label ? tokens[first].raw : ""
+
+      if current < 0 && cursor <= t.offset
+        current = inputs.length
+
+        atName = first === i || (label && (labelled || i === first + 1) &&
+          cursor >= tokens[first].offset && cursor <= tokens[first].offset + name.byteLength)
+
+        if atName && label
+          prefix = sliceBytes(name, 0, cursor - tokens[first].offset)
+        end
+      end
+
+      mut inputs.push(Input(name, labelled, present: first < i))
+
+      if op !== ","
+        break
+      end
+
+      first = i + 1
+    else if op === "(" || op === "[" || op === "{" || t.kind === "open" ||
+      t.kind === "interpolation" || startsMatch(tokens, i)
+      depth += 1
+    else if close || blockEnd
+      depth -= 1
+    else if op === "<" && depth === 0
+      i = typeEnd(tokens, i)
+    end
+
+    i += 1
+  end
+
+  return CallSite(offset: tokens[start].offset, inputs, current, atName, prefix)
+end
+
+export func callSite(source: text, cursor: int): CallSite?
+  const tokens = scan(source, "editor.blast")
+  const pos = opening(tokens, source, cursor)
+
+  if pos < 0
+    return nil
+  end
+
+  const site = arguments(tokens, pos, cursor)
+
+  return site.current < 0 ? nil : site
+end

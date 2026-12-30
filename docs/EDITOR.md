@@ -15,6 +15,24 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 
 Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/check/builtins.blast).
 
+## Inside a call
+
+Try this in a new file.
+
+```blast
+import "std:math" { clamp }
+
+const score = clamp(105, max: 100, min: 0)
+
+print(score)
+```
+
+Delete `max: 100` and leave the commas. Type `ma` and ask for completion. Choose `max` to insert `max: `, then type `100`. The editor skips `value` because you already gave it `105`. It skips `min` because the label appears later in the call. Editing an existing label replaces the name and keeps the colon.
+
+The server offers [signature help](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/language/signatureHelp.md) at `(`, `,` and `:`. The highlight follows the innermost call and the parameter you are editing, even if you reorder arguments. Try `.split()` on a string to see both forms, or `.map()` on a list to see which arguments a callback can take.
+
+Functions, methods and record constructors use the declarations in your open files. A writable parameter such as `mut dest: text` completes to `dest: mut `. A function value like `(int) => int` carries types only, so it offers no labels. If the compiler cannot resolve the call, the editor leaves the suggestions empty.
+
 ## Neovim
 
 Add this to your Lua configuration on a version supporting [`vim.lsp.config`](https://neovim.io/doc/user/lsp/). Replace `/absolute/path/to/blast` with the launcher.

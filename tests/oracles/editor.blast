@@ -537,7 +537,11 @@ func checkCompletions(rows: JSON[])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
 
-  require(triggers === JSON([".", "{"]), "Expected member and import completion.")
+  require(triggers === JSON([".", "{", "(", ","]), "Expected member, import and call completion.")
+
+  const calls = rows[0].result.capabilities.signatureHelpProvider.triggerCharacters
+
+  require(calls === JSON(["(", ",", ":"]), "Missing signature help triggers.")
 
   let choices: JSON[] = []
 
@@ -840,6 +844,266 @@ func checkStandardCalls(rows: JSON[], main: text)
   finished(rows[13])
 end
 
+type CallExample
+  source: text
+  signature: text = ""
+  alternate: text = ""
+  active: int = -1
+  labels: text[] = []
+  edit: text = ""
+end
+
+func callExamples(): CallExample[]
+  const clamp = "func fit(value: number, min: number, max: number): number"
+  const show = "export func render(name: text, count: int = 1, prefix: text = \"hi\"): text"
+  const remaining = ["min", "max"]
+
+  return [
+    CallExample(source: "fit(99, |", signature: clamp, active: 1, labels: remaining),
+    CallExample(source: "fit(99, ma|)", signature: clamp, active: 2, labels: ["max"], edit: "max: "),
+    CallExample(source: "fit(99, mi|, max: 4)", signature: clamp, active: 1, labels: ["min"]),
+    CallExample(source: "fit(99, m|ax: 4)", signature: clamp, active: 2, labels: remaining, edit: "min"),
+    CallExample(source: "fit(1, ma|z)", signature: clamp, active: 2, labels: ["max"], edit: "max: "),
+    CallExample(source: "fit(1, (2 + |))", signature: clamp, active: 1),
+    CallExample(source: "fit(1, |, max: 3)\nprint(\"unfinished", signature: clamp, active: 1, labels: ["min"]),
+    CallExample(source: "fit(max: 8, min: 0, |)", signature: clamp, active: 0, labels: ["value"]),
+    CallExample(source: "fit(1, max: |)", signature: clamp, active: 2),
+    CallExample(source: "fit(1, |, 7)", signature: clamp, active: 1),
+    CallExample(source: "paint(\"🌍, 🪐\", |)", signature: show, active: 1, labels: ["count", "prefix"]),
+    CallExample(source: "paint(prefix: \"\", name: \"🌍\", count: |)", signature: show, active: 1),
+    CallExample(source: "paint(\"a\".replaceAll(\"a\", |), 2)", signature: "func replaceAll(pattern: text, with: text): text", active: 1, labels: ["with"]),
+    CallExample(source: "fit(pair<int, text>(3, \"b\"), |)", signature: clamp, active: 1, labels: remaining),
+    CallExample(source: "fit(1 < 2 ? 8 : 0, |)", signature: clamp, active: 1, labels: remaining),
+    CallExample(source: "fit(fit(5, 0, 1), /* , */ |)", signature: clamp, active: 1, labels: remaining),
+    CallExample(source: "fit(1, // |comment\n)"),
+    CallExample(source: "print(\"fit(|\")"),
+    CallExample(source: "fit(1, /* unfinished |"),
+    CallExample(source: "fit(1, \"not finished |"),
+    CallExample(source: "fit(1, 2, 3)|"),
+    CallExample(source: "// fit(|"),
+    CallExample(source: "func unfinished(n: int): int\n  if n > 0\n    return fit(n, |", signature: clamp, active: 1, labels: remaining),
+    CallExample(source: "create().scale(|)", signature: "func Item.scale(ratio: int, bias: int = 0): int", active: 0, labels: ["ratio", "bias"]),
+    CallExample(source: "create().with(|)", signature: "Item.with(name: text)", active: 0, labels: ["name"]),
+    CallExample(source: "Item(|)"),
+    CallExample(source: "create().secret(|)"),
+    CallExample(source: "rename(|)", signature: "export func rename(mut dest: text, value: text)", active: 0, labels: ["dest", "value"], edit: "dest: mut "),
+    CallExample(source: "const a: Point = {y: 1, |}", signature: "Point(x: int, y: int = 0)", active: 0, labels: ["x"]),
+    CallExample(source: "Point(x: 2, |)", signature: "Point(x: int, y: int = 0)", active: 1, labels: ["y"]),
+    CallExample(source: "Reply.ok(|)", signature: "Reply.ok(value: int, note: text?)", active: 0, labels: ["value", "note"]),
+    CallExample(source: "parseJSON<int>(|)", signature: "func parseJSON(source: text): int", active: 0, labels: ["source"]),
+    CallExample(source: "pair<int, text>(|)", signature: "func pair<int, text>(a: int, b: text): int", active: 0, labels: ["a", "b"]),
+    CallExample(source: "const next: (int) => int = inc\nprint(next(|))", signature: "func next(int): int", active: 0),
+    CallExample(source: "paint(\"🌍\", co|unt: 2)", signature: show, active: 1, labels: ["count"], edit: "count"),
+    CallExample(source: "\"text\".split(|)", signature: "func split(separator: text): text[]", active: 0, labels: ["separator"], alternate: "func split(): text[]"),
+    CallExample(source: "[\"a\"].join(|)", signature: "func join(separator: text): text", active: 0, labels: ["separator"], alternate: "func join(): text"),
+    CallExample(source: "printJSON(|)", signature: "func printJSON(value)", active: 0),
+    CallExample(source: "JSON({}).get(|)", signature: "func get(text | int): JSON?", active: 0),
+    CallExample(source: "JSON({}).kind(|)", signature: "func kind(): text"),
+    CallExample(source: "int(|)", signature: "func int(text | float): int", active: 0),
+    CallExample(source: "[1].get(|)", signature: "func get(int): int?", active: 0),
+    CallExample(source: "[\"a\"].contains?(|)", signature: "func contains?(text): bool", active: 0),
+    CallExample(source: "let names = [\"Joe\"]\nmut names.setAt(1, |)", signature: "func setAt(int, text)", active: 1),
+    CallExample(source: "let names = [\"Joe\"]\nmut names.dropLast(|)", signature: "func dropLast()"),
+    CallExample(source: "let scores: int[by text] = []\nmut scores.setAt(\"tag\", |)", signature: "func setAt(text, int)", active: 1),
+    CallExample(source: "let scores: int[by text] = []\nscores.getOr(\"tag\", |)", signature: "func getOr(text, int): int", active: 1),
+    CallExample(source: "let scores: int[by text] = []\nscores.keys(|)", signature: "func keys(): text[]"),
+    CallExample(source: "[1, 2].map(|)", signature: "func map((int) => T): T[]", active: 0, alternate: "func map((int, int) => T): T[]"),
+    CallExample(source: "(1..5).select(|)", signature: "func select((int) => bool): int[]", active: 0),
+    CallExample(source: "let scores: int[by text] = []\nscores.mapValues(|)", signature: "func mapValues((int) => T): T[by text]", active: 0, alternate: "func mapValues((int, text) => T): T[by text]"),
+    CallExample(source: "[1].mapValues(|)"),
+    CallExample(source: "[1].min(|)"),
+    CallExample(source: "[\"a\"].batches(|)", signature: "func batches(int, cancel: Cancellation): text[][]", active: 0, alternate: "func batches(int): text[][]"),
+    CallExample(source: "[1].eachBatch(1, |)", signature: "func eachBatch(int, cancel: Cancellation)", active: 1, labels: ["cancel"]),
+    CallExample(source: "print(unknown(|))")
+  ]
+end
+
+func calls(main: text, people: text)
+  const library = `export type Item
+  private id: int
+  name: text
+
+  private func secret(value: int): int
+    return value
+  end
+
+  func scale(ratio: int, bias: int = 0): int
+    return this.id * ratio + bias
+  end
+end
+
+export func create(): Item
+  return Item(name: "one", id: 1)
+end
+
+export func render(name: text, count: int = 1, prefix: text = "hi"): text
+  return prefix + name.repeat(count)
+end
+
+export func rename(mut dest: text, value: text)
+  dest = value
+end`
+
+  const header = `import "./people" { Item, create, render as paint, rename }
+import "std:math" { clamp as fit }
+import "std:json" { parseJSON }
+
+type Point
+  x: int
+  y: int = 0
+end
+
+enum Reply
+  empty
+  ok(value: int, note: text?)
+end
+
+func pair<A, B>(a: A, b: B): int
+  return 1
+end
+
+func inc(n: int): int
+  return n + 1
+end
+
+`
+
+  start(true)
+  open(people, library)
+
+  const cases = callExamples()
+
+  for i in cases
+    const parts = (header + cases[i].source).split("|")
+    const lines = parts[0].split("\n")
+    const line = lines.length - 1
+    const column = (lines.last ?? "").codePoints().sum { |c| c > 65535 ? 2 : 1 }
+    const position = point(line, column)
+
+    completeAt(main, i + 1, parts.join(""), line, column)
+    request(100 + i, "textDocument/signatureHelp", {textDocument: {uri: main}, position})
+  end
+
+  close(main)
+  close(people)
+  done()
+end
+
+func checkCalls(rows: JSON[], main: text, people: text)
+  const cases = callExamples()
+  const last = 2 + cases.length * 3
+
+  require(rows.length === last + 3, `Unexpected call reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], people, 1, 0)
+
+  for i in cases
+    const row = 2 + i * 3
+    const notification = rows[row]
+    const items = result(rows[row + 1], i + 2)
+    const reply = result(rows[row + 2], i + 100)
+    const expected = cases[i]
+    const source = expected.source
+
+    require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
+    require(notification.params.version.int() === i + 1, "Stale call completion.")
+    require(labels(items) === expected.labels, `Wrong labels for ${source}.`)
+
+    if !expected.edit.empty?
+      require(items[0].textEdit.newText.text() === expected.edit, `Wrong edit for ${source}.`)
+    end
+
+    if expected.signature.empty?
+      require(reply.null?, `Unexpected signature for ${source}.`)
+
+      continue
+    end
+
+    require(!reply.null?, `Missing signature for ${source}.`)
+    require(reply.activeSignature.int() === 0, `Wrong signature index for ${source}.`)
+
+    const signature = reply.signatures[0]
+
+    require(signature.label.text() === expected.signature, `Wrong signature for ${source}.`)
+
+    if expected.active < 0
+      require(reply.get("activeParameter").nil?, `Unexpected parameter for ${source}.`)
+    else
+      require(reply.activeParameter.int() === expected.active, `Wrong parameter for ${source}.`)
+    end
+
+    if !expected.alternate.empty?
+      const other = reply.signatures[1]
+
+      require(other.label.text() === expected.alternate, `Missing overload for ${source}.`)
+    end
+
+    if expected.edit === "count"
+      const range = items[0].textEdit.range
+
+      require(range === span(range.start.line.int(), 12, 17), "Incorrect UTF-16 replacement.")
+    end
+
+    for j of 0..<signature.parameters.length
+      const part = signature.parameters[j]
+
+      require(expected.signature.contains?(part.label.text()), `Bad parameter for ${source}.`)
+    end
+  end
+
+  diagnostics(rows[last], main, cases.length, 0)
+  diagnostics(rows[last + 1], people, 1, 0)
+  finished(rows[last + 2])
+end
+
+func offsets()
+  const parameterInformation: JSON = {labelOffsetSupport: true}
+  const signatureHelp: JSON = {signatureInformation: {parameterInformation}}
+  const uri = "untitled:Offsets"
+
+  const source = `func append(prefix: text = "🌎", suffix: text = "!"): text
+  return prefix + suffix
+end
+
+let items = [2]
+
+mut items.setAt(0, 42)
+print(append("go", "!"))`
+
+  request(1, "initialize", {capabilities: {textDocument: {signatureHelp}}})
+  notify("initialized", {})
+  open(uri, source)
+
+  for i of 0..1
+    const position = point(i + 6, 19)
+
+    request(2 + i, "textDocument/signatureHelp", {textDocument: {uri}, position})
+  end
+
+  close(uri)
+  done()
+end
+
+func checkOffsets(rows: JSON[])
+  require(rows.length === 6, "Unexpected replies for signature offsets.")
+  initialized(rows[0])
+  diagnostics(rows[1], "untitled:Offsets", 1, 0)
+
+  const repeated = result(rows[2], 2)
+  const emoji = result(rows[3], 3)
+  const edits = repeated.signatures[0].parameters
+  const defaults = emoji.signatures[0].parameters
+
+  require(repeated.activeParameter.int() === 1, "Expected the second int.")
+  require(edits[0].label === JSON([11, 14]), "Expected index.")
+  require(edits[1].label === JSON([16, 19]), "Repeated type highlighted the wrong position.")
+  require(emoji.activeParameter.int() === 1, "Expected the suffix.")
+  require(defaults[0].label === JSON([12, 31]), "Default lost its non-BMP character.")
+  require(defaults[1].label === JSON([33, 51]), "Offset after emoji should count UTF-16.")
+  diagnostics(rows[4], "untitled:Offsets", 1, 0)
+  finished(rows[5])
+end
+
 func checkChunks()
   let failures = 0
 
@@ -861,6 +1125,12 @@ end
 
 if args[0] === "chunks"
   checkChunks()
+else if args[1] === "offsets"
+  if args[0] === "send"
+    offsets()
+  else
+    checkOffsets(replies())
+  end
 else if args[1] === "completion"
   if args[0] === "send"
     completions()
@@ -871,13 +1141,20 @@ else if args[1] === "project" ||
   args[1] === "files" ||
   args[1] === "imports" ||
   args[1] === "constants" ||
+  args[1] === "calls" ||
   args[1] === "standard" ||
   args[1] === "drafts"
   const root = "file://" + args[2].split("/").map(encodeComponent).join("/")
   const main = root + "/app.blast"
   const people = root + "/people.blast"
 
-  if args[1] === "standard"
+  if args[1] === "calls"
+    if args[0] === "send"
+      calls(main, people)
+    else
+      checkCalls(replies(), main, people)
+    end
+  else if args[1] === "standard"
     if args[0] === "send"
       standardCalls(main)
     else
