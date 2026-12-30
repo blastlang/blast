@@ -548,19 +548,31 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 ### Choosing an action
 
-A standalone `match` runs the first selected action. Each arm calls a function that returns `void`, runs another action match, or throws. The compiler still checks that every input has a path.
+A standalone `match` chooses an action. Each arm can call a function that returns `void`, run another action match, throw, or leave the current function or loop.
 
 ```blast
-for status of [200, 404, 503]
-  match status
-    200..<300 => print("saved")
-    404 => print("missing")
-    _ => print("retry")
+func show(names: text?[])
+  for name of names
+    match name
+      nil => return
+      "" => continue
+      "done" => break
+      _ => print(name)
+    end
   end
+
+  print("complete")
 end
+
+show(["", "Ada", "done", "Lin"])
+show([nil, "Sam"])
 ```
 
-This prints `saved`, `missing` and `retry` on separate lines. A [match used as an argument](../tests/ui/patterns/action-argument.blast) needs a value. Keep [actions and values separate](../tests/ui/patterns/action-with-value.blast). To change a local, first choose the value with a match and then pass it to the update. See [the callback tests](../tests/compiler/actions.blast) for nested matches and error handling.
+The first call skips the empty name, prints `Ada`, leaves the loop at `"done"` and prints `complete`. The second call returns at `nil` without printing anything. You can also write `return name` in a function that returns text. A `finally` clause runs when the selected action leaves its `try` block.
+
+Only arms that reach the next statement affect what you know there. After `nil => return`, you can use the value directly if all remaining paths establish its presence. A [guard that may fail](../tests/ui/presence/match-guarded.blast) can leave a missing value in play.
+
+A [match used as an argument](../tests/ui/patterns/action-argument.blast) needs a value. Keep [actions and values separate](../tests/ui/patterns/action-with-value.blast). See the [control flow tests](../tests/compiler/actions.blast) for nested cases, callbacks, iteration blocks and error handling.
 
 ### Short case names
 

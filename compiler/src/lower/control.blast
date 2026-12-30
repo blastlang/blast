@@ -1,0 +1,103 @@
+import "../ir/builder" {
+  Loop, State, Value, exitCode, jump, keep, mark, releaseTo, requireType
+}
+import "../ir/handlers" { returnValue }
+import "../ir/program" { Instruction }
+import "../syntax/cursor" { need }
+import "../syntax/diagnostics" { Token, complain }
+
+// A return in an iteration block leaves one invocation of the block.
+// A break or continue always belongs to the innermost loop.
+export func destination(s: State, at: Token): Loop?
+  let i = s.loops.length
+
+  if at.raw === "return"
+    while i > 0
+      i -= 1
+
+      if s.loops[i].isBlock
+        return s.loops[i]
+      end
+    end
+
+    if s.returns === ""
+      complain(at, "BLAST_RETURN Return belongs in a function.")
+    end
+
+    return nil
+  end
+
+  if i === 0 || s.loops[i - 1].isBlock
+    complain(at, "This statement needs an enclosing loop.")
+  end
+
+  const context = s.loops[i - 1]
+
+  if context.exit === "" && at.raw === "break"
+    complain(
+      at,
+      "BLAST_CONTROL A parallel loop cannot break other workers. Use continue to skip this item."
+    )
+  end
+
+  return context
+end
+
+func resultWord(mut s: State, at: Token, answer: Value?): text
+  const kind = answer?.kind ?? "void"
+
+  if s.returns === "#infer"
+    if kind === "nil"
+      complain(at, "BLAST_FUNCTION Give the block an optional result type before returning nil.")
+    end
+
+    s.returns = kind
+  end
+
+  requireType(at, kind, s.returns)
+
+  if answer.nil?
+    return "0"
+  end
+
+  if answer.kind === "void"
+    complain(at, "BLAST_RETURN Return without a value in a void function.")
+  end
+
+  keep(mut s, answer)
+
+  return answer.code
+end
+
+export func transfer(mut s: State, at: Token, target: Loop?, answer: Value?, arm: bool)
+  let word = "0"
+
+  if target.nil?
+    word = resultWord(mut s, at, answer)
+  end
+
+  if !arm
+    need(mut s.src.cursor, ";")
+  end
+
+  if target.present?
+    releaseTo(mut s, target.depth)
+    jump(mut s, at.raw === "break" ? target.exit : target.step)
+  else
+    releaseTo(mut s, 0)
+
+    if s.options.bounded
+      mut s.body.steps.push(Instruction(op: "publish", args: ["out", word]))
+      exitCode(mut s, "0")
+    else
+      returnValue(mut s, word)
+    end
+  end
+
+  // An arm ends here. A statement may have unreachable statements after it.
+  if !arm
+    mark(mut s, "dead" + text(s.serial))
+
+    s.serial += 1
+  end
+end

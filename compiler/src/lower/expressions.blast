@@ -37,7 +37,7 @@ import "../check/parameters" {
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
 import "../check/patterns" { Coverage, patterns, checkCoverage }
-import "../check/presence" { Presence, given, inverted, combined, written }
+import "../check/presence" { Presence, common, given, inverted, combined, written }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
@@ -139,12 +139,14 @@ import "../syntax/cursor" {
   advance,
   fileDeclaration,
   signedArm,
+  endsStatement,
   startsMatch
 }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
 import "./cases" { bindFields, readFields }
+import "./control" { destination, transfer }
 
 func precedence(op: text): int
   if op === "||"
@@ -4497,6 +4499,29 @@ func postfix(mut s: State, hint: text, chained: bool = false)
   end
 end
 
+export func leave(mut s: State, at: Token, arm: bool = false)
+  const to = destination(s, at)
+
+  advance(mut s.src.cursor)
+
+  let answer: Value? = nil
+
+  if at.raw === "return" && !endsStatement(s.src.cursor) && !(arm && peek(s.src.cursor) === "end")
+    if to.present?
+      complain(
+        at,
+        "BLAST_RETURN A return here skips to the next item. Use a for loop to return a value from the function."
+      )
+    end
+
+    directValue(mut s, s.returns === "#infer" ? "" : s.returns)
+
+    answer = s.result
+  end
+
+  transfer(mut s, at, to, answer, arm)
+end
+
 export func raise(mut s: State, at: Token)
   advance(mut s.src.cursor)
   expression(mut s, 1, "")
@@ -4730,7 +4755,25 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   advance(mut s.src.cursor)
   expression(mut s, 1, "")
 
-  const subject = s.result
+  const outer = s.locals.length
+
+  let subject = s.result
+
+  // Store an action's subject with its enclosing locals. A return or
+  // loop transfer can bypass the common end of the match. The normal
+  // scope cleanup then owns the subject on each of those exits.
+  if actions && managed(subject.kind)
+    slot(mut s)
+
+    const address = s.reg
+
+    keep(mut s, subject)
+    store(mut s, address, subject.code)
+    bind(mut s, start, "#case" + address, subject.kind, false, true, address)
+
+    subject.owned = false
+  end
+
   const base = payload(subject.kind)
   const index = enumIndex(s.decls, base)
 
@@ -4760,6 +4803,8 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   let covered = Coverage()
   let arms: Arm[] = []
   let kind = ""
+  let joined: int[] = []
+  let reaches = false
 
   const tag = text(s.serial) + "_"
   const done = "caseDone" + tag
@@ -4819,8 +4864,25 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     if at.raw === "throw"
       raise(mut s, at)
       restore(mut s, depth)
+    else if at.raw === "return" || at.raw === "break" || at.raw === "continue"
+      if !actions
+        complain(at, "BLAST_MATCH Use " + at.raw + " in a standalone match.")
+      end
+
+      if kind !== "" && kind !== "void"
+        complain(at, "BLAST_MATCH A match cannot mix actions and values.")
+      end
+
+      kind = "void"
+
+      leave(mut s, at, arm: true)
+      restore(mut s, depth)
     else
       const context = caseHint(s, hint, kind)
+
+      if actions
+        s.exits = false
+      end
 
       parseExpression(mut s, 1, context, data, actions: actions)
 
@@ -4838,6 +4900,14 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
         kind = "void"
 
         restore(mut s, depth)
+
+        // A returning arm or an inner match with no live exit cannot
+        // change the facts known on the way to the next statement.
+        if !s.exits
+          joined = reaches ? common(joined, s.known) : s.known
+          reaches = true
+        end
+
         jump(mut s, done)
       else
         kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
@@ -4881,6 +4951,8 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     mark(mut s, done)
     drop(mut s, subject)
 
+    s.known = joined
+    s.exits = !reaches
     s.result = value("void", "")
   else
     if place === ""
@@ -4891,6 +4963,8 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
     finishMatch(mut s, subject, arms, kind, place, done)
   end
+
+  restore(mut s, outer)
 
   s.matching = enclosing
 end

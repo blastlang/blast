@@ -35,7 +35,6 @@ import "../ir/builder" {
   keep,
   snapshot,
   drop,
-  releaseTo,
   releaseAt,
   restore,
   writable
@@ -46,11 +45,10 @@ import "../ir/handlers" {
   setup,
   beginHandler,
   endHandler,
-  returnValue,
   resume
 }
 import "../ir/optional" { replaceLocal, unwrap }
-import "../ir/program" { Instruction, routine }
+import "../ir/program" { routine }
 import "../ir/ranges" { Walk, prepareRange, rangeBounds, rangeHead, rangePosition, rangeStep }
 import "../ir/tables" { setEntry, writableItems }
 import "../project/modules" { qualify }
@@ -73,6 +71,7 @@ import "./expressions" {
   integerOp,
   batchSize,
   expression,
+  leave,
   optionalInput,
   directValue,
   receiver,
@@ -351,7 +350,7 @@ func update(mut s: State)
   drop(mut s, s.result)
 end
 
-func effect(mut s: State, terminator: text)
+func effect(mut s: State, terminator: text): bool
   const start = token(s.src.cursor)
   const dispatch = terminator === ";" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
 
@@ -371,7 +370,7 @@ func effect(mut s: State, terminator: text)
   if op === "." && terminator === ";"
     iterationBlock(mut s, start)
 
-    return
+    return false
   end
 
   if endsStatement(s.src.cursor) && terminator === ";" && !assignmentOperator(op)
@@ -490,6 +489,8 @@ func effect(mut s: State, terminator: text)
   end
 
   need(mut s.src.cursor, terminator)
+
+  return dispatch && target.kind === "void" && s.exits
 end
 
 func headerEnd(mut s: State, wrapped: bool)
@@ -1335,88 +1336,6 @@ func loop(mut s: State)
   need(mut s.src.cursor, "end")
 end
 
-func exitStatement(mut s: State, t: Token)
-  let i = s.loops.length
-
-  while i > 0
-    i -= 1
-
-    const context = s.loops[i]
-
-    if context.isBlock
-      advance(mut s.src.cursor)
-
-      if !endsStatement(s.src.cursor)
-        complain(
-          t,
-          "BLAST_RETURN A return here skips to the next item. Use a for loop to return a value from the function."
-        )
-      end
-
-      need(mut s.src.cursor, ";")
-      releaseTo(mut s, context.depth)
-      jump(mut s, context.step)
-      mark(mut s, "dead" + text(s.serial))
-
-      s.serial += 1
-
-      return
-    end
-  end
-
-  if s.returns === ""
-    complain(t, "BLAST_RETURN Return belongs in a function.")
-  end
-
-  advance(mut s.src.cursor)
-
-  let word = "0"
-
-  if endsStatement(s.src.cursor)
-    if s.returns === "#infer"
-      s.returns = "void"
-    end
-
-    requireType(t, "void", s.returns)
-  else
-    const infer = s.returns === "#infer"
-
-    directValue(mut s, infer ? "" : s.returns)
-
-    if infer
-      if s.result.kind === "nil"
-        complain(t, "BLAST_FUNCTION Give the block an optional result type before returning nil.")
-      end
-
-      s.returns = s.result.kind
-    end
-
-    requireType(t, s.result.kind, s.returns)
-
-    if s.result.kind === "void"
-      complain(t, "BLAST_RETURN Return without a value in a void function.")
-    end
-
-    keep(mut s, s.result)
-
-    word = s.result.code
-  end
-
-  need(mut s.src.cursor, ";")
-  releaseTo(mut s, 0)
-
-  if s.options.bounded
-    mut s.body.steps.push(Instruction(op: "publish", args: ["out", word]))
-    exitCode(mut s, "0")
-  else
-    returnValue(mut s, word)
-  end
-
-  mark(mut s, "dead" + text(s.serial))
-
-  s.serial += 1
-end
-
 // Compile every clause into the same protected callback. A failed
 // filter falls through. A failure raised by the filter or body goes
 // straight to finally, never to another clause in this list.
@@ -1656,40 +1575,10 @@ func block(mut s: State)
       branch(mut s)
 
       done = done || s.exits
-    else if t.raw === "return"
-      exitStatement(mut s, t)
+    else if t.raw === "return" || t.raw === "break" || t.raw === "continue"
+      leave(mut s, t)
 
       done = true
-    else if t.raw === "break" || t.raw === "continue"
-      if s.loops.length === 0 || s.loops[s.loops.length - 1].isBlock
-        complain(t, "This statement needs an enclosing loop.")
-      end
-
-      const context = s.loops[s.loops.length - 1]
-
-      if context.exit === "" && t.raw === "break"
-        complain(
-          t,
-          "BLAST_CONTROL A parallel loop cannot break other workers. Use continue to skip this item."
-        )
-      end
-
-      releaseTo(mut s, context.depth)
-
-      done = true
-
-      if t.raw === "break"
-        jump(mut s, context.exit)
-      else
-        jump(mut s, context.step)
-      end
-
-      mark(mut s, "dead" + text(s.serial))
-
-      s.serial += 1
-
-      advance(mut s.src.cursor)
-      need(mut s.src.cursor, ";")
     else if t.raw === "import"
       complain(t, "BLAST_SYNTAX Put imports at the start of the file.")
     else if fileDeclaration(t.raw)
@@ -1704,7 +1593,9 @@ func block(mut s: State)
 
       complain(t, "BLAST_SYNTAX Put this declaration at the top level of the file.")
     else
-      effect(mut s, ";")
+      const exits = effect(mut s, ";")
+
+      done = done || exits
     end
 
     // Inner blocks have already recorded their more precise locations.

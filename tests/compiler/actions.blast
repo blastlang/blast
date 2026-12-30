@@ -129,3 +129,128 @@ test "a value match can still supply the receiver of a call" do
 
   expect(seen).toEqual(["prior", "now", "next"])
 end
+
+func selectBody(input: text?, mut trail: text[]): text
+  try
+    match decode(input)
+      empty => return "absent"
+
+      received(body) => match body
+        "" => throw "blank"
+        _ => return body
+      end
+    end
+  catch error
+    return error.message
+  finally
+    mut trail.push("closed")
+  end
+end
+
+test "returning a field retains it before leaving the case and runs finally" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  80.times do |i|
+    let trail: text[] = []
+
+    const actual = selectBody(" " + text(i) + " ", mut trail)
+    const absent = selectBody(nil, mut trail)
+    const blank = selectBody("  ", mut trail)
+
+    expect(actual).toEqual(text(i))
+    expect(absent).toEqual("absent")
+    expect(blank).toEqual("blank")
+    expect(trail).toEqual(["closed", "closed", "closed"])
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func route(words: text?[]): text[]
+  let trace: text[] = []
+
+  for word of words
+    try
+      match decode(word)
+        empty => continue
+        received(body) if body === "stop" => break
+        received(body) if urgent?(body) => continue
+        received(body) => ignore(body)
+      end
+
+      mut trace.push(word ?? "unexpected")
+    finally
+      mut trace.push(".")
+    end
+  end
+
+  return trace
+end
+
+test "loop transfers leave the subject, run cleanup once and skip later statements" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect(route(["one", nil, "!skip", "two", "stop", "extra"])).toEqual([
+      "one", ".", ".", ".", "two", ".", "."
+    ])
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func size(name: text?, stop: bool): int
+  match name
+    nil => match stop
+      true => return -1
+      false => return 0
+    end
+
+    _ => ignore(name)
+  end
+
+  return name.length
+end
+
+test "only continuing paths constrain the value after an action match" do
+  expect(size(nil, true)).toEqual(-1)
+  expect(size(nil, false)).toEqual(0)
+  expect(size("blast", true)).toEqual(5)
+end
+
+func append(word: text, mut words: text[])
+  match word
+    "-" => return
+    _ => ignore(word)
+  end
+
+  mut words.push(word)
+end
+
+test "bare returns leave a function or one iteration, depending on the enclosing block" do
+  let kept: text[] = []
+
+  ["abc", "", "-", "d"].each do |word|
+    match word
+      "" => return
+      _ => ignore(word)
+    end
+
+    append(word, mut kept)
+  end
+
+  expect(kept).toEqual(["abc", "d"])
+
+  const kinds = [0, 2, 8].map do |n|
+    match n
+      0 => return "absent"
+      _ => return text(n)
+    end
+  end
+
+  expect(kinds).toEqual(["absent", "2", "8"])
+end
