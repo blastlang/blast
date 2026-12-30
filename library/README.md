@@ -18,7 +18,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | Import | Operations | Behavior |
 |---|---|---|
 | `std:async` | `Outcome<T>`, `Completion`, `Cancellation`, `cancellation`, `deadline` | Inspect [async results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
-| `std:collections` | `Stack`, `Queue`, `Set`, `stack`, `queue`, `set` | Keep values in [removal order](#stacks-and-queues) or keep [distinct keys](#sets). |
+| `std:collections` | `Stack`, `Queue`, `Set`, `BitSet`, `stack`, `queue`, `set`, `bitSet` | Keep values in [removal order](#stacks-and-queues), keep [distinct keys](#sets) or track [integer IDs](#bit-sets). |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines` | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
@@ -119,6 +119,39 @@ This prints `{"added":true,"left":["fix","check"]}`. Use `set<int>()` or `set<te
 | `a.sameMembers?(b)` | Compare membership in any order. As with tables, `a === b` also compares insertion order. |
 
 Combining two sets leaves both inputs intact. The [set tests](../tests/compiler/sets.blast) cover duplicate keys, snapshots and repeated updates. The [implementation](collections.blast) uses a private table. Lookups use its hash index. Removing the last key normally clears one bucket. Removing an earlier key shifts later entries and rebuilds the index.
+
+## Bit sets
+
+Use `bitSet(capacity)` for a known range of nonnegative integers, such as tile numbers in a level. A set with capacity 128 can hold IDs 0 through 127. It uses one 64-bit word for every 64 possible IDs, rounded up. For sparse keys spread over a large range, consider [`Set<int>`](#sets).
+
+```blast
+import "std:collections" { bitSet }
+
+const blocked = bitSet(128, [64, 4])
+
+let visible = bitSet(128, [0, 4, 63, 64, 126])
+
+mut visible.add(127)
+
+const open = visible.difference(blocked)
+
+printJSON({tiles: open.values(), next: open.next(from: 5)})
+```
+
+This prints `{"tiles":[0,63,126,127],"next":63}`. `values()` allocates a sorted list. To walk a large set without building the list, call `next()` and then `next(id + 1)`. The starting position is inclusive. An invalid start or a search with no result returns `nil`.
+
+| Operation | Result |
+|---|---|
+| `ids.length()`, `ids.capacity()`, `ids.empty?` | Count present IDs, read the exclusive upper bound or check for an empty set. |
+| `ids.contains?(id)` | True if present. Out-of-range IDs are absent. |
+| `mut ids.add(id)`, `mut ids.remove(id)` | True if membership changed. Adding an out-of-range ID throws. Removing an absent ID returns false. |
+| `mut ids.clear()` | Empty the set and keep its capacity. |
+| `a.union(b)`, `a.symmetricDifference(b)` | IDs in either set, or in exactly one. Both use the larger capacity. |
+| `a.intersection(b)` | Shared IDs, using the smaller capacity. |
+| `a.difference(b)`, `a.complement()` | IDs unique to `a`, or every missing ID below its capacity. Both keep the capacity of `a`. |
+| `a.subset?(b)`, `a.disjoint?(b)`, `a.sameMembers?(b)` | Compare members across capacities. Equality with `===` also compares capacity. |
+
+Combining sets leaves the inputs intact. Assignments share storage until a write needs a private copy. The [implementation](collections.blast) accepts capacities from 0 to 1,073,741,824, limiting the bit buffer to 128 MiB. A materialized list needs eight bytes per member plus its header. The [tests](../tests/compiler/bitsets.blast) cover partial words, snapshots, invalid IDs and reusing a set without allocating.
 
 ## Text
 

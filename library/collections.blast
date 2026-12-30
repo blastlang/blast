@@ -1,3 +1,9 @@
+import "std:bits" {
+  bitAnd, bitOr, bitNot, bitXor, countOnes, shiftLeft, shiftRight, trailingZeros
+}
+import "std:internal" { zeroInts }
+import "std:math" { min }
+
 export type Stack<T>
   private items: T[]
 
@@ -217,4 +223,257 @@ export func set<K: Key>(values: K[] = []): Set<K>
   end
 
   return {items}
+end
+
+enum Combination
+  union
+  intersection
+  difference
+  symmetricDifference
+end
+
+// The high bit belongs to the set too. Shift a word to make a mask
+// without subtracting one from the minimum signed integer.
+func bit(value: int): int
+  return shiftLeft(1, bitAnd(value, 63))
+end
+
+export type BitSet
+  private limit: int
+  private words: int[]
+  private count: int
+
+  func capacity(): int
+    return this.limit
+  end
+
+  func length(): int
+    return this.count
+  end
+
+  func empty?
+    return this.count.zero?
+  end
+
+  func contains?(value: int)
+    if value < 0 || value >= this.limit
+      return false
+    end
+
+    return bitAnd(this.words[shiftRight(value, 6)], bit(value)) !== 0
+  end
+
+  mut func add(value: int): bool
+    if value < 0 || value >= this.limit
+      throw `Bit set index ${value} is outside 0..<${this.limit}.`
+    end
+
+    const index = shiftRight(value, 6)
+    const before = this.words[index]
+    const after = bitOr(before, bit(value))
+
+    if before === after
+      return false
+    end
+
+    this.words[index] = after
+    this.count += 1
+
+    return true
+  end
+
+  mut func remove(value: int): bool
+    if value < 0 || value >= this.limit
+      return false
+    end
+
+    const index = shiftRight(value, 6)
+    const before = this.words[index]
+    const after = bitAnd(before, bitNot(bit(value)))
+
+    if before === after
+      return false
+    end
+
+    this.words[index] = after
+    this.count -= 1
+
+    return true
+  end
+
+  mut func clear()
+    if this.empty?
+      return
+    end
+
+    for i of 0..<this.words.length
+      this.words[i] = 0
+    end
+
+    this.count = 0
+  end
+
+  func next(from: int = 0): int?
+    if from < 0 || from >= this.limit || this.empty?
+      return nil
+    end
+
+    let index = shiftRight(from, 6)
+    let word = bitAnd(this.words[index], shiftLeft(-1, bitAnd(from, 63)))
+
+    while word.zero?
+      index += 1
+
+      if index === this.words.length
+        return nil
+      end
+
+      word = this.words[index]
+    end
+
+    return index * 64 + trailingZeros(word)
+  end
+
+  func values(): int[]
+    if this.empty?
+      return []
+    end
+
+    let items = zeroInts(this.count)
+    let at = 0
+
+    for i in this.words
+      let word = this.words[i]
+
+      while word !== 0
+        const offset = trailingZeros(word)
+
+        items[at] = i * 64 + offset
+        at += 1
+        word = bitXor(word, shiftLeft(1, offset))
+      end
+    end
+
+    return items
+  end
+
+  func subset?(other: BitSet)
+    if this.empty?
+      return true
+    else if this.count > other.count
+      return false
+    end
+
+    for i in this.words
+      const word = this.words[i]
+
+      if word !== 0 && (i >= other.words.length || bitAnd(word, other.words[i]) !== word)
+        return false
+      end
+    end
+
+    return true
+  end
+
+  func sameMembers?(other: BitSet)
+    return this.count === other.count && this.subset?(other)
+  end
+
+  func disjoint?(other: BitSet)
+    if this.empty? || other.empty?
+      return true
+    end
+
+    for i of 0..<min(this.words.length, other.words.length)
+      if bitAnd(this.words[i], other.words[i]) !== 0
+        return false
+      end
+    end
+
+    return true
+  end
+
+  // The caller puts the result's capacity on the left. Keep any
+  // unmatched high words, and share the buffer until a word changes.
+  private func combine(other: BitSet, operation: Combination): BitSet
+    let words = this.words
+    let count = this.count
+
+    for i of 0..<min(words.length, other.words.length)
+      const a = words[i]
+      const b = other.words[i]
+
+      const next = match operation
+        union => bitOr(a, b)
+        intersection => bitAnd(a, b)
+        difference => bitAnd(a, bitNot(b))
+        symmetricDifference => bitXor(a, b)
+      end
+
+      if next !== a
+        words[i] = next
+        count += countOnes(next) - countOnes(a)
+      end
+    end
+
+    return {limit: this.limit, words, count}
+  end
+
+  func union(other: BitSet): BitSet
+    if this.limit < other.limit
+      return other.union(this)
+    end
+
+    return this.combine(other, Combination.union)
+  end
+
+  func intersection(other: BitSet): BitSet
+    if this.limit > other.limit
+      return other.intersection(this)
+    end
+
+    return this.combine(other, Combination.intersection)
+  end
+
+  func difference(other: BitSet): BitSet
+    return this.combine(other, Combination.difference)
+  end
+
+  func symmetricDifference(other: BitSet): BitSet
+    if this.limit < other.limit
+      return other.symmetricDifference(this)
+    end
+
+    return this.combine(other, Combination.symmetricDifference)
+  end
+
+  func complement(): BitSet
+    let words = this.words.map { |word| bitNot(word) }
+
+    const tail = bitAnd(this.limit, 63)
+
+    if tail !== 0
+      const last = words.length - 1
+
+      words[last] = bitAnd(words[last], shiftRight(-1, 64 - tail))
+    end
+
+    return {limit: this.limit, words, count: this.limit - this.count}
+  end
+end
+
+export func bitSet(capacity: int, values: int[] = []): BitSet
+  if capacity < 0 || capacity > 1_073_741_824
+    throw "A bit set needs a capacity between 0 and 1073741824."
+  end
+
+  const size = shiftRight(capacity + 63, 6)
+
+  let result = BitSet(limit: capacity, words: zeroInts(size), count: 0)
+
+  for value of values
+    mut result.add(value)
+  end
+
+  return result
 end

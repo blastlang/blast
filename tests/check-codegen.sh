@@ -169,6 +169,11 @@ x4a2
 [0,2,4,-1]
 [-1]
 [0,1,2]
+{"removed":true,"added":true,"saved":[0,1,63,64,127,130],"current":[0,1,64,127,128,130]}
+[[0,1,63,64,127,128,130],[1,64]]
+[[63],[0,63,127,128,130]]
+[64,130,null]
+[6,125,62]
 [true,false,false,true,false,false]
 [false,false,true,false,true,true]
 [false,false,true,false,true,false]

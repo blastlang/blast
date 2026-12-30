@@ -1,0 +1,257 @@
+import "std:collections" { BitSet, bitSet }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func overlap?(a: BitSet, b: BitSet)
+  return !a.disjoint?(b)
+end
+
+func scan(ids: BitSet): int[]
+  let items: int[] = []
+  let start = 0
+
+  while const value = ids.next(from: start)
+    mut items.push(value)
+
+    start = value + 1
+  end
+
+  return items
+end
+
+test "the empty domain has no high or low bits" do
+  let ids = bitSet(0)
+
+  const missing = mut ids.remove(0)
+
+  mut ids.clear()
+
+  expect(missing).toEqual(false)
+  expect(ids.empty?).toEqual(true)
+  expect(ids.next()).toEqual(nil)
+  expect(ids.complement().values()).toEqual([])
+  expect(ids.subset?(bitSet(9))).toEqual(true)
+  expect(ids.sameMembers?(bitSet(8))).toEqual(true)
+  expect(ids.union(bitSet(12)).capacity()).toEqual(12)
+  expect(ids.intersection(bitSet(12)).capacity()).toEqual(0)
+  expect(ids.difference(bitSet(12)).capacity()).toEqual(0)
+  expect(ids.disjoint?(ids)).toEqual(true)
+end
+
+test "sign bits, duplicates and gaps keep ascending traversal and stable counts" do
+  let ids = bitSet(260, [129, 64, 63, 1, 127, 1, 0, 257, 258, 63])
+
+  const same = mut ids.add(63)
+  const absent = mut ids.remove(128)
+  const added = mut ids.add(128)
+  const removed = mut ids.remove(129)
+
+  expect([same, absent, added, removed]).toEqual([false, false, true, true])
+  expect(ids.values()).toEqual([0, 1, 63, 64, 127, 128, 257, 258])
+  expect(ids.length()).toEqual(8)
+  expect(scan(ids)).toEqual(ids.values())
+  expect(ids.next()).toEqual(0)
+  expect(ids.next(2)).toEqual(63)
+  expect(ids.next(63)).toEqual(63)
+  expect(ids.next(64)).toEqual(64)
+  expect(ids.next(65)).toEqual(127)
+  expect(ids.next(129)).toEqual(257)
+  expect(ids.next(259)).toEqual(nil)
+  expect(ids.next(260)).toEqual(nil)
+  expect(ids.next(-1)).toEqual(nil)
+end
+
+test "the unused tail stays clear across every word boundary" do
+  for capacity of 0..193
+    const all = bitSet(capacity).complement()
+
+    expect(all.length()).toEqual(capacity)
+    expect(all.values()).toEqual((0..<capacity).map { |i| i })
+    expect(all.contains?(capacity)).toEqual(false)
+    expect(all.complement().empty?).toEqual(true)
+    expect(all.complement().values()).toEqual([])
+  end
+end
+
+test "mixed capacities preserve the result domain and leave both inputs intact" do
+  const a = bitSet(130, [0, 1, 63, 64, 66, 120, 128, 129])
+  const b = bitSet(66, [1, 63, 65])
+  const c = bitSet(512, [1, 63, 65])
+  const both = a.intersection(b)
+  const either = b.union(a)
+  const different = a.symmetricDifference(b)
+  const left = a.difference(b)
+
+  expect(both.values()).toEqual([1, 63])
+  expect(either.values()).toEqual([0, 1, 63, 64, 65, 66, 120, 128, 129])
+  expect(different.values()).toEqual([0, 64, 65, 66, 120, 128, 129])
+  expect(left.values()).toEqual([0, 64, 66, 120, 128, 129])
+  expect(b.difference(a).values()).toEqual([65])
+  expect(both.capacity()).toEqual(66)
+  expect(either.capacity()).toEqual(130)
+  expect(different.capacity()).toEqual(130)
+  expect(left.capacity()).toEqual(130)
+  expect(both.length()).toEqual(2)
+  expect(either.length()).toEqual(9)
+  expect(different.length()).toEqual(7)
+  expect(left.length()).toEqual(6)
+  expect(a.intersection(a)).toEqual(a)
+  expect(a.difference(a).empty?).toEqual(true)
+  expect(a.symmetricDifference(a).empty?).toEqual(true)
+  expect(b.symmetricDifference(a)).toEqual(different)
+  expect(a.union(b)).toEqual(either)
+  expect(b.intersection(a)).toEqual(both)
+  expect(overlap?(a, b)).toEqual(true)
+  expect(overlap?(left, b)).toEqual(false)
+  expect(b.subset?(a)).toEqual(false)
+  expect(a.subset?(b)).toEqual(false)
+  expect(both.subset?(a)).toEqual(true)
+  expect(c.subset?(b)).toEqual(true)
+  expect(c.sameMembers?(b)).toEqual(true)
+  expect(b.sameMembers?(c)).toEqual(true)
+  expect(b === c).toEqual(false)
+  expect(bitSet(129, [128]).subset?(b)).toEqual(false)
+  expect(a.values()).toEqual([0, 1, 63, 64, 66, 120, 128, 129])
+  expect(b.values()).toEqual([1, 63, 65])
+end
+
+test "out-of-domain changes cannot corrupt the count or the backing words" do
+  let ids = bitSet(65, [0, 64])
+  let failed = 0
+
+  for index of [-9223372036854775808, -1, 65, 9223372036854775807]
+    const removed = mut ids.remove(index)
+
+    expect(removed).toEqual(false)
+    expect(ids.contains?(index)).toEqual(false)
+    expect(ids.next(index)).toEqual(nil)
+
+    try
+      mut ids.add(index)
+    catch error
+      expect(error.message).toEqual(`Bit set index ${index} is outside 0..<65.`)
+
+      failed += 1
+    end
+  end
+
+  for capacity of [-9223372036854775808, -1, 1073741825, 9223372036854775807]
+    try
+      ids = bitSet(capacity)
+    catch error
+      expect(error.message).toEqual("A bit set needs a capacity between 0 and 1073741824.")
+
+      failed += 1
+    end
+  end
+
+  try
+    ids = bitSet(65, [0, 63, 65])
+  catch error
+    expect(error.message).toEqual("Bit set index 65 is outside 0..<65.")
+
+    failed += 1
+  end
+
+  expect(failed).toEqual(9)
+  expect(ids.values()).toEqual([0, 64])
+  expect(ids.length()).toEqual(2)
+end
+
+test "a unique set can fill, read, remove and clear without allocating" do
+  const bytes = managedBytes()
+
+  let ids = bitSet(65_536)
+
+  const footprint = managedBytes() - bytes
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let hits = 0
+
+  2.times do
+    for i of 0..<65_536
+      mut ids.add(i)
+    end
+
+    for i of 0..<65_536
+      if ids.contains?(i)
+        hits += 1
+      end
+
+      if i.odd?
+        mut ids.remove(i)
+      end
+    end
+
+    hits += ids.length()
+
+    mut ids.clear()
+
+    hits += ids.length()
+  end
+
+  const allocated = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  expect(footprint <= 8192 + 128).toEqual(true)
+  expect(hits).toEqual(196608)
+  expect(ids.empty?).toEqual(true)
+  expect(ids.capacity()).toEqual(65_536)
+  expect(ids.contains?(0)).toEqual(false)
+  expect(ids.contains?(65_534)).toEqual(false)
+  expect(allocated).toEqual(0)
+  expect(copied).toEqual(0)
+end
+
+test "snapshots share reads and detach on changed membership" do
+  let ids = bitSet(200, [1, 63, 127])
+
+  const saved = ids
+  const before = bufferCopies()
+  const duplicate = mut ids.add(1)
+  const absent = mut ids.remove(128)
+  const copies = bufferCopies() - before
+
+  expect(duplicate).toEqual(false)
+  expect(absent).toEqual(false)
+  expect(copies).toEqual(0)
+
+  mut ids.remove(127)
+  mut ids.add(64)
+
+  const changed = ids
+  const order = ids.values()
+
+  mut ids.clear()
+
+  expect(ids.empty?).toEqual(true)
+  expect(changed.values()).toEqual([1, 63, 64])
+  expect(order).toEqual([1, 63, 64])
+  expect(saved.values()).toEqual([1, 63, 127])
+end
+
+test "failed construction and changes to combined sets release all managed storage" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    const source = bitSet(137, [0, 1, 64, 128])
+
+    let result = source.union(bitSet(9))
+
+    mut result.remove(64)
+
+    try
+      result = bitSet(192, [1, 2, 193])
+    catch error
+      expect(error.message).toEqual("Bit set index 193 is outside 0..<192.")
+    end
+
+    expect(result.length()).toEqual(3)
+    expect(source.contains?(64)).toEqual(true)
+    expect(result.complement().complement()).toEqual(result)
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

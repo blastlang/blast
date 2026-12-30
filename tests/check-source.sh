@@ -10,7 +10,7 @@ trap 'exit 1' INT TERM HUP
 ./blast test --mutate tools/layers.blast
 ./blast graph --frozen compiler > "$work/modules"
 ./blast tools/layers.blast < "$work/modules"
-grep -qFx 'std:collections' "$work/modules"
+grep -qFx 'std:collections -> std:bits, std:internal, std:math' "$work/modules"
 printf '%s\n' 'std:collections -> src/syntax/lexer.blast' 'src/main.blast' > "$work/upward.graph"
 result=0
 ./blast tools/layers.blast < "$work/upward.graph" > "$work/out" 2> "$work/error" || result=$?
