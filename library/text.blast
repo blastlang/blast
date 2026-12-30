@@ -173,36 +173,73 @@ export func rt_textLength(s: text): int
   return countScalars(s, 0, byteLength(s))
 end
 
-// Byte length is an upper bound on the number of scalars. Check it
-// before walking, then stop at the first missing scalar.
-export func rt_textSlice(s: text, first: int, last: int, inclusive: bool): text?
+// Every scalar occupies at least one byte. Advancing by the remaining
+// scalar count in bytes cannot pass the target. Stop on a boundary,
+// count a whole block, then walk any short tail one scalar at a time.
+func seek(s: text, start: int, count: int): int
   const size = byteLength(s)
-  const endIndex = rt_sliceStop(size, first, last, inclusive)
+
+  let pos = start
+  let remaining = count
+
+  while remaining >= 32
+    if remaining > size - pos
+      return -1
+    end
+
+    const limit = pos + remaining
+    const stop = limit === size ? limit : previous(s, limit + 1)
+
+    remaining -= countScalars(s, pos, stop)
+    pos = stop
+  end
+
+  while remaining > 0
+    if pos === size
+      return -1
+    end
+
+    pos = next(s, pos)
+    remaining -= 1
+  end
+
+  return pos
+end
+
+export func rt_textSlice(s: text, first: int, last: int, inclusive: bool): text?
+  const endIndex = rt_sliceStop(byteLength(s), first, last, inclusive)
 
   if endIndex < 0
     return nil
   end
 
-  let pos = 0
-  let start = 0
+  const start = seek(s, 0, first)
 
-  for i of 0..<endIndex
-    if pos === size
-      return nil
-    end
-
-    pos = next(s, pos)
-
-    if i < first
-      start = pos
-    end
+  if start < 0
+    return nil
   end
 
-  return sliceBytes(s, start, pos)
+  const stop = seek(s, start, endIndex - first)
+
+  if stop < 0
+    return nil
+  end
+
+  return sliceBytes(s, start, stop)
 end
 
 export func rt_charAt(s: text, index: int): text?
-  return rt_textSlice(s, index, index, true)
+  if index < 0 || index >= byteLength(s)
+    return nil
+  end
+
+  const pos = seek(s, 0, index)
+
+  if pos < 0 || pos === byteLength(s)
+    return nil
+  end
+
+  return sliceBytes(s, pos, next(s, pos))
 end
 
 export func rt_lastChar(s: text): text?

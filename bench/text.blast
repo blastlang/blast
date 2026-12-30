@@ -66,6 +66,48 @@ func count(name: text, pattern: text, expected: int): Series
   return series(name, input, times)
 end
 
+func lookup(name: text, pattern: text, index: int, expected: text): Series
+  const input = repeat(pattern, 65536)
+
+  let times: int[] = []
+
+  55.times do
+    const at = blackBox(index)
+    const start = monotonicNanos()
+    const observed = input[at]
+    const elapsed = monotonicNanos() - start
+
+    if observed !== expected
+      fail(name + " read a different scalar.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return series(name, input, times)
+end
+
+func window(pattern: text): Series
+  const input = repeat(pattern, 65536)
+
+  let times: int[] = []
+
+  55.times do
+    const at = blackBox(655347)
+    const start = monotonicNanos()
+    const observed = input[at..<at + 6]
+    const elapsed = monotonicNanos() - start
+
+    if observed !== "456é語🚀"
+      fail("The slice missed its scalar boundaries.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return series("mixed window", input, times)
+end
+
 func miss(name: text, input: text, pattern: text): Series
   const re = regex(pattern)
 
@@ -120,7 +162,11 @@ const results = [
   miss("literal miss", input, "not here"),
   miss("class miss", input, "[A-Z]+"),
   miss("overlapping alternatives", repeat("a", 8192), "^(a|aa)+b$"),
-  capture(input + "ITEM:ED42")
+  capture(input + "ITEM:ED42"),
+  lookup("ASCII index", "abcdefghijklmnop", 1048569, "j"),
+  lookup("mixed index", mixed, 655352, "🚀"),
+  lookup("four-byte index", "🚀🚀🚀🚀", 262142, "🚀"),
+  window(mixed)
 ]
 
 const host = args[1]

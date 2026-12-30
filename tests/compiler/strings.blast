@@ -1,4 +1,5 @@
 import "std:text" { codePoint, countScalars, scalarAtByte, trim }
+import "std:perf" { heapAllocs }
 
 type Cart
   items: text[]
@@ -198,4 +199,41 @@ test "Unicode lengths on unaligned spans and both sides of a block boundary" do
   expect(problems).toEqual([
     "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE"
   ])
+end
+
+test "seeking by scalar works across block boundaries at every byte alignment" do
+  const alphabet = ["🪐", "🙂", "æ", "\u0000", "❄", "o", "\u0308", "四"]
+  const units = (0..<257).map { |i| alphabet[(i * 19) % 8] }
+
+  for prefix of 0..<32
+    const input = "a".repeat(prefix) + units.join()
+
+    for i in units
+      expect(input.get(i + prefix)).toEqual(units[i])
+      expect(input[i + prefix]).toEqual(units[i])
+    end
+
+    for width of [0, 1, 7, 31, 32, 33, 63, 64, 65, 128, 255, 256, 257]
+      const begin = prefix + units.length - width
+
+      expect(input[begin..<begin + width]).toEqual(units[units.length - width..<units.length].join())
+    end
+
+    expect(input.get(units.length + prefix)).toEqual(nil)
+    expect(input.get(0..units.length + prefix)).toEqual(nil)
+  end
+end
+
+test "a long multibyte seek needs no temporary buffers" do
+  const input = "🪐".repeat(65_536) + "xy"
+  const start = heapAllocs()
+  const item = input[65_536]
+  const part = input[65_535..65_537]
+  const absent = input.get(65_539)
+  const calls = heapAllocs() - start
+
+  expect(item).toEqual("x")
+  expect(part).toEqual("🪐xy")
+  expect(absent).toEqual(nil)
+  expect(calls).toEqual(2)
 end

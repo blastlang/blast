@@ -118,6 +118,8 @@ reject_series() {
 reject_series 's/"mean":[0-9.]*/"mean":-1/' 'reported mean'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 reject_series 's/"observations":\[/"observations":[0,/' 'four warmups'
+reject_series 's/"mixed index"/"four-byte index"/' 'Unexpected text workload'
+reject_series 's/"mixed window","inputBytes":1048576/"mixed window","inputBytes":1/' 'Unexpected text workload'
 native bench replay --json > "$work/series"
 native build tests/oracles/replay.blast -o "$work/verify-replay" > /dev/null
 verify="$work/verify-replay"
