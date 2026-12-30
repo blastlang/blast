@@ -540,6 +540,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
 | `items.min`, `items.max` | Smallest or largest [ordered value](#ordered-values), or `nil`. A range can answer directly from its endpoints. |
 | `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest ordered key, or `nil` for an empty collection. |
+| `items.sort`, `items.sortBy { \|x\| x.price }` | Order by value or by a key. [Ties keep their input order](#stable-sorting). |
 | `any?`, `all?`, `none?`, `count` | Test a predicate or count matches. The Boolean queries stop once the answer is known. |
 | `items.contains?(value)` | Membership in a list, range or text. |
 
@@ -567,6 +568,23 @@ The [invoice example](../examples/invoices.blast) groups records, then uses `map
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+### Stable sorting
+
+```blast
+const scores = ["Ada": 8, "Jo": 12, "Bea": 8]
+const ranking = scores.sort(descending: true)
+const byName = scores.sortBy { |points, name| name }
+
+printJSON(ranking.keys())
+printJSON(byName.keys())
+```
+
+The first line prints `["Jo","Ada","Bea"]`. Ada and Bea tied, so Ada keeps her place ahead of Bea. The second line prints `["Ada","Bea","Jo"]`. Both results are tables. Each name still maps to its score, and `scores` keeps its original order.
+
+Use `.sort` for [ordered values](#ordered-values). Use `.sortBy` to choose an ordered key for each item. The block runs once per item in input order and can take a second parameter for the index or table key. For example, `orders.sortBy(descending: true) { |order| order.total }` puts the largest total first. You can also pass a function as in `orders.sortBy(total, descending: true)`. If the key function throws, the query stops and propagates the error.
+
+Lists and ranges produce lists. Sorting preserves ties in both directions, so you can sort by a secondary key first, then by the primary key. See the [sorting tests](../tests/compiler/sorting.blast) for typed examples.
 
 ## Batches
 

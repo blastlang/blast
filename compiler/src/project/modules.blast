@@ -28,6 +28,7 @@ export type Source
   memberOffset: int = -1
   callOffset: int = -1
   settled: bool = false
+  sorting: bool = false
 end
 
 // A file name can itself contain punctuation used in a type argument.
@@ -71,6 +72,8 @@ export func standardFile(module: text): text
     return "async.blast"
   else if module === "std:collections"
     return "collections.blast"
+  else if module === "std:collections/sort"
+    return "sort.blast"
   else if module === "std:store"
     return "store.blast"
   else if module === "std:streams"
@@ -133,6 +136,19 @@ end
 func settledGroup(tokens: Token[]): bool
   for i in tokens
     if tokens[i].raw === "parallel" && tokens[i + 1].raw === "." && tokens[i + 2].raw === "settled"
+      return true
+    end
+  end
+
+  return false
+end
+
+// Resolve the implementation like any other library module. Files
+// without a sorting query do not pay for its templates or specializations.
+func sortingQuery(tokens: Token[]): bool
+  for i in tokens
+    if (tokens[i].raw === "." || tokens[i].raw === "?.") &&
+      (tokens[i + 1].raw === "sort" || tokens[i + 1].raw === "sortBy")
       return true
     end
   end
@@ -341,9 +357,14 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
   end
 
   const settled = settledGroup(c.tokens)
+  const sorting = sortingQuery(c.tokens)
 
   if settled
     load(mut modules, mut pending, project, "std:async")
+  end
+
+  if sorting
+    load(mut modules, mut pending, project, "std:collections/sort")
   end
 
   mut pending.dropLast()
@@ -356,7 +377,8 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     cursor: c,
     bindings: bindings,
     annotations: [],
-    settled
+    settled,
+    sorting
   ))
 end
 

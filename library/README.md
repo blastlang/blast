@@ -11,6 +11,8 @@ print(parts.join(" · "))
 
 This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) for records, lists, ordered tables, ranges, queries and optional values.
 
+Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting) without an import. Use `prices.sort` for ascending order or `orders.sortBy(descending: true) { |order| order.total }` to rank orders by total.
+
 ## Standard imports
 
 | Import | Operations | Behavior |

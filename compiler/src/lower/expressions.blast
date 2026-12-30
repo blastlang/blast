@@ -26,7 +26,7 @@ import "../check/members" {
   textMethods
 }
 import "../check/parameters" {
-  Parameters, applied, baseName, callable, label as typeName, opaque, requireOrdered,
+  Parameters, applied, baseName, callable, label as typeName, opaque, ordered, requireOrdered,
   signature, typeInputs
 }
 import "../check/hints" { note }
@@ -34,6 +34,7 @@ import "../check/optional" { optional, maybe, payload }
 import "../check/presence" { Presence, given, inverted, combined }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
+import "../check/sorting" { sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
   declared as callSignature, intrinsic, provided, requested
@@ -592,18 +593,12 @@ end
 
 // The surrounding annotation describes the result of the whole expression.
 // In wrap(value).size() it cannot establish the type of value.
-func resultHint(s: State, hint: text): text
-  const open = peek(s.src.cursor)
-
-  if hint === "" || (open !== "(" && open !== "[" && open !== "{")
-    return hint
-  end
-
+func afterGroup(tokens: Token[], start: int): int
+  const open = tokens[start].raw
   const close = open === "(" ? ")" : open === "[" ? "]" : "}"
-  const tokens = s.src.cursor.tokens
 
   let depth = 1
-  let i = s.src.cursor.pos + 1
+  let i = start + 1
 
   while i < tokens.length - 1
     const part = tokens[i].raw
@@ -614,27 +609,66 @@ func resultHint(s: State, hint: text): text
       depth -= 1
 
       if depth === 0
-        const next = tokens[i + 1].raw
-
-        if next === "??"
-          return maybe(hint)
-        end
-
-        const index = next === "[" && tokens[i].line === tokens[i + 1].line
-
-        if next === "." || next === "?." || index || next === "?" ||
-          precedence(next) > 0
-          return ""
-        end
-
-        return hint
+        return i + 1
       end
     end
 
     i += 1
   end
 
-  return ""
+  return -1
+end
+
+func resultHint(s: State, hint: text): text
+  const open = peek(s.src.cursor)
+
+  if hint === "" || (open !== "(" && open !== "[" && open !== "{")
+    return hint
+  end
+
+  const tokens = s.src.cursor.tokens
+
+  let i = afterGroup(tokens, s.src.cursor.pos)
+
+  // A sort preserves the shape of a collection literal. Look past its
+  // options and key block, stopping before any shape-changing query.
+  if open === "[" && element(payload(hint)) !== ""
+    while i >= 0 && i + 1 < tokens.length && tokens[i].raw === "."
+      const name = tokens[i + 1].raw
+
+      if name !== "sort" && name !== "sortBy"
+        break
+      end
+
+      i += 2
+
+      if tokens[i].raw === "("
+        i = afterGroup(tokens, i)
+      end
+
+      if i >= 0 && name === "sortBy" && tokens[i].raw === "{"
+        i = afterGroup(tokens, i)
+      end
+    end
+  end
+
+  if i < 0
+    return ""
+  end
+
+  const next = tokens[i].raw
+
+  if next === "??"
+    return maybe(hint)
+  end
+
+  const index = next === "[" && tokens[i - 1].line === tokens[i].line
+
+  if next === "." || next === "?." || index || next === "?" || precedence(next) > 0
+    return ""
+  end
+
+  return hint
 end
 
 func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut values: Value[])
@@ -2835,12 +2869,99 @@ func queryHint(s: State, name: text, hint: text): text
   return name === "filterMap" ? maybe(item) : item
 end
 
+func direction(mut s: State): Value
+  const at = token(s.src.cursor)
+
+  if at.raw !== "descending"
+    complain(at, "BLAST_QUERY Use descending: true to sort in reverse order.")
+  end
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, ":")
+  expression(mut s, 1, "bool")
+  requireType(at, s.result.kind, "bool")
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== ")"
+      complain(token(s.src.cursor), "BLAST_QUERY Supply descending at most once.")
+    end
+  end
+
+  return s.result
+end
+
+func sortValues(mut s: State, at: Token, base: Value, computed: Value, descending: Value)
+  let keys = computed
+  let values = [base]
+
+  if keys.kind === "" && base.kind !== "Range"
+    if keyType(base.kind) === ""
+      keys = value(base.kind, base.code)
+    else
+      invoke(mut s, "bl_get", [base.code, "1"])
+
+      keys = value(element(base.kind) + "[]", s.reg)
+    end
+  end
+
+  if keys.kind !== ""
+    mut values.push(keys)
+  end
+
+  mut values.push(descending)
+
+  const index = sortTarget(mut s.decls, at, base.kind, keys.kind)
+  const decl = s.decls[index]
+
+  sendCall(mut s, at, target(s, index), decl.modes, decl.result, mut values)
+end
+
 func query(mut s: State, base: Value, hint: text)
   advance(mut s.src.cursor)
 
   const at = token(s.src.cursor)
+  const sorting = at.raw === "sortBy"
 
-  let q = queryState(at.raw, text(s.serial), base, at)
+  advance(mut s.src.cursor)
+
+  let descending = value("bool", "0")
+
+  if (sorting || at.raw === "sort") && peek(s.src.cursor) === "("
+    const tokens = s.src.cursor.tokens
+    const first = s.src.cursor.pos + 1
+
+    if at.raw === "sort" || (first + 1 < tokens.length && tokens[first + 1].raw === ":")
+      advance(mut s.src.cursor)
+
+      if peek(s.src.cursor) === ")"
+        complain(at, "BLAST_QUERY Use .sort without parentheses or .sort(descending: true).")
+      end
+
+      const reverse = direction(mut s)
+
+      descending = reverse
+
+      need(mut s.src.cursor, ")")
+
+      if sorting && peek(s.src.cursor) !== "{"
+        complain(at, "BLAST_QUERY Follow sortBy(descending: ...) with a key block.")
+      end
+    end
+  end
+
+  if at.raw === "sort"
+    sortValues(mut s, at, base, value("", ""), descending)
+
+    return
+  end
+
+  // A key expression runs once per item, in input order. Borrow the
+  // collection here so it remains live while the ordering is applied.
+  const source = sorting ? value(base.kind, base.code) : base
+
+  let q = queryState(sorting ? "map" : at.raw, text(s.serial), source, at)
   let item = at
   let key = at
 
@@ -2848,11 +2969,9 @@ func query(mut s: State, base: Value, hint: text)
   item.raw = ""
   key.raw = ""
 
-  advance(mut s.src.cursor)
-
   const block = peek(s.src.cursor) === "{"
   const extreme = q.name === "min" || q.name === "max"
-  const context = queryHint(s, q.name, hint)
+  const context = queryHint(s, at.raw, hint)
 
   if q.name === "compact" && (block || peek(s.src.cursor) === "(")
     complain(
@@ -2884,12 +3003,23 @@ func query(mut s: State, base: Value, hint: text)
   else if peek(s.src.cursor) === "("
     advance(mut s.src.cursor)
     expression(mut s, 1, "")
-    need(mut s.src.cursor, ")")
 
     fn = s.result
 
+    if sorting && peek(s.src.cursor) === ","
+      advance(mut s.src.cursor)
+
+      if peek(s.src.cursor) !== ")"
+        const reverse = direction(mut s)
+
+        descending = reverse
+      end
+    end
+
+    need(mut s.src.cursor, ")")
+
     if !callable(fn.kind)
-      complain(at, "BLAST_QUERY Pass a function or give " + q.name + " a block.")
+      complain(at, "BLAST_QUERY Pass a function or give " + at.raw + " a block.")
     end
 
     contract = typeInputs(fn.kind)
@@ -2902,7 +3032,7 @@ func query(mut s: State, base: Value, hint: text)
       key.raw = "#key" + q.tag
     end
   else if q.name !== "sum" && q.name !== "compact" && !extreme
-    complain(at, "BLAST_QUERY Give " + q.name + " a block such as " + queryExample(q.name) + ".")
+    complain(at, "BLAST_QUERY Give " + at.raw + " a block such as " + queryExample(at.raw) + ".")
   end
 
   openQuery(mut s, mut q, item, key)
@@ -2938,6 +3068,10 @@ func query(mut s: State, base: Value, hint: text)
 
   closeQuery(mut s, q)
   drop(mut s, fn)
+
+  if sorting
+    sortValues(mut s, at, base, s.result, descending)
+  end
 end
 
 func callsMethod(s: State, kind: text): bool
@@ -3141,6 +3275,7 @@ func member(mut s: State, hint: text)
       const start = s.src.cursor.tokens[s.src.cursor.pos + 2]
 
       if start.offset === s.src.callOffset && start.raw === "(" && queryName(name) &&
+        (name !== "sort" || base.kind === "Range" || ordered(element(base.kind))) &&
         name !== "min" && name !== "max" && name !== "compact" && (name !== "mapValues" || table)
         throw toJSON({call: callback(name, base.kind)})
       end

@@ -1,0 +1,200 @@
+// Reorder indexes instead of repeatedly moving records. A strict comparison
+// keeps older rows ahead of later ties in either direction. A nil result
+// means the collection is already in order and can be shared unchanged.
+func positions<K: Ordered>(keys: K[], descending: bool): int[]?
+  const count = keys.length
+
+  let prefix = 1
+
+  while prefix < count
+    const a = keys[prefix - 1]
+    const b = keys[prefix]
+
+    if descending ? a < b : a > b
+      break
+    end
+
+    prefix += 1
+  end
+
+  if prefix >= count
+    return nil
+  end
+
+  if prefix === 1
+    let reversed = 2
+
+    while reversed < count
+      const a = keys[reversed - 1]
+      const b = keys[reversed]
+
+      if descending ? a >= b : a <= b
+        break
+      end
+
+      reversed += 1
+    end
+
+    if reversed === count
+      return (0..<count).map { |i| count - i - 1 }
+    end
+  end
+
+  // Insertion sort builds small runs. Skip comparisons in the known
+  // ordered prefix. Every later pass merges pairs of neighboring runs.
+  let rows = (0..<count).map { |i| i }
+  let width = 16
+  let start = 0
+
+  while start < count
+    const stop = start + width < count ? start + width : count
+
+    let i = start + 1 > prefix ? start + 1 : prefix
+
+    while i < stop
+      const key = keys[i]
+
+      let at = i
+
+      while at > start
+        const prior = rows[at - 1]
+        const other = keys[prior]
+
+        if descending ? key <= other : key >= other
+          break
+        end
+
+        rows[at] = prior
+        at -= 1
+      end
+
+      if at !== i
+        rows[at] = i
+      end
+
+      i += 1
+    end
+
+    start = stop
+  end
+
+  let buffer = rows
+
+  while width < count
+    start = 0
+
+    while start < count
+      const middle = start + width < count ? start + width : count
+      const stop = middle + width < count ? middle + width : count
+
+      let left = start
+      let right = middle
+      let at = start
+
+      while left < middle && right < stop
+        const i = rows[left]
+        const j = rows[right]
+        const a = keys[i]
+        const b = keys[j]
+
+        if descending ? b > a : b < a
+          buffer[at] = j
+          right += 1
+        else
+          buffer[at] = i
+          left += 1
+        end
+
+        at += 1
+      end
+
+      let rest = left < middle ? left : right
+
+      while at < stop
+        buffer[at] = rows[rest]
+        rest += 1
+        at += 1
+      end
+
+      start = stop
+    end
+
+    const previous = rows
+
+    rows = buffer
+    buffer = previous
+    width *= 2
+  end
+
+  return rows
+end
+
+func sortList<T, K: Ordered>(items: T[], keys: K[], descending: bool): T[]
+  if const order = positions(keys, descending)
+    return order.map { |i| items[i] }
+  end
+
+  return items
+end
+
+func sortNames<T, K: Ordered>(
+  items: T[by text], keys: K[], descending: bool
+): T[by text]
+  if const order = positions(keys, descending)
+    const names = items.keys()
+    const values = items.values()
+
+    let result: T[by text] = []
+
+    for i of order
+      mut result.setAt(names[i], values[i])
+    end
+
+    return result
+  end
+
+  return items
+end
+
+func sortNumbers<T, K: Ordered>(
+  items: T[by int], keys: K[], descending: bool
+): T[by int]
+  if const order = positions(keys, descending)
+    const numbers = items.keys()
+    const values = items.values()
+
+    let result: T[by int] = []
+
+    for i of order
+      mut result.setAt(numbers[i], values[i])
+    end
+
+    return result
+  end
+
+  return items
+end
+
+func sortRange<K: Ordered>(items: Range, keys: K[], descending: bool): int[]
+  if const order = positions(keys, descending)
+    const first = items.start
+
+    return order.map { |i| first + i }
+  end
+
+  return items.map { |i| i }
+end
+
+func sortSpan(items: Range, descending: bool): int[]
+  if !descending
+    return items.map { |n| n }
+  end
+
+  const last = items.last
+
+  if last === nil
+    return []
+  end
+
+  return items.map { |n, i| last - i }
+end

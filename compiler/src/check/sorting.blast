@@ -1,0 +1,64 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType }
+import "./instances" { specialize }
+import "./parameters" { applied, label, opaque, ordered, requireOrdered }
+import "./symbols" { Decl, findDecl }
+
+// Every operation below is an ordinary, typed Blast function. Check its
+// concrete signature before lowering a call to the installed library.
+export func sortTarget(mut decls: Decl[], at: Token, source: text, keys: text): int
+  const range = source === "Range"
+  const key = keyType(source)
+  const result = range ? "int[]" : source
+  const problem = "BLAST_PROVIDER The sorting library does not match this compiler."
+
+  let name = "sortSpan"
+  let types: text[] = []
+  let inputs = [source]
+
+  if keys !== ""
+    const score = element(keys)
+
+    if opaque(score)
+      requireOrdered(at, score)
+    else if !ordered(score)
+      const advice = at.raw === "sort" ? " Use sortBy to choose a key." : " Choose text, a number or a quantity."
+
+      complain(at, "BLAST_QUERY Cannot order " + label(score) + " values." + advice)
+    end
+
+    if range
+      name = "sortRange"
+    else
+      name = key === "int" ? "sortNumbers" : key === "text" ? "sortNames" : "sortList"
+
+      mut types.push(element(source))
+    end
+
+    mut types.push(score)
+    mut inputs.push(keys)
+  end
+
+  mut inputs.push("bool")
+
+  const base = "std:collections/sort::" + name
+
+  let index = findDecl(decls, base)
+
+  if index < 0 || decls[index].role !== "func"
+    complain(at, problem)
+  end
+
+  if !types.empty?
+    specialize(mut decls, index, types, at)
+
+    index = findDecl(decls, applied(base, types))
+  end
+
+  if index < 0 || decls[index].types !== inputs || decls[index].result !== result ||
+    decls[index].modes.contains?(true) || decls[index].asynchronous
+    complain(at, problem)
+  end
+
+  return index
+end

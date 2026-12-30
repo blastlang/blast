@@ -8,6 +8,23 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test tests/compiler/sorting.blast
+
+# Change only the private sorting module. Both variants must compile, run
+# and fail the independent rank check through the public query syntax.
+mkdir -p "$work/faults/bootstrap"
+cp blast "$work/faults"
+cp bootstrap/*.sh "$work/faults/bootstrap"
+cp -R library "$work/faults"
+for fault in 's/b > a : b < a/b >= a : b <= a/' 's/count - i - 1/i/'; do
+  sed "$fault" library/sort.blast > "$work/faults/library/sort.blast"
+  result=0
+  BLASTC="${BLASTC:-$PWD/out/blastc}" "$work/faults/blast" test --json tests/compiler/sorting.blast > "$work/report" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/error" || { cat "$work/error" "$work/report" >&2; exit 1; }
+  grep -Fq '"failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  grep -Fq '"function":"both directions put every original row at its independently computed rank"' "$work/report"
+done
+
 ./blast test tests/compiler/constants.blast
 ./blast test compiler/src/check/builtins_tests.blast
 ./blast test --mutate --json tests/compiler/arguments.blast > "$work/report"

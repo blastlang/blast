@@ -1,0 +1,216 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+// Count the elements that must precede each input. This reference never
+// compares two runs, swaps rows or calls a sorting operation.
+func rank(keys: int[], row: int, descending: bool): int
+  let total = 0
+
+  for i in keys
+    const prior = descending ? keys[i] > keys[row] : keys[i] < keys[row]
+
+    if prior || (keys[i] === keys[row] && i < row)
+      total += 1
+    end
+  end
+
+  return total
+end
+
+func expected(keys: int[], descending: bool): int[]
+  let result = (0..<keys.length).map { |i| -1 }
+
+  for i in keys
+    result[rank(keys, i, descending)] = i
+  end
+
+  return result
+end
+
+test "both directions put every original row at its independently computed rank" do
+  const sizes = [
+    0, 1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 95, 127, 128, 129, 255, 256, 257
+  ]
+
+  for size of sizes
+    const span = 0..<size
+    const indexes = span.map { |i| i }
+
+    const samples = [
+      indexes,
+      span.map { |i| -i },
+      span.map { |i| 0 },
+      span.map { |i| i % 7 },
+      span.map { |i| i < size - 1 ? i : -1 },
+      span.map { |i| (i * 197 + 337) % 113 - 51 }
+    ]
+
+    for descending of [false, true]
+      for keys of samples
+        const order = indexes.sortBy(descending: descending) { |i| keys[i] }
+
+        expect(order).toEqual(expected(keys, descending))
+      end
+    end
+  end
+end
+
+type Entry
+  name: text
+  cost: decimal
+  notes: text[] = []
+end
+
+func entries(): Entry[]
+  return [
+    Entry(name: "Tea", cost: 2.50, notes: ["green"]),
+    Entry(name: "Coffee", cost: 3.75),
+    Entry(name: "Milk", cost: 2.50),
+    Entry(name: "Water", cost: 0.00)
+  ]
+end
+
+func price(item: Entry): decimal
+  return item.cost
+end
+
+func ordered<T: Ordered>(rows: T[]): T[]
+  return rows.sort
+end
+
+func reorder<T, K: Ordered>(rows: T[], key: (T) => K, descending: bool = false): T[]
+  return rows.sortBy(key, descending: descending)
+end
+
+test "ascending and descending ties keep the source order" do
+  const source = entries()
+  const ascending = source.sortBy { |row| row.cost }
+  const descending = source.sortBy(descending: true) { |row| row.cost }
+
+  expect(ascending.map { |row| row.name }).toEqual(["Water", "Tea", "Milk", "Coffee"])
+  expect(descending.map { |row| row.name }).toEqual(["Coffee", "Tea", "Milk", "Water"])
+  expect(source.sortBy(price)).toEqual(ascending)
+  expect(source.sortBy(price, descending: true)).toEqual(descending)
+  expect(reorder(source, price)).toEqual(ascending)
+  expect(reorder(source, price, true)).toEqual(descending)
+
+  const byName = source.sortBy { |row| row.name.lowerASCII() }
+
+  expect(byName.map { |row| row.name }).toEqual(["Coffee", "Milk", "Tea", "Water"])
+  expect(source.map { |row| row.name }).toEqual(["Tea", "Coffee", "Milk", "Water"])
+end
+
+test "sorting works for ordered primitives and leaves types intact" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(ordered([high, 0, low])).toEqual([low, 0, high])
+  expect([1.s, 500.ms, 0.ms].sort).toEqual([0.s, 0.5.s, 1.s])
+  expect([2.5, -1.2, 0.0].sort(descending: true)).toEqual([2.5, 0.0, -1.2])
+  expect([1e300f, -5e-324f, 0f].sort).toEqual([-5e-324f, 0f, 1e300f])
+  expect(["é", "z", "𐀀", "a", ""].sort).toEqual(["", "a", "z", "é", "𐀀"])
+
+  const xs: int[] = [].sort
+  const ys: text[by int] = [].sortBy { |v| v }
+  const words: text[] = [3, 2, 1].sort.map { |n| text(n) }
+  const optional: int[]? = nil
+
+  expect(xs.empty?).toEqual(true)
+  expect(ys.empty?).toEqual(true)
+  expect(words).toEqual(["1", "2", "3"])
+  expect(optional?.sort).toEqual(nil)
+end
+
+test "tables move keys with values and retain lookups and independent updates" do
+  let sales = ["B": 2, "C": 1, "A": 2, "D": 1]
+  let sorted = sales.sort
+
+  expect(sorted.keys()).toEqual(["C", "D", "B", "A"])
+  expect(sorted.values()).toEqual([1, 1, 2, 2])
+  expect(sorted["B"]).toEqual(2)
+  expect(sorted["C"]).toEqual(1)
+  expect(sales.sortBy { |sale, key| key }.keys()).toEqual(["A", "B", "C", "D"])
+  expect(sales.sort(descending: true).keys()).toEqual(["B", "A", "C", "D"])
+
+  mut sorted.setAt("A", 0)
+  mut sales.remove("C")
+
+  expect(sales.keys()).toEqual(["B", "A", "D"])
+  expect(sales["A"]).toEqual(2)
+  expect(sorted["C"]).toEqual(1)
+
+  const indexed = [4: "a", 7: "t", 0: "k", 1: "m"]
+  const byParity = indexed.sortBy(descending: true) { |v, key| key % 2 }
+
+  expect(indexed.sort.keys()).toEqual([4, 0, 1, 7])
+  expect(byParity.keys()).toEqual([7, 1, 4, 0])
+  expect(byParity.values()).toEqual(["t", "m", "a", "k"])
+end
+
+test "ranges produce lists without overflowing either endpoint" do
+  const high = 9223372036854775807
+  const low = -9223372036854775808
+
+  expect((4..7).sort).toEqual([4, 5, 6, 7])
+  expect((4..1).sort(descending: true).empty?).toEqual(true)
+  expect((low..<low + 2).sort(descending: true)).toEqual([low + 1, low])
+  expect((high - 1..high).sort(descending: true)).toEqual([high, high - 1])
+  expect((2..<6).sortBy { |value, index| -index }).toEqual([5, 4, 3, 2])
+  expect((5..10).sortBy(descending: true) { |n| n % 3 }).toEqual([5, 8, 7, 10, 6, 9])
+end
+
+test "ordered inputs share storage until the first write" do
+  let input = [1, 2, 2, 3]
+
+  const before = heapAllocs()
+
+  let sorted = input.sort
+
+  const extra = heapAllocs() - before
+
+  expect(extra).toEqual(0)
+
+  sorted[1] = 4
+
+  mut input.push(5)
+
+  expect(input).toEqual([1, 2, 2, 3, 5])
+  expect(sorted).toEqual([1, 4, 2, 3])
+
+  const rows = entries()
+
+  let byCost = rows.sortBy(price)
+
+  mut byCost[1].notes.push("mint")
+
+  expect(rows[0].notes).toEqual(["green"])
+  expect(byCost[1].notes).toEqual(["green", "mint"])
+end
+
+func checkedKey(input: Entry): text
+  if input.name === "Milk"
+    throw "missing key"
+  end
+
+  return input.name.lowerASCII()
+end
+
+test "a failing transform releases partial keys and its temporary input" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  let failures = 0
+
+  64.times do
+    try
+      printJSON(entries().sortBy(checkedKey))
+    catch error
+      expect(error.message).toEqual("missing key")
+
+      failures += 1
+    end
+  end
+
+  expect(failures).toEqual(64)
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
