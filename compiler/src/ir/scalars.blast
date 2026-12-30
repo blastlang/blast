@@ -4,7 +4,8 @@ import "./program" { Instruction, Routine, Slot }
 // nil. Within one routine we can carry presence and payload separately
 // if no operation needs a real address or another owner.
 type Uses
-  sources: int[by text]
+  boxes: int[by text]
+  groups: int[by text] = []
   slots: bool[by text]
   roots: bool[by text]
   tags: bool[by text]
@@ -26,10 +27,18 @@ func createsBox?(steps: Instruction[], i: int)
     write.args[0] === item.result && write.args[1] === "0"
 end
 
-// Only propagate from a known definition to a local slot and its loads.
-// A second pass checks *all* operands, including earlier loads in loops
-// and alternate stores that disagree about which box reaches a slot.
-func follow(mut uses: Uses, fn: Routine)
+func link(mut edges: text[][by text], start: text, next: text)
+  if edges.has?(start)
+    mut edges[start].push(next)
+  else
+    mut edges.setAt(start, [next])
+  end
+end
+
+// A local and all boxes that can flow to it must agree on storage.
+// Collect loads before following writes so a loop can read the previous
+// iteration's value even when its first allocation is later in the IR.
+func follow(mut uses: Uses, fn: Routine): int
   const protected = fn.steps[0].op === "call" && fn.steps[0].target === "bl_enter_protected" &&
     fn.steps[0].args[4] === "roots"
 
@@ -39,34 +48,79 @@ func follow(mut uses: Uses, fn: Routine)
     end
   end
 
-  for i in fn.steps
-    const step = fn.steps[i]
+  let aliases: text[by text] = []
+
+  for step of fn.steps
     const args = step.args
 
-    if step.op === "store" && uses.slots.has?(args[0]) &&
-      !uses.sources.has?(args[0]) && uses.sources.has?(args[1])
-      mut uses.sources.setAt(args[0], uses.sources[args[1]])
-    else if step.op === "load" && uses.slots.has?(args[0]) && uses.sources.has?(args[0])
-      mut uses.sources.setAt(step.result, uses.sources[args[0]])
+    if step.op === "load" && uses.slots.has?(args[0])
+      mut aliases.setAt(step.result, args[0])
     else if protected && step.op === "offset" && args[0] === "roots"
       mut uses.roots.setAt(step.result, true)
     else if protected && step.op === "add" && args[1] === "1" && uses.slots.has?(args[0])
-      // The unwind frame uses slot address + 1 to follow a local owner.
-      // This registration can precede the first non-nil assignment.
+      // Unwinding follows a slot address tagged with a low bit.
       mut uses.tags.setAt(step.result, true)
+      mut aliases.setAt(step.result, args[0])
     end
   end
 
-  if !uses.tags.empty?
-    for step of fn.steps
-      if step.op === "add" && uses.tags.has?(step.result) && uses.sources.has?(step.args[0])
-        mut uses.sources.setAt(step.result, uses.sources[step.args[0]])
-      end
+  let edges: text[][by text] = []
+
+  for step of fn.steps
+    if step.op !== "store" || !uses.slots.has?(step.args[0])
+      continue
+    end
+
+    const dest = step.args[0]
+    const word = step.args[1]
+    const source = uses.boxes.has?(word) ? word : aliases.getOr(word, "")
+
+    // An unknown input is not a box. The full use check below rejects
+    // the whole connected component when it encounters that write.
+    if !source.empty? && source !== dest
+      link(mut edges, source, dest)
+      link(mut edges, dest, source)
     end
   end
+
+  let count = 0
+
+  // A use that exposes any one name blocks every box and local in
+  // its component. Traverse each edge at most once per direction.
+  for box of uses.boxes.keys()
+    if uses.groups.has?(box)
+      continue
+    end
+
+    count += 1
+
+    let work = [box]
+    let i = 0
+
+    mut uses.groups.setAt(box, count)
+
+    while i < work.length
+      for next of edges.getOr(work[i], [])
+        if !uses.groups.has?(next)
+          mut uses.groups.setAt(next, count)
+          mut work.push(next)
+        end
+      end
+
+      i += 1
+    end
+  end
+
+  for name of aliases.keys()
+    if const group = uses.groups.get(aliases[name])
+      mut uses.groups.setAt(name, group)
+    end
+  end
+
+  return count
 end
 
-func permits?(uses: Uses, step: Instruction, i: int, arg: int, source: int)
+func permits?(uses: Uses, step: Instruction, i: int, arg: int, group: int)
   const name = step.args[arg]
   const input = step.args[0]
 
@@ -76,11 +130,11 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, source: int)
     end
 
     if step.op === "load" || (step.op === "add" && uses.tags.has?(step.result))
-      return uses.sources.getOr(step.result, -1) === source
+      return uses.groups.getOr(step.result, -1) === group
     end
 
     return step.op === "store" && (step.args[1] === "0" ||
-      (uses.sources.getOr(step.args[1], -1) === source &&
+      (uses.groups.getOr(step.args[1], -1) === group &&
         !uses.slots.has?(step.args[1]) && !uses.tags.has?(step.args[1])))
   end
 
@@ -93,7 +147,7 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, source: int)
   end
 
   if step.op === "store"
-    return arg === 1 && uses.slots.has?(input) && uses.sources.getOr(input, -1) === source
+    return arg === 1 && uses.slots.has?(input) && uses.groups.getOr(input, -1) === group
   else if step.op === "eq" || step.op === "ne"
     return step.args[1 - arg] === "0"
   else if step.op === "call" && arg === 0
@@ -102,7 +156,7 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, source: int)
     end
 
     return step.result.empty? && (step.target === "bl_keep" || step.target === "bl_drop" ||
-      (step.target === "bl_put" && i === source + 1))
+      (step.target === "bl_put" && uses.boxes.get(name) === i - 1))
   end
 
   return step.op === "branch"
@@ -130,16 +184,16 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
         end
       end
 
-      const source = uses.sources.getOr(name, -1)
+      const group = uses.groups.getOr(name, -1)
 
-      if source < 0
+      if group < 0
         continue
       end
 
-      if !permits?(uses, step, i, arg, source)
-        mut uses.blocked.setAt(source, true)
+      if !permits?(uses, step, i, arg, group)
+        mut uses.blocked.setAt(group, true)
       else if step.op === "call" && step.target === "bl_get"
-        mut uses.reads.setAt(source, true)
+        mut uses.reads.setAt(group, true)
       end
     end
   end
@@ -148,17 +202,21 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
 end
 
 func eligible(uses: Uses, name: text): int
-  const source = uses.sources.getOr(name, -1)
+  const group = uses.groups.getOr(name, -1)
 
-  return source < 0 || uses.blocked.has?(source) ? -1 : source
+  return group < 0 || uses.blocked.has?(group) ? -1 : group
 end
 
-func payload(steps: Instruction[], source: int, value: text): text
+func payload(steps: Instruction[], uses: Uses, value: text): text
   if value === "0"
     return "0"
   end
 
-  return steps[source].result === value ? steps[source + 1].args[2] : "scalar_" + value
+  if const box = uses.boxes.get(value)
+    return steps[box + 1].args[2]
+  end
+
+  return "scalar_" + value
 end
 
 // A load snapshots both words. A later write to the slot cannot change
@@ -168,16 +226,16 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
   const args = step.args
 
   if step.op === "call"
-    if step.target === "bl_new" && eligible(uses, step.result) === i
+    if step.target === "bl_new" && eligible(uses, step.result) >= 0
       return
     end
 
     if !args.empty?
-      const source = eligible(uses, args[0])
+      const group = eligible(uses, args[0])
 
-      if source >= 0
+      if group >= 0
         if step.target === "bl_get" && !step.result.empty?
-          const input = payload(steps, source, args[0])
+          const input = payload(steps, uses, args[0])
 
           mut output.steps.push(Instruction(op: "add", args: [input, "0"], result: step.result))
         end
@@ -186,24 +244,24 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
       end
     end
   else if step.op === "load"
-    const source = eligible(uses, args[0])
+    const group = eligible(uses, args[0])
 
-    if source >= 0 && uses.reads.has?(source)
+    if group >= 0 && uses.reads.has?(group)
       mut output.steps.push(Instruction(
         op: "load", args: ["scalar_" + args[0]], result: "scalar_" + step.result
       ))
     end
   else if step.op === "store"
-    const source = eligible(uses, args[0])
+    const group = eligible(uses, args[0])
 
-    if source >= 0
-      if uses.reads.has?(source)
-        const word = payload(steps, source, args[1])
+    if group >= 0
+      if uses.reads.has?(group)
+        const word = payload(steps, uses, args[1])
 
         mut output.steps.push(Instruction(op: "store", args: ["scalar_" + args[0], word]))
       end
 
-      if args[1] === steps[source].result
+      if uses.boxes.has?(args[1])
         mut output.steps.push(step.with(args: [args[0], "1"]))
 
         return
@@ -218,9 +276,9 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
     return
   else if step.op === "branch" || step.op === "eq" || step.op === "ne"
     for j in args
-      const source = eligible(uses, args[j])
+      const group = eligible(uses, args[j])
 
-      if source >= 0 && args[j] === steps[source].result
+      if group >= 0 && uses.boxes.has?(args[j])
         let use = step
 
         mut use.args.setAt(j, "1")
@@ -235,25 +293,22 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
 end
 
 export func localScalars(fn: Routine): Routine
-  let sources: int[by text] = []
+  let boxes: int[by text] = []
 
   for i in fn.steps
     if fn.steps[i].target === "bl_new" && createsBox?(fn.steps, i)
-      mut sources.setAt(fn.steps[i].result, i)
+      mut boxes.setAt(fn.steps[i].result, i)
     end
   end
 
-  if sources.empty? || fn.parameters.any? { |name| name.startsWith?("scalar_") } ||
+  if boxes.empty? || fn.parameters.any? { |name| name.startsWith?("scalar_") } ||
     fn.slots.any? { |slot| slot.name.startsWith?("scalar_") }
     return fn
   end
 
-  const count = sources.length
+  let uses = Uses(boxes, slots: [], roots: [], tags: [], blocked: [], reads: [])
 
-  let uses = Uses(sources, slots: [], roots: [], tags: [], blocked: [], reads: [])
-
-  follow(mut uses, fn)
-
+  const count = follow(mut uses, fn)
   const isolated = inspect(mut uses, fn.steps)
 
   if !isolated || count === uses.blocked.length
@@ -263,9 +318,9 @@ export func localScalars(fn: Routine): Routine
   let result = fn.with(steps: [])
 
   for slot of fn.slots
-    const source = eligible(uses, slot.name)
+    const group = eligible(uses, slot.name)
 
-    if source >= 0 && uses.reads.has?(source)
+    if group >= 0 && uses.reads.has?(group)
       mut result.slots.push(Slot(name: "scalar_" + slot.name, words: 1))
     end
   end

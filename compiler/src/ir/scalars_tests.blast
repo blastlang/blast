@@ -43,7 +43,7 @@ test "only an immediate initialization of one unowned word qualifies" do
   expect(result.steps).toEqual([Instruction(op: "add", args: ["number", "0"], result: "raw")])
 end
 
-test "a returned, shared or reassigned address stays managed" do
+test "an address that escapes or receives an unknown value stays managed" do
   const create = call("bl_new", ["0", "1"], "box")
   const write = call("bl_put", ["box", "0", "number"])
 
@@ -72,7 +72,20 @@ test "a returned, shared or reassigned address stays managed" do
     save("a", "another"), load("a", "later"), call("bl_drop", ["later"])
   ])
 
-  expect(localScalars(changed)).toEqual(changed)
+  expect(localScalars(changed).steps).toEqual([
+    save("a", "1"), save("a", "1"), load("a", "later")
+  ])
+
+  for escape of [
+    call("use", ["box"]), call("use", ["another"]), call("use", ["later"]),
+    save("a", "other"), call("bl_put", ["another", "0", "other"])
+  ]
+    let observed = changed
+
+    mut observed.steps.push(escape)
+
+    expect(localScalars(observed)).toEqual(observed)
+  end
 end
 
 test "presence tests treat zero as a present payload and skip all payload storage" do
@@ -141,4 +154,66 @@ test "the error frame keeps real owners and clears both kinds of temporary roots
 
   expect(localScalars(exposed)).toEqual(exposed)
   expect(localScalars(input.with(parameters: ["scalar_a"])).steps).toEqual(input.steps)
+end
+
+test "both sources supply their own payload and a load can precede the first allocation" do
+  const input = block([
+    save("a", "0"), load("a", "prior"), save("b", "prior"),
+    call("bl_new", ["0", "1"], "x"), call("bl_put", ["x", "0", "number"]),
+    save("a", "x"), load("a", "held"),
+    call("bl_new", ["0", "1"], "y"), call("bl_put", ["y", "0", "other"]),
+    save("a", "y"), save("b", "held"), load("b", "again"),
+    call("bl_get", ["again", "0"], "old"), call("bl_get", ["y", "0"], "new")
+  ])
+
+  const output = localScalars(input)
+
+  expect(output.steps).toEqual([
+    save("scalar_a", "0"), save("a", "0"),
+    load("scalar_a", "scalar_prior"), load("a", "prior"),
+    save("scalar_b", "scalar_prior"), save("b", "prior"),
+    save("scalar_a", "number"), save("a", "1"),
+    load("scalar_a", "scalar_held"), load("a", "held"),
+    save("scalar_a", "other"), save("a", "1"),
+    save("scalar_b", "scalar_held"), save("b", "held"),
+    load("scalar_b", "scalar_again"), load("b", "again"),
+    Instruction(op: "add", args: ["scalar_again", "0"], result: "old"),
+    Instruction(op: "add", args: ["other", "0"], result: "new")
+  ])
+
+  expect(localScalars(output)).toEqual(output)
+
+  for name of ["a", "b", "x", "y", "prior", "held", "again"]
+    let observed = input
+
+    mut observed.steps.push(call("capture", [name]))
+
+    expect(localScalars(observed)).toEqual(observed)
+  end
+end
+
+test "a slot with an external owner only blocks connected uses" do
+  const kept = [
+    call("bl_new", ["0", "1"], "x"), call("bl_put", ["x", "0", "23"]),
+    save("a", "x"), save("a", "other"), load("a", "shared"), call("bl_drop", ["shared"])
+  ]
+
+  let body = kept
+
+  mut body.push(call("bl_new", ["0", "1"], "y"))
+  mut body.push(call("bl_put", ["y", "0", "0"]))
+  mut body.push(save("b", "y"))
+  mut body.push(load("b", "privateValue"))
+  mut body.push(call("bl_drop", ["privateValue"]))
+
+  let expected = kept
+
+  mut expected.push(save("b", "1"))
+  mut expected.push(load("b", "privateValue"))
+
+  expect(localScalars(block(body)).steps).toEqual(expected)
+
+  mut body.push(save("a", "privateValue"))
+
+  expect(localScalars(block(body))).toEqual(block(body))
 end

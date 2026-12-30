@@ -44,6 +44,38 @@ func spans(n: int): int
   return total
 end
 
+func history(count: int): int
+  let current: int? = nil
+  let total = 0
+
+  for i of 0..<count
+    const previous = current
+
+    match i % 5
+      0 => current = 0
+      1 => current = i
+      2 => current = nil
+      3 => current = -i
+      _ => current = previous
+    end
+
+    total += (current ?? 11) + (previous ?? 7)
+  end
+
+  return total
+end
+
+test "current and previous values use separate presence and payload words" do
+  const before = heapAllocs()
+  const result = history(100000)
+  const usage = heapAllocs() - before
+
+  // The five steps starting at 5k add 13 - 10k. In the first group
+  // the previous value is missing (7) instead of 2, adding another 5.
+  expect(result).toEqual(20000 * 13 - 5 * 20000 * 19999 + 5)
+  expect(usage).toEqual(0)
+end
+
 test "local lookup results use no managed storage in a loop" do
   const items = [0, 1, 2, 3]
   const rows = [0: 7, 1: -7, 3: 0]
@@ -75,16 +107,19 @@ func measure(count: int): Series[]
   const rows = [0: 7, 1: -7, 3: 0]
   const search = { || lookups(items, rows, count) }
   const bounds = { || spans(count) }
+  const transitions = { || history(count) }
 
   let positions = Series(name: "lookups")
   let ranges = Series(name: "ranges")
+  let updates = Series(name: "history")
 
   55.times do |i|
     sample(mut positions, search, 580000)
     sample(mut ranges, bounds, 2024992)
+    sample(mut updates, transitions, -1999639995)
   end
 
-  return [positions, ranges]
+  return [positions, ranges, updates]
 end
 
 if args.length !== 3

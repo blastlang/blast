@@ -337,7 +337,7 @@ We alternated which build went first across 20 pairs. Each process ran five warm
 ./blast bench optionals --json | ./blast tests/oracles/optionals.blast
 ```
 
-Each [workload](../bench/optionals.blast) runs 100,000 iterations. One combines successful and missing lookups in a list, an integer table and a range. The other uses literal ranges through indexing, endpoints and length. The inputs and callbacks are ready before timing. Both workloads check the sum after each measurement. The [report checker](../tests/oracles/optionals.blast) checks the four warmups and 51 timed observations per loop and requires zero managed allocations, buffer copies and retained bytes.
+Each [workload](../bench/optionals.blast) runs 100,000 iterations. `lookups` combines successful and missing lookups in a list, an integer table and a range. `ranges` uses literal ranges through indexing, endpoints and length. `history` reassigns an optional integer in a loop. The inputs and callbacks are ready before timing. Each workload checks its sum after every measurement. The [report checker](../tests/oracles/optionals.blast) checks the four warmups and 51 timed observations per loop and requires zero managed allocations, buffer copies and retained bytes.
 
 The [lifetime tests](../tests/compiler/scalars.blast) also keep results across closures, writes and errors. The [compiler rules](ARCHITECTURE.md#local-scalar-optionals) preserve normal ownership when a result escapes.
 
@@ -349,6 +349,22 @@ The same source at `fd6ebd1` ran against each compiler and its matching library.
 | `7304585` | 1,013.18 / 1,330.50 | 488.66 / 605.75 | 1,981,099 / 1,982,464 |
 
 The lookup and range loops returned 580,000 and 2,024,992 in every sample. The earlier compiler made 560,000 and 1,062,500 managed allocations per sample. The later one made zero in both loops. Neither copied buffers or retained additional managed bytes. Peak RSS includes the entire process and comes from `/usr/bin/time -l` for twelve processes per build. Inputs, including the table and list, were already live before measurement.
+
+#### Replacing an optional in a loop
+
+The `history` loop keeps the preceding value while switching between a present zero, the current index, `nil`, a negative index and the previous value. Each group of five iterations beginning at `5k` contributes `13 - 10k`, with an extra 5 for the initial missing predecessor. Over 100,000 steps the required total is −1,999,639,995.
+
+We ran the same three workloads with the compiler from `855305d` and with local assignments analyzed together. Across 18 pairs of processes each build ran first nine times. Each process had four warmups and 51 timed samples per workload. The table gives **mean / slowest** in microseconds over 918 timed samples per cell.
+
+| Workload | Before | After |
+|---|---:|---:|
+| Optional history | 1,279.69 / 1,526.00 | 153.42 / 199.42 |
+| Lookups | 1,129.43 / 1,338.50 | 1,126.95 / 1,617.25 |
+| Ranges | 528.11 / 641.08 | 528.64 / 622.08 |
+
+The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolution. Both builds used native Blast, managed accounting on, and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Linux guests were running at the same time.
+
+History went from 60,000 managed allocations per sample to zero. Both builds made zero buffer copies and retained zero bytes. Every sample matched its expected sum. Lookups and ranges used no managed allocations in either build. Their means changed by less than 0.3%, and the slowest lookup took longer after the change. Both executables were 212,104 bytes.
 
 ### Collection blocks and exact durations
 

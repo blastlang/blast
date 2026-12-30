@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 func read(values: int[], i: int): int?
   return values.get(i)
@@ -141,4 +141,99 @@ test "an unwind between a successful lookup and its last use releases only real 
   end
 
   expect(liveObjects()).toEqual(before)
+end
+
+func values(turns: int): int
+  let number: int? = nil
+  let check: bool? = nil
+  let total = 0
+
+  for i of 0..<turns
+    const prior = check
+
+    match i % 4
+      0 => check = false
+      1 => check = true
+      2 => check = nil
+      _ => check = prior
+    end
+
+    match check
+      false => number = 0
+      true => number = i
+      nil => number = nil
+    end
+
+    total += number ?? 9
+  end
+
+  return total
+end
+
+test "a present false or zero and a missing prior value survive a loop edge" do
+  const before = heapAllocs()
+  const total = values(400)
+  const count = heapAllocs() - before
+
+  expect(total).toEqual(100 * 19 + 4 * 4950)
+  expect(count).toEqual(0)
+end
+
+func snapshot(input: int?, change: int): () => int?
+  let current = input
+
+  if change >= 0
+    current = change
+  end
+
+  const kept = current
+
+  current = 7
+
+  return { || kept }
+end
+
+func guarded(change: int): text
+  try
+    let current: int? = nil
+
+    if change.negative?
+      current = -9223372036854775808
+    else
+      current = 9223372036854775807
+    end
+
+    const before = current
+
+    current = 0
+
+    if change.zero?
+      throw "stop"
+    end
+
+    return text(before) + "/" + text(current)
+  catch error
+    return error.message
+  end
+end
+
+test "an external owner can still escape and recovery ignores scalar temporaries" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  50.times do |i|
+    const saved = snapshot(read([i], 0), -1)
+    const missing = snapshot(nil, -1)
+    const replaced = snapshot(read([i], 0), 0)
+
+    expect(saved()).toEqual(i)
+    expect(missing()).toEqual(nil)
+    expect(replaced()).toEqual(0)
+    expect(guarded(-1)).toEqual("-9223372036854775808/0")
+    expect(guarded(0)).toEqual("stop")
+    expect(guarded(1)).toEqual("9223372036854775807/0")
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
 end
