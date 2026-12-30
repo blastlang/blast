@@ -1,0 +1,112 @@
+import "std:io" { fail }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:time" { monotonicNanos }
+
+import "./series" { Series, record, reportSeries }
+
+func lookups(values: int[], rows: int[by int], n: int): int
+  let total = 0
+
+  for i of 0..<n
+    const key = i % 5
+
+    total += values.indexOf(key) ?? -1
+
+    if const at = values.findIndex { |value| value > key }
+      total += at
+    else
+      total -= 1
+    end
+
+    total += (10..40).indexOf(key + 10) ?? -1
+    total += values.get(key) ?? 0
+    total += values.get(key).present? ? 1 : 0
+    total += rows.get(key) ?? 0
+  end
+
+  return total
+end
+
+func spans(n: int): int
+  let total = 0
+
+  for i of 0..<n
+    const limit = i % 8
+
+    total += (1..9).get(i % 9) ?? 0
+    total += (1..9)[i % 9]
+    total += (1..limit).first ?? -1
+    total += (1..<limit).last ?? -1
+    total += (1..limit).length
+    total += (limit..<10).start
+    total += (1..limit).empty? ? 1 : 0
+  end
+
+  return total
+end
+
+test "local lookup results use no managed storage in a loop" do
+  const items = [0, 1, 2, 3]
+  const rows = [0: 7, 1: -7, 3: 0]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const result = lookups(items, rows, 100000)
+  const usage = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  // Per five inputs the six terms sum to 5, 4, 10, 6, 4 and 0.
+  expect(result).toEqual(580000)
+  expect(usage).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+test "endpoint and scalar index operations consume literal bounds directly" do
+  const before = heapAllocs()
+  const sum = spans(100000)
+  const usage = heapAllocs() - before
+
+  // Both indexes sum to 45 per nine steps and have a final 1.
+  // The other terms contribute 6 + 19 + 28 + 28 + 1 per eight steps.
+  expect(sum).toEqual(2 * (11111 * 45 + 1) + 12500 * 82)
+  expect(usage).toEqual(0)
+end
+
+func sample(mut measurements: Series, run: () => int, expected: int)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const result = blackBox(run())
+  const elapsed = monotonicNanos() - start
+
+  record(mut measurements, elapsed, before, copies, bytes)
+
+  if result !== expected
+    fail(`Wrong ${measurements.name} result. Expected ${expected}, got ${result}.`)
+  end
+end
+
+func measure(count: int): Series[]
+  const items = [0, 1, 2, 3]
+  const rows = [0: 7, 1: -7, 3: 0]
+  const search = { || lookups(items, rows, count) }
+  const bounds = { || spans(count) }
+
+  let positions = Series(name: "lookups")
+  let ranges = Series(name: "ranges")
+
+  55.times do |i|
+    sample(mut positions, search, 580000)
+    sample(mut ranges, bounds, 2024992)
+  end
+
+  return [positions, ranges]
+end
+
+if args.length !== 3
+  fail("Use blast bench optionals or blast bench optionals --json.")
+end
+
+const count = 100000
+
+reportSeries(args, count, measure(count))

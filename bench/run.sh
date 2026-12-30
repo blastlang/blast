@@ -17,12 +17,12 @@ maximum=0
 raw=no
 usage() {
   printf '%s\n' 'Use blast bench kernels [--json] [--record NEW_DIR | --compare NEW_DIR].' >&2
-  printf '%s\n' 'Use blast bench files [--json], blast bench text [--json], blast bench replay [--json], blast bench frames [--json], blast bench ordering [--json], blast bench tables [--json], blast bench json [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
+  printf '%s\n' 'Use blast bench files [--json], blast bench text [--json], blast bench replay [--json], blast bench frames [--json], blast bench ordering [--json], blast bench tables [--json], blast bench json [--json], blast bench optionals [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
   exit 2
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    files|text|replay|frames|ordering|tables|json|telemetry) [ -z "$suite" ] || usage; suite=$1 ;;
+    files|text|replay|frames|ordering|tables|json|optionals|telemetry) [ -z "$suite" ] || usage; suite=$1 ;;
     --json) style=json ;;
     --enforce) policy=enforce ;;
     --raw) raw=yes ;;
@@ -90,7 +90,7 @@ measure() {
 if [ "$suite" = files ]; then
   mkdir "$work/corpus"
   (cd "$work" && ./measure --private-fixtures "$style" "$(uname -sm)")
-elif [ "$suite" = text ] || [ "$suite" = replay ] || [ "$suite" = frames ] || [ "$suite" = ordering ] || [ "$suite" = tables ] || [ "$suite" = json ]; then
+elif [ "$suite" != telemetry ]; then
   host=$(uname -smr)
   if [ "$(uname -s)" = Darwin ]; then host="$host $(/usr/sbin/sysctl -n machdep.cpu.brand_string)"; fi
   "$work/measure" "$style" "$host" "$(cc --version | head -1)"

@@ -29,6 +29,7 @@ for name in 'createsBox?' 'permits?' inspect; do
   done
 done
 ./blast test tests/compiler/scalars.blast
+./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
 
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term

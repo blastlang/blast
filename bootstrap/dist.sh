@@ -32,7 +32,7 @@ set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh tests/check-streams.sh tests/check-documents.sh \
   tests/check-workspace.sh tests/check-vendor.sh tests/oracles/migration/*.txt tests/check-bootstrap.sh tests/check-store.sh tests/check-database.sh tests/check-lazy.sh \
   tests/check-http.sh tests/check-tls.sh tests/check-board.sh tests/local-server.sh tests/check-editor.sh tests/oracles/editor.blast tests/oracles/host.blast \
-  tests/async-results.sh tests/path-inputs.sh tests/thread-start.sh tests/oracles/laps.blast tests/oracles/series.blast tests/oracles/text.blast tests/oracles/replay.blast tests/oracles/ordering.blast tests/oracles/tables.blast tests/oracles/json.blast tests/oracles/frames.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
+  tests/async-results.sh tests/path-inputs.sh tests/thread-start.sh tests/oracles/laps.blast tests/oracles/series.blast tests/oracles/text.blast tests/oracles/replay.blast tests/oracles/ordering.blast tests/oracles/tables.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/frames.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
 
 # Check every component before copying a nested source or diagnostic fixture.
 for file in "$@"; do
