@@ -75,7 +75,8 @@ for sanitizer in address thread; do
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
     tests/compiler/constants.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
     tests/compiler/reductions.blast tests/compiler/control.blast tests/compiler/search.blast \
-    tests/compiler/scalars.blast tests/compiler/products.blast library/range_tests.blast bench/optionals.blast \
+    tests/compiler/scalars.blast tests/compiler/products.blast tests/compiler/fill.blast \
+    library/range_tests.blast bench/optionals.blast \
     tests/compiler/keys.blast tests/compiler/sets.blast tests/compiler/unique.blast \
     tests/compiler/table-edits.blast tests/compiler/slices.blast tests/compiler/tally.blast \
     tests/compiler/scan.blast tests/compiler/appends.blast tests/compiler/json-input.blast tests/compiler/decoding.blast \

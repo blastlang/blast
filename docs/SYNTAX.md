@@ -526,6 +526,24 @@ This prints `{"before":{"stock":[[2,1],[4,6]]},"totals":[6,10]}`. Indexed writes
 
 A `T?` contains a value of type `T` or `nil`. Use `?.` to continue only when a value exists and `??` to evaluate a fallback only when it is missing. Use `prices.first ?? throw "No prices"` when a missing value should stop the operation. Zero, empty text and `false` are all present values. `text?[]` is a list of optional strings. `text[]?` is an optional list.
 
+Use `??=` to save a default in a writable optional. The right side runs only if the current value is `nil`.
+
+```blast
+type Settings
+  retries: int?
+  label: text?
+end
+
+let settings = Settings(retries: 0, label: nil)
+
+settings.retries ??= 3
+settings.label ??= "Local"
+
+printJSON(settings)
+```
+
+This prints `{"retries":0,"label":"Local"}`. You can fill a local, field or existing collection entry. Blast evaluates each index once. A missing key or invalid position fails before the fallback runs. A present value skips the write and leaves shared storage alone. The right side can itself be optional, so a missing fallback can leave the destination `nil`. See the [assignment tests](../tests/compiler/fill.blast).
+
 Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check an immutable binding once. When a missing value returns early, the rest of the function sees the payload.
 
 ```blast

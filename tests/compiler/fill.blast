@@ -1,0 +1,157 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects }
+
+type Settings
+  label: text?
+  values: int[]?
+end
+
+func fill<T>(mut value: T?, fallback: T)
+  value ??= fallback
+end
+
+func unavailable(): int
+  throw "fallback ran"
+end
+
+test "false, zero and empty text are present" do
+  let count: int? = nil
+  let enabled: bool? = false
+  let name: text? = ""
+
+  count ??= 0
+  count ??= unavailable()
+  enabled ??= true
+  name ??= "default"
+
+  expect(count).toEqual(0)
+  expect(enabled).toEqual(false)
+  expect(name).toEqual("")
+end
+
+test "the right side has the same type context as ordinary assignment" do
+  let title: text? = nil
+  let values: int[]? = nil
+  let limit: int? = nil
+
+  const missing: text? = nil
+
+  title ??= missing
+  values ??= []
+  limit ??= [0].first
+
+  expect(title.nil?).toEqual(true)
+  expect(values?.length).toEqual(0)
+
+  fill(mut title, "Blast")
+  fill(mut limit, 2)
+
+  expect(title).toEqual("Blast")
+  expect(limit).toEqual(0)
+end
+
+test "a present cell skips detachment and the entire fallback" do
+  let rows = [Settings(label: "kept", values: [1, 2])]
+
+  const saved = rows
+  const copies = bufferCopies()
+  const allocations = heapAllocs()
+
+  rows[0].label ??= "overwritten"
+  rows[0].values ??= [unavailable()]
+
+  const made = heapAllocs() - allocations
+  const moved = bufferCopies() - copies
+
+  expect(rows).toEqual(saved)
+  expect(made).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+test "an absent nested cell detaches on write and keeps the borrowed payload" do
+  let rows = [
+    Settings(label: nil, values: nil),
+    Settings(label: "second", values: [5])
+  ]
+
+  const saved = rows
+
+  rows[0].label ??= rows[1].label
+  rows[0].values ??= rows[1].values
+  rows[1].values = nil
+
+  expect(saved[0].label).toEqual(nil)
+  expect(saved[0].values).toEqual(nil)
+  expect(rows[0].label).toEqual("second")
+  expect(rows[0].values).toEqual([5])
+  expect(rows[1].values).toEqual(nil)
+end
+
+test "a missing key and an invalid position fail before a fallback" do
+  let rows: int?[by text] = ["kept": 0, "free": nil]
+  let values: int?[] = [nil]
+  let failures: text[] = []
+
+  try
+    rows["missing"] ??= unavailable()
+  catch error
+    mut failures.push(error.code)
+  end
+
+  try
+    values[1] ??= unavailable()
+  catch error
+    mut failures.push(error.code)
+  end
+
+  try
+    rows["free"] ??= unavailable()
+  catch error
+    mut failures.push(error.message)
+  end
+
+  expect(failures).toEqual(["BLAST_KEY", "BLAST_INDEX", "fallback ran"])
+  expect(rows["free"]).toEqual(nil)
+  expect(rows.length).toEqual(2)
+
+  rows["free"] ??= 4
+  rows["kept"] ??= unavailable()
+
+  expect(rows["free"]).toEqual(4)
+  expect(rows["kept"]).toEqual(0)
+end
+
+func resolve(n: int): text
+  let result: text? = n === 0 ? "" : nil
+
+  try
+    result ??= "value " + text(unavailable())
+  catch error
+    result ??= "caught " + error.message
+  end
+
+  return result ?? throw "no result"
+end
+
+test "recovery releases temporaries only on the branch that ran" do
+  const before = liveObjects()
+
+  100.times do
+    expect(resolve(0)).toEqual("")
+    expect(resolve(1)).toEqual("caught fallback ran")
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "an exclusive loop fills just the missing cells" do
+  let items: int?[] = [1, nil, 0, nil]
+
+  const saved = items
+
+  for mut item of items
+    item ??= -1
+  end
+
+  expect(items.compact).toEqual([1, -1, 0, -1])
+  expect(saved.compact).toEqual([1, 0])
+end

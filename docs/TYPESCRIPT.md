@@ -55,6 +55,7 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `JSON.parse(raw) as Task` | `parseJSON<Task>(raw)` |
 | `name !== undefined` | `name.present?` |
 | `name === undefined` | `name.nil?` |
+| `retries ??= 3` | `retries ??= 3` |
 | `Array.isArray(data)` | `data.array?` |
 | `items.filter(x => x.active)` | `items.select { \|x\| x.active }` |
 | `items.map((x, i) => x.price * i)` | `items.map { \|x, i\| x.price * i }` |

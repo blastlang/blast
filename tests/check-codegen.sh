@@ -36,6 +36,10 @@ done
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
 cat > "$work/expected" <<'RESULT'
+first
+fill
+second
+[null,8,0]
 816
 [false,true,true,true,false]
 [38,37,41,26,38]

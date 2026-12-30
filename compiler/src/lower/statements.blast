@@ -60,6 +60,7 @@ import "../syntax/cursor" {
   need,
   peek,
   token,
+  assignmentOperator,
   endsStatement,
   missingSemicolon
 }
@@ -405,16 +406,7 @@ func effect(mut s: State, terminator: text)
     return
   end
 
-  if (
-    endsStatement(s.src.cursor) &&
-    terminator === ";" &&
-    op !== "=" &&
-    op !== "+=" &&
-    op !== "-=" &&
-    op !== "*=" &&
-    op !== "/=" &&
-    op !== "%="
-  )
+  if endsStatement(s.src.cursor) && terminator === ";" && !assignmentOperator(op)
     const last = s.src.cursor.tokens[s.src.cursor.pos - 1].raw
     const blockCall = last === "}" && (start.raw === "await" || target.kind === "void")
 
@@ -424,7 +416,7 @@ func effect(mut s: State, terminator: text)
 
     drop(mut s, target)
   else
-    if op !== "=" && op !== "+=" && op !== "-=" && op !== "*=" && op !== "/=" && op !== "%="
+    if !assignmentOperator(op)
       if terminator === ")"
         complain(t, "BLAST_SYNTAX Use an assignment for the step of a for loop.")
       end
@@ -436,10 +428,30 @@ func effect(mut s: State, terminator: text)
       complain(start, "BLAST_IMMUTABLE Cannot assign to a read-only value.")
     end
 
+    const replace = op === "=" || op === "??="
+
+    let done = ""
+
+    if op === "??="
+      if !optional(target.kind)
+        complain(t, "BLAST_OPTIONAL Only an optional value can be filled with ??=.")
+      end
+
+      const tag = text(s.serial)
+
+      s.serial += 1
+      done = "filled" + tag
+
+      // The read already checked the path and computed each index once.
+      // A present value skips the fallback and any copy-on-write work.
+      branchTo(mut s, target.code, done, "missing" + tag)
+      mark(mut s, "missing" + tag)
+    end
+
     advance(mut s.src.cursor)
     expression(mut s, 1, target.kind)
 
-    const calculate = op !== "=" &&
+    const calculate = !replace &&
       (exact(target.kind) || exact(s.result.kind) || target.kind === "float" || s.result.kind === "float" || op === "/=")
 
     if calculate
@@ -448,7 +460,7 @@ func effect(mut s: State, terminator: text)
 
     requireType(t, s.result.kind, target.kind)
 
-    if op === "=" || calculate
+    if replace || calculate
       keep(mut s, s.result)
     end
 
@@ -460,7 +472,7 @@ func effect(mut s: State, terminator: text)
 
     const address = s.reg
 
-    if op === "=" || calculate
+    if replace || calculate
       if managed(target.kind)
         releaseAt(mut s, address)
       end
@@ -473,6 +485,11 @@ func effect(mut s: State, terminator: text)
       requireType(t, target.kind, "int")
       integerOp(mut s, t, target.code, s.result.code)
       store(mut s, address, s.reg)
+    end
+
+    if done !== ""
+      jump(mut s, done)
+      mark(mut s, done)
     end
   end
 

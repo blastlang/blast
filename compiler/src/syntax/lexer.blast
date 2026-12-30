@@ -415,10 +415,12 @@ func tokenize(source: text, file: text, firstOnly: bool): Token[]
         byteAt(source, pos + 1) === 60
         pos += 2
       else if (
-        (c === 61 || c === 33) &&
         pos + 1 < length &&
-        byteAt(source, pos) === 61 &&
-        byteAt(source, pos + 1) === 61
+        byteAt(source, pos + 1) === 61 &&
+        (
+          ((c === 61 || c === 33) && byteAt(source, pos) === 61) ||
+          (c === 63 && byteAt(source, pos) === 63)
+        )
       )
         pos += 2
       else if (
@@ -616,9 +618,21 @@ test "a predicate suffix leaves optional access and fallback intact" do
   expect(question("empty?", 5, "import")).toEqual(true)
   expect(question("name?.", 4, "")).toEqual(false)
   expect(question("name??", 4, "")).toEqual(false)
+  expect(question("name??=", 4, ".")).toEqual(false)
   expect(pair("?.")).toEqual(true)
   expect(pair("??")).toEqual(true)
   expect(pair("?(")).toEqual(false)
+end
+
+test "fallback assignment stays distinct from optional types and predicates" do
+  const source = "let x:int?=nil\nx??=row?.score??0\nprint(x.present?)"
+  const tokens = scan(source, "optional.blast").map { |t| t.raw }
+
+  expect(tokens).toEqual([
+    "let", "x", ":", "int", "?", "=", "nil",
+    "x", "??=", "row", "?.", "score", "??", "0",
+    "print", "(", "x", ".", "present?", ")", ""
+  ])
 end
 
 test "an import can supply a generic type used next to an assignment" do

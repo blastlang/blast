@@ -133,6 +133,7 @@ done
 ./blast test tests/compiler/quantities.blast
 ./blast test tests/compiler/binary.blast
 ./blast test tests/compiler/utf8.blast
+./blast test tests/compiler/fill.blast
 ./blast test --mutate --json tests/compiler/presence.blast > "$work/report"
 for name in 'canShip?' 'available?'; do
   for value in true false; do
