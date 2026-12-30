@@ -7,7 +7,7 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite }
+import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
 import "./select" { factors }
@@ -307,6 +307,80 @@ func offset(mut m: Machine, dst: int, a: int, b: int)
   end
 end
 
+func rotate(mut m: Machine, dst: int, src: int, amount: text, left: bool)
+  if immediate(amount)
+    const count = bitAnd(int(amount), 63)
+    const shift = left ? bitAnd(64 - count, 63) : count
+
+    emit(mut m, 0x93c00000 + src * 65536 + shift * 1024 + src * 32 + dst)
+
+    if m.listing
+      line(mut m, `ror ${reg(dst)}, ${reg(src)}, #${shift}`)
+    end
+
+    return
+  end
+
+  const count = read(mut m, amount, 1)
+
+  if left
+    // Hardware negation wraps even when the input is the sign bit.
+    emit(mut m, 0xcb0003e0 + count * 65536 + 16)
+
+    if m.listing
+      line(mut m, `neg x16, ${reg(count)}`)
+    end
+  end
+
+  three(mut m, 0x9ac02c00, "ror", dst, src, left ? 16 : count)
+end
+
+func transform(mut m: Machine, step: Instruction, dst: int)
+  const name = step.target
+  const src = read(mut m, step.args[2], 0)
+
+  if name === "rt_rotateLeft" || name === "rt_rotateRight"
+    rotate(mut m, dst, src, step.args[3], name === "rt_rotateLeft")
+  else if name === "rt_countOnes"
+    emit(mut m, 0x9e670000 + src * 32)
+    emit(mut m, 0x0e205800)
+    emit(mut m, 0x0e31b800)
+    emit(mut m, 0x0e013c00 + dst)
+
+    if m.listing
+      line(mut m, `fmov d0, ${reg(src)}`)
+      line(mut m, "cnt v0.8b, v0.8b")
+      line(mut m, "addv b0, v0.8b")
+      line(mut m, `umov w${dst}, v0.b[0]`)
+    end
+  else if name === "rt_bitNot"
+    emit(mut m, 0xaa2003e0 + src * 65536 + dst)
+
+    if m.listing
+      line(mut m, `mvn ${reg(dst)}, ${reg(src)}`)
+    end
+  else
+    const reverse = name === "rt_reverseBits" || name === "rt_trailingZeros"
+    const opcode = reverse ? 0xdac00000 : name === "rt_swapBytes" ? 0xdac00c00 : 0xdac01000
+
+    emit(mut m, opcode + src * 32 + dst)
+
+    if m.listing
+      const op = reverse ? "rbit" : name === "rt_swapBytes" ? "rev" : "clz"
+
+      line(mut m, `${op} ${reg(dst)}, ${reg(src)}`)
+    end
+
+    if name === "rt_trailingZeros"
+      emit(mut m, 0xdac01000 + dst * 32 + dst)
+
+      if m.listing
+        line(mut m, `clz ${reg(dst)}, ${reg(dst)}`)
+      end
+    end
+  end
+end
+
 func inlineCall(mut m: Machine, step: Instruction, dst: int)
   const name = step.target
   const args = step.args
@@ -321,6 +395,8 @@ func inlineCall(mut m: Machine, step: Instruction, dst: int)
     plus(mut m, dst, src, 32, false)
   else if name === "rt_floatBits"
     loadInto(mut m, args[2], dst)
+  else if wordTransform(name)
+    transform(mut m, step, dst)
   else if startsWith(name, "rt_bit")
     const a = read(mut m, args[2], 0)
     const b = read(mut m, args[3], 1)

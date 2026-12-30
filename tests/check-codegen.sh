@@ -9,12 +9,12 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, register allocation and 24 assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, register allocation and 26 assertion-based mutation checks passed.'
 
 ./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
 for value in true false; do
@@ -131,6 +131,10 @@ ice
 [-1,9223372036854775807,-131072,-9223372036854775808,1]
 ["-1/-1","4294967295/-4294967296","1/-9223372036854775808","The bit shift count is out of range.","The bit shift count is out of range."]
 Use a shift count from 0 through 63.
+[-1,0,64,64,0,0,0,0,0,0]
+[9223372036854775807,1,0,63,1,128,-9223372036854775808,-9223372036854775808,128,128]
+[-9223372036854775808,63,1,0,-2,-129,-4611686018427387905,-2,-129,-129]
+[-81985529216486896,32,7,0,-597899502893742976,-1167088121787636991,5001117282205630755,-3607663525500581461,2541551405711093505,2541551405711093505]
 [1,-9223372036854775808,9223372036854775807,9,-330,-1,-1,1,-9223372036854775807]
 ["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","0","BLAST_ZERO","BLAST_ZERO","BLAST_RANGE","BLAST_RANGE"]
 choose
@@ -186,10 +190,21 @@ grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
+    grep -Fq 'cnt v0.8b, v0.8b' "$work/asm"
+    grep -Fq 'addv b0, v0.8b' "$work/asm"
+    grep -Eq 'rbit x[0-9]+, x[0-9]+' "$work/asm"
+    grep -Eq 'clz x[0-9]+, x[0-9]+' "$work/asm"
+    grep -Eq 'rev x[0-9]+, x[0-9]+' "$work/asm"
+    grep -Eq 'ror x[0-9]+, x[0-9]+, x[0-9]+' "$work/asm"
     grep -Fq 'ldar x17, [' "$work/asm"
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Fq 'bsrq %rax, %rax' "$work/asm"
+    grep -Fq 'bsfq %rax, %rax' "$work/asm"
+    grep -Fq 'bswapq %rax' "$work/asm"
+    grep -Fq 'rolq %cl, %rax' "$work/asm"
+    grep -Fq 'rorq %cl, %rax' "$work/asm"
     grep -Fq 'cmpq $1, %rdx' "$work/asm"
     grep -Eq 'movq %r[a-z0-9]+, (0)?\(%r[a-z0-9]+, ?%r[a-z0-9]+, ?8\)' "$work/asm"
     grep -Fq 'imulq $-2147483648,' "$work/asm" ;;
@@ -198,8 +213,8 @@ if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/a
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
   exit 1
 fi
-if grep -Eq '(callq?|bl) _?rt_shift(Left|Right)' "$work/asm"; then
-  printf '%s\n' 'An integer shift unexpectedly used the portable fallback.' >&2
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits)' "$work/asm"; then
+  printf '%s\n' 'A word operation unexpectedly used the portable fallback.' >&2
   exit 1
 fi
 

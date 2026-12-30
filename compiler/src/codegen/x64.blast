@@ -6,7 +6,7 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite }
+import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
 import "./division" { Division, division, smallDivisor }
 import "./select" { factors }
 import "./encoding" { wide, word }
@@ -301,6 +301,127 @@ func condition(mut m: Machine, code: int, name: text)
   end
 end
 
+func rotate(mut m: Machine, amount: text, left: bool)
+  const op = left ? "rolq" : "rorq"
+  const code = left ? 0xc0 : 0xc8
+
+  if immediate(amount)
+    const count = bitAnd(int(amount), 63)
+
+    bytesOf(mut m, [0x48, 0xc1, code, count])
+
+    if m.listing
+      line(mut m, `${op} $${count}, %rax`)
+    end
+  else
+    loadInto(mut m, amount, 1)
+    bytesOf(mut m, [0x48, 0xd3, code])
+
+    if m.listing
+      line(mut m, `${op} %cl, %rax`)
+    end
+  end
+end
+
+// BSF and BSR leave the destination undefined for zero. Replace it using
+// ZF before reading it. For BSR, 127 xor 63 gives the required count 64.
+func countZeros(mut m: Machine, leading: bool)
+  literal(mut m, 1, leading ? 127 : 64)
+  bytesOf(mut m, [0x48, 0x0f, leading ? 0xbd : 0xbc, 0xc0])
+  bytesOf(mut m, [0x48, 0x0f, 0x44, 0xc1])
+
+  if m.listing
+    line(mut m, leading ? "bsrq %rax, %rax" : "bsfq %rax, %rax")
+    line(mut m, "cmoveq %rcx, %rax")
+  end
+
+  if leading
+    bytesOf(mut m, [0x48, 0x83, 0xf0, 63])
+
+    if m.listing
+      line(mut m, "xorq $63, %rax")
+    end
+  end
+end
+
+func splitWord(mut m: Machine, width: int, mask: int)
+  move(mut m, 2, 0)
+  bytesOf(mut m, [0x48, 0xc1, 0xea, width])
+
+  if m.listing
+    line(mut m, `shrq $${width}, %rdx`)
+  end
+
+  literal(mut m, 1, mask)
+end
+
+// The baseline target cannot assume POPCNT. Count pairs, nibbles and
+// bytes in parallel, then gather the eight byte counts in the top byte.
+func countOnes(mut m: Machine)
+  splitWord(mut m, 1, 0x5555555555555555)
+  pair(mut m, 0x21, "andq", 2, 1)
+  pair(mut m, 0x29, "subq", 0, 2)
+  splitWord(mut m, 2, 0x3333333333333333)
+  pair(mut m, 0x21, "andq", 0, 1)
+  pair(mut m, 0x21, "andq", 2, 1)
+  pair(mut m, 0x01, "addq", 0, 2)
+  splitWord(mut m, 4, 0x0f0f0f0f0f0f0f0f)
+  pair(mut m, 0x01, "addq", 0, 2)
+  pair(mut m, 0x21, "andq", 0, 1)
+  literal(mut m, 1, 0x0101010101010101)
+  bytesOf(mut m, [0x48, 0x0f, 0xaf, 0xc1, 0x48, 0xc1, 0xe8, 56])
+
+  if m.listing
+    line(mut m, "imulq %rcx, %rax")
+    line(mut m, "shrq $56, %rax")
+  end
+end
+
+func exchange(mut m: Machine, width: int, mask: int)
+  splitWord(mut m, width, mask)
+  pair(mut m, 0x21, "andq", 0, 1)
+  pair(mut m, 0x21, "andq", 2, 1)
+  bytesOf(mut m, [0x48, 0xc1, 0xe0, width])
+
+  if m.listing
+    line(mut m, `shlq $${width}, %rax`)
+  end
+
+  pair(mut m, 0x09, "orq", 0, 2)
+end
+
+func transform(mut m: Machine, step: Instruction)
+  const name = step.target
+
+  loadInto(mut m, step.args[2], 0)
+
+  if name === "rt_rotateLeft" || name === "rt_rotateRight"
+    rotate(mut m, step.args[3], name === "rt_rotateLeft")
+  else if name === "rt_leadingZeros" || name === "rt_trailingZeros"
+    countZeros(mut m, name === "rt_leadingZeros")
+  else if name === "rt_countOnes"
+    countOnes(mut m)
+  else if name === "rt_bitNot"
+    bytesOf(mut m, [0x48, 0xf7, 0xd0])
+
+    if m.listing
+      line(mut m, "notq %rax")
+    end
+  else
+    bytesOf(mut m, [0x48, 0x0f, 0xc8])
+
+    if m.listing
+      line(mut m, "bswapq %rax")
+    end
+
+    if name === "rt_reverseBits"
+      exchange(mut m, 1, 0x5555555555555555)
+      exchange(mut m, 2, 0x3333333333333333)
+      exchange(mut m, 4, 0x0f0f0f0f0f0f0f0f)
+    end
+  end
+end
+
 func inlineCall(mut m: Machine, step: Instruction)
   const name = step.target
   const args = step.args
@@ -315,6 +436,8 @@ func inlineCall(mut m: Machine, step: Instruction)
     memory(mut m, 0x8d, 0, src, -1, 32)
   else if name === "rt_floatBits"
     loadInto(mut m, args[2], 0)
+  else if wordTransform(name)
+    transform(mut m, step)
   else if startsWith(name, "rt_bit")
     loadInto(mut m, args[2], 0)
 

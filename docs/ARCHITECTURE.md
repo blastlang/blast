@@ -129,6 +129,12 @@ The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integ
 
 The [text runtime](../library/native/text.h) checks both UTF-8 boundaries before changing a destination. When a string supplies its own bytes, the copy uses the buffer after any growth or detachment. The [JSON encoder](../compiler/src/ir/json.blast) also [quotes text](../library/core.blast) directly into the surrounding document.
 
+## Word operations
+
+The [allocator](../compiler/src/codegen/allocation.blast) recognizes the [bit operations](../library/README.md#word-operations) implemented directly by both native targets. The portable target calls [Blast functions](../library/words.blast). Counts use the entire word. Rotations take the low six bits of the distance. Shift instructions still check the entire distance.
+
+On [Arm64](../compiler/src/codegen/arm.blast), bit reversal followed by a leading-zero count supplies the trailing-zero count. A byte-wise count and horizontal sum give the number of set bits. On [x86-64](../compiler/src/codegen/x64.blast), the zero flag selects a defined result after a bit scan. The set-bit count combines adjacent pairs, groups of four and bytes using baseline integer instructions. [Separate tests](../library/words_tests.blast) compare the portable calculations with the selected instructions.
+
 ## Checked native loops
 
 The compiler checks for an empty range before executing its body. A half-open walk compares the next item with the limit. A closed walk finishes at the endpoint before incrementing, even when a `continue` reaches the largest signed integer. A list walk computes the data address once. The retained snapshot or exclusive mutable borrow keeps that address valid for the traversal.

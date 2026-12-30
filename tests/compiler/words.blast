@@ -1,0 +1,97 @@
+import "std:bits" {
+  bitNot, countOnes, leadingZeros, trailingZeros, reverseBits, swapBytes, rotateLeft, rotateRight
+}
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:perf" { bufferCopies, heapAllocs }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func singleBits(): int[]
+  let words = [1]
+
+  for i of 1..<63
+    const previous = words[i - 1]
+
+    mut words.push(previous + previous)
+  end
+
+  mut words.push(low)
+
+  return words
+end
+
+export func checkWords()
+  const words = singleBits()
+
+  for i in words
+    const value = words[i]
+    const index = 8 * (7 - quotient(i, 8)) + i % 8
+
+    if countOnes(value) !== 1 || countOnes(bitNot(value)) !== 63 ||
+      leadingZeros(value) !== 63 - i || trailingZeros(value) !== i ||
+      reverseBits(value) !== words[63 - i] || swapBytes(value) !== words[index]
+      fail(`Wrong word transform at bit ${i}.`)
+    end
+
+    for count of -65..65
+      const left = (i + 128 + count) % 64
+      const right = (i + 128 - count) % 64
+
+      if rotateLeft(value, count) !== words[left] || rotateRight(value, count) !== words[right]
+        fail(`Wrong rotation of bit ${i} by ${count}.`)
+      end
+    end
+  end
+end
+
+export func transforms(value: int, distance: int): int[]
+  return [
+    bitNot(value), countOnes(value), leadingZeros(value), trailingZeros(value),
+    reverseBits(value), swapBytes(value), rotateLeft(value, distance), rotateRight(value, distance),
+    rotateLeft(value, bits: 8), rotateRight(value, bits: -8)
+  ]
+end
+
+test "every bit survives a full turn in either direction" do
+  checkWords()
+
+  expect(transforms(0, 0)).toEqual([-1, 0, 64, 64, 0, 0, 0, 0, 0, 0])
+  expect(transforms(low, low)).toEqual([high, 1, 0, 63, 1, 128, low, low, 128, 128])
+  expect(rotateRight(bits: high, value: 1)).toEqual(2)
+  expect(rotateLeft(1, high)).toEqual(low)
+  expect(rotateLeft(-1, low)).toEqual(-1)
+  expect(rotateRight(5, -128)).toEqual(5)
+end
+
+test "each bit operation accepts a signed word and returns one" do
+  expect(bitNot(0)).toEqual(-1)
+  expect(bitNot(low)).toEqual(high)
+  expect(countOnes(-1)).toEqual(64)
+  expect(countOnes(0x0123456789abcdef)).toEqual(32)
+  expect(leadingZeros(0)).toEqual(64)
+  expect(trailingZeros(0)).toEqual(64)
+  expect(trailingZeros(-8)).toEqual(3)
+  expect(swapBytes(0x0123456789abcd00)).toEqual(0x00cdab8967452301)
+  expect(reverseBits(0x0123456789abcd00)).toEqual(0x00b3d591e6a2c480)
+end
+
+test "dynamic word calculations stay in registers or on the stack" do
+  const values = [-1, 0, 3, 0x55, low, high]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let total = 0
+
+  for word of values
+    total += countOnes(reverseBits(rotateRight(swapBytes(word), word)))
+  end
+
+  const allocated = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  expect(total).toEqual(134)
+  expect(allocated).toEqual(0)
+  expect(copied).toEqual(0)
+end

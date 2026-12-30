@@ -32,7 +32,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:statistics` | `mean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Estimate a line and its standard errors](../docs/STATISTICS.md) from pairs of floating-point measurements. |
 | `std:tensor` | `Tensor<T>`, `tensor`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Check shapes and run batched predictions](../docs/TENSORS.md) with an explicit budget for tensor data. |
-| `std:bits` | `bitAnd`, `bitOr`, `bitXor`, `shiftLeft`, `shiftRight`, `floatBits`, `floatFromBits` | Operate on 64 bits. Right shifts fill with zero. Shift counts must be 0 through 63. |
+| `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
 | `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
@@ -187,6 +187,35 @@ printJSON({distance, samples, weight})
 - `sqrt`, `pow`, `hypot`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `log2` and `log10` take floats. Angles use radians. `floor`, `ceil`, `trunc` and `round` return integral floats. `round` resolves ties away from zero. Use `int` to convert a whole float in range.
 
 Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted line](../examples/fit.blast).
+
+## Word operations
+
+Every `int` has 64 bits. Bit operations use all of them, including the sign bit. The result is still a signed integer.
+
+```blast
+import "std:bits" { bitAnd, countOnes, trailingZeros, rotateLeft }
+
+const active = 0b10110000
+const visible = bitAnd(active, 0b00111111)
+
+print(countOnes(visible))
+print(trailingZeros(visible))
+print(rotateLeft(1, bits: 64))
+```
+
+This prints `2`, `4` and `1`. The first active visible bit is at position four, counting from zero at the right.
+
+| Operation | Behavior |
+|---|---|
+| `bitAnd`, `bitOr`, `bitXor`, `bitNot` | Combine two words or flip every bit in one word. |
+| `shiftLeft`, `shiftRight` | Shift by 0 through 63 bits, filling with zeros. Other counts raise `BLAST_RANGE`. |
+| `rotateLeft`, `rotateRight` | Wrap bits around the word. Every 64 steps is a full turn. A negative count reverses the direction. |
+| `countOnes` | Count set bits. `countOnes(-1)` is 64. |
+| `leadingZeros`, `trailingZeros` | Count zeros before the highest or after the lowest set bit. Both return 64 for zero. |
+| `reverseBits`, `swapBytes` | Reverse all 64 individual bits or reverse the order of eight bytes. |
+| `floatBits`, `floatFromBits` | Read a binary64 representation or convert a finite representation to `float`. Both signs of zero become zero. |
+
+The [word tests](../tests/compiler/words.blast) use powers of two to check each destination bit. The [portable implementations](words.blast) run in Blast.
 
 ## Implementation
 

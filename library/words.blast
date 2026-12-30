@@ -1,0 +1,77 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+
+export func rt_bitNot(value: int): int
+  return bitXor(value, -1)
+end
+
+export func rt_rotateLeft(value: int, bits: int): int
+  const count = bitAnd(bits, 63)
+  const back = bitAnd(64 - count, 63)
+
+  return bitOr(shiftLeft(value, count), shiftRight(value, back))
+end
+
+export func rt_rotateRight(value: int, bits: int): int
+  const count = bitAnd(bits, 63)
+  const back = bitAnd(64 - count, 63)
+
+  return bitOr(shiftRight(value, count), shiftLeft(value, back))
+end
+
+func exchange(value: int, width: int, mask: int): int
+  const even = shiftLeft(bitAnd(value, mask), width)
+  const odd = bitAnd(shiftRight(value, width), mask)
+
+  return bitOr(even, odd)
+end
+
+export func rt_swapBytes(value: int): int
+  const pairs = exchange(value, 8, 0x00ff00ff00ff00ff)
+  const words = exchange(pairs, 16, 0x0000ffff0000ffff)
+
+  return exchange(words, 32, 0x00000000ffffffff)
+end
+
+export func rt_reverseBits(value: int): int
+  const pairs = exchange(value, 1, 0x5555555555555555)
+  const groups = exchange(pairs, 2, 0x3333333333333333)
+  const octets = exchange(groups, 4, 0x0f0f0f0f0f0f0f0f)
+
+  return rt_swapBytes(octets)
+end
+
+// Count four columns separately so every partial sum fits in a signed
+// word, including inputs with all 64 bits set.
+export func rt_countOnes(value: int): int
+  const column = 0x1111111111111111
+  const low = bitAnd(value, column) + bitAnd(shiftRight(value, 1), column)
+  const high = bitAnd(shiftRight(value, 2), column) + bitAnd(shiftRight(value, 3), column)
+  const nibbles = low + high
+  const mask = 0x0f0f0f0f0f0f0f0f
+  const octets = bitAnd(nibbles, mask) + bitAnd(shiftRight(nibbles, 4), mask)
+  const pairs = octets + shiftRight(octets, 8)
+  const words = pairs + shiftRight(pairs, 16)
+
+  return bitAnd(words + shiftRight(words, 32), 127)
+end
+
+export func rt_leadingZeros(value: int): int
+  let filled = value
+
+  filled = bitOr(filled, shiftRight(filled, 1))
+  filled = bitOr(filled, shiftRight(filled, 2))
+  filled = bitOr(filled, shiftRight(filled, 4))
+  filled = bitOr(filled, shiftRight(filled, 8))
+  filled = bitOr(filled, shiftRight(filled, 16))
+  filled = bitOr(filled, shiftRight(filled, 32))
+
+  return 64 - rt_countOnes(filled)
+end
+
+export func rt_trailingZeros(value: int): int
+  if value === -9223372036854775808
+    return 63
+  end
+
+  return rt_countOnes(bitAnd(rt_bitNot(value), value - 1))
+end
