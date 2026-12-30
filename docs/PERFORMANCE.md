@@ -167,6 +167,8 @@ On this input validation has a budget of five managed allocations per row and ty
 
 ## Managed storage
 
+Run `./blast test tests/compiler/scalars.blast` to check two loops of 100,000 iterations. One combines successful and missing lookups in a list, an integer table and a range. The other walks literal ranges through indexing, endpoints and length. Both loops verify their totals and require zero managed allocations after input setup. The [tests](../tests/compiler/scalars.blast) also keep results across closures, writes and errors. The [compiler rules](ARCHITECTURE.md#local-scalar-optionals) preserve normal ownership when a result escapes.
+
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
 
 In a separate alternating comparison of the same six seeds, capping only the final resize left process peak RSS at 10,600,448 / 10,616,832 bytes. Earlier allocations can contribute to the peak. With the deferred reservation, mean / largest peak RSS was 8,366,763 / 8,372,224 bytes against 10,608,640 / 10,616,832 bytes for the original growth policy. Both builds used the new allocator and the same build options as above.

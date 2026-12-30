@@ -105,6 +105,14 @@ The [verifier](../compiler/src/ir/verify.blast) runs before and after simplifica
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
+### Local scalar optionals
+
+A scalar optional can use every bit pattern in the payload. A value that crosses a call or lives in a collection therefore uses a managed box for presence. An absent value uses the zero address.
+
+The [scalar pass](../compiler/src/ir/scalars.blast) follows a fresh single-word box through local stores and loads. It checks every use, including conflicting stores and reads on a loop edge. If the only observations are presence and the contained word, it separates the flag from the payload. A load snapshots both. A pure presence check needs only the flag. The unwinder must never release either word. A returned address, a capture, an unknown call or a writable alias prevents the substitution. The [IR tests](../compiler/src/ir/scalars_tests.blast) exercise these decisions.
+
+The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints available for scalar queries and [slices](../compiler/src/ir/slices.blast). Before adding an offset it checks that the offset is nonnegative and the sum fits. Before subtracting the start to find a position, it checks both endpoints. The [boundary tests](../library/range_tests.blast) compare the direct operations and the value library over 6,750 combinations.
+
 ## Building text
 
 The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.

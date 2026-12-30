@@ -1,5 +1,9 @@
 import "../syntax/diagnostics" { Token }
-import "./builder" { State, Value, invoke, op, slot, store, mark, jump, branchTo, site, drop }
+import "./builder" {
+  State, Value, value, invoke, effect, op, slot, store, mark, jump, branchTo, site, drop,
+  keep, take, unreachable
+}
+import "./optional" { present }
 
 export type Walk
   first: text = ""
@@ -50,7 +54,7 @@ end
 
 // Evaluate both bounds once before the first iteration. A sequential walk
 // can stop early even when the full count would overflow.
-export func rangeBounds(mut s: State, mut walk: Walk, source: Value)
+export func literalBounds(mut s: State, mut walk: Walk, source: Value)
   const index = literalCall(s, source)
 
   if index >= 0
@@ -67,7 +71,13 @@ export func rangeBounds(mut s: State, mut walk: Walk, source: Value)
     while s.body.steps.length > index
       mut s.body.steps.dropLast()
     end
-  else
+  end
+end
+
+export func rangeBounds(mut s: State, mut walk: Walk, source: Value)
+  literalBounds(mut s, mut walk, source)
+
+  if walk.first.empty?
     invoke(mut s, "bl_get", [source.code, "0"])
 
     walk.first = s.reg
@@ -93,22 +103,27 @@ export func prepareRange(mut s: State, mut walk: Walk, source: Value)
   store(mut s, walk.item, walk.first)
 end
 
-// Check for an empty range once. Later iterations branch straight to
-// the body after advancing. A closed final endpoint is never incremented.
-export func rangeHead(mut s: State, mut walk: Walk, tag: text, body: text, exit: text)
+// After the lower bound has been checked, testing the endpoint never
+// needs a length or an adjustment to the greatest representable int.
+func upperBound(mut s: State, walk: Walk, item: text, tag: text, body: text, exit: text)
   if walk.inclusive === "0" || walk.inclusive === "1"
-    op(mut s, walk.inclusive === "0" ? "slt" : "sle", [walk.first, walk.stop])
+    op(mut s, walk.inclusive === "0" ? "slt" : "sle", [item, walk.stop])
     branchTo(mut s, s.reg, body, exit)
   else
-    op(mut s, "slt", [walk.first, walk.stop])
+    op(mut s, "slt", [item, walk.stop])
     branchTo(mut s, s.reg, body, "atLimit" + tag)
     mark(mut s, "atLimit" + tag)
-    op(mut s, "eq", [walk.first, walk.stop])
+    op(mut s, "eq", [item, walk.stop])
     branchTo(mut s, s.reg, "endpoint" + tag, exit)
     mark(mut s, "endpoint" + tag)
     branchTo(mut s, walk.inclusive, body, exit)
   end
+end
 
+// Check for an empty range once. Later iterations branch straight to
+// the body after advancing. A closed final endpoint is never incremented.
+export func rangeHead(mut s: State, mut walk: Walk, tag: text, body: text, exit: text)
+  upperBound(mut s, walk, walk.first, tag, body, exit)
   mark(mut s, body)
   op(mut s, "load", [walk.item])
 
@@ -118,6 +133,184 @@ end
 export func rangePosition(mut s: State, walk: Walk, at: Token)
   site(mut s, at)
   invoke(mut s, "bl_sub", ["frame", s.location, walk.current, walk.first])
+end
+
+func storePresent(mut s: State, result: text, word: text)
+  present(mut s, value("int", word))
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+end
+
+func lastValue(mut s: State, walk: Walk): text
+  if walk.inclusive === "1"
+    return walk.stop
+  end
+
+  let adjustment = "-1"
+
+  if walk.inclusive !== "0"
+    op(mut s, "add", [walk.inclusive, "-1"])
+
+    adjustment = s.reg
+  end
+
+  // An exclusive nonempty range has stop > first. The decrement fits.
+  op(mut s, "add", [walk.stop, adjustment])
+
+  return s.reg
+end
+
+export func rangeProperty(mut s: State, at: Token, source: Value, name: text)
+  let walk = Walk()
+
+  if name === "start" || name === "stop" || name === "inclusive?"
+    literalBounds(mut s, mut walk, source)
+
+    const kind = name === "inclusive?" ? "bool" : "int"
+
+    if walk.first.empty?
+      const field = name === "start" ? "0" : name === "stop" ? "1" : "2"
+
+      invoke(mut s, "bl_get", [source.code, field])
+
+      s.result = value(kind, s.reg)
+
+      drop(mut s, source)
+    else
+      const word = name === "start" ? walk.first : name === "stop" ? walk.stop : walk.inclusive
+
+      s.result = value(kind, word)
+    end
+
+    return
+  end
+
+  rangeBounds(mut s, mut walk, source)
+
+  if name === "length"
+    site(mut s, at)
+    invoke(mut s, "rt_rangeCount", ["frame", s.location, walk.first, walk.stop, walk.inclusive])
+
+    s.result = value("int", s.reg)
+
+    return
+  end
+
+  const empty = name === "empty?"
+
+  if empty && (walk.inclusive === "0" || walk.inclusive === "1")
+    op(mut s, walk.inclusive === "0" ? "sge" : "sgt", [walk.first, walk.stop])
+
+    s.result = value("bool", s.reg)
+
+    return
+  end
+
+  const tag = text(s.serial)
+  const done = "rangeProperty" + tag
+
+  slot(mut s)
+
+  const result = s.reg
+
+  store(mut s, result, empty ? "1" : "0")
+  upperBound(mut s, walk, walk.first, tag, "nonempty" + tag, done)
+  mark(mut s, "nonempty" + tag)
+
+  if empty
+    store(mut s, result, "0")
+  else if name === "first"
+    storePresent(mut s, result, walk.first)
+  else
+    const word = lastValue(mut s, walk)
+
+    storePresent(mut s, result, word)
+  end
+
+  jump(mut s, done)
+  mark(mut s, done)
+  op(mut s, "load", [result])
+  take(mut s, empty ? "bool" : "int?", s.reg)
+end
+
+export func searchRange(mut s: State, at: Token, walk: Walk, position: bool)
+  const tag = text(s.serial)
+  const done = "searched" + tag
+
+  slot(mut s)
+
+  const result = s.reg
+
+  store(mut s, result, "0")
+  op(mut s, "slt", [walk.current, walk.first])
+  branchTo(mut s, s.reg, done, "checkStop" + tag)
+  mark(mut s, "checkStop" + tag)
+  upperBound(mut s, walk, walk.current, tag, "inside" + tag, done)
+  mark(mut s, "inside" + tag)
+
+  if position
+    rangePosition(mut s, walk, at)
+    storePresent(mut s, result, s.reg)
+  else
+    store(mut s, result, "1")
+  end
+
+  jump(mut s, done)
+  mark(mut s, done)
+  op(mut s, "load", [result])
+  take(mut s, position ? "int?" : "bool", s.reg)
+end
+
+// For a nonnegative index, flipping its low 63 bits computes max - index.
+// Check that bound before adding so the portable and native paths never
+// rely on signed overflow. A failed lookup is nil or an index error.
+export func rangeItem(mut s: State, at: Token, walk: Walk, index: text, required: bool)
+  const tag = text(s.serial)
+  const missing = "outside" + tag
+  const done = "readRange" + tag
+
+  let result = ""
+
+  if required
+    s.serial += 1
+  else
+    slot(mut s)
+
+    result = s.reg
+
+    store(mut s, result, "0")
+  end
+
+  op(mut s, "slt", [index, "0"])
+  branchTo(mut s, s.reg, missing, "canAdd" + tag)
+  mark(mut s, "canAdd" + tag)
+  op(mut s, "xor", [index, "9223372036854775807"])
+  op(mut s, "sgt", [walk.first, s.reg])
+  branchTo(mut s, s.reg, missing, "offsetRange" + tag)
+  mark(mut s, "offsetRange" + tag)
+  op(mut s, "add", [walk.first, index])
+
+  const item = s.reg
+
+  upperBound(mut s, walk, item, tag, "inside" + tag, missing)
+  mark(mut s, missing)
+
+  if required
+    site(mut s, at)
+    effect(mut s, "bl_error", ["frame", s.location, "1", "0"])
+    unreachable(mut s)
+    mark(mut s, "inside" + tag)
+
+    s.result = value("int", item)
+  else
+    jump(mut s, done)
+    mark(mut s, "inside" + tag)
+    storePresent(mut s, result, item)
+    jump(mut s, done)
+    mark(mut s, done)
+    op(mut s, "load", [result])
+    take(mut s, "int?", s.reg)
+  end
 end
 
 export func rangeStep(mut s: State, walk: Walk, tag: text, body: text, exit: text)

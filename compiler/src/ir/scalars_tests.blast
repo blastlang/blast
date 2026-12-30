@@ -1,0 +1,144 @@
+import "./program" { Instruction, Routine, Slot, routine }
+import "./scalars" { localScalars }
+
+func call(name: text, args: text[], result: text = ""): Instruction
+  return Instruction(op: "call", target: name, args, result)
+end
+
+func save(address: text, word: text): Instruction
+  return Instruction(op: "store", args: [address, word])
+end
+
+func load(address: text, result: text): Instruction
+  return Instruction(op: "load", args: [address], result)
+end
+
+func block(steps: Instruction[]): Routine
+  const storage = [Slot(name: "a", words: 1), Slot(name: "b", words: 1)]
+
+  return routine("example", ["number", "other"]).with(slots: storage, steps)
+end
+
+test "only an immediate initialization of one unowned word qualifies" do
+  const create = call("bl_new", ["0", "1"], "box")
+  const write = call("bl_put", ["box", "0", "number"])
+  const read = call("bl_get", ["box", "0"], "raw")
+  const drop = call("bl_drop", ["box"])
+
+  for steps of [
+    [create.with(args: ["1", "1"]), write, read, drop],
+    [create.with(args: ["0", "2"]), write, read, drop],
+    [create, write.with(args: ["other", "0", "number"]), read, drop],
+    [create, write.with(result: "alias"), read, drop],
+    [create, write.with(args: ["box", "1", "number"]), read, drop],
+    [create, drop]
+  ]
+    const original = block(steps)
+
+    expect(localScalars(original)).toEqual(original)
+  end
+
+  const result = localScalars(block([create, write, read, drop]))
+
+  expect(result.steps).toEqual([Instruction(op: "add", args: ["number", "0"], result: "raw")])
+end
+
+test "a returned, shared or reassigned address stays managed" do
+  const create = call("bl_new", ["0", "1"], "box")
+  const write = call("bl_put", ["box", "0", "number"])
+
+  for escape of [
+    Instruction(op: "return", args: ["box"]),
+    call("capture", ["frame", "box"]),
+    call("bl_get", ["box", "1"], "second"),
+    call("bl_equal", ["box", "other"], "answer"),
+    call("bl_put", ["box", "0", "other"]),
+    call("bl_keep", ["box"], "borrowed"),
+    save("other", "box"),
+    save("a", "other"),
+    save("a", "1"),
+    save("b", "a"),
+    call("write", ["a"]),
+    call("use", ["snapshot"])
+  ]
+    const original = block([create, write, save("a", "box"), load("a", "snapshot"), escape])
+
+    expect(localScalars(original)).toEqual(original)
+  end
+
+  const changed = block([
+    create, write, save("a", "box"),
+    create.with(result: "another"), call("bl_put", ["another", "0", "0"]),
+    save("a", "another"), load("a", "later"), call("bl_drop", ["later"])
+  ])
+
+  expect(localScalars(changed)).toEqual(changed)
+end
+
+test "presence tests treat zero as a present payload and skip all payload storage" do
+  const test = Instruction(op: "ne", args: ["found", "0"], result: "exists")
+
+  const input = block([
+    call("bl_new", ["0", "1"], "box"), call("bl_put", ["box", "0", "0"]),
+    save("a", "box"), load("a", "found"), test, call("bl_drop", ["found"])
+  ])
+
+  const output = localScalars(input)
+
+  expect(output.slots).toEqual(input.slots)
+  expect(output.steps).toEqual([save("a", "1"), load("a", "found"), test])
+end
+
+test "a later nil store cannot erase a loaded payload" do
+  const input = block([
+    call("bl_new", ["0", "1"], "box"), call("bl_put", ["box", "0", "number"]),
+    save("a", "box"), load("a", "value"), call("bl_keep", ["value"]),
+    save("b", "value"), save("a", "0"), load("b", "saved"),
+    call("bl_get", ["saved", "0"], "result"), call("bl_drop", ["saved"])
+  ])
+
+  const output = localScalars(input)
+
+  expect(output.steps).toEqual([
+    save("scalar_a", "number"), save("a", "1"),
+    load("scalar_a", "scalar_value"), load("a", "value"),
+    save("scalar_b", "scalar_value"), save("b", "value"),
+    save("scalar_a", "0"), save("a", "0"),
+    load("scalar_b", "scalar_saved"), load("b", "saved"),
+    Instruction(op: "add", args: ["scalar_saved", "0"], result: "result")
+  ])
+end
+
+test "the error frame keeps real owners and clears both kinds of temporary roots" do
+  const enter = call("bl_enter_protected", ["frame", "caller", "site", "name", "roots", "3"])
+  const here = Instruction(op: "offset", args: ["roots", "0"], result: "here")
+  const there = Instruction(op: "offset", args: ["roots", "1"], result: "there")
+  const live = Instruction(op: "offset", args: ["roots", "2"], result: "live")
+  const tag = Instruction(op: "add", args: ["a", "1"], result: "tag")
+
+  const input = block([
+    enter, live, save("live", "other"), here, tag, save("here", "tag"),
+    call("bl_new", ["0", "1"], "box"), call("bl_put", ["box", "0", "number"]),
+    save("a", "box"), load("a", "owned"), there, save("there", "owned"), call("bl_drop", ["owned"])
+  ])
+
+  const output = localScalars(input)
+
+  expect(output.steps).toEqual([
+    enter, live, save("live", "other"), here, save("here", "0"),
+    save("a", "1"), load("a", "owned"), there, save("there", "0")
+  ])
+
+  let alias = input
+
+  mut alias.steps.push(call("inspect", ["tag"]))
+
+  expect(localScalars(alias)).toEqual(alias)
+
+  let exposed = input
+
+  mut exposed.steps.push(load("here", "leaked"))
+
+  expect(localScalars(exposed)).toEqual(exposed)
+  expect(localScalars(input.with(parameters: ["scalar_a"])).steps).toEqual(input.steps)
+end

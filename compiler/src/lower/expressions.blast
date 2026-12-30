@@ -95,6 +95,7 @@ import "../ir/json" { beginJSON, finishJSON, encode, encodeValue, mixedArray, js
 import "../ir/decoding" { decode }
 import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
 import "../ir/queries" { queryState, openQuery, closeQuery }
+import "../ir/ranges" { Walk, literalBounds, rangeBounds, searchRange, rangeItem, rangeProperty }
 import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
@@ -2647,19 +2648,28 @@ func singleInput(mut s: State, at: Token, name: text)
   end
 end
 
-func getItem(mut s: State, base: Value, at: Token)
-  if requested(s.src)
-    throw toJSON({call: indexCall(base.kind)})
+func getItem(mut s: State, base: Value, at: Token, required: bool = false)
+  if !required
+    if requested(s.src)
+      throw toJSON({call: indexCall(base.kind)})
+    end
+
+    singleInput(mut s, at, "index")
   end
 
-  singleInput(mut s, at, "index")
+  let bounds = Walk()
+
+  if base.kind === "Range"
+    literalBounds(mut s, mut bounds, base)
+  end
+
   expression(mut s, 1, "int")
-  need(mut s.src.cursor, ")")
+  need(mut s.src.cursor, required ? "]" : ")")
 
   const index = s.result
 
   if index.kind === "Range"
-    slice(mut s, at, base, index, false)
+    slice(mut s, at, base, index, required, bounds.first.empty? ? nil : bounds)
 
     return
   end
@@ -2669,8 +2679,16 @@ func getItem(mut s: State, base: Value, at: Token)
   if element(base.kind) !== ""
     invoke(mut s, "bl_find_index", [base.code, index.code])
     selected(mut s, element(base.kind), s.reg)
+  else if base.kind === "Range"
+    if bounds.first.empty?
+      rangeBounds(mut s, mut bounds, base)
+    end
+
+    rangeItem(mut s, at, bounds, index.code, required)
+
+    return
   else
-    const fn = base.kind === "text" ? "rt_charAt" : base.kind === "bytes" ? "rt_byteGet" : "rt_rangeGet"
+    const fn = base.kind === "text" ? "rt_charAt" : "rt_byteGet"
 
     site(mut s, at)
     invoke(mut s, fn, ["frame", s.location, base.code, index.code])
@@ -3244,12 +3262,7 @@ func query(mut s: State, base: Value, hint: text)
   end
 
   if extreme && base.kind === "Range"
-    const fn = q.name === "min" ? "rt_rangeFirst" : "rt_rangeLast"
-
-    site(mut s, at)
-    invoke(mut s, fn, ["frame", s.location, base.code])
-    take(mut s, "int?", s.reg)
-    drop(mut s, base)
+    rangeProperty(mut s, at, base, q.name === "min" ? "first" : "last")
 
     return
   end
@@ -3374,29 +3387,7 @@ func rangeMember(mut s: State, base: Value)
   advance(mut s.src.cursor)
 
   if t.raw === "["
-    expression(mut s, 1, "int")
-
-    if s.result.kind === "Range"
-      need(mut s.src.cursor, "]")
-      slice(mut s, t, base, s.result, true)
-
-      return
-    end
-
-    checkIndex(t, s.result.kind)
-    need(mut s.src.cursor, "]")
-    site(mut s, t)
-    invoke(mut s, "rt_rangeGet", ["frame", s.location, base.code, s.result.code])
-
-    const item = s.reg
-
-    requireIndex(mut s, item)
-    invoke(mut s, "bl_get", [item, "0"])
-
-    s.result = value("int", s.reg)
-
-    perform(mut s, "bl_drop", [item])
-    drop(mut s, base)
+    getItem(mut s, base, t, required: true)
 
     return
   end
@@ -3411,40 +3402,31 @@ func rangeMember(mut s: State, base: Value)
 
     return
   else if name === "contains?" || name === "indexOf"
-    arguments(
-      mut s,
-      at,
-      -1,
-      name === "contains?" ? "rt_rangeContains" : "rt_rangeIndexOf",
-      ["Range", "int"],
-      [false, false],
-      name === "contains?" ? "bool" : "int?",
-      base,
-      ["this", "value"]
+    let walk = Walk()
+    let values: Value[] = []
+    let solved: text[] = []
+
+    rangeBounds(mut s, mut walk, base)
+
+    callInputs(
+      mut s, at, -1, ["Range", "int"], [false, false], base, mut values,
+      nil, [], mut solved, ["this", "value"], name === "contains?" ? "bool" : "int?"
     )
+
+    walk.current = values[1].code
+
+    searchRange(mut s, at, walk, name === "indexOf")
 
     return
   end
 
   const names = rangeProperties()
-  const kinds = ["int", "int", "bool", "bool", "int?", "int?", "int"]
-  const id = indexOf(names, name)
 
-  if id < 0
+  if !names.contains?(name)
     misspelled(at, "BLAST_FIELD", "Unknown Range member " + name + ".", names)
   end
 
-  if id < 3
-    invoke(mut s, "bl_get", [base.code, text(id)])
-  else
-    const methods = ["rt_rangeEmpty", "rt_rangeFirst", "rt_rangeLast", "rt_rangeLength"]
-
-    site(mut s, at)
-    invoke(mut s, methods[id - 3], ["frame", s.location, base.code])
-  end
-
-  take(mut s, kinds[id], s.reg)
-  drop(mut s, base)
+  rangeProperty(mut s, at, base, name)
 end
 
 export func batchSize(mut s: State, at: Token, mut signal: text): text

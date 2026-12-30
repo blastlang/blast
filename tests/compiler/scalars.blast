@@ -1,0 +1,211 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects }
+
+func lookups(values: int[], rows: int[by int], n: int): int
+  let total = 0
+
+  for i of 0..<n
+    const key = i % 5
+
+    total += values.indexOf(key) ?? -1
+
+    if const at = values.findIndex { |value| value > key }
+      total += at
+    else
+      total -= 1
+    end
+
+    total += (10..40).indexOf(key + 10) ?? -1
+    total += values.get(key) ?? 0
+    total += values.get(key).present? ? 1 : 0
+    total += rows.get(key) ?? 0
+  end
+
+  return total
+end
+
+func spans(n: int): int
+  let total = 0
+
+  for i of 0..<n
+    const limit = i % 8
+
+    total += (1..9).get(i % 9) ?? 0
+    total += (1..9)[i % 9]
+    total += (1..limit).first ?? -1
+    total += (1..<limit).last ?? -1
+    total += (1..limit).length
+    total += (limit..<10).start
+    total += (1..limit).empty? ? 1 : 0
+  end
+
+  return total
+end
+
+test "local lookup results use no managed storage in a loop" do
+  const items = [0, 1, 2, 3]
+  const rows = [0: 7, 1: -7, 3: 0]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const result = lookups(items, rows, 100000)
+  const usage = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  // Per five inputs the six terms sum to 5, 4, 10, 6, 4 and 0.
+  expect(result).toEqual(580000)
+  expect(usage).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+test "endpoint and scalar index operations consume literal bounds directly" do
+  const before = heapAllocs()
+  const sum = spans(100000)
+  const usage = heapAllocs() - before
+
+  // Both indexes sum to 45 per nine steps and have a final 1.
+  // The other terms contribute 6 + 19 + 28 + 28 + 1 per eight steps.
+  expect(sum).toEqual(2 * (11111 * 45 + 1) + 12500 * 82)
+  expect(usage).toEqual(0)
+end
+
+func read(values: int[], i: int): int?
+  return values.get(i)
+end
+
+func hold(values: int[], i: int): () => int?
+  const saved = values.get(i)
+
+  return { || saved }
+end
+
+func edit(mut saved: int?, n: int)
+  saved = n
+end
+
+type Pair
+  left: int?
+  right: int?
+end
+
+test "returns, captures, record fields and writable arguments retain normal optionals" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  let values = [low, 0, high]
+  let current = values.get(0)
+
+  const next = hold(values, 2)
+  const absent = hold(values, -1)
+  const pair = Pair(left: values.get(1), right: read(values, 0))
+  const many: int?[] = [values.get(0), values.get(3), values.get(2)]
+
+  mut values.setAt(0, 12)
+  mut values.setAt(2, 19)
+
+  expect(current).toEqual(low)
+
+  edit(mut current, 33)
+
+  expect(current).toEqual(33)
+  expect(next()).toEqual(high)
+  expect(absent()).toEqual(nil)
+  expect(pair.left).toEqual(0)
+  expect(pair.right).toEqual(low)
+  expect(many[0]).toEqual(low)
+  expect(many[1]).toEqual(nil)
+  expect(many[2]).toEqual(high)
+end
+
+test "presence is independent of signed, floating and Boolean payload bits" do
+  const numbers = [-9223372036854775808, -1, 0, 9223372036854775807]
+  const prices = [0.0, 0.01, -21.5]
+  const weights = [0.0f, -5.25f]
+  const bits = [false, true]
+
+  for i in numbers
+    const saved = numbers.get(i)
+
+    if saved.nil?
+      throw "A present int disappeared."
+    end
+
+    expect(saved).toEqual(numbers[i])
+  end
+
+  expect(prices.get(0) ?? 3.0).toEqual(0.0)
+  expect(prices.get(2) ?? 3.0).toEqual(-21.5)
+  expect(weights.get(0) ?? 4.0f).toEqual(0.0f)
+  expect(weights.get(1) ?? 4.0f).toEqual(-5.25f)
+  expect(bits.get(0) ?? true).toEqual(false)
+  expect(bits.get(1) ?? false).toEqual(true)
+  expect(bits.get(2) ?? true).toEqual(true)
+end
+
+func record(mut visits: int, n: int): int
+  visits += 1
+
+  if n < 0
+    throw "negative"
+  end
+
+  return n
+end
+
+test "reusing a bound keeps the call and its failure" do
+  let visits = 0
+
+  const bound = record(mut visits, 42)
+
+  expect((bound..bound).empty?).toEqual(false)
+  expect((bound..<bound).first).toEqual(nil)
+  expect((bound..bound).indexOf(bound)).toEqual(0)
+  expect(visits).toEqual(1)
+
+  let message = ""
+
+  try
+    const failed = record(mut visits, -1)
+
+    message = text((failed..failed).empty?)
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("negative")
+  expect(visits).toEqual(2)
+end
+
+func attempt(values: int[], i: int): text
+  try
+    const row = values.get(i)
+    const found = values.findIndex { |n| n === i }
+    const note = "item " + text(i)
+
+    if row.nil? || found.nil?
+      throw "absent"
+    end
+
+    const score = row + found
+
+    if score === 0
+      throw note
+    end
+
+    return text(score)
+  catch error
+    return error.message
+  end
+end
+
+test "an unwind between a successful lookup and its last use releases only real owners" do
+  const values = [0, 1, 2]
+  const before = liveObjects()
+
+  100.times do |i|
+    expect(attempt(values, 0)).toEqual("item 0")
+    expect(attempt(values, 1)).toEqual("2")
+    expect(attempt(values, 2)).toEqual("4")
+    expect(attempt(values, 3)).toEqual("absent")
+  end
+
+  expect(liveObjects()).toEqual(before)
+end

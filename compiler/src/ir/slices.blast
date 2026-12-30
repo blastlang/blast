@@ -27,11 +27,23 @@ export func requireIndex(mut s: State, result: text)
   mark(mut s, "presentIndex" + tag)
 end
 
-export func slice(mut s: State, at: Token, source: Value, index: Value, required: bool)
+export func slice(
+  mut s: State, at: Token, input: Value, index: Value, required: bool, literal: Walk? = nil
+)
   let span = Walk()
+  let source = input
 
   rangeBounds(mut s, mut span, index)
   site(mut s, at)
+
+  // The index expression decides between one value and a subrange.
+  // Only a slice still needs the original interval as a runtime value.
+  if const bounds = literal
+    invoke(mut s, "rt_range", ["frame", s.location, bounds.first, bounds.stop, bounds.inclusive])
+    take(mut s, "Range", s.reg)
+
+    source = s.result
+  end
 
   if source.kind === "text" || source.kind === "Range"
     const fn = source.kind === "text" ? "rt_textSlice" : "rt_rangeSlice"

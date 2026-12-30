@@ -22,6 +22,15 @@ for value in true false; do
 done
 ./blast test tests/compiler/appends.blast
 
+./blast test --mutate --json compiler/src/ir/scalars_tests.blast > "$work/scalars.json"
+for name in 'createsBox?' 'permits?' inspect; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/scalars.json"
+  done
+done
+./blast test tests/compiler/scalars.blast
+./blast test compiler/src/ir/simplify.blast
+
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
 cat > "$work/expected" <<'RESULT'

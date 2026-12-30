@@ -2,9 +2,10 @@ import "std:collections" { stack }
 import "std:text" { startsWith }
 
 import "./program" { Instruction, Routine, Unit, emptyUnit, routine }
-import "./verify" { verify }
+import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
+import "./scalars" { localScalars }
 
 // Return and break leave a new block for checking the remaining source.
 // Retain only the blocks that execution can reach.
@@ -96,12 +97,84 @@ func promotable(fn: Routine, steps: Instruction[]): int[by text]
   return writes
 end
 
+// These operands hold plain words. Float comparisons and checked
+// arithmetic have their own runtime operations and keep their effects.
+func knownWord(op: text, left: text, right: text): text
+  if op === "add" || op === "xor"
+    if right === "0"
+      return left
+    else if left === "0"
+      return right
+    else if op === "xor" && left === right
+      return "0"
+    end
+
+    return ""
+  end
+
+  if op !== "eq" && op !== "ne" && op !== "slt" && op !== "sle" && op !== "sgt" &&
+    op !== "sge" && op !== "ult" && op !== "ugt"
+    return ""
+  end
+
+  if left === right
+    return op === "eq" || op === "sle" || op === "sge" ? "1" : "0"
+  end
+
+  if !immediate(left) || !immediate(right)
+    return ""
+  end
+
+  // The verifier has checked that the two spellings are canonical.
+  const a = int(left)
+  const b = int(right)
+
+  if (op === "ult" || op === "ugt") && (a < 0) !== (b < 0)
+    return (op === "ult") === (a >= 0) ? "1" : "0"
+  else if op === "eq" || op === "ne"
+    return op === "ne" ? "1" : "0"
+  else if op === "slt" || op === "sle" || op === "ult"
+    return a < b ? "1" : "0"
+  end
+
+  return a > b ? "1" : "0"
+end
+
+test "word relations respect unsigned order and keep unknown operations" do
+  const low = "-9223372036854775808"
+  const high = "9223372036854775807"
+
+  for op of ["eq", "sle", "sge"]
+    expect(knownWord(op, "word", "word")).toEqual("1")
+  end
+
+  for op of ["ne", "slt", "sgt", "ult", "ugt", "xor"]
+    expect(knownWord(op, "word", "word")).toEqual("0")
+  end
+
+  expect(knownWord("slt", low, high)).toEqual("1")
+  expect(knownWord("sle", high, low)).toEqual("0")
+  expect(knownWord("ult", low, high)).toEqual("0")
+  expect(knownWord("ugt", low, high)).toEqual("1")
+  expect(knownWord("ult", high, low)).toEqual("1")
+  expect(knownWord("ugt", "0", "-1")).toEqual("0")
+  expect(knownWord("ult", low, "-1")).toEqual("1")
+  expect(knownWord("sgt", high, "0")).toEqual("1")
+  expect(knownWord("ne", low, "0")).toEqual("1")
+  expect(knownWord("add", "count", "0")).toEqual("count")
+  expect(knownWord("eq", "left", "right")).toEqual("")
+  expect(knownWord("call", "number", "number")).toEqual("")
+  expect(knownWord("checkedAdd", "number", "0")).toEqual("")
+  expect(knownWord("store", "word", "word")).toEqual("")
+end
+
 func rewrite(fn: Routine): Routine
   const steps = directBranches(reachable(fn.steps), fn.slots)
   const promoted = promotable(fn, steps)
 
   let aliases: text[by text] = []
   let result = routine(fn.name, fn.parameters)
+  let folded = false
   let written = ""
   let stored = ""
   let read = ""
@@ -141,6 +214,21 @@ func rewrite(fn: Routine): Routine
       end
     end
 
+    if step.op === "branch" && (step.args[0] === "0" || step.args[0] === "1")
+      const dest = step.args[0] === "0" ? step.otherwise : step.target
+
+      step = Instruction(op: "jump", args: [], target: dest, line: step.line)
+      folded = true
+    else if step.args.length === 2 && !step.result.empty?
+      const word = knownWord(step.op, step.args[0], step.args[1])
+
+      if !word.empty?
+        mut aliases.setAt(step.result, word)
+
+        continue
+      end
+    end
+
     // Forward a value only from the exact same address in straight-line
     // code. Any other store could alias that address. Calls may mutate or
     // release it, and a block entry can have several reaching definitions.
@@ -176,9 +264,13 @@ func rewrite(fn: Routine): Routine
     mut result.steps.push(step)
   end
 
+  if folded
+    result.steps = reachable(result.steps)
+  end
+
   result.steps = directAppends(result.steps)
 
-  return result
+  return localScalars(result)
 end
 
 func referenced(unit: Unit): bool[by text]

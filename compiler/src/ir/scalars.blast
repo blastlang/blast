@@ -1,0 +1,278 @@
+import "./program" { Instruction, Routine, Slot }
+
+// A scalar optional normally owns a one-word box. A zero address means
+// nil. Within one routine we can carry presence and payload separately
+// if no operation needs a real address or another owner.
+type Uses
+  sources: int[by text]
+  slots: bool[by text]
+  roots: bool[by text]
+  tags: bool[by text]
+  blocked: bool[by int]
+  reads: bool[by int]
+end
+
+func createsBox?(steps: Instruction[], i: int)
+  const item = steps[i]
+
+  if item.op !== "call" || item.target !== "bl_new" || item.result.empty? ||
+    item.args[0] !== "0" || item.args[1] !== "1" || i + 1 === steps.length
+    return false
+  end
+
+  const write = steps[i + 1]
+
+  return write.op === "call" && write.target === "bl_put" && write.result.empty? &&
+    write.args[0] === item.result && write.args[1] === "0"
+end
+
+// Only propagate from a known definition to a local slot and its loads.
+// A second pass checks *all* operands, including earlier loads in loops
+// and alternate stores that disagree about which box reaches a slot.
+func follow(mut uses: Uses, fn: Routine)
+  const protected = fn.steps[0].op === "call" && fn.steps[0].target === "bl_enter_protected" &&
+    fn.steps[0].args[4] === "roots"
+
+  for slot of fn.slots
+    if slot.words === 1 && slot.name !== "roots"
+      mut uses.slots.setAt(slot.name, true)
+    end
+  end
+
+  for i in fn.steps
+    const step = fn.steps[i]
+    const args = step.args
+
+    if step.op === "store" && uses.slots.has?(args[0]) &&
+      !uses.sources.has?(args[0]) && uses.sources.has?(args[1])
+      mut uses.sources.setAt(args[0], uses.sources[args[1]])
+    else if step.op === "load" && uses.slots.has?(args[0]) && uses.sources.has?(args[0])
+      mut uses.sources.setAt(step.result, uses.sources[args[0]])
+    else if protected && step.op === "offset" && args[0] === "roots"
+      mut uses.roots.setAt(step.result, true)
+    else if protected && step.op === "add" && args[1] === "1" && uses.slots.has?(args[0])
+      // The unwind frame uses slot address + 1 to follow a local owner.
+      // This registration can precede the first non-nil assignment.
+      mut uses.tags.setAt(step.result, true)
+    end
+  end
+
+  if !uses.tags.empty?
+    for step of fn.steps
+      if step.op === "add" && uses.tags.has?(step.result) && uses.sources.has?(step.args[0])
+        mut uses.sources.setAt(step.result, uses.sources[step.args[0]])
+      end
+    end
+  end
+end
+
+func permits?(uses: Uses, step: Instruction, i: int, arg: int, source: int)
+  const name = step.args[arg]
+  const input = step.args[0]
+
+  if uses.slots.has?(name)
+    if arg !== 0
+      return false
+    end
+
+    if step.op === "load" || (step.op === "add" && uses.tags.has?(step.result))
+      return uses.sources.getOr(step.result, -1) === source
+    end
+
+    return step.op === "store" && (step.args[1] === "0" ||
+      (uses.sources.getOr(step.args[1], -1) === source &&
+        !uses.slots.has?(step.args[1]) && !uses.tags.has?(step.args[1])))
+  end
+
+  if step.op === "store" && arg === 1 && uses.roots.has?(input)
+    return true
+  end
+
+  if uses.tags.has?(name)
+    return false
+  end
+
+  if step.op === "store"
+    return arg === 1 && uses.slots.has?(input) && uses.sources.getOr(input, -1) === source
+  else if step.op === "eq" || step.op === "ne"
+    return step.args[1 - arg] === "0"
+  else if step.op === "call" && arg === 0
+    if step.target === "bl_get"
+      return step.args[1] === "0"
+    end
+
+    return step.result.empty? && (step.target === "bl_keep" || step.target === "bl_drop" ||
+      (step.target === "bl_put" && i === source + 1))
+  end
+
+  return step.op === "branch"
+end
+
+// Generated names are private to this pass. Recovery can observe its
+// root entries only while unwinding. If a routine reads one explicitly
+// or exposes its address, leave that routine's layout unchanged.
+func inspect(mut uses: Uses, steps: Instruction[]): bool
+  for i in steps
+    const step = steps[i]
+
+    if !step.result.empty? && step.result.startsWith?("scalar_")
+      return false
+    end
+
+    for arg in step.args
+      const name = step.args[arg]
+
+      if !uses.roots.empty?
+        if name === "roots" && !((i === 0 && arg === 4) || (step.op === "offset" && arg === 0))
+          return false
+        else if uses.roots.has?(name) && (step.op !== "store" || arg !== 0)
+          return false
+        end
+      end
+
+      const source = uses.sources.getOr(name, -1)
+
+      if source < 0
+        continue
+      end
+
+      if !permits?(uses, step, i, arg, source)
+        mut uses.blocked.setAt(source, true)
+      else if step.op === "call" && step.target === "bl_get"
+        mut uses.reads.setAt(source, true)
+      end
+    end
+  end
+
+  return true
+end
+
+func eligible(uses: Uses, name: text): int
+  const source = uses.sources.getOr(name, -1)
+
+  return source < 0 || uses.blocked.has?(source) ? -1 : source
+end
+
+func payload(steps: Instruction[], source: int, value: text): text
+  if value === "0"
+    return "0"
+  end
+
+  return steps[source].result === value ? steps[source + 1].args[2] : "scalar_" + value
+end
+
+// A load snapshots both words. A later write to the slot cannot change
+// the meaning of an earlier load. Presence-only tests need no payload.
+func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
+  const step = steps[i]
+  const args = step.args
+
+  if step.op === "call"
+    if step.target === "bl_new" && eligible(uses, step.result) === i
+      return
+    end
+
+    if !args.empty?
+      const source = eligible(uses, args[0])
+
+      if source >= 0
+        if step.target === "bl_get" && !step.result.empty?
+          const input = payload(steps, source, args[0])
+
+          mut output.steps.push(Instruction(op: "add", args: [input, "0"], result: step.result))
+        end
+
+        return
+      end
+    end
+  else if step.op === "load"
+    const source = eligible(uses, args[0])
+
+    if source >= 0 && uses.reads.has?(source)
+      mut output.steps.push(Instruction(
+        op: "load", args: ["scalar_" + args[0]], result: "scalar_" + step.result
+      ))
+    end
+  else if step.op === "store"
+    const source = eligible(uses, args[0])
+
+    if source >= 0
+      if uses.reads.has?(source)
+        const word = payload(steps, source, args[1])
+
+        mut output.steps.push(Instruction(op: "store", args: ["scalar_" + args[0], word]))
+      end
+
+      if args[1] === steps[source].result
+        mut output.steps.push(step.with(args: [args[0], "1"]))
+
+        return
+      end
+    else if uses.roots.has?(args[0]) && eligible(uses, args[1]) >= 0
+      // The unwinder must never treat a flag or a payload as an owner.
+      mut output.steps.push(step.with(args: [args[0], "0"]))
+
+      return
+    end
+  else if step.op === "add" && uses.tags.has?(step.result) && eligible(uses, step.result) >= 0
+    return
+  else if step.op === "branch" || step.op === "eq" || step.op === "ne"
+    for j in args
+      const source = eligible(uses, args[j])
+
+      if source >= 0 && args[j] === steps[source].result
+        let use = step
+
+        mut use.args.setAt(j, "1")
+        mut output.steps.push(use)
+
+        return
+      end
+    end
+  end
+
+  mut output.steps.push(step)
+end
+
+export func localScalars(fn: Routine): Routine
+  let sources: int[by text] = []
+
+  for i in fn.steps
+    if fn.steps[i].target === "bl_new" && createsBox?(fn.steps, i)
+      mut sources.setAt(fn.steps[i].result, i)
+    end
+  end
+
+  if sources.empty? || fn.parameters.any? { |name| name.startsWith?("scalar_") } ||
+    fn.slots.any? { |slot| slot.name.startsWith?("scalar_") }
+    return fn
+  end
+
+  const count = sources.length
+
+  let uses = Uses(sources, slots: [], roots: [], tags: [], blocked: [], reads: [])
+
+  follow(mut uses, fn)
+
+  const isolated = inspect(mut uses, fn.steps)
+
+  if !isolated || count === uses.blocked.length
+    return fn
+  end
+
+  let result = fn.with(steps: [])
+
+  for slot of fn.slots
+    const source = eligible(uses, slot.name)
+
+    if source >= 0 && uses.reads.has?(source)
+      mut result.slots.push(Slot(name: "scalar_" + slot.name, words: 1))
+    end
+  end
+
+  for i in fn.steps
+    split(mut result, fn.steps, uses, i)
+  end
+
+  return result
+end

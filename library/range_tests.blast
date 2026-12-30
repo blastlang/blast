@@ -1,4 +1,7 @@
-import "./range" { rt_range, rt_rangeContains, rt_rangeEmpty, rt_rangeSlice, rt_sliceStop }
+import "./range" {
+  rt_range, rt_rangeContains, rt_rangeEmpty, rt_rangeSlice, rt_sliceStop,
+  rt_rangeGet, rt_rangeIndexOf, rt_rangeFirst, rt_rangeLast, rt_rangeLength
+}
 
 test "a closed endpoint names an item and an open endpoint can follow it" do
   const high = 9223372036854775807
@@ -17,4 +20,73 @@ test "a closed endpoint names an item and an open endpoint can follow it" do
   expect(rt_sliceStop(2, 0, 1, true)).toEqual(2)
   expect(rt_sliceStop(2, 0, 2, true)).toEqual(-1)
   expect(rt_sliceStop(2, 0, 2, false)).toEqual(2)
+end
+
+// Keep the separate arithmetic in the value library as a reference for
+// direct lowering. Both observations must agree on the kind of failure.
+func position(span: Range, n: int, direct: bool): text
+  try
+    if direct
+      return toJSON(span.indexOf(n))
+    end
+
+    return toJSON(rt_rangeIndexOf(rt_range(span.start, span.stop, span.inclusive?), n))
+  catch error
+    return error.code
+  end
+end
+
+func size(span: Range, direct: bool): text
+  try
+    if direct
+      return text(span.length)
+    end
+
+    return text(rt_rangeLength(rt_range(span.start, span.stop, span.inclusive?)))
+  catch error
+    return error.code
+  end
+end
+
+func strict(span: Range, index: int): text
+  try
+    return text(span[index])
+  catch error
+    return error.code
+  end
+end
+
+test "both endpoints match the original range arithmetic at signed word boundaries" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  const values = [
+    low, low + 1, low + 2, -4294967296, -3, -2, -1, 0, 1, 2, 3, 4294967296, high - 2, high - 1, high
+  ]
+
+  for first of values
+    for stop of values
+      for inclusive of [true, false]
+        const span = inclusive ? first..stop : first..<stop
+        const expected = rt_range(first, stop, inclusive)
+
+        expect(span.empty?).toEqual(rt_rangeEmpty(expected))
+        expect(span.first).toEqual(rt_rangeFirst(expected))
+        expect(span.last).toEqual(rt_rangeLast(expected))
+        expect(span.min).toEqual(rt_rangeFirst(expected))
+        expect(span.max).toEqual(rt_rangeLast(expected))
+        expect(size(span, true)).toEqual(size(span, false))
+
+        for i of values
+          const item = rt_rangeGet(expected, i)
+          const checked = item.nil? ? "BLAST_INDEX" : text(item)
+
+          expect(span.get(i)).toEqual(item)
+          expect(strict(span, i)).toEqual(checked)
+          expect(span.contains?(i)).toEqual(rt_rangeContains(expected, i))
+          expect(position(span, i, true)).toEqual(position(span, i, false))
+        end
+      end
+    end
+  end
 end
