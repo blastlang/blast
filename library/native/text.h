@@ -14,6 +14,17 @@ static Word external_text(SITE, const char *p) {
   return bl_text(p, n);
 }
 
+// Valid UTF-8 has the same unsigned byte order as Unicode scalar values.
+// Use the full stored lengths, including any embedded zero bytes.
+Word bl_text_compare(Word left, Word right) {
+  if (left == right) return 0;
+
+  Word a = bl_len(left), b = bl_len(right);
+  int order = memcmp(TEXT(left), TEXT(right), (size_t)(a < b ? a : b));
+
+  return order ? order : (a > b) - (a < b);
+}
+
 Word bl_concat(Word left, Word right) {
   Word n = bl_len(left), m = bl_len(right);
   Word value = bl_new(-1, n + m);

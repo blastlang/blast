@@ -3,6 +3,7 @@ import "std:text" { byteAt, byteLength, findText, join, sliceBytes, startsWith, 
 import "../project/modules" { Binding, Source }
 import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType, tableType }
+import "./numbers" { exact }
 import "./optional" { maybe, optional, payload }
 
 // An unspecialized declaration binds each parameter to a distinct opaque
@@ -23,6 +24,33 @@ end
 
 export func jsonParameter(kind: text): bool
   return opaque(kind) && startsWith(kind, "~JSONData")
+end
+
+export func orderedParameter(kind: text): bool
+  return opaque(kind) && startsWith(kind, "~Ordered")
+end
+
+export func ordered(kind: text): bool
+  return kind === "int" || kind === "float" || kind === "text" || exact(kind) ||
+    orderedParameter(kind)
+end
+
+export func requireOrdered(at: Token, kind: text)
+  if ordered(kind)
+    return
+  end
+
+  if opaque(kind) && !jsonParameter(kind)
+    complain(at, "BLAST_GENERIC Declare " + label(kind) + ": Ordered to compare values.")
+  end
+
+  complain(at, "BLAST_GENERIC " + label(kind) + " does not satisfy Ordered.")
+end
+
+export func parameterLabel(kind: text): text
+  const bound = jsonParameter(kind) ? ": JSONData" : orderedParameter(kind) ? ": Ordered" : ""
+
+  return label(kind) + bound
 end
 
 export func bindParameters(mut src: Source, params: Parameters, t: Token)

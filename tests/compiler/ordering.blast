@@ -131,3 +131,100 @@ test "partial scores and temporary inputs are released when scoring fails" do
   expect(count).toEqual(100)
   expect(liveObjects() - before).toEqual(0)
 end
+
+type Window<T: Ordered>
+  low: T
+  high: T
+
+  func includes?(value: T)
+    return this.low <= value && value <= this.high
+  end
+end
+
+func earlier?<T: Ordered>(left: T, right: T)
+  return left < right
+end
+
+func firstOf<T: Ordered>(a: T, b: T): T
+  return earlier?(a, b) ? a : b
+end
+
+func smallest<T: Ordered>(items: T[]): T?
+  return items.min
+end
+
+test "ordered parameters retain units, signs and their concrete type" do
+  const time = Window(low: 5.ms, high: 1.s)
+  const codes = Window(low: "A", high: "C")
+
+  expect(time.includes?(5.ms)).toEqual(true)
+  expect(time.includes?(1.s)).toEqual(true)
+  expect(time.includes?(1001.ms)).toEqual(false)
+  expect(codes.includes?("B20")).toEqual(true)
+  expect(codes.includes?("C1")).toEqual(false)
+  expect(earlier?(-9223372036854775808, 9223372036854775807)).toEqual(true)
+  expect(earlier?(-0f, 0f)).toEqual(false)
+  expect(earlier?(1.s, 1000.ms)).toEqual(false)
+  expect(firstOf(-1.25, -1.35)).toEqual(-1.35)
+  expect(firstOf(20.cm, 1.m)).toEqual(0.2.m)
+  expect(firstOf(1f, -5e-324f)).toEqual(-5e-324f)
+  expect(firstOf("north", "east")).toEqual("east")
+  expect(smallest([10, -1, 5])).toEqual(-1)
+  expect(smallest(["tea", "water", "milk"])).toEqual("milk")
+  expect(smallest<text>([])).toEqual(nil)
+end
+
+test "text order follows scalar values across prefixes, zeros and encoding widths" do
+  const values = [
+    "", "\u0000", "A", "a", "a\u0000", "a\u0000b", "a\u0001", "aa", "e\u0301", "z",
+    "\u007f", "\u0080", "é", "\u07ff", "\u0800", "\ue000", "\uffff", "𐀀", "🌍", "🧪"
+  ]
+
+  for i in values
+    for j in values
+      const a = values[i]
+      const b = values[j]
+
+      expect(earlier?(a, b)).toEqual(i < j)
+      expect(a <= b).toEqual(i <= j)
+      expect(a > b).toEqual(i > j)
+      expect(a >= b).toEqual(i >= j)
+      expect(a === b).toEqual(i === j)
+    end
+  end
+end
+
+func textKey(name: text): text
+  if name === "!"
+    throw "bad key"
+  end
+
+  return name.trim().upperASCII()
+end
+
+test "text extrema preserve the first tied item and release temporary scores" do
+  const values = [" Tea ", "TEA", "a", "b"]
+  const names = ["z": "Ash", "a": "Elm"]
+  const before = liveObjects()
+
+  expect(values.maxBy(textKey)).toEqual(" Tea ")
+  expect(names.min).toEqual("Ash")
+  expect(names.max).toEqual("Elm")
+  expect(names.minBy { |value, key| key }).toEqual("Elm")
+  expect((1..12).maxBy { |n| text(n) }).toEqual(9)
+
+  let count = 0
+
+  64.times do
+    try
+      print(["B", "a", "!"].minBy(textKey) ?? "?")
+    catch error
+      expect(error.message).toEqual("bad key")
+
+      count += 1
+    end
+  end
+
+  expect(count).toEqual(64)
+  expect(liveObjects() - before).toEqual(0)
+end

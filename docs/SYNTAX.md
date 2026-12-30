@@ -304,6 +304,24 @@ This prints `{"first":42,"last":"Santiago"}`. Constructors infer from fields and
 
 A generic body must work for every type it accepts. Passing a `T` through a function, storing it, or checking it against another `T` is fine. An [unconditional addition](../tests/ui/generics/invalid-body.blast) fails at the definition, even if nobody calls the function. See the [generic module](../tests/compiler/generic-data.blast), its [callers](../tests/compiler/generics.blast) and the [standard stack and queue](../library/README.md#stacks-and-queues).
 
+### Ordered values
+
+Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.
+
+```blast
+func earlier<T: Ordered>(a: T, b: T): T
+  return a < b ? a : b
+end
+
+print(earlier(1.s, 750.ms))
+print(earlier("tea", "coffee"))
+print(["Tea", "coffee", "water"].minBy { |name| name.lowerASCII() } ?? "empty")
+```
+
+This prints `0.75 s`, `coffee` and `coffee`. The two arguments must have the same type. Use integers, floats, decimals, quantities or text. An optional needs an explicit decision about missing values. For example, `prices.compact.min` ignores them. For records, choose a key with `minBy` or `maxBy`. Equal keys keep the first item.
+
+Text comparisons use [Unicode scalar order](https://www.rfc-editor.org/rfc/rfc3629#section-1). The shorter of two otherwise identical prefixes comes first. Case, combining marks and embedded zero bytes count. The result is independent of the machine's locale. See the [ordering tests](../tests/compiler/ordering.blast) for examples.
+
 ## Enums and match
 
 An enum names the possible values of a type. The case `Payment.paid` is distinct from the text `"paid"` and from a case on any other enum.
@@ -520,8 +538,8 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.compact` | Drop missing entries from a list or table of optional values. A table keeps its remaining keys. |
 | `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
 | `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
-| `items.min`, `items.max` | Smallest or largest number, or `nil`. A range can answer directly from its endpoints. |
-| `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest numeric score, or `nil` for an empty collection. |
+| `items.min`, `items.max` | Smallest or largest [ordered value](#ordered-values), or `nil`. A range can answer directly from its endpoints. |
+| `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest ordered key, or `nil` for an empty collection. |
 | `any?`, `all?`, `none?`, `count` | Test a predicate or count matches. The Boolean queries stop once the answer is known. |
 | `items.contains?(value)` | Membership in a list, range or text. |
 

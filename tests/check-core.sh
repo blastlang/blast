@@ -58,7 +58,12 @@ BLAST_DIAGNOSTICS=editor "$work/layouts"
 ./blast test tests/compiler/url.blast
 ./blast test tests/compiler/ranges.blast
 ./blast test tests/compiler/floats.blast
-./blast test tests/compiler/ordering.blast
+./blast test --mutate --json tests/compiler/ordering.blast > "$work/report"
+for name in 'earlier?' 'Window.includes?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
 ./blast test tests/compiler/quantities.blast
 ./blast test tests/compiler/binary.blast
 ./blast test tests/compiler/utf8.blast

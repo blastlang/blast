@@ -26,7 +26,8 @@ import "../check/members" {
   textMethods
 }
 import "../check/parameters" {
-  Parameters, applied, baseName, callable, label as typeName, signature, typeInputs
+  Parameters, applied, baseName, callable, label as typeName, opaque, requireOrdered,
+  signature, typeInputs
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
@@ -53,7 +54,7 @@ import "../check/symbols" {
   errorTypes
 }
 import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
-import "../ir/ordering" { orderedCall }
+import "../ir/ordering" { compareWords, orderedCall }
 import "../ir/records" { defaultValue, required, scalar }
 import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
@@ -217,11 +218,17 @@ func binary(mut s: State, t: Token, left: Value, right: Value)
     complain(t, "Cannot compute with a missing result.")
   end
 
-  if precedence(op) === 3 || precedence(op) === 4
-    if precedence(op) === 4
+  if precedence(op) === 4
+    if opaque(left.kind)
+      requireOrdered(t, left.kind)
+    else if left.kind !== "text"
       requireType(t, left.kind, "int")
     end
 
+    compareWords(mut s, left.kind, predicate(op), left.code, right.code)
+
+    s.result = value("bool", s.reg)
+  else if precedence(op) === 3
     const enumeration = enumIndex(s.decls, payload(left.kind))
 
     if managed(left.kind) && (enumeration < 0 || tagged(s.decls[enumeration]))

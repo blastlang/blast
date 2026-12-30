@@ -38,6 +38,8 @@ cat > "$work/expected" <<'RESULT'
 [10,50,"groon"]
 [-2.5,"1 s",1]
 [2,-5,5]
+["a\u0000a","é","0.03 s"]
+[true,false,false,true]
 [144,4,-36]
 ["0.000003 s","-0.02 m","0"]
 ["first","last","empty","first"]
