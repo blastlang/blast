@@ -91,6 +91,20 @@ Two complete runs at `fd6ebd1` used all six seeds and all six language orders ea
 
 Times are **mean / slowest** in microseconds across all 180 recorded samples per task and language. Peak RSS is mean / largest in bytes for twelve processes per language. All 864 results per language matched and no measured duration was zero. All three means were within 2% of one another on each of generate, scan and follow. The gap on update was larger. Blast took about 10% longer on average than the other two implementations.
 
+### After indexed writes and checked products
+
+At `cc8714a` the same four workloads ran twice with the same source fixtures, six seeds and six language orders. The Apple M4 Max ran macOS 27.2.1 arm64. The clock reported 42 ns resolution and all 36 processes observed a 41 ns minimum positive step. Blast used native output with managed accounting disabled and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+| Workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| Generate | 3,105.79 / 3,654.63 | 3,045.77 / 3,589.33 | 3,043.02 / 3,188.25 |
+| Scan | 87.93 / 105.63 | 88.09 / 113.88 | 87.77 / 101.33 |
+| Follow | 3,470.13 / 3,899.38 | 3,476.60 / 3,955.04 | 3,476.72 / 3,818.13 |
+| Update | 118.60 / 145.63 | 112.63 / 147.96 | 108.47 / 139.08 |
+| Peak RSS | 8,358,571 / 8,372,224 | 8,396,800 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+Times are **mean / slowest** in microseconds over 180 samples per task and language. Peak RSS is mean / largest in bytes over twelve processes per language. All 864 results per language matched and every timed observation was positive. On this host the three scan means and the three follow means were within 0.4% of each other. The update took 5.3% longer on average in Blast than in Rust and 9.3% longer than in Blood. The small sample of machines and the spread within each run limit what we can infer from these comparisons.
+
 ## Packed pixels
 
 ```sh
@@ -102,6 +116,17 @@ Times are **mean / slowest** in microseconds across all 180 recorded samples per
 The [pixel workload](../bench/pixels.blast) expands all 65,536 RGB565 words into RGB888 and packs the expanded colors back. Expansion replicates the high bits into the unused low bits of each channel. Before timing, a calculation using integer division and place values checks each expanded pixel. Each independently computed color must pack back to the original word. Packing an arbitrary 24-bit color discards the low bits.
 
 Each pass adds its converted values. Complementary pairs sum to the maximum color in the destination format. With 32,768 pairs, the checksums are 549,755,781,120 and 2,147,450,880. The two passes alternate order. Both input lists are built outside the timed region. The [report checker](../tests/oracles/pixels.blast) recalculates the summary statistics for 51 samples after four warmups in each direction and checks for managed allocations, copies and retained bytes.
+
+### Measuring constant folding
+
+The [same workload](../bench/pixels.blast) and runtime from `914a03c` ran with the compiler from `2fb2c15` and then with checked constant folding from `06315b9`. Two native builds per compiler each ran six times, alternating compiler order. The host was an Apple M4 Max, macOS 27.2.1 arm64. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Managed accounting was enabled and clock resolution was 42 ns.
+
+| Pass over 65,536 pixels | Before | With folding |
+|---|---:|---:|
+| Expand RGB565 | 142.08 / 551.21 | 109.95 / 127.38 |
+| Pack RGB565 | 131.36 / 508.54 | 99.72 / 116.75 |
+
+Times are **mean / slowest** in microseconds over 612 samples per direction and compiler. All 24 reports passed. Every measured duration was positive. Both builds recorded zero managed allocations, buffer copies and retained bytes inside the measured passes. The two unusually long maximum times in the earlier build are included.
 
 ## Indexed updates and stable sorting
 
@@ -190,6 +215,21 @@ The [set workload](../bench/sets.blast) compares [insertion-ordered sets](../lib
 - Each lookup pass visits the full permutation in a set containing all even IDs. Half the lookups succeed. The benchmark checks every expected membership before timing and the sum of matching IDs, 1,073,709,056, after each timed pass.
 
 The two representations alternate order. The [report checker](../tests/oracles/sets.blast) verifies 51 measurements after four warmups per operation, including allocation and copy counts. Reported bytes cover the managed storage retained by one result. Inputs and lookup tables built before timing are excluded. Peak process memory includes other storage such as the stack, executable and allocator.
+
+### Set measurements
+
+At `cc8714a`, twelve native processes ran on an Apple M4 Max with macOS 27.2.1 arm64. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Managed accounting was enabled. The clock reported 42 ns resolution.
+
+| Operation | Mean / slowest (µs) | Allocations | Retained bytes |
+|---|---:|---:|---:|
+| Insert 65,536 into Set | 1,720.15 / 2,115.17 | 50 | 2,097,349 |
+| Insert 65,536 into BitSet | 500.87 / 615.04 | 3 | 8,282 |
+| Insert 32 into Set | 1.76 / 11.75 | 17 | 1,221 |
+| Insert 32 into BitSet | 0.53 / 6.33 | 3 | 8,282 |
+| Scan 65,536 in Set | 787.97 / 1,010.17 | 0 | 0 |
+| Scan 65,536 in BitSet | 221.94 / 264.29 | 0 | 0 |
+
+Each row has 612 timed observations with no zero readings. Allocations and retained bytes are per operation. No measured pass copied a buffer. At full density the packed representation used about 1/253 of the managed storage of the ordered set. At 32 members the ordered set used about 1/7 of the packed set's storage. A set that must preserve insertion order also needs different behavior from a bit set.
 
 ## JSON
 
