@@ -4,6 +4,7 @@ import "./allocation" { allocate, fuses, indexedWrite, dynamicWrite, intrinsic, 
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
 import "./inlining_tests" { twoProducts }
+import "./invariants_tests" { loop as literalLoop }
 import "./select" { selectInstructions }
 
 func write(cell: text, value: text): Instruction
@@ -301,6 +302,17 @@ test "a mutable argument, a stored address and a multiword object keep stack add
     expect(frame.slots["pair"]).toEqual(16)
     expect(frame.saveOffset).toEqual(32)
   end
+end
+
+test "hosted live values leave the Arm64 argument registers free after entry" do
+  const fn = literalLoop([Instruction(op: "checkedMul", args: ["value", "13"], result: "next")])
+  const hosted = allocate(fn, true)
+  const bounded = allocate(fn.with(bounded: true), true)
+
+  expect(hosted.locations["value"] >= 9).toEqual(true)
+  expect(hosted.locations["again"] >= 9).toEqual(true)
+  expect(bounded.locations["value"]).toEqual(0)
+  expect(bounded.locations["again"]).toEqual(1)
 end
 
 test "a back edge preserves loop state across later calls and register pressure" do

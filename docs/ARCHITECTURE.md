@@ -163,6 +163,8 @@ For a [bit shift](../tests/compiler/binary.blast), both native backends compare 
 
 Both native backends use [fixed divisors](../compiler/src/codegen/division.blast) for remainder by a known nonzero integer of magnitude at most 2,147,483,648. The [reference calculation](../tests/compiler/remainders.blast) uses subtraction and doubling to check literal and runtime divisors. It keeps the magnitude negative so the smallest signed input fits. Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
 
+The Arm64 backend can [load constants before a loop](../compiler/src/codegen/invariants.blast) into `x3` through `x7`. The compiler checks that only the adjacent entry and a single back edge lead to the header. Initial entry runs the loads and the back edge skips them. A call, branch inside the body or alternate entry rules this out. Debug and freestanding functions keep their usual register rules. When more than five words compete, the compiler ranks them by the number of instructions repeated in the loop. [Execution tests](../tests/compiler/loop-constants.blast) cover signed remainders, snapshots and the first failing write.
+
 ## Source boundaries
 
 | Directory | Responsibility | Dependency rule |

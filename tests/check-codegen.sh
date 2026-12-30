@@ -9,12 +9,12 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, inlining, register allocation and 30 assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 32 assertion-based mutation checks passed.'
 
 ./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
 for value in true false; do
@@ -30,6 +30,7 @@ for name in 'createsBox?' 'permits?' inspect; do
 done
 ./blast test tests/compiler/scalars.blast
 ./blast test tests/compiler/products.blast
+./blast test tests/compiler/loop-constants.blast
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
 ./blast test compiler/src/codegen/masks.blast
@@ -66,6 +67,7 @@ second
 [null,8,0]
 {"a":2,"b":1}
 [16,10,11,-1]
+[38,37,12,13,-3,53,6,-112,14,3,-52]
 816
 [false,true,true,true,false]
 [38,37,41,26,38]
@@ -221,6 +223,8 @@ grep -q 'bl_writable_at' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
     grep -Eq 'and x[0-9]+, x[0-9]+, #2016$' "$work/asm"
+    grep -Eq 'msub x[0-9]+, x16, x[3-7], x[0-9]+$' "$work/asm"
+    grep -Eq 'smulh x16, x[0-9]+, x[3-7]$' "$work/asm"
     grep -Eq 'orr x[0-9]+, x[0-9]+, #71777214294589695$' "$work/asm"
     grep -Eq 'eor x[0-9]+, x[0-9]+, #-9223372036854775808$' "$work/asm"
     grep -Fq 'orr x17, xzr, #6148914691236517205' "$work/asm"

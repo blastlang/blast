@@ -1,0 +1,160 @@
+import "std:bits" { bitAnd, shiftRight }
+import "std:math" { quotient }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./division" { division, smallDivisor }
+import "./masks" { logicalMask }
+import "./select" { factors }
+
+// The hosted Arm64 allocator keeps x3..x7 out of the general register
+// pool. A short straight-line loop can use them until the next call.
+export type Constants
+  last: int
+  words: int[]
+end
+
+// Count the halfwords the ordinary emitter would have to write.
+// Rank by instructions saved over all uses, preserving ties in order.
+func cost(n: int): int
+  const fill = n < 0 ? 65535 : 0
+
+  let count = 0
+
+  for i of 0..<4
+    if bitAnd(shiftRight(n, i * 16), 65535) !== fill
+      count += 1
+    end
+  end
+
+  return count === 0 ? 1 : count
+end
+
+func remember(mut words: int[by int], n: int, mask: bool = false)
+  const saved = mask ? 1 : cost(n)
+
+  mut words.setAt(n, words.getOr(n, 0) + saved)
+end
+
+export func productSpan(factor: int): int
+  return 2 * quotient(9223372036854775807, factor) + 1
+end
+
+// Match the constant operands actually read by the instruction emitter.
+// Powers of two, small comparisons and immediate adds need no register.
+func collect(mut words: int[by int], step: Instruction)
+  if step.op === "checkedMul"
+    const right = factors(step.args)[1]
+
+    if !immediate(right)
+      return
+    end
+
+    const n = int(right)
+
+    if n === -1 || n === 0 || n.powerOfTwo?
+      return
+    end
+
+    if n > 2 && (n - 1).powerOfTwo?
+      const span = productSpan(n)
+
+      if logicalMask(span) >= 0
+        remember(mut words, span, mask: true)
+
+        return
+      end
+    end
+
+    remember(mut words, n)
+  else if step.op === "remainder"
+    const d = smallDivisor(step.args[1])
+
+    if d > 0 && !d.powerOfTwo?
+      remember(mut words, division(d).factor)
+
+      if !(d + 1).powerOfTwo?
+        remember(mut words, d)
+      end
+    end
+  else if step.op === "slt" || step.op === "ult" || step.op === "ugt" || step.op === "sle" ||
+    step.op === "sgt" || step.op === "sge" || step.op === "eq" || step.op === "ne" ||
+    step.op === "checkedAdd" || step.op === "checkedSub" || step.op === "add"
+    const right = step.args[1]
+
+    if immediate(right)
+      const n = int(right)
+
+      if n < -4095 || n > 4095
+        remember(mut words, n)
+      end
+    end
+  end
+end
+
+func enters?(step: Instruction, label: text)
+  if step.op === "jump"
+    return step.target === label
+  end
+
+  return step.op === "branch" && ((step.target === label) !== (step.otherwise === label))
+end
+
+// The preceding edge falls through into the initializers. The only
+// other way to reach the header is the backward edge at the bottom.
+// Interior labels must also have exactly one fallthrough predecessor.
+export func constants(fn: Routine, edges: int[by text], head: int): Constants?
+  if fn.bounded || fn.source !== "" || head < 1 || head >= fn.steps.length
+    return nil
+  end
+
+  const steps = fn.steps
+  const entry = steps[head]
+
+  if entry.op !== "label" || edges.getOr(entry.target, 0) !== 2 ||
+    !enters?(steps[head - 1], entry.target)
+    return nil
+  end
+
+  let last = head + 1
+
+  while last < steps.length && last - head <= 48
+    const step = steps[last]
+
+    if step.op === "branch"
+      if !enters?(step, entry.target)
+        return nil
+      end
+
+      let words: int[by int] = []
+
+      for i of (head + 1)..<last
+        collect(mut words, steps[i])
+      end
+
+      if words.length > 5
+        return Constants(last, words: words.sort(descending: true).keys()[0..<5])
+      end
+
+      return words.empty? ? nil : Constants(last, words: words.keys())
+    else if step.op === "label"
+      const prior = steps[last - 1]
+      const count = prior.op === "jump" ? 1 : 0
+
+      if edges.getOr(step.target, 0) !== count
+        return nil
+      end
+    else if step.op === "jump"
+      if last + 1 >= steps.length || steps[last + 1].op !== "label" ||
+        steps[last + 1].target !== step.target
+        return nil
+      end
+    else if step.op === "call" || step.op === "return" || step.op === "stop"
+      return nil
+    end
+
+    last += 1
+  end
+
+  return nil
+end

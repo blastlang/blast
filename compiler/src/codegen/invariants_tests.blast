@@ -1,0 +1,127 @@
+import "../ir/program" { Instruction, Routine, routine }
+import "./invariants" { Constants, constants }
+import "./predicates" { incoming }
+
+func step(op: text, right: text): Instruction
+  return Instruction(op, args: ["value", right], result: "next")
+end
+
+func label(target: text): Instruction
+  return Instruction(op: "label", args: [], target)
+end
+
+func branch(target: text, otherwise: text): Instruction
+  return Instruction(op: "branch", args: ["again"], target, otherwise)
+end
+
+export func loop(body: Instruction[]): Routine
+  let fn = routine("walk", ["value", "again"])
+
+  fn.steps = [branch("head", "done"), label("head")]
+
+  for item of body
+    mut fn.steps.push(item)
+  end
+
+  mut fn.steps.push(Instruction(op: "jump", args: [], target: "step"))
+  mut fn.steps.push(label("step"))
+  mut fn.steps.push(branch("head", "done"))
+  mut fn.steps.push(label("done"))
+  mut fn.steps.push(Instruction(op: "return", args: ["value"]))
+
+  return fn
+end
+
+func inspect(fn: Routine): Constants?
+  return constants(fn, incoming(fn.steps), 1)
+end
+
+test "an empty range bypasses setup while the back edge skips it" do
+  const body = [step("checkedMul", "3"), step("checkedAdd", "55000")]
+  const fn = loop(body)
+  const expected = Constants(last: 6, words: [6148914691236517205, 55000])
+
+  expect(inspect(fn)).toEqual(expected)
+  expect(inspect(fn.with(bounded: true))).toEqual(nil)
+  expect(inspect(fn.with(source: "debug.blast"))).toEqual(nil)
+  expect(constants(fn, incoming(fn.steps), 0)).toEqual(nil)
+
+  let reversed = fn
+
+  reversed.steps[0] = branch("done", "head")
+  reversed.steps[6] = branch("done", "head")
+
+  expect(inspect(reversed)).toEqual(expected)
+end
+
+test "alternate entries, hidden calls and inner branches rule out register reuse" do
+  const item = step("checkedMul", "13")
+  const fn = loop([item])
+
+  let bypass = fn
+  let side = fn
+  let late = fn
+  let back = fn
+
+  bypass.steps[0] = branch("elsewhere", "done")
+  side.steps[0] = branch("head", "step")
+  late.steps[3] = Instruction(op: "jump", args: [], target: "done")
+  back.steps[5] = branch("done", "done")
+
+  mut bypass.steps.push(branch("head", "done"))
+
+  expect(inspect(bypass)).toEqual(nil)
+  expect(inspect(side)).toEqual(nil)
+  expect(inspect(late)).toEqual(nil)
+  expect(inspect(back)).toEqual(nil)
+  expect(inspect(loop([item, branch("other", "done")]))).toEqual(nil)
+
+  for op of ["call", "return", "stop"]
+    expect(inspect(loop([item, Instruction(op, args: [])]))).toEqual(nil)
+  end
+end
+
+test "a reciprocal and its divisor need distinct words and some divisors need neither" do
+  const body = [
+    step("remainder", "7"),
+    step("remainder", "-10"),
+    step("remainder", "10"),
+    step("remainder", "2147483647")
+  ]
+
+  const words = [-7905747460161236406, -3689348814741910323, 10, -9223372032559808509]
+
+  expect(inspect(loop(body))?.words).toEqual(words)
+
+  for d of ["1", "2", "-8", "2147483648", "0", "runtime"]
+    expect(inspect(loop([step("remainder", d)]))).toEqual(nil)
+  end
+end
+
+test "five registers favor expensive or repeated words and preserve input order on ties" do
+  const input = ["13", "13", "23", "37", "41", "47", "53"]
+  const body = input.map { |factor| step("checkedMul", factor) }
+
+  expect(inspect(loop(body))?.words).toEqual([13, 23, 37, 41, 47])
+
+  const more = ["11", "13", "17", "19", "23", "79001", "37", "37", "37"]
+  const ranked = more.map { |factor| step("checkedMul", factor) }
+
+  expect(inspect(loop(ranked))?.words).toEqual([37, 79001, 11, 13, 1085102592571150095])
+
+  for n of ["0", "-1", "1", "2", "4", "128", "dynamic"]
+    expect(inspect(loop([step("checkedMul", n)]))).toEqual(nil)
+  end
+
+  for n of ["-4095", "0", "4095"]
+    expect(inspect(loop([step("slt", n)]))).toEqual(nil)
+  end
+
+  expect(inspect(loop([step("slt", "4096")]))?.words).toEqual([4096])
+  expect(inspect(loop([step("checkedAdd", "-4096")]))?.words).toEqual([-4096])
+
+  const bodyLimit = (0..<45).map { |i| step("checkedMul", "13") }
+
+  expect(inspect(loop(bodyLimit))?.words).toEqual([13])
+  expect(inspect(loop((0..<46).map { |i| step("checkedMul", "13") }))).toEqual(nil)
+end

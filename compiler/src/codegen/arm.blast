@@ -10,6 +10,7 @@ import "../ir/verify" { immediate }
 import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
+import "./invariants" { constants, productSpan }
 import "./masks" { logicalMask }
 import "./select" { factors }
 import "./encoding" { word }
@@ -129,13 +130,25 @@ func address(mut m: Machine, dst: int, name: text)
   end
 end
 
+func constantRegister(mut m: Machine, scratch: int, n: int): int
+  if !m.literals.empty?
+    if const saved = m.literals.get(n)
+      return saved
+    end
+  end
+
+  literal(mut m, scratch, n)
+
+  return scratch
+end
+
 func read(mut m: Machine, name: text, scratch: int): int
   // Bounded functions keep live inputs and results in x0..x7. Reserve
   // a separate temporary for each operand, including the third of select.
   const tmp = m.frame.bounded && scratch < 3 ? 12 + scratch : scratch
 
   if immediate(name)
-    literal(mut m, tmp, int(name))
+    return constantRegister(mut m, tmp, int(name))
   else if startsWith(name, "&")
     address(mut m, tmp, sliceBytes(name, 1, byteLength(name)))
   else if m.frame.slots.has?(name)
@@ -590,8 +603,9 @@ func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
     return
   end
 
-  literal(mut m, 17, plan.factor)
-  three(mut m, 0x9b407c00, "smulh", 16, a, 17)
+  const factor = constantRegister(mut m, 17, plan.factor)
+
+  three(mut m, 0x9b407c00, "smulh", 16, a, factor)
   three(mut m, 0x8b000000, "add", 16, 16, a)
   emit(mut m, 0x9340fe10 + shift * 65536)
   emit(mut m, 0x8b40fe10 + a * 65536)
@@ -611,11 +625,12 @@ func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
 
     three(mut m, 0x8b000000, "add", dst, a, 16)
   else
-    literal(mut m, 17, divisor)
-    emit(mut m, 0x9b118200 + a * 1024 + dst)
+    const by = constantRegister(mut m, 17, divisor)
+
+    emit(mut m, 0x9b008200 + by * 65536 + a * 1024 + dst)
 
     if m.listing
-      line(mut m, `msub ${reg(dst)}, x16, x17, ${reg(a)}`)
+      line(mut m, `msub ${reg(dst)}, x16, ${reg(by)}, ${reg(a)}`)
     end
   end
 end
@@ -724,21 +739,29 @@ end
 // the same magnitude L because the odd factor cannot divide 2^63.
 // Unsigned (x + L) < 2L + 1 checks the whole interval [-L, L].
 func checkProductRange(mut m: Machine, src: int, factor: int, failure: text): bool
-  const span = 2 * quotient(9223372036854775807, factor) + 1
+  const span = productSpan(factor)
   const mask = logicalMask(span)
 
   if mask < 0
     return false
   end
 
-  emit(mut m, 0xb20003f1 + mask * 1024)
-  emit(mut m, 0x8b510410 + src * 32)
-  emit(mut m, 0xeb11021f)
+  const bound = m.literals.getOr(span, 17)
+
+  if bound === 17
+    emit(mut m, 0xb20003f1 + mask * 1024)
+
+    if m.listing
+      line(mut m, `orr x17, xzr, #${span}`)
+    end
+  end
+
+  emit(mut m, 0x8b400410 + bound * 65536 + src * 32)
+  emit(mut m, 0xeb00021f + bound * 65536)
 
   if m.listing
-    line(mut m, `orr x17, xzr, #${span}`)
-    line(mut m, `add x16, ${reg(src)}, x17, lsr #1`)
-    line(mut m, "cmp x16, x17")
+    line(mut m, `add x16, ${reg(src)}, ${reg(bound)}, lsr #1`)
+    line(mut m, `cmp x16, ${reg(bound)}`)
   end
 
   condition(mut m, 2, failure)
@@ -1205,15 +1228,49 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   end
 end
 
+func preload(mut m: Machine, words: int[])
+  for i in words
+    const n = words[i]
+    const dst = i + 3
+    const mask = logicalMask(n)
+
+    mut m.literals.setAt(n, dst)
+
+    if mask < 0
+      literal(mut m, dst, n)
+    else
+      emit(mut m, 0xb20003e0 + mask * 1024 + dst)
+
+      if m.listing
+        line(mut m, `orr ${reg(dst)}, xzr, #${n}`)
+      end
+    end
+  end
+end
+
 export func arm64(mut m: Machine, fn: Routine)
   prologue(mut m, fn)
 
   const edges = incoming(fn.steps)
 
   let shared: Instruction[] = []
+  let last = -1
   let i = 0
 
   while i < fn.steps.length
+    if last >= 0 && i > last
+      m.literals = []
+      last = -1
+    end
+
+    if last < 0 && fn.steps[i].op === "label" && edges.getOr(fn.steps[i].target, 0) === 2
+      if const loop = constants(fn, edges, i)
+        preload(mut m, loop.words)
+
+        last = loop.last
+      end
+    end
+
     const fused = fuses(m.frame, fn.steps, i)
     const paired = fused && fn.source === "" && pairable(m.frame, fn.steps, edges, i)
     const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
@@ -1254,6 +1311,10 @@ export func arm64(mut m: Machine, fn: Routine)
     end
 
     i = after
+  end
+
+  if last >= 0
+    m.literals = []
   end
 
   for step of shared
