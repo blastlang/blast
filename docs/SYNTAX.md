@@ -438,6 +438,33 @@ end
 
 The first line prints `{"place":1,"driver":"Nova","time":73}`. You can also use `laps.each do |{ driver, seconds: time }, i|`. Both loop forms keep the source alive. Use `for let { driver } of laps` for a writable copy. To change the stored record, bind one mutable item with `for mut lap of laps` and assign to `lap.driver`.
 
+### Bind fields in a block
+
+Use the same field list wherever a block receives a record. It counts as one input. A list can pass an index after it, and a table can pass its key.
+
+```blast
+type Lap
+  driver: text
+  seconds: int
+end
+
+const laps = [Lap(driver: "Nova", seconds: 73), Lap(driver: "Sol", seconds: 75)]
+const names = laps.map { |{ driver }| driver }
+const total = laps.reduce(0) { |sum, { seconds }| sum + seconds }
+
+const places = await parallel(laps) do |{ driver, seconds: time }, i|
+  return `${i + 1}. ${driver} (${time} s)`
+end
+
+printJSON({names, total, places})
+```
+
+The names are `["Nova","Sol"]` and the total is `148`. The jobs produce `["1. Nova (73 s)","2. Sol (75 s)"]` in input order.
+
+Fields are read-only for the duration of the block. A returned closure can keep them after the block ends. A reduction can bind fields on both the accumulator and the item. See the [working examples](../tests/compiler/block-fields.blast).
+
+When the caller supplies the function type, write `const name: (Lap) => text = { |{ driver }| driver }`. Without that context, put the type after the whole pattern, as in `const name = { |{ driver }: Lap| driver }`. For [optional records](../tests/ui/blocks/field-optional.blast), use `.compact` to skip missing items or name the input and check it with `if const`.
+
 ## Update a record
 
 Use `with` to make a copy with selected fields replaced. Unspecified fields retain their current values, including `nil`. A local with the same name can supply a field just as it can in a constructor.

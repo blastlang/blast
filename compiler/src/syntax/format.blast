@@ -923,14 +923,37 @@ func clean(source: text, tokens: Token[], file: text): text
   return result
 end
 
+// A callback may bind several records and may also name an index,
+// key or accumulator. Only reformat headers containing a pattern.
+func blockBindingEnd(tokens: Token[], start: int): int
+  let pattern = false
+
+  for i of (start + 1)..<(tokens.length - 1)
+    if tokens[i].raw === "|"
+      return pattern ? i : -1
+    end
+
+    if tokens[i].raw === "{" && (tokens[i - 1].raw === "|" || tokens[i - 1].raw === ",")
+      pattern = true
+    else if tokens[i].raw === "do" || tokens[i].raw === "end" || tokens[i].raw === "="
+      return -1
+    end
+  end
+
+  return -1
+end
+
 // Return the first expression token after a field list or a value and
-// index pair. In an each block the closing bar ends the binding.
+// index pair. The closing bar ends a block binding.
 func bindingEnd(tokens: Token[], start: int): int
   const first = tokens[start].raw
   const loop = first === "for"
-  const block = first === "|" && start > 0 && tokens[start - 1].raw === "do"
 
-  if !loop && !block && first !== "const" && first !== "let"
+  if first === "|" && start > 0 && (tokens[start - 1].raw === "do" || tokens[start - 1].raw === "{")
+    return blockBindingEnd(tokens, start)
+  end
+
+  if !loop && first !== "const" && first !== "let"
     return -1
   end
 
@@ -964,12 +987,8 @@ func bindingEnd(tokens: Token[], start: int): int
     return -1
   end
 
-  if (loop || block) && tokens[i].raw === "," && tokens[i + 1].kind === "name"
+  if loop && tokens[i].raw === "," && tokens[i + 1].kind === "name"
     i += 2
-  end
-
-  if block
-    return tokens[i].raw === "|" ? i : -1
   end
 
   return i + 1 < tokens.length - 1 && tokens[i].raw === (loop ? "of" : "=") ? i + 1 : -1
@@ -1004,6 +1023,13 @@ func spaceFields(input: text, tokens: Token[]): text
       const b = tokens[j]
 
       if a.line !== b.line
+        continue
+      end
+
+      // Leave the spelling inside a type annotation alone.
+      if keyword === "|" && a.raw !== "|" && b.raw !== "|" &&
+        a.raw !== "{" && b.raw !== "}" && a.raw !== ":" && b.raw !== ":" &&
+        a.raw !== "," && b.raw !== ","
         continue
       end
 

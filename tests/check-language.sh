@@ -45,6 +45,11 @@ reject_private_access() {
 }
 reject_private_access 'print(sample.readings)' 14 'field readings'
 reject_private_access 'const { readings: values } = sample' 9 'field readings'
+reject_private_access 'printJSON([sample].map { |{ readings }| readings })' 29 'field readings'
+reject_private_access 'const read: (Reading) => int = { |{ resets }| resets }' 37 'field resets'
+reject_private_access 'const result = await parallel([sample]) do |{ resets }|
+  return resets
+end' 47 'field resets'
 reject_private_access 'for { readings }, i of [sample]
   print(i)
 end' 7 'field readings'

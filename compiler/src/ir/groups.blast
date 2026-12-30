@@ -3,7 +3,7 @@ import "../check/instances" { outcome }
 import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
-  State, Value, value, bind, slot, stack, op, store, invoke, effect, site,
+  State, Value, value, slot, stack, op, store, invoke, effect, site,
   stringConstant, keep, drop, take, watch, forget, exitCode, finish
 }
 import "./callbacks" { joinWorker, shareBindings, packCaptures, sharedInput, sharedSignal }
@@ -19,17 +19,18 @@ export type Group
   controls: Controls
   count: text = ""
   input: text = ""
+  item: text = ""
+  key: text = ""
 end
 
-func bindWord(mut worker: State, at: Token, word: text)
+func wordSlot(mut worker: State, word: text)
   slot(mut worker)
   store(mut worker, worker.reg, word)
-  bind(mut worker, at, at.raw, "int", false, false, worker.reg)
 end
 
 // The caller keeps the collection alive until dispatch returns. The
 // callback reads one element and writes only its own result slot.
-export func openGroup(mut s: State, mut worker: State, mut group: Group, item: Token, key: Token)
+export func openGroup(mut s: State, mut worker: State, mut group: Group, position: bool)
   const source = group.source
   const range = source.kind === "Range"
   const keys = keyType(source.kind)
@@ -71,7 +72,7 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
   group.count = s.reg
   group.input = range ? walk.first : source.code
 
-  shareBindings(s, mut worker, item, "")
+  shareBindings(s, mut worker, group.at, "")
 
   if group.controls.signal !== ""
     effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
@@ -79,7 +80,7 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
 
   if range
     op(mut worker, "add", [sharedInput, "index"])
-    bindWord(mut worker, item, worker.reg)
+    wordSlot(mut worker, worker.reg)
   else
     let items = sharedInput
 
@@ -90,17 +91,19 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
     end
 
     invoke(mut worker, "bl_slot", [items, "index"])
-    bind(mut worker, item, item.raw, kind, false, false, worker.reg)
   end
 
-  if key.raw !== ""
+  group.item = worker.reg
+
+  if position
     if keys === ""
-      bindWord(mut worker, key, "index")
+      wordSlot(mut worker, "index")
     else
       invoke(mut worker, "bl_get", [sharedInput, "0"])
       invoke(mut worker, "bl_slot", [worker.reg, "index"])
-      bind(mut worker, key, key.raw, keys, false, false, worker.reg)
     end
+
+    group.key = worker.reg
   end
 end
 

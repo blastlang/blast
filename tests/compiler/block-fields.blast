@@ -1,0 +1,124 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Row<T = int>
+  name: text
+  value: T
+end
+
+func rows(): Row[]
+  return [Row(name: "oak", value: 7), Row(name: "elm", value: 5), Row(name: "ash", value: 9)]
+end
+
+func labels(): (() => text)[]
+  return rows().map do |{ name: tree, value }, i|
+    return { || `${i}/${tree}/${value}` }
+  end
+end
+
+func combine<T = int, U = T>(apply: (Row<T[]>, Row<U[]>) => text): text
+  return apply(Row<T[]>(name: "a", value: []), Row<U[]>(name: "b", value: []))
+end
+
+async func format(name: text, score: int): text
+  return name + text(score)
+end
+
+test "a record consumes one input in a block and leaves the position available" do
+  const data = rows()
+  const result = data.map { |{ value: score, name }, i| name + text(i + score) }
+  const chosen = data.select { |{ value }| value > 6 }
+  const total = data.reduce(1) { |sum, { value }, i| sum + value * i }
+  const sorted = data.sortBy { |{ value }| value }
+
+  expect(result).toEqual(["oak7", "elm6", "ash11"])
+  expect(chosen).toEqual([data[0], data[2]])
+  expect(total).toEqual(24)
+  expect(sorted).toEqual([data[1], data[0], data[2]])
+  expect(data.minBy { |{ value }| value }?.name).toEqual("elm")
+  expect(data.any? { |{ name }| name === "oak" }).toEqual(true)
+end
+
+test "a reduction can bind both the incoming accumulator and each item" do
+  const input = rows()
+  const table = ["z": input[0], "a": input[1], "m": input[2]]
+  const start = Row(name: "", value: 1)
+
+  const result = table.reduce(start) do |{ name: old, value: sum }, { name, value }, key|
+    return Row(name: old + key + name, value: sum + value)
+  end
+
+  expect(result).toEqual(Row(name: "zoakaelmmash", value: 22))
+  expect(table.map { |{ name }, key| key + name }).toEqual(["zoak", "aelm", "mash"])
+end
+
+test "field reads from a retained sequence allocate no records or function objects" do
+  const data = rows()
+  const before = heapAllocs()
+
+  let total = 0
+
+  100.times do
+    total += data.sum { |{ value }| value }
+
+    total += data.reduce(0) do |sum, { value }, i|
+      return sum + value + i
+    end
+  end
+
+  const allocations = heapAllocs() - before
+
+  expect(total).toEqual(4500)
+  expect(allocations).toEqual(0)
+end
+
+test "explicit types and callback context resolve generic record fields" do
+  const item = Row(name: "card", value: "A")
+  const byType = { |{ value }: Row<text>| value }
+
+  const byContext: (Row<text>) => text = do |{ value: face, name }|
+    return face + name
+  end
+
+  const pair = combine do |{ value: a }: Row<text[]>, { value: b }|
+    return (a.first ?? "red") + (b.first ?? "blue")
+  end
+
+  expect(byType(item)).toEqual("A")
+  expect(byContext(item)).toEqual("Acard")
+  expect(pair).toEqual("redblue")
+end
+
+test "an escaping closure retains only its selected fields after the caller exits" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  30.times do
+    const saved = labels()
+
+    expect(saved[2]()).toEqual("2/ash/9")
+    expect(saved[0]()).toEqual("0/oak/7")
+    expect(saved[1]()).toEqual("1/elm/5")
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "parallel work keeps the original keys, positions and errors" do
+  const data = rows()
+  const input = ["z": data[0], "a": data[1], "m": data[2]]
+  const names = await parallel(data) { |{ name, value }, i| format(name, value + i) }
+
+  const output = await parallel.settled(input, limit: 2) do |{ value: score, name }, key|
+    if score < 6
+      throw key + name
+    end
+
+    return key + text(score)
+  end
+
+  expect(names).toEqual(["oak7", "elm6", "ash11"])
+  expect(output[0].value()).toEqual("z7")
+  expect(output[1].error()?.message).toEqual("aelm")
+  expect(output[2].value()).toEqual("m9")
+end

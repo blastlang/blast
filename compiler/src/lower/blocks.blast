@@ -1,0 +1,238 @@
+import "../check/collections" { element, keyType }
+import "../check/defaults" { resolved }
+import "../check/instances" { validateType }
+import "../check/optional" { optional, payload }
+import "../check/parameters" { callable, signature, typeInputs }
+import "../check/symbols" { readType }
+import "../ir/builder" { State, Value, bind, op, requireType, value }
+import "../ir/queries" { Query, openQuery }
+import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/diagnostics" { Token, complain }
+import "./fields" { Fields, bindRecord, recordFields }
+
+export type BlockInputs
+  names: Token[]
+  fields: Fields[by int]
+  types: text[]
+  result: text
+end
+
+export func blockInputs(
+  mut s: State, at: Token, hint: text, deferred: bool, extra: text, reduction: Token? = nil
+): BlockInputs
+  const kind = payload(hint)
+  const inferred = callable(kind)
+  const multiline = peek(s.src.cursor) === "do"
+
+  let types = typeInputs(inferred ? kind : "")
+  let names: Token[] = []
+  let fields: Fields[by int] = []
+  let result = ""
+
+  if inferred
+    const output = types[types.length - 1]
+
+    result = output === "#infer" ? "" : output
+
+    mut types.dropLast()
+  end
+
+  need(mut s.src.cursor, multiline ? "do" : "{")
+
+  const required = types.length
+
+  if deferred && (peek(s.src.cursor) === "|" || peek(s.src.cursor) === "}")
+    if multiline
+      complain(token(s.src.cursor), "BLAST_LAZY A lazy block takes no inputs. Use lazy do.")
+    end
+
+    complain(
+      token(s.src.cursor),
+      "BLAST_LAZY Provide an expression without parameters inside lazy { ... }."
+    )
+  end
+
+  if !deferred && peek(s.src.cursor) === "}"
+    complain(at, "BLAST_FUNCTION Write an expression inside the block.")
+  end
+
+  if peek(s.src.cursor) === "||"
+    advance(mut s.src.cursor)
+  else if !deferred && peek(s.src.cursor) === "|"
+    advance(mut s.src.cursor)
+
+    while peek(s.src.cursor) !== "|"
+      const input = token(s.src.cursor)
+
+      if extra !== "" && names.length === required
+        mut types.push(extra)
+      end
+
+      if input.raw === "{"
+        const pattern = recordFields(mut s)
+
+        mut fields.setAt(names.length, pattern)
+      else
+        identifier(s.src.cursor)
+        advance(mut s.src.cursor)
+      end
+
+      if peek(s.src.cursor) === ":"
+        advance(mut s.src.cursor)
+
+        let declared = ""
+
+        readType(mut s.src, mut declared)
+
+        declared = resolved(s.decls, declared, input)
+
+        validateType(mut s.decls, declared, input)
+
+        if !inferred
+          mut types.push(declared)
+        else if names.length < types.length
+          requireType(input, declared, types[names.length])
+        end
+      else if !inferred
+        if input.raw === "{"
+          complain(
+            input,
+            "BLAST_FUNCTION Give this pattern a record type or provide a function type."
+          )
+        end
+
+        complain(input, "BLAST_FUNCTION Give " + input.raw + " a type or provide a function type.")
+      end
+
+      mut names.push(input)
+
+      if peek(s.src.cursor) !== "|"
+        need(mut s.src.cursor, ",")
+      end
+    end
+
+    need(mut s.src.cursor, "|")
+  else if !deferred && !inferred && !multiline
+    complain(at, "BLAST_FUNCTION Use { || expression } or supply a function type.")
+  else if !deferred && required === 1
+    if multiline
+      complain(
+        at,
+        "BLAST_FUNCTION This block needs one input. Write do |item| before its statements."
+      )
+    end
+
+    complain(at, "BLAST_FUNCTION This block needs one input. Write { |item| expression }.")
+  else if !deferred && required > 1
+    complain(
+      at,
+      "BLAST_FUNCTION This block needs " + text(required) + " inputs. Name them between | and |."
+    )
+  end
+
+  if names.length !== types.length
+    if extra !== ""
+      const target = names.length > types.length ? names[types.length] : (reduction ?? at)
+
+      if required === 1
+        complain(
+          target,
+          "BLAST_FUNCTION A collection block takes an item and optionally its index or key."
+        )
+      end
+
+      complain(
+        target,
+        "BLAST_QUERY A reduce block takes the accumulator, the item and optionally its index or key."
+      )
+    end
+
+    const suffix = types.length === 1 ? " input." : " inputs."
+
+    complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + suffix)
+  end
+
+  return BlockInputs(names, fields, types, result)
+end
+
+// A pattern consumes one parameter regardless of the number of fields.
+// The input is kept alive by the caller for the entire block. Capture
+// and return use the ordinary rules for borrowed values.
+func bindInput(mut s: State, inputs: BlockInputs, i: int, address: text)
+  const name = inputs.names[i]
+  const kind = inputs.types[i]
+
+  if const pattern = inputs.fields.get(i)
+    if optional(kind)
+      complain(
+        name,
+        "BLAST_OPTIONAL Name the optional input and use if const to check it before binding fields."
+      )
+    end
+
+    op(mut s, "load", [address])
+    bindRecord(mut s, pattern, value(kind, s.reg), false, true)
+  else
+    bind(mut s, name, name.raw, kind, false, false, address)
+  end
+end
+
+export func bindClosure(mut s: State, inputs: BlockInputs)
+  for i in inputs.names
+    op(mut s, "offset", ["inputs", text(i)])
+    bindInput(mut s, inputs, i, s.reg)
+  end
+end
+
+func positionKind(source: text): text
+  const key = keyType(source)
+
+  return key === "" ? "int" : key
+end
+
+export func collectionInputs(
+  mut s: State,
+  source: text,
+  seed: text = "",
+  reduction: Token? = nil
+): BlockInputs
+  const item = source === "Range" ? "int" : element(source)
+  const types = seed === "" ? [item] : [seed, item]
+  const expected = signature(types, "#infer")
+
+  return blockInputs(mut s, token(s.src.cursor), expected, false, positionKind(source), reduction)
+end
+
+export func bindItems(mut s: State, inputs: BlockInputs, item: text, key: text, seed: text = "")
+  const offset = seed === "" ? 0 : 1
+
+  if offset === 1
+    bindInput(mut s, inputs, 0, seed)
+  end
+
+  bindInput(mut s, inputs, offset, item)
+
+  if inputs.names.length > offset + 1
+    bindInput(mut s, inputs, offset + 1, key)
+  end
+end
+
+func position(q: Query): text
+  return q.key === "" ? q.index : q.key
+end
+
+export func bindQuery(mut s: State, mut q: Query, inputs: BlockInputs)
+  const reduce = q.initial !== nil
+
+  openQuery(mut s, mut q, inputs.names.length === (reduce ? 3 : 2))
+  bindItems(mut s, inputs, q.item, position(q), reduce ? q.result : "")
+end
+
+export func queryPosition(mut s: State, q: Query, expected: text): Value
+  const kind = positionKind(q.source.kind)
+
+  requireType(q.at, kind, expected)
+  op(mut s, "load", [position(q)])
+
+  return value(kind, s.reg)
+end
