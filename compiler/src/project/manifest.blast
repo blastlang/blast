@@ -15,6 +15,11 @@ import "std:text" {
 import "../syntax/diagnostics" { Token, problemAt }
 import "../syntax/lexer" { decoded }
 
+export type Pin
+  digest: text
+  sources: text[by text]
+end
+
 export type Manifest
   folder: text
   hash: text
@@ -25,6 +30,9 @@ export type Manifest
   workspace: bool
   members: text[]
   preferred: text
+  version: text
+  vendors: text[by text]
+  pin: Pin? = nil
 end
 
 export func problem(file: text, code: text, message: text)
@@ -79,6 +87,28 @@ end
 
 func keyByte(c: int): bool
   return letter(c) || (c >= 48 && c <= 57) || c === 95 || c === 45
+end
+
+func exactVersion?(version: text)
+  if version.empty? || version.startsWith?(".") || version.endsWith?(".") || version.contains?("..")
+    return false
+  end
+
+  const first = byteAt(version, 0)
+
+  if !letter(first) && (first < 48 || first > 57)
+    return false
+  end
+
+  for i of 0..<byteLength(version)
+    const c = byteAt(version, i)
+
+    if !keyByte(c) && c !== 46 && c !== 43
+      return false
+    end
+  end
+
+  return true
 end
 
 export func packageName(text: text): bool
@@ -221,6 +251,8 @@ export func readManifest(folder: text): Manifest
   let sections: text[] = []
   let fields: text[] = []
   let deps: text[] = []
+  let vendors: text[by text] = []
+  let version = ""
   let members: text[] = []
   let i = 0
   let entry = "src/main.blast"
@@ -273,13 +305,30 @@ export func readManifest(folder: text): Manifest
         if (
           i + 4 >= parts.length ||
           value.raw !== "{" ||
-          parts[i + 1].raw !== "workspace" ||
           parts[i + 2].raw !== "=" ||
-          parts[i + 3].raw !== "true" ||
           parts[i + 4].raw !== "}" ||
           parts[i + 4].line !== line
         )
-          problem(file, "BLAST_DEPENDENCY", "Use { workspace = true } for " + field + ".")
+          invalid(file, line, "Declare one workspace or vendor source for " + field + ".")
+        end
+
+        const sourceKind = parts[i + 1].raw
+        const setting = parts[i + 3]
+
+        if sourceKind === "vendor"
+          const release = stringValue(setting)
+
+          if !exactVersion?(release)
+            invalid(file, line, "Specify the exact vendored version for " + field + ".")
+          end
+
+          mut vendors.setAt(field, release)
+        else if sourceKind !== "workspace" || setting.raw !== "true"
+          problem(
+            file,
+            "BLAST_DEPENDENCY",
+            "Use { workspace = true } or { vendor = \"1.0.0\" } for " + field + "."
+          )
         end
 
         insert(mut deps, field)
@@ -313,7 +362,7 @@ export func readManifest(folder: text): Manifest
             invalid(file, line, "Package privacy must be a Boolean.")
           end
         else if qualified === "package.version"
-          stringValue(value)
+          version = stringValue(value)
         else if qualified === "workspace.default"
           preferred = stringValue(value)
         else
@@ -357,8 +406,19 @@ export func readManifest(folder: text): Manifest
     dependencies: deps,
     workspace: workspace,
     members: members,
-    preferred: preferred
+    preferred: preferred,
+    version,
+    vendors
   )
+end
+
+test "a vendor declaration names an exact package version" do
+  expect(exactVersion?("1.2.3-rc.1+build")).toEqual(true)
+  expect(exactVersion?("")).toEqual(false)
+  expect(exactVersion?("../other")).toEqual(false)
+  expect(exactVersion?("^1.0")).toEqual(false)
+  expect(exactVersion?("+++")).toEqual(false)
+  expect(exactVersion?("1.*")).toEqual(false)
 end
 
 test "package names begin with a letter and keep path separators out" do

@@ -30,8 +30,33 @@ The [app](../examples/workspace/apps/race-cli/src/main.blast) imports `Lap` and 
 - The starter pairs `export default func greet` with `import "./greet" greet`. The importer chooses the local name. Unexported declarations stay private, even in a file with just one function. For a named export, use `import "./rules" { penalty }`. See the [import forms](SYNTAX.md#modules-and-comments).
 - The extension is optional. Relative imports stay inside the package directory. For a standalone script the boundary is the entry file's folder. Use `workspace:NAME` to cross packages.
 - Imported modules may declare functions, records, enums and tests. Ordinary top-level statements belong to the selected entry script. Unreachable files are outside this command's scope. Package and module cycles show the path that closed the cycle. In `graph --json`, `default` records the default declaration's name when present. Each binding records the original `name` and local `as`.
-- `./blast lock PATH` records the resolved local members, entry paths, manifest digests and edges in `dependencies.lock`. `--frozen` rejects missing or stale resolutions and leaves the lock untouched. Editing a local source file changes the program identity without changing the lock. Foreign registries, downloads and package publishing remain outside this resolver.
+- `./blast lock PATH` records the resolved local members, entry paths, manifest digests and edges in `dependencies.lock`. `--frozen` rejects missing or stale resolutions and leaves the lock untouched. Editing a local source file changes the program identity without changing the lock. The resolver works offline.
 - `verify` checks the selected graph, runs its reachable tests and builds an optimized executable in a temporary directory. At least one test is required. Use `build` with `-o` to keep a binary. Use `--json` for structured results.
+
+## Pin an external package
+
+Keep a reviewed source snapshot in `vendor/NAME` under the project or workspace root. Include its manifest, source files, license and notices. Leave out repository metadata, links, local caches, secrets and build outputs. Follow the [reuse guide](REUSE.md) when redistributing a package. Blast neither downloads dependencies nor runs package installation scripts.
+
+Suppose `vendor/pricing/dependencies.toml` declares a package named `pricing` at version `2.0.1`. Declare that exact version in the application's manifest.
+
+```toml
+[blast]
+pricing = { vendor = "2.0.1" }
+```
+
+Use `import "package:pricing" { total as invoice }` to select its named export. A vendored dependency declares its own dependencies the same way. Put all of them in the root's `vendor` folder. There is one version per package name. Workspace members still use `workspace:NAME`. A vendored package cannot depend on an unpublished workspace member.
+
+```sh
+./blast lock "$project"
+./blast verify --frozen "$project"
+./blast build --frozen --emit obj "$project" -o "$work/application.o"
+```
+
+Review and commit the snapshots with `dependencies.lock`. A project with external packages uses lock format 2. Its `contents` digest covers relative paths, directory entries and the SHA-256 of every regular file, including unimported files. The compiler uses the source bytes it just checked. Moving the checkout, changing file times or changing a local application source leaves the package pins alone. The project formatter skips the `vendor` directory beside a manifest.
+
+If a dependency changes, even a cached run without `--frozen` fails until you explicitly refresh the lock. Review the package diff and provenance before running `./blast lock` again. A digest matches a snapshot to a trusted lockfile. It does not establish who published the snapshot. Never accept an unexpected lockfile change merely to clear a failure.
+
+The [offline check](../tests/check-vendor.sh) creates an application and two external packages. Run `/bin/sh tests/check-vendor.sh` to compare native objects from separate locations with fresh home and cache directories. It also changes a notice, a transitive source, a version and the import graph to check the rejection paths.
 
 ## Standard imports
 

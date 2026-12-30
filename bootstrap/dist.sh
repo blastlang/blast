@@ -26,7 +26,7 @@ set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   tests/check-native.sh tests/check-ui.sh tests/check-format.sh tests/check-language.sh tests/check-core.sh tests/check-codegen.sh tests/check-laps.sh tests/check-cross.sh \
   tests/check-crypto.sh tests/check-bounded.sh tests/check-telemetry.sh tests/check-sanitizers.sh \
   tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh tests/check-streams.sh tests/check-documents.sh \
-  tests/check-workspace.sh tests/oracles/migration/*.txt tests/check-bootstrap.sh tests/check-store.sh tests/check-database.sh tests/check-lazy.sh \
+  tests/check-workspace.sh tests/check-vendor.sh tests/oracles/migration/*.txt tests/check-bootstrap.sh tests/check-store.sh tests/check-database.sh tests/check-lazy.sh \
   tests/check-http.sh tests/check-board.sh tests/local-server.sh tests/check-editor.sh tests/oracles/editor.blast tests/oracles/host.blast \
   tests/async-results.sh tests/path-inputs.sh tests/thread-start.sh tests/oracles/laps.blast tests/oracles/series.blast tests/oracles/text.blast tests/oracles/replay.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
 

@@ -1,0 +1,107 @@
+import "std:bytes" { fromText, toText, validUtf8 }
+import "std:crypto" { sha256 }
+import "std:fs" { canonicalPath, listDir, pathKind }
+import "std:io" { readBytes }
+
+import "../syntax/diagnostics" { quoted }
+import "./manifest" { Manifest, Pin, child, insert, problem, readManifest }
+
+type Tree
+  entries: text[]
+  sources: text[by text]
+  manifest: bool = false
+end
+
+// Paths are relative to one package and encoded as JSON strings. Hash the
+// exact bytes used by the compiler, including files outside the import graph.
+func collect(folder: text, prefix: text, depth: int, manifest: text, mut tree: Tree)
+  if depth > 64
+    problem(folder, "BLAST_DEPTH", "The vendored package is nested too deeply.")
+  end
+
+  let names: text[] = []
+
+  for name of listDir(folder)
+    insert(mut names, name)
+  end
+
+  for name of names
+    const path = child(folder, name)
+    const relative = prefix + name
+    const kind = pathKind(path)
+
+    if name === ".git"
+      problem(path, "BLAST_VENDOR", "Vendor a source snapshot without repository metadata.")
+    end
+
+    if kind === "directory"
+      mut tree.entries.push("directory " + quoted(relative))
+
+      collect(path, relative + "/", depth + 1, manifest, mut tree)
+    else if kind === "file"
+      const bytes = readBytes(path)
+      const digest = sha256(bytes)
+
+      if relative === "dependencies.toml"
+        tree.manifest = digest === manifest
+      end
+
+      mut tree.entries.push("file " + quoted(relative) + " " + digest)
+
+      if name.endsWith?(".blast")
+        if !validUtf8(bytes)
+          problem(path, "BLAST_UNICODE", "A vendored source must be UTF-8.")
+        end
+
+        mut tree.sources.setAt(path, toText(bytes))
+      end
+    else
+      problem(path, "BLAST_VENDOR", "Vendor regular files and directories without links.")
+    end
+  end
+end
+
+export func vendored(root: text, name: text, version: text): Manifest
+  const base = child(root, "vendor")
+  const folder = child(base, name)
+
+  if pathKind(base) !== "directory" || pathKind(folder) !== "directory" ||
+    canonicalPath(folder) !== folder || pathKind(child(folder, "dependencies.toml")) !== "file"
+    problem(folder, "BLAST_VENDOR", "Provide a local snapshot at vendor/" + name + ".")
+  end
+
+  let package = readManifest(folder)
+
+  if !package.hasPackage ||
+    package.workspace ||
+    package.name !== name ||
+    package.version !== version
+    problem(
+      folder,
+      "BLAST_VENDOR",
+      "Expected vendored package " + name + " at version " + version + "."
+    )
+  end
+
+  if package.vendors.length !== package.dependencies.length
+    problem(
+      folder,
+      "BLAST_VENDOR",
+      "A vendored package may depend only on other vendored packages."
+    )
+  end
+
+  let tree = Tree(entries: [], sources: [])
+
+  collect(folder, "", 0, package.hash, mut tree)
+
+  if !tree.manifest
+    problem(folder, "BLAST_VENDOR", "The package manifest changed during resolution.")
+  end
+
+  const digest = sha256(fromText("Blast package 1\n" + tree.entries.join("\n") + "\n"))
+
+  package.pin = Pin(digest, sources: tree.sources)
+
+  return package
+end

@@ -132,6 +132,7 @@ fi
 /bin/sh tests/check-lazy.sh
 /bin/sh tests/check-cache.sh
 /bin/sh tests/check-workspace.sh
+/bin/sh tests/check-vendor.sh
 /bin/sh tests/check-files.sh self
 /bin/sh tests/check-streams.sh
 /bin/sh tests/check-store.sh
