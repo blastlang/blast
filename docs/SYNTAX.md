@@ -135,6 +135,8 @@ print(label)
 
 This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Choose type arguments for a generic function before saving it, as in `identity<int>`. A block can follow a call when the last argument is a function. If the block is the only argument, write `state.update { |n| n + 1 }`.
 
+When the expected function takes no inputs, the expression alone is enough. For example, `const answer: () => int = { 6 * 7 }` saves a calculation and `answer()` runs it. This also works for a [trailing block](#handling-a-result-as-a-value). Without an expected function type, use `{ || 6 * 7 }` to distinguish the block from a record. A block that takes inputs must name them.
+
 ```blast
 let names = ["Oak"]
 
@@ -975,6 +977,28 @@ printJSON([ratio("4"), ratio("bad"), ratio("0")])
 This prints `["30","Enter a whole number","Cannot divide by zero"]`. A filter must return `bool`. Its error name is local to that clause. If no filter matches, Blast propagates the original error with its stack and task index. A new error from a filter or its body goes to the enclosing handler. In every case `finally` still runs once. See the [recovery tests](../tests/compiler/catches.blast) and the [HTTP request reader](../library/http.blast).
 
 Keep `when` and the start of the filter on the catch line. The name `when` remains available in ordinary code. If you already have a function or list named `when`, a call or indexed update after the error name retains its original meaning. Put ordinary statements on the following line for clarity.
+
+### Handling a result as a value
+
+Use `attempt` to capture a value or a catchable error. The block runs once on the current thread. The result is an `Outcome<T>`, the same type that [settled tasks](#collect-every-result) produce.
+
+```blast
+import "std:async" { Outcome, attempt }
+
+func divide(divisor: int): Outcome<decimal>
+  return attempt { 120 / divisor }
+end
+
+for input of ["4", "bad", "0"]
+  const result = attempt { int(input) }.andThen(divide).map { |n| text(n) }
+
+  print(result.recover { |error| error.code })
+end
+```
+
+This prints `30`, `BLAST_INPUT` and `BLAST_ZERO`. A success passes its value to `map` or `andThen`. Use `map` for a function that returns a value and `andThen` for one that already returns an outcome. An existing failure skips both callbacks and keeps its source location and task index.
+
+`recover` only calls the fallback on failure. A successful `nil` is still a success. A new error thrown by a callback propagates to its caller. Wrap that operation in `attempt` to capture it too. For a block that returns no value, use [`try`](#async-calls-and-errors). See the [outcome tests](../tests/compiler/settled.blast).
 
 ### Collect every result
 

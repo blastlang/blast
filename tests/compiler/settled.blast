@@ -1,4 +1,4 @@
-import "std:async" { Outcome, Completion }
+import "std:async" { Outcome, Completion, attempt }
 import "std:perf" { heapAllocs, liveObjects }
 
 import "./generic-data" { deliver }
@@ -236,4 +236,80 @@ test "successful void calls allocate only their result list" do
   expect(jobs.length).toEqual(257)
   expect(jobs[256]).toEqual(Completion.success)
   expect(allocations).toEqual(1)
+end
+
+func divide(divisor: int): Outcome<decimal>
+  return attempt { 120 / divisor }
+end
+
+func labelRatio(input: text): text
+  const result = attempt { int(input) }.andThen(divide).map { |n| text(n) }
+
+  return result.recover { |error| error.code }
+end
+
+test "the first failure skips the remaining transformations" do
+  expect(["4", "oops", "0"].map(labelRatio)).toEqual(["30", "BLAST_INPUT", "BLAST_ZERO"])
+
+  const missing: Outcome<int?> = attempt { nil }
+  const zero = attempt { 0 }
+
+  expect(missing.success?).toEqual(true)
+  expect(missing.value()).toEqual(nil)
+  expect(missing.map { |n| n ?? 42 }.value()).toEqual(42)
+  expect(zero.recover { |e| int(e.code) }).toEqual(0)
+
+  const failed = attempt { int("bad") }
+  const ignored = failed.map { |n| n % 0 }.andThen { |n| attempt { n % 0 } }
+
+  expect(ignored.error()?.code).toEqual("BLAST_INPUT")
+  expect(ignored.error()?.task).toEqual(nil)
+  expect(ignored.error()).toEqual(failed.error())
+end
+
+test "worker failures keep their original source and index through a type change" do
+  const rows = await parallel.settled(parse("7"), parse("-"), parse(""))
+  const values = rows.map { |row| row.map { |n| text(n ?? 0) } }
+
+  expect(values.map { |row| row.recover { |e| text(e.task ?? -1) } }).toEqual(["7", "1", "0"])
+  expect(values[1].error()).toEqual(rows[1].error())
+
+  let reason = ""
+
+  try
+    reason = values[1].value()
+  catch error
+    reason = error.code
+
+    expect(error.file).toEqual("settled.blast")
+    expect(error.line).toEqual(12)
+    expect(error.task).toEqual(1)
+  end
+
+  expect(reason).toEqual("BLAST_INPUT")
+end
+
+test "a new failure in a callback propagates unless explicitly attempted" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    const zero = attempt { i - i }
+
+    let reason = ""
+
+    try
+      reason = text(zero.map { |n| i % n }.valueOr(99))
+    catch error
+      reason = error.code
+    end
+
+    expect(reason).toEqual("BLAST_ZERO")
+
+    const caught = zero.andThen { |n| attempt { i % n } }
+
+    expect(caught.valueOr(99)).toEqual(99)
+    expect(caught.error()?.code).toEqual("BLAST_ZERO")
+  end
+
+  expect(liveObjects()).toEqual(before)
 end

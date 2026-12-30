@@ -28,7 +28,7 @@ import "../check/members" {
 }
 import "../check/parameters" {
   Parameters, applied, arity, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
-  signature, typeInputs
+  signature, substitute, typeInputs
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
@@ -315,12 +315,15 @@ func nestedWrite(t: Token)
   complain(t, "BLAST_MUT Use a mutable call first in a statement, binding, return or condition.")
 end
 
+func blockHeader(tokens: Token[], pos: int): bool
+  return tokens[pos + 1].raw === "|" || tokens[pos + 1].raw === "||"
+end
+
 func trailingBlock(s: State, pos: int): bool
   const tokens = s.src.cursor.tokens
 
   return pos > 0 && pos + 1 < tokens.length && tokens[pos].raw === "{" &&
-    tokens[pos].line === tokens[pos - 1].line &&
-    (tokens[pos + 1].raw === "|" || tokens[pos + 1].raw === "||")
+    tokens[pos].line === tokens[pos - 1].line
 end
 
 // A trailing block closes the call. A following member, index or operator
@@ -469,7 +472,7 @@ func callInputs(
         promote(mut s, wanted)
         requireType(checkAt, s.result.kind, wanted)
       else if s.result.kind !== "nil"
-        requireType(checkAt, s.result.kind, types[i])
+        requireType(checkAt, s.result.kind, substitute(types[i], params.kinds, solved))
       end
     else if (types[i] === "#number" || types[i] === "#exact") && number === ""
       // The first argument written supplies the numeric type. A named
@@ -1449,7 +1452,7 @@ func dataElement(s: State, previous: text): text
     return ""
   end
 
-  if at === "{" && !trailingBlock(s, s.src.cursor.pos)
+  if at === "{" && !blockHeader(s.src.cursor.tokens, s.src.cursor.pos)
     const index = findDecl(s.decls, payload(previous))
 
     if index < 0 || s.decls[index].role !== "type"
@@ -2132,10 +2135,14 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
     )
   end
 
+  if !deferred && peek(s.src.cursor) === "}"
+    complain(at, "BLAST_FUNCTION Write an expression inside the block.")
+  end
+
   if peek(s.src.cursor) === "||"
     advance(mut s.src.cursor)
-  else if !deferred
-    need(mut s.src.cursor, "|")
+  else if !deferred && peek(s.src.cursor) === "|"
+    advance(mut s.src.cursor)
 
     while peek(s.src.cursor) !== "|"
       const input = token(s.src.cursor)
@@ -2172,10 +2179,21 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
     end
 
     need(mut s.src.cursor, "|")
+  else if !deferred && !inferred
+    complain(at, "BLAST_FUNCTION Use { || expression } or supply a function type.")
+  else if !deferred && required === 1
+    complain(at, "BLAST_FUNCTION This block needs one input. Write { |item| expression }.")
+  else if !deferred && required > 1
+    complain(
+      at,
+      "BLAST_FUNCTION This block needs " + text(required) + " inputs. Name them between | and |."
+    )
   end
 
   if names.length !== types.length
-    complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + " inputs.")
+    const suffix = types.length === 1 ? " input." : " inputs."
+
+    complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + suffix)
   end
 
   let body = state(s.src, s.decls, name + "_", s.options)
@@ -2363,8 +2381,10 @@ func prefix(mut s: State, hint: text, data: text, direct: bool)
 
   const context = t.raw === "(" || t.raw === "[" ? resultHint(s, hint) : hint
 
-  if t.raw === "{" && (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "|" ||
-    s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "||")
+  // Only a known callback type can distinguish an unmarked block from
+  // an ordinary brace literal. Keep data literals on their existing path.
+  if t.raw === "{" && (blockHeader(s.src.cursor.tokens, s.src.cursor.pos) ||
+    callable(payload(hint)))
     closure(mut s, t, hint, false)
 
     return

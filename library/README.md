@@ -17,7 +17,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 
 | Import | Operations | Behavior |
 |---|---|---|
-| `std:async` | `Outcome<T>`, `Completion`, `Cancellation`, `cancellation`, `deadline` | Inspect [async results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
+| `std:async` | `Outcome<T>`, `Completion`, `attempt`, `Cancellation`, `cancellation`, `deadline` | Inspect [results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
 | `std:collections` | `Stack`, `Queue`, `Set`, `BitSet`, `stack`, `queue`, `set`, `bitSet` | Keep values in [removal order](#stacks-and-queues), keep [distinct keys](#sets) or track [integer IDs](#bit-sets). |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines` | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
@@ -49,6 +49,8 @@ Use `readChunk(limit)` for a stream on standard input. It returns up to `min(lim
 
 ## Async results
 
+Use [`attempt { expression }`](../docs/SYNTAX.md#handling-a-result-as-a-value) to capture a value or error on the current thread. It produces the same `Outcome<T>` as a settled task. The block must return a value.
+
 `await parallel.settled(...)` loads [these enums](async.blast) automatically. Import `Outcome` or `Completion` from `"std:async"` when you want to name the type, for example in a function signature.
 
 | Method | Behavior |
@@ -56,6 +58,9 @@ Use `readChunk(limit)` for a stream on standard input. It returns up to `min(lim
 | `job.success?`, `job.failure?` | Check which case the job returned. |
 | `job.error()` | Read the original `Error?`, including its task position, or `nil` on success. |
 | `job.value()` | Return the successful value of an `Outcome<T>` or rethrow its error. |
+| `job.map(transform)` | Transform a successful value. A failure keeps its error. |
+| `job.andThen(next)` | Run `next` on success. It returns another `Outcome`, so the chain keeps one layer of results. |
+| `job.recover(fallback)` | Return the value on success. On failure, call `fallback` with the error to produce a value of the same type. |
 | `job.valueOr(fallback)` | Use the fallback on failure. A successful `nil` stays `nil`. The fallback is an ordinary argument evaluated before the call. |
 | `job.check()` | On a `Completion` from a void operation, rethrow any failure. |
 

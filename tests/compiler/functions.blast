@@ -184,3 +184,56 @@ test "discarding a long closure chain does not grow the native stack" do
   chain(100000)
   expect(liveObjects() - before).toEqual(0)
 end
+
+func calculate<T>(produce: () => T): T
+  return produce()
+end
+
+func orCompute<T>(item: T?, fallback: () => T): T
+  return item ?? fallback()
+end
+
+type Batch
+  number: int
+  name: text = ""
+
+  func build<T>(task: () => T): T
+    return task()
+  end
+end
+
+func snapshot(rows: int[]): () => int
+  return { rows[0] }
+end
+
+test "a known zero-input block needs only its expression" do
+  const batch = Batch(number: 7)
+  const local = calculate<int>
+  const factory: () => int = { 6 }
+
+  expect(calculate { batch.number * factory() }).toEqual(42)
+  expect(local { 41 } + 1).toEqual(42)
+  expect(batch.build { "oak" }.upperASCII()).toEqual("OAK")
+  expect(calculate<int[]> { [3, 42] }[1]).toEqual(42)
+  expect(calculate({ 42 })).toEqual(42)
+  expect(calculate { calculate { 7 } * calculate { 6 } }).toEqual(42)
+  expect(calculate { || 42 }).toEqual(42)
+  expect(orCompute(42) { 1 % 0 }).toEqual(42)
+  expect(orCompute<int>(nil) { 42 }).toEqual(42)
+end
+
+test "an implicit block can keep its inputs and return a record or JSON value" do
+  let rows = [42]
+
+  const saved = snapshot(rows)
+  const view: () => Batch = { {number: rows[0]} }
+  const data: JSON = calculate { {ready: true, item: rows[0]} }
+  const batches: Batch[] = [view(), {number: 7, name: "plain"}]
+
+  rows[0] = 21
+
+  expect(saved()).toEqual(42)
+  expect(view().number).toEqual(42)
+  expect(data).toEqual(JSON({ready: true, item: 42}))
+  expect(batches[1].name).toEqual("plain")
+end
