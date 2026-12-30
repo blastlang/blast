@@ -382,6 +382,44 @@ export func indexedLoad(frame: Frame, steps: Instruction[], index: int): bool
   return next.op === "load" && next.args[0] === address && frame.last[address] === index + 1
 end
 
+// An assignment can check its destination before asking for a writable
+// address. Fuse only a discarded read and an adjacent write to the same
+// slot and index. One intervening load may fetch the index. No call,
+// branch or store may change which buffer the slot contains.
+export func indexedWrite(frame: Frame, steps: Instruction[], index: int): bool
+  const item = steps[index]
+
+  if item.op !== "checkedItem" || frame.bounded || frame.last.has?(item.result) ||
+    index === 0 || index + 1 >= steps.length
+    return false
+  end
+
+  const next = steps[index + 1]
+
+  if next.op !== "call" || next.target !== "bl_writable_at" || next.result === "" ||
+    next.args.length !== 4 || next.args[3] !== item.args[1]
+    return false
+  end
+
+  let at = index - 1
+
+  if at > 0 && steps[at].op === "load" && steps[at].result === item.args[1]
+    at -= 1
+  end
+
+  const base = steps[at]
+
+  return base.op === "load" && base.result === item.args[0] && base.args[0] === next.args[2]
+end
+
+// A nontrivial right-hand side or a compound update can separate the
+// checked read from the write. Reload the actual slot in that case.
+// Leave constant field paths alone to keep record updates compact.
+export func dynamicWrite(step: Instruction): bool
+  return step.op === "call" && step.target === "bl_writable_at" && step.result !== "" &&
+    step.args.length === 4 && !immediate(step.args[3])
+end
+
 // A comparison consumed only by its immediate branch can stay in flags.
 export func fuses(frame: Frame, steps: Instruction[], index: int): bool
   if index + 1 >= steps.length || steps[index + 1].op !== "branch"

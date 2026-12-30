@@ -7,7 +7,7 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedLoad }
+import "./allocation" { intrinsic, fuses, indexedLoad, indexedWrite, dynamicWrite }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
 import "./encoding" { word }
@@ -551,6 +551,57 @@ func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
   end
 end
 
+func checkIndex(mut m: Machine, base: int, index: int, failure: text)
+  memory(mut m, true, 16, base, 8)
+  emit(mut m, 0xeb10001f + index * 32)
+
+  if m.listing
+    line(mut m, `cmp ${reg(index)}, x16`)
+  end
+
+  condition(mut m, 2, failure)
+end
+
+// Match the runtime's acquire load of the owner count. Only a unique
+// buffer permits direct writes. The allocator still sees the slow call.
+func writable(mut m: Machine, item: Instruction, write: Instruction)
+  const shared = "__detach" + write.result
+
+  let base = 0
+  let failure = shared
+
+  if item.op === "checkedItem"
+    const source = read(mut m, item.args[0], 0)
+
+    base = source
+    failure = item.target
+  else if m.frame.slots.has?(write.args[2])
+    memory(mut m, true, 0, 31, m.frame.slots[write.args[2]])
+  else
+    const address = read(mut m, write.args[2], 0)
+
+    memory(mut m, true, 0, address, 0)
+  end
+
+  const index = read(mut m, write.args[3], 1)
+  const dst = result(m, write.result)
+
+  checkIndex(mut m, base, index, failure)
+  emit(mut m, 0xc8dffc11 + base * 32)
+  emit(mut m, 0xf100063f)
+
+  if m.listing
+    line(mut m, `ldar x17, [${reg(base)}]`)
+    line(mut m, "cmp x17, #1")
+  end
+
+  condition(mut m, 1, shared)
+  plus(mut m, 16, base, 32, false)
+  offset(mut m, dst, 16, index)
+  save(mut m, write.result, dst)
+  mark(mut m, "__written" + write.result)
+end
+
 func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
   const op = step.op
   const failure = step.target
@@ -562,14 +613,7 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
   else if op === "offset"
     offset(mut m, dst, a, b)
   else if op === "checkedItem" || op === "checkedByte"
-    memory(mut m, true, 16, a, 8)
-    emit(mut m, 0xeb10001f + b * 32)
-
-    if m.listing
-      line(mut m, `cmp ${reg(b)}, x16`)
-    end
-
-    condition(mut m, 2, failure)
+    checkIndex(mut m, a, b, failure)
     // Compute the fixed displacement independently of a dependent index.
     // Keep the unsigned bound check ahead of the actual element access.
     plus(mut m, 16, a, 32, false)
@@ -741,6 +785,13 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
 
     inlineCall(mut m, step, dst)
+  else if op === "checkedItem" && !m.frame.locations.has?(step.result)
+    const base = read(mut m, args[0], 0)
+    const index = read(mut m, args[1], 1)
+
+    checkIndex(mut m, base, index, step.target)
+
+    return
   else if op === "label"
     mark(mut m, step.target)
   else if op === "stop"
@@ -857,15 +908,17 @@ export func arm64(mut m: Machine, fn: Routine)
 
   const edges = incoming(fn.steps)
 
+  let shared: Instruction[] = []
   let i = 0
 
   while i < fn.steps.length
     const fused = fuses(m.frame, fn.steps, i)
     const paired = fused && fn.source === "" && pairable(m.frame, fn.steps, edges, i)
     const indexed = indexedLoad(m.frame, fn.steps, i)
+    const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
     const pc = m.image.code.length
 
-    let after = i + (paired ? 5 : (fused || indexed ? 2 : 1))
+    let after = i + (paired ? 5 : (fused || indexed || write ? 2 : 1))
     let next = ""
 
     if after < fn.steps.length && fn.steps[after].op === "label"
@@ -888,6 +941,9 @@ export func arm64(mut m: Machine, fn: Routine)
       else
         decide(mut m, code, fn.steps[after - 1], next)
       end
+    else if write || (fn.source === "" && !fn.bounded && dynamicWrite(fn.steps[i]))
+      writable(mut m, fn.steps[i], fn.steps[after - 1])
+      mut shared.push(fn.steps[after - 1])
     else if indexed
       const base = read(mut m, fn.steps[i].args[0], 0)
       const index = read(mut m, fn.steps[i].args[1], 1)
@@ -910,6 +966,12 @@ export func arm64(mut m: Machine, fn: Routine)
     end
 
     i = after
+  end
+
+  for step of shared
+    mark(mut m, "__detach" + step.result)
+    call(mut m, step)
+    jump(mut m, "__written" + step.result)
   end
 
   if m.overflow

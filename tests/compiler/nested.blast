@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects }
+import "std:perf" { bufferCopies, liveObjects }
 
 type Node
   label: text
@@ -129,6 +129,67 @@ test "writes validate the position before changing shared data" do
 
   expect(problems).toEqual(["BLAST_KEY", "BLAST_INDEX", "BLAST_INDEX"])
   expect(table).toEqual(before)
+end
+
+func failBeforeStore(): int
+  throw "value requested"
+end
+
+test "a checked write does not copy a shared list on failure" do
+  let items = [1, 2, 3]
+
+  const saved = items
+  const count = bufferCopies()
+
+  for index of [-9223372036854775808, -1, 3, 9223372036854775807, 1]
+    try
+      items[index] = failBeforeStore()
+
+      expect(true).toEqual(false)
+    catch error
+      if index === 1
+        expect(error.message).toEqual("value requested")
+      else
+        expect(error.code).toEqual("BLAST_INDEX")
+      end
+    end
+  end
+
+  expect(items).toEqual(saved)
+  expect(bufferCopies() - count).toEqual(0)
+
+  for i of 0..<2048
+    const at = i % 3
+
+    items[at] = i
+    items[at] += 2
+  end
+
+  expect(bufferCopies() - count).toEqual(1)
+  expect(items).toEqual([2048, 2049, 2047])
+  expect(saved).toEqual([1, 2, 3])
+end
+
+test "parallel edits detach a shared row once before repeated indexed writes" do
+  const original = [1, 2, 3, 4, 5, 6, 7]
+
+  let rows = (0..<512).map { |i| original }
+
+  const before = bufferCopies()
+
+  parallel for mut row of rows
+    for i of 0..<7
+      row[i] = i
+      row[i] += 10
+    end
+  end
+
+  expect(bufferCopies() - before).toEqual(512)
+  expect(original).toEqual([1, 2, 3, 4, 5, 6, 7])
+
+  for row of rows
+    expect(row).toEqual([10, 11, 12, 13, 14, 15, 16])
+  end
 end
 
 test "parallel workers detach rows and return typed collections in order" do

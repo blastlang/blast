@@ -9,12 +9,12 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic indexedLoad fuses pairable accumulator; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic indexedLoad indexedWrite dynamicWrite fuses pairable accumulator; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, register allocation and twenty assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, register allocation and 24 assertion-based mutation checks passed.'
 
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
@@ -62,6 +62,10 @@ ice
 {"d":2,"b":3,"a":3}
 [4,6,8,5,7]
 [0,3,6,9,12,15,18,1,4,7,10,13,16,19,2,5,8,11,14,17]
+[[10,20,30],[11,11,30]]
+["BLAST_INDEX","BLAST_INDEX","BLAST_INDEX","BLAST_INDEX"]
+[11,11,30]
+[[[10,20,30],[10,20,30]],[[10,20,30],[109,99,30]]]
 {"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
 [11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
@@ -86,6 +90,13 @@ fi
 for format in exe obj asm c; do
   ./blast build --emit "$format" "$source" -o "$work/$format" >/dev/null
 done
+grep -q '__detach' "$work/asm"
+grep -q '__written' "$work/asm"
+grep -q 'bl_writable_at' "$work/asm"
+case "$(uname -m)" in
+  arm64|aarch64) grep -Fq 'ldar x17, [' "$work/asm" ;;
+  x86_64) grep -Fq 'cmpq $1, %rdx' "$work/asm" ;;
+esac
 if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/asm"; then
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
   exit 1

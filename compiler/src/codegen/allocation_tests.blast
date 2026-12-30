@@ -1,6 +1,6 @@
 import "../ir/program" { Instruction, Slot, routine }
 import "../ir/verify_tests" { problem }
-import "./allocation" { allocate, fuses, indexedLoad, intrinsic }
+import "./allocation" { allocate, fuses, indexedLoad, indexedWrite, dynamicWrite, intrinsic }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
 
@@ -33,6 +33,69 @@ test "calls use the right register rules and only disposable comparisons stay in
   mut fn.steps.setAt(3, Instruction(op: "return", args: ["sign"]))
 
   expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(false)
+end
+
+test "a discarded bounds read must refer to the same slot and the same index" do
+  let fn = routine("edit", ["list", "key", "other", "value"])
+
+  const check = Instruction(op: "checkedItem", args: ["items", "i"], result: "old", target: "bad")
+
+  const call = Instruction(
+    op: "call", args: ["frame", "&site", "list", "i"], result: "address", target: "bl_writable_at"
+  )
+
+  fn.steps = [
+    read("list", "items"),
+    read("key", "i"),
+    check,
+    call,
+    write("address", "value"),
+    Instruction(op: "return", args: ["0"])
+  ]
+
+  expect(dynamicWrite(call)).toEqual(true)
+  expect(dynamicWrite(check)).toEqual(false)
+
+  for arm of [true, false]
+    const frame = allocate(fn, arm)
+
+    expect(indexedWrite(frame, fn.steps, 2)).toEqual(true)
+    expect(indexedWrite(frame, fn.steps, 0)).toEqual(false)
+
+    let steps = fn.steps
+
+    steps[3].args[3] = "other"
+
+    expect(indexedWrite(frame, steps, 2)).toEqual(false)
+
+    steps[3] = call
+    steps[3].args[2] = "other"
+
+    expect(indexedWrite(frame, steps, 2)).toEqual(false)
+
+    steps[3] = call
+    steps[1] = write("list", "other")
+
+    expect(indexedWrite(frame, steps, 2)).toEqual(false)
+  end
+
+  fn.steps[4] = write("address", "old")
+
+  expect(indexedWrite(allocate(fn, true), fn.steps, 2)).toEqual(false)
+
+  fn.steps = [
+    read("list", "items"),
+    check,
+    call,
+    write("address", "value"),
+    Instruction(op: "return", args: ["0"])
+  ]
+
+  fn.steps[1].args[1] = "0"
+  fn.steps[2].args[3] = "0"
+
+  expect(dynamicWrite(fn.steps[2])).toEqual(false)
+  expect(indexedWrite(allocate(fn, false), fn.steps, 1)).toEqual(true)
 end
 
 test "an indexed read folds only when the address has no later use" do
