@@ -1,6 +1,7 @@
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, codePoint, sliceBytes }
 
+import "../core" { bl_append_json }
 import "./text" { dataByte, digitValue, isDigit, skipSpace }
 
 func badJSON(offset: int, reason: text)
@@ -25,35 +26,35 @@ func jsonCodeUnit(text: text, start: int): int
   return unit
 end
 
-export func jsonString(text: text, mut at: int, mut out: text)
-  if dataByte(text, at) !== 34
-    badJSON(at, "Expected a quoted string.")
-  end
+// The input is already UTF-8. Only a quote, a backslash or a control
+// byte can interrupt a run of ordinary string contents.
+func stringStop(text: text, start: int): int
+  let i = start
 
-  at += 1
+  while i < byteLength(text)
+    const c = byteAt(text, i)
 
-  let start = at
-
-  while at < byteLength(text)
-    const c = dataByte(text, at)
-
-    if c === 34
-      out += sliceBytes(text, start, at)
-      at += 1
-
-      return
+    if c === 34 || c === 92
+      return i
     end
 
     if c < 32
-      badJSON(at, "Escape control characters in a string.")
+      badJSON(i, "Escape control characters in a string.")
     end
 
-    if c !== 92
-      at += 1
+    i += 1
+  end
 
-      continue
-    end
+  badJSON(i, "Unterminated string.")
 
+  return i
+end
+
+func escapedString(text: text, first: int, mut at: int): text
+  let out = ""
+  let start = first
+
+  while byteAt(text, at) === 92
     out += sliceBytes(text, start, at)
     at += 1
 
@@ -62,11 +63,11 @@ export func jsonString(text: text, mut at: int, mut out: text)
     at += 1
 
     if escape === 34 || escape === 92 || escape === 47
-      out += codePoint(escape)
+      out += sliceBytes(text, at - 1, at)
     else if escape === 98
-      out += codePoint(8)
+      out += "\u0008"
     else if escape === 102
-      out += codePoint(12)
+      out += "\u000c"
     else if escape === 110
       out += "\n"
     else if escape === 114
@@ -101,9 +102,31 @@ export func jsonString(text: text, mut at: int, mut out: text)
     end
 
     start = at
+    at = stringStop(text, start)
   end
 
-  badJSON(at, "Unterminated string.")
+  out += sliceBytes(text, start, at)
+  at += 1
+
+  return out
+end
+
+export func jsonString(text: text, mut at: int): text
+  if dataByte(text, at) !== 34
+    badJSON(at, "Expected a quoted string.")
+  end
+
+  const first = at + 1
+
+  at = stringStop(text, first)
+
+  if byteAt(text, at) === 92
+    return escapedString(text, first, mut at)
+  end
+
+  at += 1
+
+  return sliceBytes(text, first, at - 1)
 end
 
 func jsonDigits(s: text, start: int): int
@@ -152,21 +175,123 @@ export func jsonNumberEnd(s: text, start: int): int
   return p
 end
 
-func jsonCheck(text: text, mut at: int, depth: int, mut out: text)
+// Copy uninterrupted source runs only when normalization changes a byte.
+// The scan cursor stays in the original input for every diagnostic.
+func spaces(text: text, mut at: int, mut first: int, mut out: text)
+  const next = skipSpace(text, at)
+
+  if next !== at
+    out += sliceBytes(text, first, at)
+
+    first = next
+    at = next
+  end
+end
+
+// The writer emits only escaped quotes, backslashes and lower-case
+// control escapes. A value in that form can stay in the input run.
+// Otherwise decode from the first escape to normalize the whole string.
+func compactStop(text: text, start: int): int
+  let at = start
+
+  while byteAt(text, at) === 92
+    const c = dataByte(text, at + 1)
+
+    if c === 34 || c === 92
+      at = stringStop(text, at + 2)
+    else if c === 117 && jsonCodeUnit(text, at + 2) < 32
+      const last = byteAt(text, at + 5)
+
+      if last >= 65 && last <= 70
+        return start
+      end
+
+      at = stringStop(text, at + 6)
+    else
+      return start
+    end
+  end
+
+  return at
+end
+
+func checkedString(text: text, mut at: int, mut first: int, mut out: text, key: bool): text
+  if dataByte(text, at) !== 34
+    badJSON(at, "Expected a quoted string.")
+  end
+
+  const start = at
+
+  at = stringStop(text, start + 1)
+
+  if !key && byteAt(text, at) === 92
+    at = compactStop(text, at)
+  end
+
+  if byteAt(text, at) === 34
+    at += 1
+
+    return key ? sliceBytes(text, start + 1, at - 1) : ""
+  end
+
+  const decoded = escapedString(text, start + 1, mut at)
+
+  out += sliceBytes(text, first, start)
+
+  bl_append_json(mut out, decoded)
+
+  first = at
+
+  return decoded
+end
+
+// Compare a short list directly. For a wider object build an index once,
+// keeping the previous names so duplicates across the boundary still fail.
+func remember(name: text, at: int, mut names: text[], mut index: bool[by text]?)
+  if names.length < 8
+    if names.contains?(name)
+      badJSON(at, "Duplicate object key.")
+    end
+
+    mut names.push(name)
+
+    return
+  end
+
+  // Give the update sole ownership of the table.
+  let keys = index ?? []
+
+  index = nil
+
+  if keys.empty?
+    for prior of names
+      mut keys.setAt(prior, true)
+    end
+  end
+
+  if keys.has?(name)
+    badJSON(at, "Duplicate object key.")
+  end
+
+  mut keys.setAt(name, true)
+
+  index = keys
+end
+
+// Arrays share the empty list. The first key of an object detaches it.
+const noKeys: text[] = []
+
+func jsonCheck(text: text, mut at: int, depth: int, mut first: int, mut out: text)
   if depth > 96
     badJSON(at, "Nesting limit exceeded.")
   end
 
-  at = skipSpace(text, at)
+  spaces(text, mut at, mut first, mut out)
 
   const c = dataByte(text, at)
 
   if c === 34
-    let value = ""
-
-    jsonString(text, mut at, mut value)
-
-    out += toJSON(value)
+    checkedString(text, mut at, mut first, mut out, false)
 
     return
   end
@@ -175,7 +300,6 @@ func jsonCheck(text: text, mut at: int, depth: int, mut out: text)
     const stop = jsonNumberEnd(text, at)
 
     if stop > at
-      out += sliceBytes(text, at, stop)
       at = stop
 
       return
@@ -183,56 +307,44 @@ func jsonCheck(text: text, mut at: int, depth: int, mut out: text)
 
     const word = c === 116 ? "true" : (c === 102 ? "false" : "null")
 
-    let i = 0
-
-    while i < byteLength(word)
+    for i of 0..<byteLength(word)
       if dataByte(text, at + i) !== byteAt(word, i)
         badJSON(at, "Expected an object, array, string, number, Boolean or null.")
       end
-
-      i += 1
     end
 
-    out += word
-    at += i
+    at += byteLength(word)
 
     return
   end
 
+  at += 1
+
+  spaces(text, mut at, mut first, mut out)
+
   const object = c === 123
   const close = object ? 125 : 93
 
-  out += codePoint(c)
-  at = skipSpace(text, at + 1)
-
-  let keys: bool[by text] = []
+  let names = noKeys
+  let index: bool[by text]? = nil
 
   if dataByte(text, at) !== close
     while true
       if object
-        let key = ""
+        const name = checkedString(text, mut at, mut first, mut out, true)
 
-        jsonString(text, mut at, mut key)
-
-        if keys.has(key)
-          badJSON(at, "Duplicate object key.")
-        end
-
-        mut keys.setAt(key, true)
-
-        at = skipSpace(text, at)
+        remember(name, at, mut names, mut index)
+        spaces(text, mut at, mut first, mut out)
 
         if dataByte(text, at) !== 58
           badJSON(at, "Expected a colon after the object key.")
         end
 
-        out += toJSON(key) + ":"
         at += 1
       end
 
-      jsonCheck(text, mut at, depth + 1, mut out)
-
-      at = skipSpace(text, at)
+      jsonCheck(text, mut at, depth + 1, mut first, mut out)
+      spaces(text, mut at, mut first, mut out)
 
       if dataByte(text, at) === close
         break
@@ -242,26 +354,33 @@ func jsonCheck(text: text, mut at: int, depth: int, mut out: text)
         badJSON(at, "Expected a comma or closing delimiter.")
       end
 
-      out += ","
-      at = skipSpace(text, at + 1)
+      at += 1
+
+      spaces(text, mut at, mut first, mut out)
     end
   end
 
-  out += codePoint(close)
   at += 1
 end
 
 export func checkedJSON(text: text): text
   let at = 0
+  let first = 0
   let out = ""
 
-  jsonCheck(text, mut at, 0, mut out)
+  jsonCheck(text, mut at, 0, mut first, mut out)
 
-  at = skipSpace(text, at)
+  const endOfInput = skipSpace(text, at)
 
-  if at !== byteLength(text)
-    badJSON(at, "Unexpected data after the value.")
+  if endOfInput !== byteLength(text)
+    badJSON(endOfInput, "Unexpected data after the value.")
   end
+
+  if out.empty?
+    return sliceBytes(text, first, at)
+  end
+
+  out += sliceBytes(text, first, at)
 
   return out
 end

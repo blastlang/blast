@@ -106,6 +106,8 @@ for name in 'Box.contains?' 'same?'; do
   done
 done
 ./blast test tests/compiler/json.blast
+./blast test tests/compiler/json-input.blast
+./blast tests/runtime/json-escapes.blast
 ./blast test tests/compiler/decoding.blast
 ./blast test --mutate --json tests/compiler/recursive.blast > "$work/report"
 for value in true false; do

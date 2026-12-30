@@ -1,0 +1,128 @@
+import "std:json" { parseJSON }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func issue(source: text, depth: int = 0): text
+  if depth > 0
+    return issue(source, depth - 1)
+  end
+
+  try
+    return toJSON(parseJSON(source))
+  catch error
+    return error.message
+  end
+end
+
+test "validation preserves number spelling and changes only whitespace and escapes" do
+  const raw = " \n{\t\"\\u0061\" : [ 1E+03 , -0, 0.200, 9e-1 ] , \"b\" : \" \\uD83D\\uDE80\\t\\/ \"\n}\r "
+  const expected = `{"a":[1E+03,-0,0.200,9e-1],"b":" 🚀\\u0009/ "}`
+
+  expect(toJSON(parseJSON(raw))).toEqual(expected)
+  expect(toJSON(parseJSON(expected))).toEqual(expected)
+  expect(toJSON(parseJSON(" \ntrue \r"))).toEqual("true")
+  expect(toJSON(parseJSON("[ \n ]"))).toEqual("[]")
+  expect(toJSON(parseJSON(" { \t } "))).toEqual("{}")
+  expect(toJSON(parseJSON(" \"a b, [ ] { } \" "))).toEqual("\"a b, [ ] { } \"")
+end
+
+test "byte offsets stay in the source even after canonicalization" do
+  expect(issue(`{"a":1, "\\u0061":2}`)).toEqual("Invalid JSON at byte 16. Duplicate object key.")
+  expect(issue(`{"\\u0061":1,"a":2}`)).toEqual("Invalid JSON at byte 15. Duplicate object key.")
+  expect(issue("[\n\"\\t\",\n\"💡\\q\"]")).toEqual("Invalid JSON at byte 14. Unknown string escape.")
+  expect(issue(" \"a\nb\"")).toEqual("Invalid JSON at byte 3. Escape control characters in a string.")
+  expect(issue(" [ \"abc")).toEqual("Invalid JSON at byte 7. Unterminated string.")
+  expect(issue("[\"\\uD800\"]")).toEqual("Invalid JSON at byte 8. Missing low surrogate.")
+  expect(issue("\"\\uDC00\"")).toEqual("Invalid JSON at byte 3. Unexpected low surrogate.")
+  expect(issue("[ 1, ]")).toEqual("Invalid JSON at byte 5. Expected an object, array, string, number, Boolean or null.")
+end
+
+func validateCompact(input: text): int
+  const before = heapAllocs()
+  const result = parseJSON(input)
+  const used = heapAllocs() - before
+
+  if toJSON(result) !== input
+    throw "Unexpected change in compact JSON"
+  end
+
+  return used
+end
+
+test "validated compact scalars and arrays can share immutable input" do
+  const source = "[" + "[0,1,true,null,\"🌱\"],".repeat(500) + "[]]"
+
+  expect(validateCompact(source)).toEqual(0)
+  expect(validateCompact("0.0100e+01")).toEqual(0)
+  expect(validateCompact("false")).toEqual(0)
+  expect(validateCompact("\"\"")).toEqual(0)
+
+  const escaped = `["a\\"b\\\\c\\u0000\\u000a\\u001f💡","🌍"]`
+
+  expect(validateCompact(escaped)).toEqual(0)
+
+  let changed = source
+
+  const saved = parseJSON(changed)
+
+  changed += "!"
+
+  expect(toJSON(saved)).toEqual(source)
+  expect(changed).toEqual(source + "!")
+end
+
+test "escapes after an unchanged prefix still normalize exactly once" do
+  const changed = `["\\u000a\\u000B","\\\\\\n","a\\"\\u0041","\\u001F\\u000D"]`
+  const expected = `["\\u000a\\u000b","\\\\\\u000a","a\\"A","\\u001f\\u000d"]`
+
+  expect(toJSON(parseJSON(changed))).toEqual(expected)
+  expect(parseJSON<text[]>(changed)).toEqual(["\n\u000b", "\\\n", "a\"A", "\u001f\r"])
+  expect(issue(`"\\u000a\\u00x0"`)).toEqual("Invalid JSON at byte 11. Expected a four-digit Unicode escape.")
+  expect(issue(`"\\\\\\uD800"`)).toEqual("Invalid JSON at byte 9. Missing low surrogate.")
+end
+
+test "nesting limit counts JSON containers inside an existing call stack" do
+  const objects = `{"x":`.repeat(96) + "0" + "}".repeat(96)
+  const arrays = "[".repeat(96) + "0" + "]".repeat(96)
+
+  expect(issue(objects, 80)).toEqual(objects)
+  expect(issue(arrays, 80)).toEqual(arrays)
+  expect(issue(`{"x":` + objects + "}", 80)).toEqual("Invalid JSON at byte 485. Nesting limit exceeded.")
+  expect(issue("[" + arrays + "]", 80)).toEqual("Invalid JSON at byte 97. Nesting limit exceeded.")
+end
+
+func checkKeys(count: int)
+  const names = (0..<count).map { |i| "\"k" + text(i) + "\":0" }
+  const body = "{" + names.join(",")
+  const source = body + "}"
+  const before = bufferCopies()
+
+  if issue(source) !== source
+    throw "A unique key was lost"
+  end
+
+  if bufferCopies() - before > 1
+    throw "The reader copied the key index during insertion"
+  end
+
+  for index of [0, count - 1]
+    const duplicate = body + ",\"\\u006b" + text(index) + "\""
+    const position = duplicate.byteLength
+    const message = `Invalid JSON at byte ${position}. Duplicate object key.`
+
+    if issue(duplicate + ":1}") !== message
+      throw "An escaped duplicate was accepted or mislocated"
+    end
+  end
+end
+
+test "duplicate detection spans small and indexed objects and releases rejected input" do
+  const before = liveObjects()
+  const size = managedBytes()
+
+  for count of [1, 2, 7, 8, 9, 16, 1024]
+    checkKeys(count)
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(size)
+end

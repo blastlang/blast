@@ -1,0 +1,76 @@
+import "std:io" { fail }
+import "std:json" { parseJSON }
+import "std:math" { quotient }
+import "std:perf" { liveObjects, managedBytes }
+import "std:text" { codePoint }
+
+func hex(n: int): text
+  const digits = "0123456789ABCDEF".chars()
+
+  return digits[quotient(n, 4096)] + digits[quotient(n, 256) % 16] + digits[quotient(n, 16) % 16] + digits[n % 16]
+end
+
+func escaped(n: int): text
+  return "\\u" + hex(n)
+end
+
+func check(n: int, representation: text)
+  const source = "\"x\\\"🌿" + representation + "\\\\z\""
+  const expected = "x\"🌿" + codePoint(n) + "\\z"
+  const result = parseJSON(source)
+
+  if result.text() !== expected
+    fail(`Wrong code point ${n}`)
+  end
+
+  const normalized = n < 32 ? escaped(n).lowerASCII() : (n === 34 ? "\\\"" : (n === 92 ? "\\\\" : codePoint(n)))
+  const encoded = "\"x\\\"🌿" + normalized + "\\\\z\""
+
+  if toJSON(result) !== encoded
+    fail(`Unexpected quoting for ${n}`)
+  end
+end
+
+func bmp(n: int)
+  const high = escaped(n)
+
+  if n < 55296 || n >= 57344
+    check(n, high)
+    check(n, high.lowerASCII())
+
+    return
+  end
+
+  let rejected = false
+
+  try
+    const result = parseJSON("\"" + high + "\"")
+
+    printJSON(result)
+  catch error
+    rejected = error.message.contains?("surrogate")
+  end
+
+  if !rejected
+    fail("Invalid isolated surrogate")
+  end
+
+  if n < 56320
+    for low of [56320, 56543, 57343]
+      check(65536 + (n - 55296) * 1024 + (low - 56320), high + escaped(low))
+    end
+  end
+end
+
+const before = liveObjects()
+const size = managedBytes()
+
+for i of 0..<65536
+  bmp(i)
+end
+
+if liveObjects() !== before || managedBytes() !== size
+  fail("JSON parsing left managed storage behind.")
+end
+
+print("Checked 126,976 escaped scalars, 2,048 isolated surrogates and 3,072 pairs.")

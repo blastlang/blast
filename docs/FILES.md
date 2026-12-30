@@ -102,6 +102,12 @@ The supported types are `text`, `bool`, `int`, `decimal`, `float`, `JSON`, optio
 
 Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. CSV and TSV cells remain text, so a column holding digits needs a text field and an explicit conversion. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
 
+### Validation and memory
+
+The [JSON reader](../library/formats/json.blast) checks the full document before returning a value. It preserves the spelling of numbers and reports positions in the original UTF-8 input. Escapes in object keys count as their decoded characters, so `"a"` and `"\u0061"` in one object are duplicates. The reader accepts up to 96 nested containers.
+
+A compact document can share the original text. When validation removes spaces or normalizes escapes it copies the unchanged runs between edits. A later change to the source string keeps the validated value intact. See the [input checks](../tests/compiler/json-input.blast) and [escape checks](../tests/runtime/json-escapes.blast).
+
 ## Pass an inline document
 
 A parameter declared with `T: JSONData` accepts an inline document. Supply field names directly. A value with the same name can use the shorthand `title`.
