@@ -1,5 +1,109 @@
-import "std:bits" { floatBits, floatFromBits }
-import "std:bytes" { fromText, joinBytes, pack }
+import "std:bits" { floatBits, floatFromBits, shiftLeft, shiftRight }
+import "std:bytes" { findByte, fromText, joinBytes, pack, slice }
+
+test "every input bit lands in the expected position or shifts out of the word" do
+  let powers = [1]
+
+  for i of 1..<63
+    const prior = powers[i - 1]
+
+    mut powers.push(prior + prior)
+  end
+
+  mut powers.push(-9223372036854775808)
+
+  for bit in powers
+    for count in powers
+      const left = bit + count
+      const right = bit - count
+
+      expect(shiftLeft(powers[bit], count)).toEqual(left > 63 ? 0 : powers[left])
+      expect(shiftRight(powers[bit], count)).toEqual(right < 0 ? 0 : powers[right])
+    end
+  end
+
+  for count of 2..<63
+    expect(shiftLeft(-1, count)).toEqual(-powers[count])
+    expect(shiftRight(-1, count)).toEqual(powers[64 - count] - 1)
+  end
+
+  expect(shiftLeft(-1, 0)).toEqual(-1)
+  expect(shiftRight(-1, 0)).toEqual(-1)
+  expect(shiftLeft(-1, 1)).toEqual(-2)
+  expect(shiftRight(-1, 1)).toEqual(9223372036854775807)
+  expect(shiftLeft(-1, 63)).toEqual(-9223372036854775808)
+  expect(shiftRight(-1, 63)).toEqual(1)
+end
+
+func shiftError(count: int, left: bool): text[]
+  try
+    return [text(left ? shiftLeft(1, count) : shiftRight(-1, count))]
+  catch error
+    return [error.code, error.message, error.hint]
+  end
+end
+
+test "shift counts are checked before the processor can mask them" do
+  const hint = "Use a shift count from 0 through 63."
+  const expected = ["BLAST_RANGE", "The bit shift count is out of range.", hint]
+
+  for count of [-9223372036854775808, -1, 64, 65, 256, 9223372036854775807]
+    expect(shiftError(count, true)).toEqual(expected)
+    expect(shiftError(count, false)).toEqual(expected)
+  end
+
+  try
+    print(shiftLeft(1, 64))
+    expect(true).toEqual(false)
+  catch error
+    expect(error.hint).toEqual(hint)
+  end
+
+  try
+    print(shiftRight(1, -1))
+    expect(true).toEqual(false)
+  catch error
+    expect(error.hint).toEqual(hint)
+  end
+end
+
+test "invalid byte values and offsets point to separate corrections" do
+  const bytes = pack([0, 255])
+  const value = "The byte value is out of range."
+  const offset = "The byte range is outside the input."
+
+  expect(findByte(bytes, 255, 1)).toEqual(1)
+  expect(findByte(bytes, 255, 2)).toEqual(-1)
+  expect(slice(bytes, 0, 2)).toEqual(bytes)
+
+  try
+    print(pack([256]).length)
+    expect(true).toEqual(false)
+  catch error
+    expect(error.message).toEqual(value)
+  end
+
+  try
+    print(findByte(bytes, -1, 0))
+    expect(true).toEqual(false)
+  catch error
+    expect(error.message).toEqual(value)
+  end
+
+  try
+    print(findByte(bytes, 0, 3))
+    expect(true).toEqual(false)
+  catch error
+    expect(error.message).toEqual(offset)
+  end
+
+  try
+    print(slice(bytes, 2, 1).length)
+    expect(true).toEqual(false)
+  catch error
+    expect(error.message).toEqual(offset)
+  end
+end
 
 func failure(data: bytes, width: int, at: int): text
   try

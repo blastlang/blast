@@ -66,6 +66,9 @@ ice
 ["BLAST_INDEX","BLAST_INDEX","BLAST_INDEX","BLAST_INDEX"]
 [11,11,30]
 [[[10,20,30],[10,20,30]],[[10,20,30],[109,99,30]]]
+[-1,9223372036854775807,-131072,-9223372036854775808,1]
+["-1/-1","4294967295/-4294967296","1/-9223372036854775808","The bit shift count is out of range.","The bit shift count is out of range."]
+Use a shift count from 0 through 63.
 {"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
 [11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
@@ -99,6 +102,10 @@ case "$(uname -m)" in
 esac
 if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/asm"; then
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
+  exit 1
+fi
+if grep -Eq '(callq?|bl) _?rt_shift(Left|Right)' "$work/asm"; then
+  printf '%s\n' 'An integer shift unexpectedly used the portable fallback.' >&2
   exit 1
 fi
 

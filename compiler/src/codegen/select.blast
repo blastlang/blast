@@ -1,6 +1,7 @@
 import "std:text" { startsWith }
 
 import "../ir/program" { Instruction, Routine, routine }
+import "../ir/verify" { immediate }
 import "./division" { smallDivisor }
 
 func checked(name: text): text
@@ -16,6 +17,10 @@ func checked(name: text): text
     return "checkedItem"
   else if name === "rt_byteAt"
     return "checkedByte"
+  else if name === "rt_shiftLeft"
+    return "shiftLeft"
+  else if name === "rt_shiftRight"
+    return "shiftRight"
   end
 
   return ""
@@ -101,7 +106,23 @@ export func selectInstructions(fn: Routine): Routine
       startsWith(step.args[1], "&")
       const op = checked(step.target)
 
-      if op !== ""
+      if op === "shiftLeft" || op === "shiftRight"
+        const count = step.args[3]
+
+        let target = ""
+
+        if !immediate(count) || int(count) < 0 || int(count) >= 64
+          const failure = onFailure(mut failures, step, "50")
+
+          target = failure
+        end
+
+        mut out.steps.push(Instruction(
+          op, target, result: step.result, args: [step.args[2], count], line: step.line
+        ))
+
+        continue
+      else if op !== ""
         const kind = op === "checkedItem" ||
           op === "checkedByte" ? "1" : (op === "remainder" ? "3" : "2")
 

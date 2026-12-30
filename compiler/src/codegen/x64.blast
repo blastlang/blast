@@ -580,6 +580,40 @@ func floating(mut m: Machine, step: Instruction, b: int)
   condition(mut m, 4, step.target)
 end
 
+// A shift by CL silently masks all but six bits. Compare the full
+// unsigned input with 64 first, including negative signed counts.
+func shift(mut m: Machine, step: Instruction)
+  const left = step.op === "shiftLeft"
+  const name = left ? "shlq" : "shrq"
+  const code = left ? 0xe0 : 0xe8
+
+  if step.target === ""
+    const count = int(step.args[1])
+
+    bytesOf(mut m, [0x48, 0xc1, code, count])
+
+    if m.listing
+      line(mut m, `${name} $${count}, %rax`)
+    end
+
+    return
+  end
+
+  loadInto(mut m, step.args[1], 1)
+  bytesOf(mut m, [0x48, 0x83, 0xf9, 0x40])
+
+  if m.listing
+    line(mut m, "cmpq $64, %rcx")
+  end
+
+  condition(mut m, 3, step.target)
+  bytesOf(mut m, [0x48, 0xd3, code])
+
+  if m.listing
+    line(mut m, `${name} %cl, %rax`)
+  end
+end
+
 func checkIndex(mut m: Machine, base: int, index: int, failure: text)
   memory(mut m, 0x8b, 2, base, -1, 8)
   pair(mut m, 0x39, "cmpq", index, 2)
@@ -822,7 +856,12 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     loadInto(mut m, args[0], 0)
 
-    if op === "remainder"
+    if op === "shiftLeft" || op === "shiftRight"
+      shift(mut m, step)
+      save(mut m, step.result, 0)
+
+      return
+    else if op === "remainder"
       const divisor = smallDivisor(args[1])
 
       if divisor > 0

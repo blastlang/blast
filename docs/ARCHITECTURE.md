@@ -89,6 +89,8 @@ The [allocator](../compiler/src/codegen/allocation.blast) can keep a private one
 
 Arm64 can use one conditional comparison for a pair of integer tests. The [eligibility checks](../compiler/src/codegen/predicates.blast) exclude extra predecessors and work with side effects. A conditional add or subtract on a private register can select zero for the skipped operand. The arithmetic still checks for overflow. Debug builds retain the separate source steps.
 
+For a [bit shift](../tests/compiler/binary.blast), both native backends compare the whole count as an unsigned word against 64. This rejects negative counts and counts above 63 before the CPU can wrap them. A valid constant count goes directly into the instruction. An invalid constant still raises a catchable error when the expression runs.
+
 Both native backends use [fixed divisors](../compiler/src/codegen/division.blast) for remainder by a known nonzero integer of magnitude at most 2,147,483,648. The [reference calculation](../tests/compiler/remainders.blast) uses subtraction and doubling to check literal and runtime divisors. It keeps the magnitude negative so the smallest signed input fits. Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
 
 ## Source boundaries

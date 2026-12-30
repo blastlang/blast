@@ -551,6 +551,38 @@ func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
   end
 end
 
+// The hardware masks variable counts. Blast rejects every count
+// outside 0..63 before executing the shift, even for a constant input.
+func shift(mut m: Machine, step: Instruction, dst: int, src: int)
+  const left = step.op === "shiftLeft"
+  const name = left ? "lsl" : "lsr"
+
+  if step.target === ""
+    const count = int(step.args[1])
+    const rotate = left ? (64 - count) % 64 : count
+    const stop = left ? 63 - count : 63
+
+    emit(mut m, 0xd3400000 + rotate * 65536 + stop * 1024 + src * 32 + dst)
+
+    if m.listing
+      line(mut m, `${name} ${reg(dst)}, ${reg(src)}, #${count}`)
+    end
+
+    return
+  end
+
+  const bits = read(mut m, step.args[1], 1)
+
+  emit(mut m, 0xf101001f + bits * 32)
+
+  if m.listing
+    line(mut m, `cmp ${reg(bits)}, #64`)
+  end
+
+  condition(mut m, 2, step.target)
+  three(mut m, left ? 0x9ac02000 : 0x9ac02400, name, dst, src, bits)
+end
+
 func checkIndex(mut m: Machine, base: int, index: int, failure: text)
   memory(mut m, true, 16, base, 8)
   emit(mut m, 0xeb10001f + index * 32)
@@ -867,7 +899,12 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     const a = read(mut m, args[0], 0)
 
-    if op === "remainder"
+    if op === "shiftLeft" || op === "shiftRight"
+      shift(mut m, step, dst, a)
+      save(mut m, step.result, dst)
+
+      return
+    else if op === "remainder"
       const divisor = smallDivisor(args[1])
 
       if divisor > 0

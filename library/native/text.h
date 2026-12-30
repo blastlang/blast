@@ -178,7 +178,8 @@ Word rt_toText(SITE, Word input) {
 }
 
 Word rt_findByte(SITE, Word input, Word byte, Word start) {
-  if ((UWord)byte > 255 || (UWord)start > (UWord)bl_len(input)) FAIL(20);
+  if ((UWord)byte > 255) FAIL(51);
+  if ((UWord)start > (UWord)bl_len(input)) FAIL(52);
 
   char *p = memchr(TEXT(input) + start, (int)byte, bl_len(input) - start);
 
@@ -186,7 +187,7 @@ Word rt_findByte(SITE, Word input, Word byte, Word start) {
 }
 
 Word rt_slice(SITE, Word input, Word start, Word end) {
-  if ((UWord)start > (UWord)end || (UWord)end > (UWord)bl_len(input)) FAIL(20);
+  if ((UWord)start > (UWord)end || (UWord)end > (UWord)bl_len(input)) FAIL(52);
 
   Word out = bl_new(-2, end - start);
 
@@ -222,7 +223,7 @@ Word rt_pack(SITE, Word items) {
 
     if ((UWord)item > 255) {
       bl_drop(out);
-      FAIL(20);
+      FAIL(51);
     }
 
     TEXT(out)[i] = (Byte)item;

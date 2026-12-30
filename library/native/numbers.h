@@ -3,12 +3,12 @@ Word rt_bitOr(SITE, Word x, Word y) { return x | y; }
 Word rt_bitXor(SITE, Word x, Word y) { return x ^ y; }
 
 Word rt_shiftLeft(SITE, Word x, Word bits) {
-  if ((UWord)bits >= 64) FAIL(20);
+  if ((UWord)bits >= 64) FAIL(50);
   return (Word)((UWord)x << bits);
 }
 
 Word rt_shiftRight(SITE, Word x, Word bits) {
-  if ((UWord)bits >= 64) FAIL(20);
+  if ((UWord)bits >= 64) FAIL(50);
   return (Word)((UWord)x >> bits);
 }
 
