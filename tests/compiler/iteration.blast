@@ -1,0 +1,252 @@
+import "std:bytes" { pack }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Entry
+  id: int
+  name: text
+  items: int[]
+end
+
+func entries(): Entry[]
+  return [
+    Entry(id: 1, name: "one", items: [1]),
+    Entry(id: 2, name: "two", items: [2]),
+    Entry(id: 3, name: "three", items: [3])
+  ]
+end
+
+test "a second binding counts positions from zero, including skipped items" do
+  let seen: int[] = []
+  let letters: text[] = []
+
+  for n, index of -3..1
+    if index === 2
+      continue
+    end
+
+    mut seen.push(n * 10 + index)
+  end
+
+  for byte, index of pack([255, 0, 3])
+    mut seen.push(byte + index)
+  end
+
+  for letter, index of "a💡ñ"
+    mut letters.push(text(index) + letter)
+  end
+
+  for n, index of 6..<6
+    throw "empty"
+  end
+
+  expect(seen).toEqual([-30, -19, 3, 14, 255, 1, 5])
+  expect(letters).toEqual(["0a", "1💡", "2ñ"])
+end
+
+test "indexing a wide range can stop before its full length is known" do
+  let positions: int[] = []
+
+  for value, index of -9223372036854775808..9223372036854775807
+    mut positions.push(index)
+    mut positions.push(value)
+
+    if index === 1
+      break
+    end
+  end
+
+  expect(positions).toEqual([0, -9223372036854775808, 1, -9223372036854775807])
+end
+
+test "a table yields its values and original keys even if the caller replaces it" do
+  let prices = ["pear": 4, "apple": 9, "tea": 3]
+  let order: text[] = []
+
+  for let price, key of prices
+    prices = ["new": 7]
+    price += 1
+
+    mut order.push(key + text(price))
+  end
+
+  expect(order).toEqual(["pear5", "apple10", "tea4"])
+  expect(prices).toEqual(["new": 7])
+end
+
+test "mutable traversal detaches the values and keeps the original keys" do
+  let prices = [97: 7, -8: 12]
+  let saved = prices
+
+  for mut amount, key of prices
+    saved = [3: 2]
+    amount += key
+  end
+
+  let scores = [11, 12, 13]
+
+  const before = scores
+
+  for mut score, i of scores
+    score += i * 2
+  end
+
+  expect(saved).toEqual([3: 2])
+  expect(prices).toEqual([97: 104, -8: 4])
+  expect(scores).toEqual([11, 14, 17])
+  expect(before).toEqual([11, 12, 13])
+end
+
+func labels(): (() => text)[]
+  let saved: (() => text)[] = []
+
+  for { name: label, items }, index of entries()
+    const read: () => text = { || `${index}/${label}/${items[0]}` }
+
+    mut saved.push(read)
+  end
+
+  return saved
+end
+
+test "immutable field bindings may outlive both iteration and collection" do
+  const read = labels()
+
+  expect(read[2]()).toEqual("2/three/3")
+  expect(read[0]()).toEqual("0/one/1")
+  expect(read[1]()).toEqual("1/two/2")
+end
+
+test "writable field bindings keep a snapshot through continue and break" do
+  const source = entries()
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  let sum = 0
+
+  for let { items: list, id }, index of source
+    mut list.push(index)
+
+    id += list[1]
+
+    if id === 1
+      continue
+    end
+
+    sum += id
+
+    if index === 1
+      break
+    end
+  end
+
+  expect(sum).toEqual(3)
+  expect(source[0].items).toEqual([1])
+  expect(source[1].items).toEqual([2])
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "each and for agree on record fields and table keys" do
+  const pairs = ["x": Entry(id: 8, name: "a", items: [3]), "z": Entry(id: 2, name: "b", items: [1])]
+
+  let letters: text[] = []
+  let sum = 0
+
+  const before = heapAllocs()
+
+  for { id, items: values }, key of pairs
+    sum += id * values[0] + key.length
+  end
+
+  const used = heapAllocs() - before
+
+  pairs.each do |{ name: title }, key|
+    mut letters.push(key + title)
+  end
+
+  expect(sum).toEqual(28)
+  expect(used).toEqual(0)
+  expect(letters).toEqual(["xa", "zb"])
+end
+
+type Board
+  scores: int[by text]
+end
+
+test "parallel workers use the original table keys even inside a writable record path" do
+  let board = Board(scores: ["tea": 7, "a": 2, "cocoa": -1])
+
+  const first = board
+
+  parallel for mut score, key of board.scores
+    score += key.length
+  end
+
+  expect(first.scores).toEqual(["tea": 7, "a": 2, "cocoa": -1])
+  expect(board.scores).toEqual(["tea": 10, "a": 3, "cocoa": 4])
+
+  let factors = [100: 1, -6: 9, 85: 7]
+
+  parallel for mut n, key of factors
+    n -= key
+  end
+
+  expect(factors).toEqual([100: -99, -6: 15, 85: -78])
+end
+
+test "position is independent of a range start and each list item has its own index" do
+  let scores = [1, 3, 5, 7, 9]
+
+  parallel for mut score, i of scores
+    if i === 1
+      continue
+    end
+
+    score += i * i
+  end
+
+  parallel for n, index of -512..<513
+    if n + 512 !== index
+      throw "unstable range position"
+    end
+  end
+
+  expect(scores).toEqual([1, 3, 9, 16, 25])
+end
+
+func validate(input: Entry[by text], offset: int): text
+  try
+    parallel for { name, items: values, id }, key of input
+      const read = { || key + "/" + name }
+
+      if values[0] + offset === id
+        throw read()
+      end
+    end
+  catch error
+    return text(error.task ?? -1) + "/" + error.message
+  end
+
+  return "ok"
+end
+
+test "parallel projections report the first failing position and release captures" do
+  const rows = entries()
+  const input = ["B": rows[1], "A": rows[0], "C": rows[2]]
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do |i|
+    expect(validate(input, 0)).toEqual("0/B/two")
+    expect(validate(input, 1)).toEqual("ok")
+
+    parallel for { name: title, id }, index of entries()
+      if title.empty? || id !== index + 1
+        throw "wrong item"
+      end
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

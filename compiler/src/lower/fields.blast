@@ -111,8 +111,17 @@ export func fieldIndex(mut s: State, decl: Decl, at: Token): int
   return index
 end
 
-export func bindRecord(mut s: State, fields: Fields, input: Value, editable: bool)
+export func bindRecord(
+  mut s: State, fields: Fields, input: Value, editable: bool, stable: bool = false
+)
   if optional(input.kind)
+    if stable
+      complain(
+        fields.at,
+        "BLAST_OPTIONAL Check each item with if const or use .compact to skip missing records."
+      )
+    end
+
     complain(
       fields.at,
       "BLAST_OPTIONAL Use if const or if let to bind fields of an optional record."
@@ -129,6 +138,9 @@ export func bindRecord(mut s: State, fields: Fields, input: Value, editable: boo
   end
 
   const decl = s.decls[index]
+  // An immutable loop binding can borrow from the retained sequence.
+  // Writable copies and fields of temporary records need their own owner.
+  const release = !stable || editable || input.owned
 
   let used: bool[by int] = []
 
@@ -145,9 +157,13 @@ export func bindRecord(mut s: State, fields: Fields, input: Value, editable: boo
     const address = s.reg
     const kind = decl.types[pos]
 
-    bind(mut s, item.binding, item.binding.raw, kind, editable, true, address)
+    bind(mut s, item.binding, item.binding.raw, kind, editable, release, address)
     invoke(mut s, "bl_get", [input.code, text(pos)])
-    keep(mut s, value(kind, s.reg))
+
+    if release
+      keep(mut s, value(kind, s.reg))
+    end
+
     store(mut s, address, s.reg)
   end
 

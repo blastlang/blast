@@ -101,6 +101,8 @@ The [field parser](../compiler/src/lower/fields.blast) reads record and enum pat
 
 Conditional patterns branch on presence before reading any field. The successful branch can use the original optional while it remains present. The [record tests](../tests/compiler/records.blast) cover replacement, captured values and early loop exits.
 
+In a [traversal](../compiler/src/lower/statements.blast) a read-only pattern borrows fields from the retained input. Writable field copies keep each selected value. Table loops get the key buffer once, before a mutable traversal can detach the values. Both tables share the immutable keys. A parallel worker reads its key at its original input position. The [iteration tests](../tests/compiler/iteration.blast) cover callbacks that outlive the loop and the worker error order.
+
 ## Arguments
 
 The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.

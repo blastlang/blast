@@ -68,7 +68,7 @@ import "../syntax/cursor" {
 }
 import "../syntax/diagnostics" { Token, complain }
 import "./cases" { selectCase }
-import "./fields" { bindRecord, readFields, recordFields, selectRecord }
+import "./fields" { Fields, bindRecord, readFields, recordFields, selectRecord }
 import "./expressions" {
   integerOp,
   batchSize,
@@ -857,6 +857,44 @@ func bindingMode(mut s: State, concurrent: bool, mut mode: text)
   mode = "const"
 end
 
+type LoopNames
+  at: Token
+  first: text
+  second: Token? = nil
+  fields: Fields? = nil
+end
+
+func loopNames(mut s: State, mode: text, form: text): LoopNames
+  const at = token(s.src.cursor)
+
+  let names = LoopNames(at, first: at.raw)
+
+  if at.raw === "{" && (form === "for" || form === "each")
+    if mode === "mut"
+      complain(at, "BLAST_MUT Use one name for a mut item. A field binding would only edit a copy.")
+    end
+
+    const fields = recordFields(mut s)
+
+    names.fields = fields
+    names.first = "record"
+  else
+    identifier(s.src.cursor)
+    advance(mut s.src.cursor)
+  end
+
+  if form !== "times" && peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+    identifier(s.src.cursor)
+
+    names.second = token(s.src.cursor)
+
+    advance(mut s.src.cursor)
+  end
+
+  return names
+end
+
 func forLoop(mut s: State, tag: text)
   const wrapped = peek(s.src.cursor) === "("
 
@@ -878,15 +916,15 @@ func forLoop(mut s: State, tag: text)
 
   bindingMode(mut s, false, mut mode)
 
-  const t = token(s.src.cursor)
-
-  identifier(s.src.cursor)
-  advance(mut s.src.cursor)
-
+  const names = loopNames(mut s, mode, "for")
   const direction = peek(s.src.cursor)
 
   if mode === "mut" && direction !== "of"
-    complain(t, "BLAST_MUT Use of when changing items in place.")
+    complain(names.at, "BLAST_MUT Use of when changing items in place.")
+  end
+
+  if direction === "in" && (names.fields.present? || names.second.present?)
+    complain(token(s.src.cursor), "BLAST_SYNTAX Write for item, index of items to bind both names.")
   end
 
   if direction !== "of" && direction !== "in"
@@ -896,7 +934,7 @@ func forLoop(mut s: State, tag: text)
   advance(mut s.src.cursor)
   expression(mut s, 1, "")
   headerEnd(mut s, wrapped)
-  iterate(mut s, tag, t, direction, mode, t.raw, "")
+  iterate(mut s, tag, names.at, direction, mode, names)
 end
 
 func iterationBlock(mut s: State, start: Token)
@@ -927,31 +965,22 @@ func iterationBlock(mut s: State, start: Token)
 
   need(mut s.src.cursor, "do")
 
-  let first = ""
-  let second = ""
+  let names = LoopNames(at: start, first: "")
 
   if peek(s.src.cursor) === "|"
     advance(mut s.src.cursor)
 
-    first = identifier(s.src.cursor)
-
-    advance(mut s.src.cursor)
-
-    if method !== "times" && peek(s.src.cursor) === ","
-      advance(mut s.src.cursor)
-
-      second = identifier(s.src.cursor)
-
-      advance(mut s.src.cursor)
-    end
+    names = loopNames(mut s, "const", method)
 
     need(mut s.src.cursor, "|")
   end
 
   if method === "eachBatch"
+    const first = names.first.empty? ? "#batch" + tag : names.first
+
     let batches = Batches(at, source, size, tag, signal)
 
-    beginBatches(mut s, mut batches, first === "" ? "#batch" + tag : first, second)
+    beginBatches(mut s, mut batches, first, names.second?.raw ?? "")
 
     mut s.loops.push(Loop(
       isBlock: true,
@@ -963,7 +992,7 @@ func iterationBlock(mut s: State, start: Token)
     iteration(mut s)
     endBatches(mut s, batches)
   else
-    iterate(mut s, tag, start, method, "const", first, second)
+    iterate(mut s, tag, start, method, "const", names)
   end
 
   need(mut s.src.cursor, "end")
@@ -975,8 +1004,7 @@ func iterateRange(
   t: Token,
   direction: text,
   mode: text,
-  first: text,
-  second: text
+  names: LoopNames
 )
   if mode === "mut"
     complain(t, "BLAST_MUT Range values are read-only. Use let for a local copy.")
@@ -996,7 +1024,7 @@ func iterateRange(
   mark(mut s, head)
   rangeHead(mut s, mut walk, tag, start, exit)
 
-  if first !== ""
+  if names.first !== ""
     let current = walk.current
 
     if direction === "in"
@@ -1007,17 +1035,17 @@ func iterateRange(
 
     slot(mut s)
     store(mut s, s.reg, current)
-    bind(mut s, t, first, "int", mode === "let", false, s.reg)
+    bind(mut s, names.at, names.first, "int", mode === "let", false, s.reg)
   end
 
-  if second !== ""
+  if const marker = names.second
     rangePosition(mut s, walk, t)
 
     const index = s.reg
 
     slot(mut s)
     store(mut s, s.reg, index)
-    bind(mut s, t, second, "int", false, false, s.reg)
+    bind(mut s, marker, marker.raw, "int", false, false, s.reg)
   end
 
   mut s.loops.push(Loop(isBlock: direction === "each", step, exit, depth))
@@ -1035,14 +1063,18 @@ func iterate(
   t: Token,
   direction: text,
   mode: text,
-  first: text,
-  second: text
+  names: LoopNames
 )
   const count = s.locals.length
   const seq = s.result
+  const first = names.first
+
+  if names.fields.present? && element(seq.kind).empty?
+    complain(names.at, "BLAST_FIELD A field pattern needs a list or table of records.")
+  end
 
   if seq.kind === "Range" && direction !== "times"
-    iterateRange(mut s, tag, t, direction, mode, first, second)
+    iterateRange(mut s, tag, t, direction, mode, names)
 
     return
   end
@@ -1059,6 +1091,7 @@ func iterate(
 
   const key = keyType(seq.kind)
 
+  let keys = ""
   let length = ""
 
   if numeric
@@ -1077,6 +1110,14 @@ func iterate(
       kind = scalars ? "text" : "int"
     else if kind === ""
       complain(t, "A loop needs a list, table, range, text or bytes.")
+    end
+
+    if key !== "" && names.second.present?
+      // Resolve keys once before a writable traversal can detach the
+      // table. Both tables retain the same immutable key buffer.
+      invoke(mut s, "bl_get", [seq.code, "0"])
+
+      keys = s.reg
     end
 
     if mode === "mut"
@@ -1167,7 +1208,11 @@ func iterate(
 
   if mode === "mut"
     instruction(mut s, "offset", [buffer, i])
-    bind(mut s, t, first, kind, true, false, s.reg)
+    bind(mut s, names.at, first, kind, true, false, s.reg)
+  else if const fields = names.fields
+    instruction(mut s, "offset", [buffer, i])
+    instruction(mut s, "load", [s.reg])
+    bindRecord(mut s, fields, value(kind, s.reg), mode === "let", stable: true)
   else if first !== ""
     slot(mut s)
 
@@ -1198,17 +1243,15 @@ func iterate(
       store(mut s, address, s.reg)
     end
 
-    bind(mut s, t, first, kind, mode === "let", true, address)
+    bind(mut s, names.at, first, kind, mode === "let", true, address)
   end
 
-  if second !== ""
+  if const marker = names.second
     if key === ""
-      bind(mut s, t, second, "int", false, false, index)
+      bind(mut s, marker, marker.raw, "int", false, false, index)
     else
-      // The loop's retained table owns this read-only key.
-      invoke(mut s, "bl_get", [seq.code, "0"])
-      invoke(mut s, "bl_slot", [s.reg, i])
-      bind(mut s, t, second, key, false, false, s.reg)
+      invoke(mut s, "bl_slot", [keys, i])
+      bind(mut s, marker, marker.raw, key, false, false, s.reg)
     end
   end
 
@@ -1255,10 +1298,9 @@ func parallelLoop(mut s: State)
 
   bindingMode(mut s, true, mut mode)
 
-  const item = token(s.src.cursor)
+  const names = loopNames(mut s, mode, "for")
+  const item = names.at
 
-  identifier(s.src.cursor)
-  advance(mut s.src.cursor)
   need(mut s.src.cursor, "of")
   expression(mut s, 1, "")
   headerEnd(mut s, wrapped)
@@ -1266,15 +1308,27 @@ func parallelLoop(mut s: State)
   const sequence = s.result
   const range = sequence.kind === "Range"
   const kind = range ? "int" : element(sequence.kind)
+  const key = keyType(sequence.kind)
 
   if kind === ""
     complain(item, "BLAST_TYPE A parallel loop needs a list, table or range.")
+  end
+
+  if range && names.fields.present?
+    complain(item, "BLAST_FIELD A field pattern needs a list or table of records.")
   end
 
   let data = sequence.code
   let root = ""
   let walk = Walk()
   let count = ""
+  let shared = ""
+
+  if key !== "" && names.second.present?
+    invoke(mut s, "bl_get", [sequence.code, "0"])
+
+    shared = s.reg
+  end
 
   if range
     if mode === "mut"
@@ -1286,13 +1340,14 @@ func parallelLoop(mut s: State)
     invoke(mut s, "rt_rangeCount", ["frame", s.location, walk.first, walk.stop, walk.inclusive])
 
     count = s.reg
+    shared = walk.first
   else if mode === "mut"
     root = split(sequence.place, ".")[0]
 
     writableItems(mut s, item, sequence)
 
     data = s.reg
-  else if keyType(sequence.kind) !== ""
+  else if key !== ""
     invoke(mut s, "bl_get", [sequence.code, "1"])
 
     data = s.reg
@@ -1310,7 +1365,7 @@ func parallelLoop(mut s: State)
   worker.body = routine(fn, ["parent", "from", "captures", "item", "index"])
 
   stack(mut worker, "frame", 6)
-  stringConstant(mut worker, "parallel for " + item.raw)
+  stringConstant(mut worker, "parallel for " + names.first)
   perform(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
   shareBindings(s, mut worker, item, root)
 
@@ -1324,8 +1379,22 @@ func parallelLoop(mut s: State)
     slot(mut worker)
     store(mut worker, worker.reg, current)
     bind(mut worker, item, item.raw, "int", false, false, worker.reg)
+  else if const fields = names.fields
+    instruction(mut worker, "load", ["item"])
+    bindRecord(mut worker, fields, value(kind, worker.reg), false, stable: true)
   else
     bind(mut worker, item, item.raw, kind, mode === "mut", false, "item")
+  end
+
+  if const marker = names.second
+    if key === ""
+      slot(mut worker)
+      store(mut worker, worker.reg, "index")
+      bind(mut worker, marker, marker.raw, "int", false, false, worker.reg)
+    else
+      invoke(mut worker, "bl_slot", [sharedInput, "index"])
+      bind(mut worker, marker, marker.raw, key, false, false, worker.reg)
+    end
   end
 
   mut worker.loops.push(Loop(
@@ -1340,7 +1409,7 @@ func parallelLoop(mut s: State)
   mark(mut worker, "complete")
   exitCode(mut worker, "0")
 
-  const captures = packCaptures(mut s, mut worker, "captures" + tag, walk.first)
+  const captures = packCaptures(mut s, mut worker, "captures" + tag, shared)
 
   finish(mut worker)
   joinWorker(mut s, worker)

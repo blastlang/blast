@@ -53,6 +53,7 @@ check_groups 8 3 513
 check_groups 64 11 129
 
 for workers in 1 2 8; do
+  BLAST_THREADS=$workers ./blast test tests/compiler/iteration.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/ownership.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast

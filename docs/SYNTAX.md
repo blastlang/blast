@@ -27,14 +27,16 @@ Use parentheses to group an expression, as in `(unitPrice + tax) * count`. Extra
 ```blast
 const laps = [73, 75, 77]
 
-for i in laps
-  print(`Lap ${i + 1} took ${laps[i]} s`)
+for seconds, i of laps
+  print(`Lap ${i + 1} took ${seconds} s`)
 end
 
 print(laps.sum)
 ```
 
-Use `of` to walk values and `in` to walk indexes or table keys. `laps.each do |seconds, i|` gives you both. The [range tests](../tests/compiler/ranges.blast) cover empty ranges, early exits and integer limits.
+Use `of` to walk values. Add a second name to get the index or table key, in the same order as `laps.each do |seconds, i|`. Use `for i in laps` when you need only indexes. A table gives you keys with `in`.
+
+Positions start at zero, including on a range like `-3..1`. Text positions count Unicode scalars. The second name is always read-only. With `for let value, key of stock` you can change a local copy. With `for mut value, key of stock` you change the stored value. See the [iteration tests](../tests/compiler/iteration.blast) and [range limits](../tests/compiler/ranges.blast).
 
 A function that promises a value cannot reach its closing `end` without returning one. A `while true` loop can return from inside the loop.
 
@@ -413,6 +415,28 @@ The first line prints `{"id":7,"name":"Preview"}`. The loop prints `{"title":"Pr
 Use `if const { title } = jobs.peek()` to read fields only when a value is present. A `while` binding checks a fresh result on each pass. Both forms also accept `let`. The names are local to the successful branch or loop body.
 
 Each field can appear once. An optional field keeps its optional type. The compiler checks [spelling](../tests/ui/records/fields-unknown.blast), [duplicate names](../tests/ui/records/fields-name.blast) and [scope](../tests/ui/records/fields-scope.blast). Private fields follow the same rules as ordinary field access.
+
+### Read fields in a loop
+
+Use a field list in place of the item name. This loop reads two fields and gives the finish position a separate name.
+
+```blast
+type Result
+  driver: text
+  seconds: int
+end
+
+const laps = [
+  Result(driver: "Nova", seconds: 73),
+  Result(driver: "Sol", seconds: 75)
+]
+
+for { driver, seconds: time }, i of laps
+  printJSON({place: i + 1, driver, time})
+end
+```
+
+The first line prints `{"place":1,"driver":"Nova","time":73}`. You can also use `laps.each do |{ driver, seconds: time }, i|`. Both loop forms keep the source alive. Use `for let { driver } of laps` for a writable copy. To change the stored record, bind one mutable item with `for mut lap of laps` and assign to `lap.driver`.
 
 ## Update a record
 
@@ -1358,14 +1382,14 @@ See the [cancellation tests](../tests/compiler/cancellation.blast) for simultane
 ```blast
 let scores = [100, 250]
 
-parallel for mut score of scores
-  score += 10
+parallel for mut score, i of scores
+  score += i + 1
 end
 
 printJSON(scores)
 ```
 
-The program prints `[110,260]`. Each worker can write its own elements. The compiler rejects growing the list, editing a captured value or touching the borrowed list through its owner. The [roster example](../examples/parallel.blast) tests that the saved roster stays unchanged. See [how workers share values](ARCHITECTURE.md#values-and-exclusive-changes).
+The program prints `[101,252]`. Each worker gets the original position or table key, regardless of scheduling. A read-only worker can select [record fields](#read-fields-in-a-loop). A mutable worker can write its own elements. The compiler rejects growing the list, editing a captured value or touching the borrowed list through its owner. The [roster example](../examples/parallel.blast) tests that the saved roster stays unchanged. See [how workers share values](ARCHITECTURE.md#values-and-exclusive-changes).
 
 A parallel loop can also split a range directly. Each iteration sees a read-only integer. The bounds run once in order, and iterations can finish in any order.
 

@@ -45,6 +45,12 @@ reject_private_access() {
 }
 reject_private_access 'print(sample.readings)' 14 'field readings'
 reject_private_access 'const { readings: values } = sample' 9 'field readings'
+reject_private_access 'for { readings }, i of [sample]
+  print(i)
+end' 7 'field readings'
+reject_private_access 'parallel for { resets } of [sample]
+  print(resets)
+end' 16 'field resets'
 reject_private_access 'if const { resets } = [sample].first
   print(resets)
 end' 12 'field resets'
