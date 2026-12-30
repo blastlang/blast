@@ -29,6 +29,16 @@ for name in 'createsBox?' 'permits?' inspect; do
   done
 done
 ./blast test tests/compiler/scalars.blast
+./blast test --mutate --json compiler/src/ir/projections_tests.blast > "$work/projections.json"
+for value in true false; do
+  grep -Fq '"name":"paired?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/projections.json"
+done
+./blast test tests/compiler/projections.blast
+./blast tests/compiler/projections.blast > "$work/observed"
+printf '%s\n' '3600' '14' 'BLAST_ZERO' '[0]' | cmp - "$work/observed"
+./blast emit tests/compiler/projections.blast > "$work/fields"
+grep -q 'call field_0_blast_f' "$work/fields"
+grep -q 'call field_1_blast_f' "$work/fields"
 ./blast test tests/compiler/products.blast
 ./blast test tests/compiler/loop-constants.blast
 ./blast test --mutate --json compiler/src/ir/unused_tests.blast > "$work/reads.json"

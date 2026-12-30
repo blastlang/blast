@@ -307,6 +307,28 @@ The following counts are **managed allocations / buffer copies per operation**. 
 
 ## Managed storage
 
+### Reading one field from a returned record
+
+In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.
+
+This works for a single immediate read from a small function that constructs a record of unmanaged fields or forwards such a call. Calls that keep the record use the original function. The compiler limits each function to two extra versions. It leaves managed records, debug routines and uncertain ownership alone.
+
+```sh
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/projections.blast
+./blast emit tests/compiler/projections.blast
+```
+
+The [test program](../tests/compiler/projections.blast) checks that 1,200 lane reads through two calls allocate no records. It also keeps snapshots in closures, transfers complete records between workers and checks a failing field for exactly one visit. Look for calls beginning with `field_0_blast_f` in the emitted instructions.
+
+For the driving measurement, we made a fresh driver on the Ridge course and reused an empty key list. We timed 1,200 calls to `driver.update` from 50 to 60,000 ms in 50 ms steps. Driver construction, terminal input, drawing, and reading the final position were outside the timer. Every run ended in lane 3 at 1,260 meters with 21 gates passed and 16 cones hit. After each batch, the change in live objects and managed bytes was zero.
+
+| Compiler | Managed allocations per run | Mean | Slowest | Executable bytes |
+|---|---:|---:|---:|---:|
+| Before (`cf87541`) | 2,423 | 99.31 µs | 130.25 µs | 310,648 |
+| With single-field returns | 23 | 47.23 µs | 57.25 µs | 310,712 |
+
+We alternated which build went first across 20 pairs. Each process ran five warmups and 51 timed samples, for 1,020 samples per build. The host was an Apple M4 Max running macOS 27.2.1 Arm64, with 42 ns clock resolution and a Linux guest running concurrently. Both used native Blast code with managed accounting enabled. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. The timing applies to the idle update loop with accounting enabled.
+
 ### Local optionals
 
 ```sh

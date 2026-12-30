@@ -1,0 +1,363 @@
+import "./program" { Instruction, Routine, Unit }
+import "./roots" { privateRootOffsets }
+import "./verify" { immediate }
+
+// A returned record can be replaced with a single word when a caller
+// reads just that field and immediately drops the record. Keep the
+// producing function's frame and every argument and field calculation.
+type Tail
+  producer: int
+  finish: int
+  fields: text[]
+end
+
+func registration(steps: Instruction[], at: int, word: text, roots: int[by text]): int
+  const offset = steps[at]
+  const save = steps[at + 1]
+
+  if offset.op !== "offset" || save.op !== "store" ||
+    save.args[0] !== offset.result || save.args[1] !== word
+    return -1
+  end
+
+  return roots.getOr(offset.result, -1)
+end
+
+func paired?(
+  steps: Instruction[], first: int, last: int, word: text, roots: int[by text]
+)
+  const slot = registration(steps, first, word, roots)
+
+  return slot >= 0 && registration(steps, last, "0", roots) === slot
+end
+
+func tail(fn: Routine, layouts: int[by text]): Tail?
+  if fn.bounded || !fn.source.empty? || fn.steps.length > 128
+    return nil
+  end
+
+  let finish = -1
+
+  for i in fn.steps
+    if fn.steps[i].op === "return"
+      if finish >= 0
+        return nil
+      end
+
+      finish = i
+    end
+  end
+
+  if finish < 1
+    return nil
+  end
+
+  const word = fn.steps[finish].args[0]
+
+  let at = finish - 1
+
+  while at >= 0 && fn.steps[at].result !== word
+    at -= 1
+  end
+
+  if at < 0 || fn.steps[at].op !== "call"
+    return nil
+  end
+
+  const make = fn.steps[at]
+  const count = make.target === "bl_new" ? layouts.getOr(make.args[0], -1) : 0
+
+  // A wrapper may return the result of a direct call unchanged.
+  if count < 0 || (count === 0 && !make.target.startsWith?("blast_f")) ||
+    (count > 0 && make.args[1] !== text(count))
+    return nil
+  end
+
+  let first = at + 1
+  let expected = count + 1
+
+  if finish - first === count + 4
+    if !paired?(fn.steps, first, finish - 2, word, privateRootOffsets(fn))
+      return nil
+    end
+
+    first += 2
+    expected += 1
+  else if finish - first !== count
+    return nil
+  end
+
+  let fields: text[] = []
+
+  for i of 0..<count
+    const put = fn.steps[first + i]
+
+    if put.op !== "call" || put.target !== "bl_put" || !put.result.empty? ||
+      put.args[0] !== word || put.args[1] !== text(i)
+      return nil
+    end
+
+    mut fields.push(put.args[2])
+  end
+
+  for step of fn.steps
+    for arg of step.args
+      if arg === word
+        expected -= 1
+      end
+    end
+  end
+
+  if expected !== 0
+    return nil
+  end
+
+  return Tail(producer: at, finish, fields)
+end
+
+// Only the registration may refer to the old result after removing the
+// object. A zero store also clears any previous owner in the same slot.
+func clear(step: Instruction): Instruction
+  if step.op === "store"
+    return step.with(args: [step.args[0], "0"])
+  end
+
+  return step
+end
+
+func copy(fn: Routine, shape: Tail, name: text, field: int, forward: text): Routine
+  let result = fn.with(name, steps: [])
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if i === shape.producer
+      if !forward.empty?
+        mut result.steps.push(step.with(target: forward))
+      end
+    else if i > shape.producer && i < shape.finish
+      if step.op !== "call"
+        mut result.steps.push(clear(step))
+      end
+    else if i === shape.finish && forward.empty?
+      mut result.steps.push(step.with(args: [shape.fields[field]]))
+    else
+      mut result.steps.push(step)
+    end
+  end
+
+  return result
+end
+
+type Projections
+  routines: int[by text] = []
+  layouts: int[by text] = []
+  reserved: bool[by text] = []
+  copies: Routine[by text] = []
+  variants: int[by text] = []
+
+  // Resolve wrappers lazily. Bound code growth, including recursive or
+  // cyclic call chains. Ordinary calls keep their original signature.
+  mut func resolve(input: Routine[], target: text, field: int, depth: int): text
+    const name = "field_" + text(field) + "_" + target
+
+    if this.copies.has?(name)
+      return name
+    end
+
+    const index = this.routines.getOr(target, -1)
+    const count = this.variants.getOr(target, 0)
+
+    if index < 0 || depth >= 4 || count >= 2 || this.reserved.has?(name)
+      return ""
+    end
+
+    const fn = input[index]
+    const shape = tail(fn, this.layouts)
+
+    if shape.nil?
+      return ""
+    end
+
+    let forward = ""
+
+    if shape.fields.empty?
+      const next = mut this.resolve(input, fn.steps[shape.producer].target, field, depth + 1)
+
+      if next.empty?
+        return ""
+      end
+
+      forward = next
+    else if field >= shape.fields.length
+      return ""
+    end
+
+    mut this.copies.setAt(name, copy(fn, shape, name, field, forward))
+    mut this.variants.setAt(target, count + 1)
+
+    return name
+  end
+end
+
+type Read
+  field: int
+  get: int
+  drop: int
+end
+
+func access(steps: Instruction[], at: int): Read?
+  const call = steps[at]
+
+  if call.op !== "call" || call.result.empty? || !call.target.startsWith?("blast_f") ||
+    at + 2 >= steps.length
+    return nil
+  end
+
+  const rooted = steps[at + 1].op === "offset"
+  const get = at + (rooted ? 3 : 1)
+  const drop = at + (rooted ? 6 : 2)
+
+  if drop >= steps.length
+    return nil
+  end
+
+  const read = steps[get]
+  const release = steps[drop]
+
+  if read.op !== "call" || read.target !== "bl_get" || read.result.empty? ||
+    read.args[0] !== call.result || !immediate(read.args[1]) ||
+    release.op !== "call" || release.target !== "bl_drop" ||
+    release.args[0] !== call.result || !release.result.empty?
+    return nil
+  end
+
+  const field = int(read.args[1])
+
+  if field < 0
+    return nil
+  end
+
+  return Read(field, get, drop)
+end
+
+func rewrite(fn: Routine, input: Routine[], mut plans: Projections): Routine
+  if fn.bounded || !fn.source.empty?
+    return fn
+  end
+
+  let candidates: Read[by int] = []
+  let counts: int[by text] = []
+  let roots: int[by text] = []
+  let inspected = false
+
+  for i in fn.steps
+    if const read = access(fn.steps, i)
+      const word = fn.steps[i].result
+      const rooted = read.get !== i + 1
+
+      if rooted
+        if !inspected
+          roots = privateRootOffsets(fn)
+          inspected = true
+        end
+
+        if !paired?(fn.steps, i + 1, read.get + 1, word, roots)
+          continue
+        end
+      end
+
+      mut counts.setAt(word, rooted ? 3 : 2)
+      mut candidates.setAt(i, read)
+    end
+  end
+
+  if candidates.empty?
+    return fn
+  end
+
+  for step of fn.steps
+    for arg of step.args
+      if counts.has?(arg)
+        counts[arg] -= 1
+      end
+    end
+  end
+
+  let result = fn.with(steps: [])
+  let i = 0
+
+  while i < fn.steps.length
+    const step = fn.steps[i]
+
+    if const read = candidates.get(i)
+      if counts[step.result] === 0
+        const target = mut plans.resolve(input, step.target, read.field, 0)
+
+        if !target.empty?
+          mut result.steps.push(step.with(target, result: fn.steps[read.get].result))
+
+          for j of (i + 1)..<read.drop
+            if j !== read.get
+              mut result.steps.push(clear(fn.steps[j]))
+            end
+          end
+
+          i = read.drop + 1
+
+          continue
+        end
+      end
+    end
+
+    mut result.steps.push(step)
+
+    i += 1
+  end
+
+  return result
+end
+
+export func projectFields(input: Unit): Routine[]
+  let plans = Projections()
+
+  for row of input.data
+    if row.name.startsWith?("field_")
+      mut plans.reserved.setAt(row.name, true)
+    end
+
+    // Verified layouts contain only 0 and 1. Every 1 represents an
+    // owned reference whose acquisition and release must be preserved.
+    if row.kind === "layout" && !row.text.contains?("1")
+      mut plans.layouts.setAt("&" + row.name, row.text.length)
+    end
+  end
+
+  if plans.layouts.empty?
+    return input.routines
+  end
+
+  let result: Routine[] = []
+
+  for i in input.routines
+    const name = input.routines[i].name
+
+    if name.startsWith?("blast_f")
+      mut plans.routines.setAt(name, i)
+    else if name.startsWith?("field_")
+      mut plans.reserved.setAt(name, true)
+    end
+  end
+
+  for fn of input.routines
+    const placed = rewrite(fn, input.routines, mut plans)
+
+    mut result.push(placed)
+  end
+
+  for fn of plans.copies.values()
+    mut result.push(fn)
+  end
+
+  return result
+end

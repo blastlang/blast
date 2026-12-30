@@ -1,0 +1,139 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Pose
+  lane: int
+  meters: int
+  passed: int
+end
+
+func measure(frame: int): Pose
+  const lane = frame % 5 + 1
+  const meters = frame * 2
+
+  return Pose(lane, meters, passed: frame % 24)
+end
+
+func current(n: int): Pose
+  return measure(n)
+end
+
+func sample(n: int): int
+  let total = 0
+
+  n.times do |i|
+    total += current(i).lane
+  end
+
+  return total
+end
+
+test "only the requested field crosses two function returns" do
+  const before = liveObjects()
+  const memory = managedBytes()
+  const start = heapAllocs()
+  const result = sample(1200)
+  const allocations = heapAllocs() - start
+
+  expect(result).toEqual(3600)
+  expect(allocations).toEqual(0)
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(memory)
+end
+
+func observed(n: int, mut visits: int[]): int
+  mut visits.push(n)
+
+  return 45 % n
+end
+
+func checked(n: int, mut visits: int[]): Pose
+  const meters = observed(n, mut visits)
+
+  return Pose(lane: n, meters, passed: 7)
+end
+
+func read(n: int, mut visits: int[]): int
+  return checked(n, mut visits).lane
+end
+
+test "unused fields still run exactly once and can fail" do
+  let visits: int[] = []
+  let problem = ""
+
+  const first = read(3, mut visits)
+
+  try
+    read(0, mut visits)
+  catch error
+    problem = error.code
+  end
+
+  const last = read(2, mut visits)
+
+  expect(problem).toEqual("BLAST_ZERO")
+  expect(visits).toEqual([3, 0, 2])
+  expect(first + last).toEqual(5)
+end
+
+type Box
+  object: Pose
+  name: text
+end
+
+func owned(n: int): Box
+  return Box(object: measure(n), name: text(n))
+end
+
+func saved(n: int): () => Pose
+  const snapshot = current(n)
+
+  return { || snapshot }
+end
+
+test "records, shared fields and captured values keep their original lifetimes" do
+  const before = liveObjects()
+  const memory = managedBytes()
+
+  100.times do |i|
+    const item = current(i)
+    const row = owned(i).object
+    const recall = saved(i)
+
+    expect(row).toEqual(item)
+    expect(recall()).toEqual(Pose(lane: i % 5 + 1, meters: i * 2, passed: i % 24))
+    expect(current(i).meters).toEqual(i * 2)
+    expect(owned(i).name).toEqual(text(i))
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(memory)
+end
+
+test "a worker can use one field and send a full record elsewhere" do
+  const lanes = await parallel(0..<128, limit: 4) do |i|
+    return current(i).lane
+  end
+
+  const records = await parallel(0..<128, limit: 4) do |i|
+    return current(i)
+  end
+
+  for i in records
+    expect(lanes[i]).toEqual(i % 5 + 1)
+    expect(records[i].meters).toEqual(i * 2)
+    expect(records[i].passed).toEqual(i % 24)
+  end
+end
+
+print(sample(1200))
+print(current(7).meters)
+
+let visits: int[] = []
+
+try
+  read(0, mut visits)
+catch error
+  print(error.code)
+end
+
+printJSON(visits)

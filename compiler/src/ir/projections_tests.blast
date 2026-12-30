@@ -1,0 +1,212 @@
+import "./program" { Data, Instruction, Routine, Slot, Unit, routine }
+import "./projections" { projectFields }
+import "./roots" { compactRoots }
+import "./verify" { verify }
+import "./verify_tests" { problem }
+
+func call(name: text, args: text[], result: text = ""): Instruction
+  return Instruction(op: "call", target: name, args, result)
+end
+
+func done(value: text): Instruction
+  return Instruction(op: "return", args: [value])
+end
+
+func make(): Routine
+  return routine("blast_f1", ["x"]).with(steps: [
+    call("bl_add", ["0", "0", "x", "1"], "next"),
+    call("bl_new", ["&shape", "2"], "pair"),
+    call("bl_put", ["pair", "0", "x"]),
+    call("bl_put", ["pair", "1", "next"]),
+    done("pair")
+  ])
+end
+
+func read(index: text = "0", name: text = "blast_f1"): Routine
+  return routine("blast_main", ["x"]).with(steps: [
+    call(name, ["x"], "row"),
+    call("bl_get", ["row", index], "answer"),
+    call("bl_drop", ["row"]),
+    done("answer")
+  ])
+end
+
+func unit(routines: Routine[], layout: text = "00"): Unit
+  return Unit(routines, data: [Data(name: "shape", kind: "layout", text: layout)])
+end
+
+func issue(input: Unit): text
+  try
+    verify(input)
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+test "the new return keeps checked work and leaves whole record calls intact" do
+  const get = read()
+  const source = make()
+  const variant = "field_0_blast_f1"
+
+  const forward = routine("blast_f2", ["x"]).with(steps: [
+    call("blast_f1", ["x"], "row"), done("row")
+  ])
+
+  const result = projectFields(unit([source, forward, get]))
+
+  expect(issue(unit(result))).toEqual("")
+
+  expect(result).toEqual([
+    source, forward,
+    get.with(steps: [call(variant, ["x"], "answer"), done("answer")]),
+    source.with(name: variant, steps: [source.steps[0], done("x")])
+  ])
+
+  const chain = projectFields(unit([source, forward, read("1", "blast_f2")]))
+
+  expect(chain[2].steps[0].target).toEqual("field_1_blast_f2")
+  expect(chain[3].steps).toEqual([source.steps[0], done("next")])
+  expect(chain[4].steps).toEqual([call("field_1_blast_f1", ["x"], "row"), done("row")])
+end
+
+func protected(fn: Routine, start: int, finish: int, slot: text): Routine
+  const steps = fn.steps
+  const name = steps[start - 1].result
+
+  let result = fn.with(
+    slots: [Slot(name: "frame", words: 6), Slot(name: "roots", words: 2)],
+    steps: [call("bl_enter_protected", ["frame", "0", "0", "0", "roots", "2"])]
+  )
+
+  for i in steps
+    if i === start
+      mut result.steps.push(Instruction(op: "offset", args: ["roots", "1"], result: "a"))
+      mut result.steps.push(Instruction(op: "store", args: ["a", name]))
+    else if i === finish
+      mut result.steps.push(Instruction(op: "offset", args: ["roots", slot], result: "b"))
+      mut result.steps.push(Instruction(op: "store", args: ["b", "0"]))
+    end
+
+    mut result.steps.push(steps[i])
+  end
+
+  return result
+end
+
+test "only a private registration and its matching clear can change" do
+  const source = protected(make(), 2, 4, "1")
+  const get = protected(read(), 1, 2, "1")
+  const placed = projectFields(unit([source, get]))
+
+  expect(issue(unit(placed))).toEqual("")
+  expect(placed.length).toEqual(3)
+
+  for i of [1, 2]
+    expect(placed[i].steps[3].args).toEqual(["a", "0"])
+    expect(placed[i].steps[5].args).toEqual(["b", "0"])
+
+    const compact = compactRoots(placed[i]) ?? placed[i]
+
+    expect(compact.slots).toEqual([Slot(name: "frame", words: 6)])
+  end
+
+  const original = compactRoots(source) ?? source
+
+  expect(original.slots.length).toEqual(2)
+  expect(problem(placed[2])).toEqual("")
+
+  for pair of [
+    [protected(make(), 2, 4, "0"), get],
+    [source, protected(read(), 1, 2, "0")]
+  ]
+    expect(projectFields(unit(pair))).toEqual(pair)
+  end
+
+  let inspected = get
+
+  inspected.steps[8] = Instruction(op: "load", args: ["a"], result: "alias")
+
+  mut inspected.steps.push(done("answer"))
+
+  const pair = [source, inspected]
+
+  expect(projectFields(unit(pair))).toEqual(pair)
+end
+
+test "other use sites, managed layouts, metadata and unknown indices are preserved" do
+  const source = make()
+  const get = read()
+  const pair = [source, get]
+
+  for layout of ["01", "10", "11"]
+    expect(projectFields(unit(pair, layout))).toEqual(pair)
+  end
+
+  let other = get
+  let repeated = source
+
+  other.steps[3] = done("row")
+  repeated.steps[3] = call("bl_put", ["pair", "0", "next"])
+
+  for items of [
+    [source, other], [repeated, get], [source, read("2")], [source, read("x")],
+    [source, read("-1")], [source.with(source: "debug.blast"), get],
+    [source, get.with(source: "debug.blast")],
+    [source, get, get.with(name: "field_0_blast_f1")]
+  ]
+    expect(projectFields(unit(items))).toEqual(items)
+  end
+
+  let clash = unit(pair)
+
+  mut clash.data.push(Data(name: "field_0_blast_f1", kind: "text", text: "reserved"))
+
+  expect(projectFields(clash)).toEqual(pair)
+end
+
+test "recursive wrappers stop and repeated reads reuse a single variant" do
+  const get = read()
+
+  const recursive = routine("blast_f1", ["x"]).with(steps: [
+    call("blast_f1", ["x"], "row"), done("row")
+  ])
+
+  expect(projectFields(unit([recursive, get]))).toEqual([recursive, get])
+
+  const result = projectFields(unit([make(), get, get.with(name: "second")]))
+
+  expect(result.length).toEqual(4)
+  expect(result[1].steps[0].target).toEqual(result[3].name)
+  expect(result[2].steps[0].target).toEqual(result[3].name)
+end
+
+test "calls with competing returns or a third field keep the full record" do
+  const get = read()
+  const source = make()
+
+  let alternative = source
+
+  mut alternative.steps.push(Instruction(op: "label", args: [], target: "another"))
+  mut alternative.steps.push(done("0"))
+
+  expect(projectFields(unit([alternative, get]))).toEqual([alternative, get])
+
+  let triple = source
+
+  triple.steps[1] = call("bl_new", ["&shape", "3"], "pair")
+  triple.steps[4] = call("bl_put", ["pair", "2", "11"])
+
+  mut triple.steps.push(done("pair"))
+
+  const second = read("1").with(name: "second")
+  const third = read("2").with(name: "third")
+  const result = projectFields(unit([triple, get, second, third], "000"))
+
+  expect(issue(unit(result, "000"))).toEqual("")
+  expect(result.length).toEqual(6)
+  expect(result[1].steps[0].target).toEqual("field_0_blast_f1")
+  expect(result[2].steps[0].target).toEqual("field_1_blast_f1")
+  expect(result[3]).toEqual(third)
+end
