@@ -15,6 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
+              bench/*.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -140,6 +141,25 @@ reject_series 's/"name":"sortBy"/"name":"sort"/' 'Unexpected operation'
 reject_series 's/"allocations":0/"allocations":1/' 'Unique indexed writes'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'invalid copy count'
 reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'incomplete list storage'
+
+native bench tables --json > "$work/series"
+native build tests/oracles/tables.blast -o "$work/verify-tables" > /dev/null
+verify="$work/verify-tables"
+"$verify" < "$work/series"
+reject_series 's/"rows":32768/"rows":32767/' 'Unexpected table input length'
+reject_series 's/"name":"insertText"/"name":"insertInt"/' 'Unexpected table operation'
+reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'incomplete table storage'
+reject_series 's/"bufferCopies":0/"bufferCopies":51/' 'snapshots'
+
+native bench json --json > "$work/series"
+native build tests/oracles/json.blast -o "$work/verify-json" > /dev/null
+verify="$work/verify-json"
+"$verify" < "$work/series"
+reject_series 's/"rows":2048/"rows":2047/' 'Unexpected JSON record count'
+reject_series 's/"name":"decode"/"name":"validate"/' 'Unexpected JSON operation'
+reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'complete JSON result'
+reject_series 's/"allocations":[0-9]*/"allocations":104448/' 'per-record storage'
+reject_series 's/"p95":[0-9]*/"p95":-1/' 'reported rank'
 
 native bench frames --json > "$work/series"
 native build tests/oracles/frames.blast -o "$work/verify-frames" > /dev/null
