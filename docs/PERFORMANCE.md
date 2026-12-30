@@ -391,7 +391,7 @@ Returned optionals went from 291,665 managed allocations per sample to zero. The
 ./blast bench records --json | ./blast tests/oracles/records.blast
 ```
 
-Each [workload](../bench/records.blast) processes 100,000 vectors with fields `i`, `2 * i` and `i % 5`, starting at zero. The direct loop constructs each vector locally. The next reads the fields through a wrapper. The third keeps the previous vector while replacing the current one. The last receives `nil` at every index where `i % 4 === 1` and adds 31 there.
+The first four [workloads](../bench/records.blast) each process 100,000 vectors with fields `i`, `2 * i` and `i % 5`, starting at zero. The direct loop constructs each vector locally. The next reads the fields through a wrapper. The third keeps the previous vector while replacing the current one. The fourth receives `nil` at every index where `i % 4 === 1` and adds 31 there.
 
 Every sample checked its sum. In order, the results were −4,999,750,000, 25,000,350,000, 4,999,949,998 and 11,250,850,000. The [report checker](../tests/oracles/records.blast) checks the sample counts, timings and storage counters. The [lifetime tests](../tests/compiler/projections.blast) also cover values that escape, coexist with a different record width or throw during construction.
 
@@ -405,6 +405,24 @@ We built the same source with `d3acc8b` and with [local scalar records](ARCHITEC
 | Return an optional | 1,419.92 / 6,770.13 | 337.54 / 3,138.54 | 75,000 | 0 |
 
 The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolution. Both builds used native Blast with managed accounting enabled. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Linux guests ran concurrently. Individual samples took several milliseconds in both builds. Both copied zero buffers and retained zero additional bytes. The executable grew from 212,440 to 212,456 bytes.
+
+#### Keeping a snapshot during updates
+
+In the fifth workload, `updates`, a point starts at `(1, 3, 0)`. Each of 100,000 steps saves the previous point, increments `x`, decrements `y` and sets `z` to the previous `x` modulo five. The new `x` and previous `y` always sum to five. The five possible residues add ten every five steps. The expected total is 700,000.
+
+We compiled the same five workloads with `693079a` and with [local field updates](ARCHITECTURE.md#updating-a-local-record). The host was an Apple M4 Max running macOS 27.2.1 Arm64, with 42 ns clock resolution and Linux guests running concurrently. Both builds used native Blast with managed accounting enabled and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime.
+
+Each build ran first nine times in 18 pairs of processes. Every process ran four warmups and 51 timed samples per workload. Times show **mean / slowest** in microseconds over all 918 timed samples per cell.
+
+| Workload | Before | After |
+|---|---:|---:|
+| Update fields | 2,957.49 / 7,463.17 | 75.09 / 256.67 |
+| Construct locally | 64.61 / 231.38 | 64.08 / 554.67 |
+| Return through a wrapper | 364.11 / 1,067.29 | 361.28 / 1,417.29 |
+| Carry a previous value | 233.41 / 704.38 | 232.00 / 781.25 |
+| Return an optional | 369.60 / 1,901.38 | 342.14 / 1,648.58 |
+
+Each update sample went from 100,001 managed allocations and 100,000 buffer copies to zero of each. Both builds retained zero extra bytes. The other four loops made zero allocations and copies throughout. Three of their slowest samples took longer after the change. The executable shrank from 213,064 to 212,952 bytes.
 
 ### Collection blocks and exact durations
 

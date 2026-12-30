@@ -3,6 +3,7 @@ import "./program" { Instruction, Routine, Slot }
 export type Entry
   name: text
   words: int
+  present: bool = false
 end
 
 export type Plans
@@ -13,6 +14,13 @@ end
 export type Split
   body: Routine
   words: int
+  present: bool
+end
+
+type FieldWrite
+  slot: text
+  index: int
+  store: int
 end
 
 // A scalar optional normally owns a one-word box. A zero address means
@@ -21,9 +29,11 @@ end
 // an address. Constructors are present. Loads and calls have a flag.
 type Uses
   boxes: int[by text]
-  calls: text[by text]
+  calls: Entry[by text]
   sizes: int[by text]
   widths: int[by int] = []
+  absent: bool[by int] = []
+  writes: FieldWrite[by text] = []
   forwarded: bool[by text] = []
   returning: bool
   outputWords: int = 0
@@ -181,6 +191,50 @@ func follow(mut uses: Uses, fn: Routine): int
   return count
 end
 
+func knownField?(index: text, width: int)
+  for field of 0..<width
+    if index === text(field)
+      return true
+    end
+  end
+
+  return false
+end
+
+// A scalar assignment opens its field only after evaluating the right
+// side. Compound assignments can still perform one checked operation.
+// Both forms must consume the address immediately in the same block.
+func fieldWrite(steps: Instruction[], i: int, width: int): FieldWrite?
+  const step = steps[i]
+
+  if step.result.empty? || !knownField?(step.args[3], width) || i + 1 >= steps.length
+    return nil
+  end
+
+  const next = steps[i + 1]
+
+  let at = i + 1
+
+  if next.op === "call"
+    if (next.target !== "bl_add" && next.target !== "bl_sub" &&
+      next.target !== "bl_mul" && next.target !== "bl_rem") ||
+      next.result.empty? || i + 2 >= steps.length
+      return nil
+    end
+
+    at += 1
+  end
+
+  const store = steps[at]
+
+  if store.op !== "store" || store.args[0] !== step.result ||
+    (next.op === "call" && store.args[1] !== next.result)
+    return nil
+  end
+
+  return FieldWrite(slot: step.args[2], index: int(step.args[3]), store: at)
+end
+
 func permits?(uses: Uses, step: Instruction, i: int, arg: int, group: int)
   const name = step.args[arg]
   const input = step.args[0]
@@ -213,13 +267,7 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, group: int)
     return step.args[1 - arg] === "0"
   else if step.op === "call" && arg === 0
     if step.target === "bl_get"
-      for field of 0..<uses.widths[group]
-        if step.args[1] === text(field)
-          return true
-        end
-      end
-
-      return false
+      return knownField?(step.args[1], uses.widths[group])
     end
 
     if step.target === "bl_put"
@@ -245,6 +293,10 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
       return false
     end
 
+    if uses.calls.has?(step.result) && !uses.calls[step.result].present
+      mut uses.absent.setAt(uses.groups[step.result], true)
+    end
+
     for arg in step.args
       const name = step.args[arg]
 
@@ -256,17 +308,47 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
         end
       end
 
+      if const write = uses.writes.get(name)
+        if i !== write.store || arg !== 0
+          mut uses.blocked.setAt(uses.groups[write.slot], true)
+        end
+      end
+
       const group = uses.groups.getOr(name, -1)
 
       if group < 0
         continue
       end
 
+      if step.op === "call" &&
+        step.target === "bl_writable_at" &&
+        arg === 2 &&
+        uses.slots.has?(name)
+        if const write = fieldWrite(steps, i, uses.widths[group])
+          mut uses.writes.setAt(step.result, write)
+          mut uses.reads.setAt(group, true)
+
+          continue
+        end
+      end
+
       if !permits?(uses, step, i, arg, group)
         mut uses.blocked.setAt(group, true)
+      else if step.op === "store" && arg === 0 && step.args[1] === "0"
+        mut uses.absent.setAt(group, true)
       else if step.op === "return" || (step.op === "call" && step.target === "bl_get")
         mut uses.reads.setAt(group, true)
       end
+    end
+  end
+
+  // Even a literal field index needs the runtime check if some path
+  // can supply nil. This includes later writes reached by a back edge.
+  for write of uses.writes
+    const group = uses.groups[write.slot]
+
+    if uses.absent.has?(group)
+      mut uses.blocked.setAt(group, true)
     end
   end
 
@@ -334,7 +416,7 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
     end
   else if step.op === "call"
     if uses.calls.has?(step.result) && eligible(uses, step.result) >= 0
-      let changed = step.with(target: uses.calls[step.result])
+      let changed = step.with(target: uses.calls[step.result].name)
 
       if uses.forwarded.has?(step.result)
         mut changed.args.push("scalar_0out")
@@ -369,6 +451,12 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
       return
     end
 
+    if step.target === "bl_writable_at" &&
+      uses.writes.has?(step.result) &&
+      eligible(uses, args[2]) >= 0
+      return
+    end
+
     if !args.empty?
       const group = eligible(uses, args[0])
 
@@ -393,6 +481,14 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
       end
     end
   else if step.op === "store"
+    if const write = uses.writes.get(args[0])
+      if eligible(uses, write.slot) >= 0
+        mut output.steps.push(step.with(args: [part(write.slot, write.index), args[1]]))
+
+        return
+      end
+    end
+
     const group = eligible(uses, args[0])
 
     if group >= 0
@@ -437,7 +533,7 @@ end
 
 export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
   let boxes: int[by text] = []
-  let calls: text[by text] = []
+  let calls: Entry[by text] = []
   let sizes: int[by text] = []
 
   const direct = !plans.entries.empty? && !fn.bounded && fn.source.empty?
@@ -465,7 +561,7 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
     else if direct && plans.entries.has?(step.target)
       const entry = plans.entries[step.target]
 
-      mut calls.setAt(step.result, entry.name)
+      mut calls.setAt(step.result, entry)
       mut sizes.setAt(step.result, entry.words)
     end
   end
@@ -495,12 +591,15 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
   end
 
   let result = fn.with(steps: [])
+  let present = uses.returning
 
   if uses.returning
     for i in fn.steps
       const step = fn.steps[i]
 
-      if step.op === "return" && step.args[0] !== "0"
+      if step.op === "return" && step.args[0] === "0"
+        present = false
+      else if step.op === "return"
         const word = step.args[0]
         const group = eligible(uses, word)
 
@@ -509,6 +608,10 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
         end
 
         uses.outputWords = uses.widths[group]
+
+        if uses.absent.has?(group)
+          present = false
+        end
 
         // A direct return cannot observe the intermediate copy. Keep
         // the call and its error site, and lend it the final destination.
@@ -553,7 +656,7 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
     split(mut result, fn.steps, uses, i)
   end
 
-  return Split(body: result, words: uses.outputWords)
+  return Split(body: result, words: uses.outputWords, present)
 end
 
 export func localScalars(fn: Routine, plans: Plans? = nil): Routine

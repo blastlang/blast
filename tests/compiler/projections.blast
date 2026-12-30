@@ -1,4 +1,4 @@
-import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 type Pose
   lane: int
@@ -178,6 +178,62 @@ func changed(i: int): Pose
   next.meters += 5
 
   return next
+end
+
+test "a returned value can change again without copying the previous fields" do
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let point = changed(7)
+
+  const previous = point
+
+  point.meters *= 3
+  point.passed %= 4
+  point.lane = previous.meters - point.passed
+
+  const copied = bufferCopies() - copies
+  const allocations = heapAllocs() - before
+
+  expect(point.meters).toEqual(57)
+  expect(point.passed).toEqual(3)
+  expect(point.lane).toEqual(16)
+  expect(previous.meters).toEqual(19)
+  expect(previous.passed).toEqual(7)
+  expect(previous.lane).toEqual(3)
+  expect(copied).toEqual(0)
+  expect(allocations).toEqual(0)
+end
+
+func update(start: int, divisor: int): text
+  try
+    let data = Sample(first: start, last: 13, enabled: true, weight: 0.5f)
+
+    const snapshot = data
+
+    data.first += 1
+    data.last %= divisor
+    data.weight *= -3.0f
+    data.enabled = !data.enabled
+
+    return `${data.first}/${data.last}/${data.weight}/${data.enabled}/${snapshot.first}/${snapshot.enabled}`
+  catch error
+    return error.code
+  end
+end
+
+test "a field update still fails at the first invalid calculation" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  50.times do
+    expect(update(9223372036854775807, 0)).toEqual("BLAST_OVERFLOW")
+    expect(update(-2, 0)).toEqual("BLAST_ZERO")
+    expect(update(40, 5)).toEqual("41/3/-1.5/false/40/true")
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
 end
 
 test "a writable record can escape alongside a read-only value from the same function" do

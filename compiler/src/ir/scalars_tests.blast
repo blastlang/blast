@@ -44,6 +44,15 @@ test "only an immediate initialization of one unowned word qualifies" do
   expect(result.steps).toEqual([Instruction(op: "add", args: ["number", "0"], result: "raw")])
 end
 
+test "a field outside the loaded value cannot refer to a local word" do
+  const input = block([
+    call("bl_new", ["0", "1"], "box"), call("bl_put", ["box", "0", "number"]),
+    save("a", "box"), load("a", "snapshot"), call("bl_get", ["snapshot", "1"], "value")
+  ])
+
+  expect(localScalars(input)).toEqual(input)
+end
+
 test "an address that escapes or receives an unknown value stays managed" do
   const create = call("bl_new", ["0", "1"], "box")
   const write = call("bl_put", ["box", "0", "number"])
@@ -251,6 +260,8 @@ test "private return paths write a payload for both presence and absence" do
   expect(routines[1]).toEqual(original)
   expect(names.entries["blast_f3"].name).toEqual("optional_blast_f3")
   expect(names.entries["blast_f1"].name).toEqual("optional_blast_f1")
+  expect(names.entries["blast_f3"].present).toEqual(false)
+  expect(names.entries["blast_f1"].present).toEqual(false)
   expect(routines[2].parameters).toEqual(["number", "scalar_0out"])
 
   expect(routines[2].steps).toEqual([
@@ -437,6 +448,7 @@ test "return conventions reject mixed widths, owned fields and oversized records
   ])
 
   expect(plans.entries["blast_f3"].words).toEqual(2)
+  expect(plans.entries["blast_f3"].present).toEqual(true)
   expect(plans.layouts.get("&limit")).toEqual(4)
   expect(plans.layouts.get("&large")).toEqual(nil)
 
@@ -525,4 +537,73 @@ test "calls before a return cannot write the output while the source is still li
     save("scalar_0out", "scalar_first"),
     finish("first")
   ])
+end
+
+test "a checked field update preserves snapshots and the arithmetic error site" do
+  const plans = Plans(layouts: ["&pair": 2])
+  const pair = pairSteps()
+  const add = call("bl_add", ["frame", "&site", "number", "other"], "sum")
+
+  const input = block([
+    pair[0], pair[1], pair[2], save("a", "p"), load("a", "old"), call("bl_keep", ["old"]),
+    call("bl_writable_at", ["frame", "&field", "a", "1"], "y"), add, save("y", "sum"),
+    call("bl_writable_at", ["frame", "&field", "a", "0"], "x"), save("x", "other"),
+    call("bl_get", ["old", "1"], "previous"), call("bl_drop", ["old"])
+  ])
+
+  expect(localScalars(input, plans).steps).toEqual([
+    save("scalar_a", "number"), save("scalar_2_1_a", "other"), save("a", "1"),
+    load("scalar_a", "scalar_old"), load("scalar_2_1_a", "scalar_2_1_old"), load("a", "old"),
+    add, save("scalar_2_1_a", "sum"), save("scalar_a", "other"),
+    Instruction(op: "add", args: ["scalar_2_1_old", "0"], result: "previous")
+  ])
+end
+
+test "an unknown, reused or escaping field address keeps the entire owner" do
+  const plans = Plans(layouts: ["&pair": 2])
+  const pair = pairSteps()
+  const open = call("bl_writable_at", ["frame", "&field", "a", "1"], "dest")
+  const add = call("bl_add", ["frame", "&site", "number", "other"], "sum")
+  const write = save("dest", "number")
+
+  for edits of [
+    [open],
+    [open.with(result: ""), write],
+    [open.with(args: ["frame", "&field", "a", "2"]), write],
+    [open.with(args: ["frame", "&field", "a", "-1"]), write],
+    [open.with(args: ["frame", "&field", "a", "number"]), write],
+    [open, write, load("dest", "taken")],
+    [open, write, write],
+    [open, write, call("share", ["dest"])],
+    [open, save("dest", "dest")],
+    [open, save("a", "0"), write],
+    [open, call("other", ["frame"]), write],
+    [open, add, write],
+    [open, add.with(args: ["frame", "&site", "dest", "other"]), save("dest", "sum")],
+    [open, write, save("a", "0")],
+    [load("a", "old"), save("b", "old"), open, write, save("b", "0")]
+  ]
+    let input = block([pair[0], pair[1], pair[2], save("a", "p")])
+
+    for step of edits
+      mut input.steps.push(step)
+    end
+
+    expect(localScalars(input, plans)).toEqual(input)
+  end
+end
+
+test "only a proven present result may bypass the checked write" do
+  const entry = Entry(name: "direct", words: 2, present: true)
+
+  const input = block([
+    call("fetch", ["number"], "source"), save("a", "source"),
+    call("bl_writable_at", ["frame", "&field", "a", "0"], "dest"), save("dest", "other")
+  ])
+
+  const ready = Plans(entries: ["fetch": entry])
+  const maybe = Plans(entries: ["fetch": entry.with(present: false)])
+
+  expect(localScalars(input, ready).steps.last).toEqual(save("scalar_a", "other"))
+  expect(localScalars(input, maybe)).toEqual(input)
 end

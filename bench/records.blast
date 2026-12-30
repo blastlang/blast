@@ -1,5 +1,5 @@
 import "std:io" { fail }
-import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 import "./series" { Series, reportSeries, sample }
 
@@ -77,6 +77,35 @@ func missing(count: int): int
   return total
 end
 
+func updates(count: int): int
+  let point = Vector(x: 1, y: 3, z: 0)
+  let total = 0
+
+  count.times do
+    const previous = point
+
+    point.x += 1
+    point.y -= 1
+    point.z = previous.x % 5
+    total += point.x + previous.y + point.z
+  end
+
+  return total
+end
+
+test "field updates keep a previous vector without copying its buffer" do
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const result = updates(100000)
+  const allocated = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  // The new x and previous y sum to five. Each cycle of z contributes ten.
+  expect(result).toEqual(100000 * 5 + 20000 * 10)
+  expect(copied).toEqual(0)
+  expect(allocated).toEqual(0)
+end
+
 test "direct, returned, reassigned and optional vectors use no managed storage" do
   const live = liveObjects()
   const memory = managedBytes()
@@ -108,20 +137,23 @@ func measure(count: int): Series[]
   const call = { || returned(count) }
   const move = { || carry(count) }
   const check = { || missing(count) }
+  const edit = { || updates(count) }
 
   let made = Series(name: "construct")
   let fields = Series(name: "returned")
   let previous = Series(name: "carry")
   let optional = Series(name: "missing")
+  let writes = Series(name: "updates")
 
   55.times do |i|
     sample(mut made, local, -4999750000)
     sample(mut fields, call, 25000350000)
     sample(mut previous, move, 4999949998)
     sample(mut optional, check, 11250850000)
+    sample(mut writes, edit, 700000)
   end
 
-  return [made, fields, previous, optional]
+  return [made, fields, previous, optional, writes]
 end
 
 if args.length !== 3

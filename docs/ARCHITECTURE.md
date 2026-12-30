@@ -141,13 +141,21 @@ Each slot has a four-word header and two words for the fraction. The [runtime](.
 
 A scalar optional can use every bit pattern in the payload. Its ordinary representation uses a managed box for presence and the zero address for absence. A small record such as a three-dimensional vector has the same shape with one word per field. The compiler can separate up to four fields when the verified layout has no owned values.
 
-The [scalar pass](../compiler/src/ir/scalars.blast) collects local loads before following the stores. A loop can read the previous value before the instruction that writes the next one. Each store of a fresh box, a known load or a specialized call result links the source and destination. The pass checks every use of each connected group. An external input, a capture, an unknown call or a writable alias keeps that group managed. An unrelated group can still use local storage.
+The [scalar pass](../compiler/src/ir/scalars.blast) collects local loads before following the stores. A loop can read the previous value before the instruction that writes the next one. Each store of a fresh box, a known load or a specialized call result links the source and destination. The pass checks every use of each connected group. An external input, capture, unknown call or escaping address keeps that group managed. An unrelated group can still use local storage.
 
 When every path needs only presence and known fields, a local stores those parts separately. A load snapshots them before any reassignment. A pure presence check needs only the flag. A constructor must write all fields in order. In a protected function, it can also register for cleanup immediately before the first write. The pass clears that registration only after proving the cleanup table stays private. The unwinder must never release a flag or a field. The [IR tests](../compiler/src/ir/scalars_tests.blast) exercise these decisions.
 
 For a [direct call](../compiler/src/ir/optional_returns.blast), the compiler can generate a second entry point when all nonempty returns have the same width and each result stays private. The caller reserves one area in its frame for the widest such call. The callee writes every field on each normal exit and returns the presence flag. An absent result writes zeroes. The caller reads the payload before another call can reuse the area. A thrown error skips the read.
 
 The search considers functions of at most 192 instructions over four rounds. A wrapper that immediately returns a call can pass the final destination straight through. Indirect calls and escaping results keep the ordinary entry point. Reachability removes unused copies. The [optional tests](../tests/compiler/scalars.blast) and [record tests](../tests/compiler/projections.blast) exercise both forms of the same function.
+
+### Updating a local record
+
+An assignment like `point.x += 1` normally asks the runtime to check the index and detach a shared buffer. The compiler can update a local word directly when the record is always present and the field index is a known constant within its layout. A single store must consume the address immediately or after one checked integer operation. The calculation keeps its original error site. If it fails, the store never runs.
+
+A previous load already holds a snapshot, so it still sees the original fields. A possible `nil` from a helper or a later loop iteration keeps the runtime check. A dynamic index, another use of the address or passing a field to a `mut` argument also keeps the normal ownership rules. The [record benchmark](PERFORMANCE.md#keeping-a-snapshot-during-updates) measures the case with a previous value.
+
+### Ranges
 
 The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints available for scalar queries and [slices](../compiler/src/ir/slices.blast). Before adding an offset it checks that the offset is nonnegative and the sum fits. Before subtracting the start to find a position, it checks both endpoints. The [boundary tests](../library/range_tests.blast) compare the direct operations and the value library over 6,750 combinations.
 
