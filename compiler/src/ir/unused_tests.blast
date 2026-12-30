@@ -1,0 +1,110 @@
+import "./program" { Instruction, Routine, routine }
+import "./unused" { preservesMemory?, removeUnused }
+
+func read(source: text, result: text): Instruction
+  return Instruction(op: "load", args: [source], result)
+end
+
+func endWith(input: text): Instruction
+  return Instruction(op: "return", args: [input])
+end
+
+func sample(): Routine
+  let fn = routine("update", ["address", "next"])
+
+  fn.steps = [
+    read("address", "list"),
+    Instruction(op: "call", target: "bl_get", args: ["list", "1"], result: "old"),
+    Instruction(op: "and", args: ["old", "255"], result: "byte"),
+    Instruction(op: "eq", args: ["byte", "0"], result: "zero"),
+    Instruction(op: "select", args: ["zero", "1", "old"], result: "flag"),
+    Instruction(op: "store", args: ["address", "next"]),
+    endWith("0")
+  ]
+
+  return fn
+end
+
+test "an unused chain has no readers and debug builds keep each source step" do
+  const fn = sample()
+  const compact = removeUnused(fn)
+  const debug = fn.with(source: "sample.blast")
+
+  expect(compact.steps).toEqual([fn.steps[5], endWith("0")])
+  expect(removeUnused(compact)).toEqual(compact)
+  expect(removeUnused(debug)).toEqual(debug)
+end
+
+test "a stored value keeps its inputs even across a branch" do
+  let fn = sample()
+
+  fn.steps[5].args[1] = "old"
+
+  const changed = removeUnused(fn)
+
+  expect(changed.steps).toEqual([fn.steps[0], fn.steps[1], fn.steps[5], fn.steps[6]])
+
+  fn.steps[5] = Instruction(op: "branch", args: ["flag"], target: "yes", otherwise: "no")
+  fn.steps[6] = Instruction(op: "label", args: [], target: "yes")
+
+  mut fn.steps.push(endWith("next"))
+  mut fn.steps.push(Instruction(op: "label", args: [], target: "no"))
+  mut fn.steps.push(endWith("0"))
+
+  expect(removeUnused(fn)).toEqual(fn)
+end
+
+test "checked operations can forward memory without losing failure behavior" do
+  for name of [
+    "bl_add",
+    "bl_sub",
+    "bl_mul",
+    "bl_rem",
+    "bl_at",
+    "rt_byteAt",
+    "rt_shiftLeft",
+    "rt_shiftRight"
+  ]
+    const checked = Instruction(
+      op: "call", target: name, args: ["frame", "site", "input", "index"], result: "checked"
+    )
+
+    let fn = routine("compute", ["frame", "site", "list", "index"])
+
+    fn.steps = [read("list", "input"), checked, endWith("0")]
+
+    expect(preservesMemory?(name)).toEqual(true)
+    expect(removeUnused(fn)).toEqual(fn)
+  end
+
+  for name of ["bl_get", "bl_slot", "bl_len", "bl_data", "rt_byteLength"]
+    expect(preservesMemory?(name)).toEqual(true)
+  end
+end
+
+test "unknown calls, ownership changes and checked arithmetic stay observable" do
+  for name of ["bl_drop", "bl_keep", "bl_writable_at", "bl_reserve", "user_function"]
+    let fn = routine("update", ["address"])
+
+    fn.steps = [
+      read("address", "value"),
+      Instruction(op: "call", target: name, args: ["value"], result: "ignored"),
+      endWith("0")
+    ]
+
+    expect(preservesMemory?(name)).toEqual(false)
+    expect(removeUnused(fn)).toEqual(fn)
+  end
+
+  for op of ["checkedAdd", "checkedSub", "checkedMul", "remainder"]
+    let fn = routine("calculate", ["x", "out"])
+
+    fn.steps = [
+      Instruction(op, args: ["x", "3"], result: "ignored"),
+      Instruction(op: "publish", args: ["out", "x"]),
+      endWith("0")
+    ]
+
+    expect(removeUnused(fn)).toEqual(fn)
+  end
+end

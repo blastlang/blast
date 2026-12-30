@@ -7,6 +7,7 @@ import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
 import "./scalars" { localScalars }
+import "./unused" { preservesMemory?, removeUnused }
 
 // Return and break leave a new block for checking the remaining source.
 // Retain only the blocks that execution can reach.
@@ -319,8 +320,8 @@ func rewrite(fn: Routine): Routine
     end
 
     // Forward a value only from the exact same address in straight-line
-    // code. Any other store could alias that address. Calls may mutate or
-    // release it, and a block entry can have several reaching definitions.
+    // code. A checked calculation may fail without changing the normal
+    // path. Other calls and stores can mutate or release the address.
     if step.op === "load"
       const address = step.args[0]
 
@@ -336,7 +337,8 @@ func rewrite(fn: Routine): Routine
       read = ""
       written = step.args[0]
       stored = step.args[1]
-    else if step.op === "call" || step.op === "label" || step.op === "publish"
+    else if step.op === "label" || step.op === "publish" ||
+      (step.op === "call" && (fn.source !== "" || !preservesMemory?(step.target)))
       read = ""
       written = ""
     end
@@ -359,7 +361,7 @@ func rewrite(fn: Routine): Routine
 
   result.steps = directAppends(result.steps)
 
-  return localScalars(result)
+  return removeUnused(localScalars(result))
 end
 
 // Rewrite a reachable function before following its references so dead

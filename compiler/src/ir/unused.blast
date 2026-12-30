@@ -1,0 +1,62 @@
+import "./program" { Instruction, Routine }
+
+// These primitives read valid storage without allocating or checking
+// an index. bl_at, by contrast, can report an out-of-bounds access.
+func plainRead?(name: text)
+  return match name
+    "bl_get", "bl_data", "bl_slot", "bl_len", "rt_byteLength" => true
+    _ => false
+  end
+end
+
+// A checked operation must still run, even when nobody uses its result.
+// On the normal path it leaves a preceding load or store valid.
+export func preservesMemory?(name: text)
+  return match name
+    "bl_add", "bl_sub", "bl_mul", "bl_rem", "bl_at", "rt_byteAt",
+      "rt_shiftLeft", "rt_shiftRight", "bl_float_op", "bl_float_compare" => true
+
+    _ => plainRead?(name)
+  end
+end
+
+func discardable?(step: Instruction)
+  return match step.op
+    "call" => plainRead?(step.target)
+    "load", "offset", "select", "add", "and", "or", "xor" => true
+    "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ugt" => true
+    _ => false
+  end
+end
+
+// Verified instruction results have unique names and precede their
+// uses. A reverse walk can drop a whole unused chain. Mutable slots
+// are memory, so every store stays and keeps both its operands live.
+export func removeUnused(fn: Routine): Routine
+  if fn.source !== ""
+    return fn
+  end
+
+  let needed: bool[by text] = []
+  let removed: bool[by int] = []
+
+  for (let i = fn.steps.length - 1; i >= 0; i -= 1)
+    const step = fn.steps[i]
+
+    if step.result !== "" && !needed.has?(step.result) && discardable?(step)
+      mut removed.setAt(i, true)
+
+      continue
+    end
+
+    for arg of step.args
+      mut needed.setAt(arg, true)
+    end
+  end
+
+  if removed.empty?
+    return fn
+  end
+
+  return fn.with(steps: fn.steps.select { |step, i| !removed.has?(i) })
+end

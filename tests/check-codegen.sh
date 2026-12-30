@@ -31,6 +31,27 @@ done
 ./blast test tests/compiler/scalars.blast
 ./blast test tests/compiler/products.blast
 ./blast test tests/compiler/loop-constants.blast
+./blast test --mutate --json compiler/src/ir/unused_tests.blast > "$work/reads.json"
+for name in 'plainRead?' 'preservesMemory?' 'discardable?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/reads.json"
+  done
+done
+./blast test tests/compiler/unused.blast
+./blast build --emit ir tests/compiler/unused.blast -o "$work/reads" >/dev/null
+# Only the second loop reads the old value. Its checked remainder and
+# addition must both execute and can share the same load.
+awk '
+  /^func blast_f/ { inside=1 }
+  /^end$/ { inside=0 }
+  inside && $3=="load" && $4 ~ /^r[0-9]+$/ { loads++ }
+  inside && /call bl_get\(/ { lookups++ }
+  inside && /call bl_writable_at\(/ { writes++ }
+  inside && /call bl_rem\(/ { remainders++ }
+  inside && /call bl_add\(/ { additions++ }
+  END { if (loads!=1 || lookups || writes!=1 || remainders!=1 || additions!=1) exit 1 }
+' "$work/reads" || { cat "$work/reads" >&2; exit 1; }
+test "$(./blast tests/compiler/unused.blast)" = '[21,21,21]'
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
 ./blast test compiler/src/codegen/masks.blast

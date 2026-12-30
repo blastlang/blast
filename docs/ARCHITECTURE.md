@@ -111,6 +111,10 @@ The [verifier](../compiler/src/ir/verify.blast) runs before and after simplifica
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
+The [unused value pass](../compiler/src/ir/unused.blast) walks the verified instructions backwards. It can remove a [load or field lookup](../tests/compiler/unused.blast) that only supplies an overwritten value. A checked access still runs when nobody needs its result. A failed index, arithmetic overflow or division by zero must still interrupt the next statement.
+
+A checked integer calculation can reuse a read from the same address on its successful path. A store, control flow join or call that could change the value ends reuse. The [pass tests](../compiler/src/ir/unused_tests.blast) cover unknown calls, ownership operations and values used across branches. Debug builds retain the original source steps.
+
 ### Constant calculations
 
 The [simplifier](../compiler/src/ir/simplify.blast) substitutes known words before evaluating arithmetic, comparisons, bit operations and selections. The [integer rules](../compiler/src/ir/folding.blast) check the signed bounds before computing a result. For instance, `-9223372036854775808 % -1` gives zero. Dividing the same pair overflows. The simplifier leaves that division in place so a caller can catch the error at the original location.

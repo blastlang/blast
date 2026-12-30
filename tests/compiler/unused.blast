@@ -1,0 +1,118 @@
+import "std:bits" { shiftLeft }
+import "std:perf" { liveObjects }
+
+type Entry
+  score: int
+end
+
+func reset(mut entry: Entry, mut items: int[], n: int)
+  entry.score = n
+
+  for mut item of items
+    item = n
+  end
+end
+
+func addRemainder(mut items: int[], divisor: int)
+  for mut item of items
+    const remainder = item % divisor
+
+    item = remainder + item
+  end
+end
+
+func effects(id: int, index: int, values: int[], mut events: text[]): text
+  try
+    mut events.push("before")
+
+    if id === 0
+      const unused = values[index]
+    else if id === 1
+      const unused = 79 % index
+    else if id === 2
+      const unused = 9223372036854775807 + index
+    else if id === 3
+      const unused = shiftLeft(1, index)
+    else
+      const unused = "item " + text(index)
+    end
+
+    mut events.push("after")
+  catch error
+    return error.code
+  end
+
+  return "ok"
+end
+
+func change(mut entry: Entry): int
+  entry.score = 27
+
+  return 0
+end
+
+func readAfterCall(mut entry: Entry): int
+  const previous = entry.score
+  const unused = change(mut entry)
+
+  return previous + entry.score
+end
+
+let entry = Entry(score: 8)
+let items = [10, 20, 30]
+
+reset(mut entry, mut items, 17)
+addRemainder(mut items, 13)
+
+printJSON(items)
+
+test "a checked calculation can reuse a read but an editing call cannot" do
+  let entry = Entry(score: 9)
+  let items = [-20, 0, 1, 10, 17, 23]
+
+  const saved = items
+
+  addRemainder(mut items, 13)
+
+  const sum = readAfterCall(mut entry)
+
+  expect(items).toEqual([-27, 0, 2, 20, 21, 33])
+  expect(sum).toEqual(36)
+  expect(entry.score).toEqual(27)
+
+  reset(mut entry, mut items, 0)
+
+  expect(items).toEqual([0, 0, 0, 0, 0, 0])
+  expect(entry.score).toEqual(0)
+  expect(saved).toEqual([-20, 0, 1, 10, 17, 23])
+end
+
+test "an ignored failure stops before the next write" do
+  const inputs = [-1, 0, 1, 64]
+  const codes = ["BLAST_INDEX", "BLAST_ZERO", "BLAST_OVERFLOW", "BLAST_RANGE"]
+
+  for i in inputs
+    let events: text[] = []
+
+    const result = effects(i, inputs[i], [42], mut events)
+
+    expect(result).toEqual(codes[i])
+    expect(events).toEqual(["before"])
+  end
+end
+
+test "successful unused values finish and release their storage" do
+  const inputs = [0, 7, -1, 63, 22]
+  const before = liveObjects()
+
+  for i in inputs
+    let events: text[] = []
+
+    const result = effects(i, inputs[i], [42], mut events)
+
+    expect(result).toEqual("ok")
+    expect(events).toEqual(["before", "after"])
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
