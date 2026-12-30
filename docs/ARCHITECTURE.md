@@ -169,7 +169,7 @@ The [text runtime](../library/native/text.h) checks both UTF-8 boundaries before
 
 ## Word operations
 
-The [allocator](../compiler/src/codegen/allocation.blast) recognizes the [bit operations](../library/README.md#word-operations) implemented directly by both native targets. The portable target calls [Blast functions](../library/words.blast). Counts use the entire word. Rotations take the low six bits of the distance. Shift instructions still check the entire distance.
+The [allocator](../compiler/src/codegen/allocation.blast) recognizes the [bit operations](../library/README.md#word-operations) implemented directly by both native targets. The portable target uses [Blast functions](../library/words.blast) for rotations, bit counts and reversals. Counts use the entire word. Rotations take the low six bits of the distance. Shift instructions still check the entire distance.
 
 On [Arm64](../compiler/src/codegen/arm.blast), bit reversal followed by a leading-zero count supplies the trailing-zero count. A byte-wise count and horizontal sum give the number of set bits. On [x86-64](../compiler/src/codegen/x64.blast), the zero flag selects a defined result after a bit scan. The set-bit count combines adjacent pairs, groups of four and bytes using baseline integer instructions. [Separate tests](../library/words_tests.blast) compare the portable calculations with the selected instructions.
 
@@ -197,7 +197,11 @@ Arm64 can use one conditional comparison for a pair of integer tests. The [eligi
 
 For a [bit shift](../tests/compiler/binary.blast), both native backends compare the whole count as an unsigned word against 64. This rejects negative counts and counts above 63 before the CPU can wrap them. A valid constant count goes directly into the instruction. An invalid constant still raises a catchable error when the expression runs.
 
-Both native backends use [fixed divisors](../compiler/src/codegen/division.blast) for remainder by a known nonzero integer of magnitude at most 2,147,483,648. The [reference calculation](../tests/compiler/remainders.blast) uses subtraction and doubling to check literal and runtime divisors. It keeps the magnitude negative so the smallest signed input fits. Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
+The compiler chooses [checked integer operations](../compiler/src/codegen/select.blast) before producing machine code or [instrumented output](../compiler/src/codegen/portable.blast). Both paths report the original source location for an overflow, a zero divisor or an invalid shift count. Instrumented builds use the host's overflow builtins and integer operators.
+
+Integer `quotient` truncates toward zero. Dividing the smallest integer by `-1` raises `BLAST_OVERFLOW`, while the remainder is zero. Both native backends handle these cases before an instruction can trap or silently wrap. For [constant divisors](../compiler/src/codegen/division.blast) of magnitude up to 2,147,483,648 they use shifts or a multiply and a correction. The [reference calculation](../tests/compiler/remainders.blast) finds the remainder by subtraction and doubling, then checks that multiplying the quotient by the divisor and adding the remainder recovers the dividend.
+
+Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
 
 The Arm64 backend can [load constants before a loop](../compiler/src/codegen/invariants.blast) into `x3` through `x7`. The compiler checks that only the adjacent entry and a single back edge lead to the header. Initial entry runs the loads and the back edge skips them. A call, branch inside the body or alternate entry rules this out. Debug and freestanding functions keep their usual register rules. When more than five words compete, the compiler ranks them by the number of instructions repeated in the loop. [Execution tests](../tests/compiler/loop-constants.blast) cover signed remainders, snapshots and the first failing write.
 

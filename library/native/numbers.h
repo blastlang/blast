@@ -1,58 +1,3 @@
-Word rt_bitAnd(SITE, Word x, Word y) { return x & y; }
-Word rt_bitOr(SITE, Word x, Word y) { return x | y; }
-Word rt_bitXor(SITE, Word x, Word y) { return x ^ y; }
-
-Word rt_shiftLeft(SITE, Word x, Word bits) {
-  if ((UWord)bits >= 64) FAIL(50);
-  return (Word)((UWord)x << bits);
-}
-
-Word rt_shiftRight(SITE, Word x, Word bits) {
-  if ((UWord)bits >= 64) FAIL(50);
-  return (Word)((UWord)x >> bits);
-}
-
-Word bl_add(SITE, Word x, Word y) {
-  Word result;
-
-  if (__builtin_add_overflow(x, y, &result)) FAIL(2);
-
-  return result;
-}
-
-Word bl_sub(SITE, Word x, Word y) {
-  Word result;
-
-  if (__builtin_sub_overflow(x, y, &result)) FAIL(2);
-
-  return result;
-}
-
-Word bl_mul(SITE, Word x, Word y) {
-  Word result;
-
-  if (__builtin_mul_overflow(x, y, &result)) FAIL(2);
-
-  return result;
-}
-
-Word bl_rem(SITE, Word x, Word y) {
-  if (!y) FAIL(3);
-
-  return y == -1 ? 0 : x % y;
-}
-
-Word rt_quotient(SITE, Word x, Word y) {
-  if (!y) FAIL(3);
-  if (x == INT64_MIN && y == -1) FAIL(2);
-
-  return x / y;
-}
-
-Word rt_abs(SITE, Word x) {
-  return x < 0 ? bl_sub(HERE, 0, x) : x;
-}
-
 // A local result lives in six caller-owned words. Use the immutable
 // buffer layout, so all readers see the usual numerator and denominator.
 _Static_assert(sizeof(Buffer) == 4 * sizeof(Word), "Unexpected number header size");
@@ -71,7 +16,11 @@ Word bl_fraction(Word numerator, Word denominator) {
 }
 
 Word bl_neg_into(SITE, Word value, Word result) {
-  return bl_fraction_into(bl_sub(HERE, 0, bl_get(value, 0)), bl_get(value, 1), result);
+  Word numerator = bl_get(value, 0);
+
+  if (numerator == INT64_MIN) FAIL(2);
+
+  return bl_fraction_into(-numerator, bl_get(value, 1), result);
 }
 
 Word bl_neg(SITE, Word value) {

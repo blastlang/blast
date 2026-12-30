@@ -97,12 +97,18 @@ end
 
 // Materialize diagnostic arguments only on failure. The frame is stable
 // for the whole routine and a source location is immutable static data.
-export func selectInstructions(fn: Routine): Routine
+// Instrumented code shares the checked word operations. Indexed memory
+// and floating-point selection are specific to the machine backends.
+export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
   if fn.bounded
     return fn
   end
 
-  const indexed = indexedAddresses(fn.steps)
+  let indexed: int[by text] = []
+
+  if !wordsOnly
+    indexed = indexedAddresses(fn.steps)
+  end
 
   let out = routine(fn.name, fn.parameters)
   let failures: Instruction[] = []
@@ -134,7 +140,7 @@ export func selectInstructions(fn: Routine): Routine
       continue
     end
 
-    if step.op === "call" && step.target === "bl_float_compare"
+    if !wordsOnly && step.op === "call" && step.target === "bl_float_compare"
       mut out.steps.push(Instruction(
         op: "floatOrder", result: step.result, args: step.args, line: step.line
       ))
@@ -142,7 +148,7 @@ export func selectInstructions(fn: Routine): Routine
       continue
     end
 
-    if step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
+    if !wordsOnly && step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
       step.args[0] === "frame" && startsWith(step.args[1], "&")
       const op = floatOperation(step.args[2])
 
@@ -212,8 +218,15 @@ export func selectInstructions(fn: Routine): Routine
 
         continue
       else if op !== ""
-        const kind = op === "checkedItem" ||
-          op === "checkedByte" ? "1" : (op === "remainder" ? "3" : "2")
+        const index = op === "checkedItem" || op === "checkedByte"
+
+        if wordsOnly && index
+          mut out.steps.push(step)
+
+          continue
+        end
+
+        const kind = index ? "1" : (op === "remainder" ? "3" : "2")
 
         let target = ""
 

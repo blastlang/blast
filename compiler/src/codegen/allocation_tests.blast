@@ -271,6 +271,52 @@ test "integer division only keeps reachable failures at the original source site
   end
 end
 
+test "portable and native arithmetic agree on source sites and failure kinds" do
+  let fn = routine("calculation", ["x", "y"])
+
+  for name of [
+    "bl_add",
+    "bl_sub",
+    "bl_mul",
+    "bl_rem",
+    "rt_quotient",
+    "rt_shiftLeft",
+    "rt_shiftRight"
+  ]
+    fn.steps = [Instruction(
+      op: "call", target: name, args: ["frame", "&site", "x", "y"], result: "r"
+    )]
+
+    const words = selectInstructions(fn, wordsOnly: true)
+    const operation = words.steps[0]
+
+    expect(words).toEqual(selectInstructions(fn))
+    expect(operation.args).toEqual(["x", "y"])
+    expect(operation.target).toEqual(words.steps[1].target)
+    expect(words.steps[2].args[1]).toEqual("&site")
+
+    const error = name === "bl_rem" ? "3" : (name.startsWith?("rt_shift") ? "50" : "2")
+
+    expect(words.steps[2].args[2]).toEqual(error)
+
+    if name === "rt_quotient"
+      expect(operation.otherwise).toEqual(words.steps[4].target)
+      expect(words.steps[5].args).toEqual(["frame", "&site", "3", "0"])
+    end
+  end
+
+  for name of ["bl_at", "rt_byteAt", "bl_float_compare"]
+    const inputs = name === "bl_float_compare" ? ["x", "y"] : ["frame", "&site", "x", "y"]
+
+    fn.steps = [Instruction(
+      op: "call", target: name, args: inputs, result: "r"
+    )]
+
+    expect(selectInstructions(fn, wordsOnly: true).steps).toEqual(fn.steps)
+    expect(selectInstructions(fn).steps[0].op !== "call").toEqual(true)
+  end
+end
+
 test "only a representable nonzero constant selects a fixed divisor" do
   expect(smallDivisor("divisor")).toEqual(0)
   expect(smallDivisor("0")).toEqual(0)

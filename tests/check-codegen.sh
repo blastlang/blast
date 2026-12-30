@@ -336,6 +336,12 @@ done
 grep -q '__detach' "$work/asm"
 grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"
+if grep -Eq '(bl_(add|sub|mul|rem)|rt_(abs|bitAnd|bitOr|bitXor|quotient|shiftLeft|shiftRight))\(' "$work/c"; then
+  printf '%s\n' 'The instrumented program still needs a word arithmetic helper.' >&2
+  exit 1
+fi
+grep -Fq '__builtin_add_overflow' "$work/c"
+grep -Fq '__builtin_mul_overflow' "$work/c"
 case "$(uname -m)" in
   arm64|aarch64)
     grep -Eq 'and x[0-9]+, x[0-9]+, #2016$' "$work/asm"
@@ -372,7 +378,7 @@ if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/a
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
   exit 1
 fi
-if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits|quotient)' "$work/asm"; then
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits|quotient|abs)' "$work/asm"; then
   printf '%s\n' 'A word operation unexpectedly used the portable fallback.' >&2
   exit 1
 fi

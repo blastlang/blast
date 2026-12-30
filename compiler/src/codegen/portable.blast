@@ -1,9 +1,10 @@
-// A portable rendering of the word IR for the bootstrap seed and
-// instrumented builds. Only generated identifiers can reach C syntax.
+// A portable rendering of the word IR for instrumented builds.
+// Only generated identifiers can reach C syntax.
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Routine, Instruction, Data }
+import "./select" { selectInstructions }
 
 func operand(name: text): text
   if startsWith(name, "&")
@@ -126,6 +127,35 @@ func binary(op: text): text
   return ""
 end
 
+// Hosted checks branch to the same source diagnostics as native code.
+// Bounded functions return a status before publishing any result.
+func reject(target: text, status: int): text
+  return target.empty? ? `return ${status};` : `goto L_${target};`
+end
+
+func division(step: Instruction, lhs: text, a: text, b: text): text
+  const remainder = step.op === "remainder"
+  const zero = remainder ? step.target : step.otherwise
+
+  // Force word width even for two literals. Neither / nor % may reach
+  // the host with a zero divisor or the unrepresentable MIN / -1 pair.
+  let code = `{ W x_ = ${a}, y_ = ${b}; `
+
+  if remainder || !zero.empty?
+    code += `if (!y_) ${reject(zero, 3)} `
+  end
+
+  if remainder
+    return code + `${lhs}y_ == -1 ? 0 : x_ % y_; }`
+  end
+
+  if !step.target.empty?
+    code += `if (x_ == INT64_MIN && y_ == -1) ${reject(step.target, 2)} `
+  end
+
+  return code + `${lhs}x_ / y_; }`
+end
+
 func statement(step: Instruction): text
   const op = step.op
   const dest = step.result
@@ -169,12 +199,17 @@ func statement(step: Instruction): text
     return `{ W value = ${b}; __builtin_memcpy((void *)(intptr_t)${a}, &value, 8); }`
   else if op === "offset"
     return `${lhs}${a} + 8 * (W)${b};`
-  else if op === "remainder"
-    return `if (!${b}) return 3;\n  ${lhs}${a} % (${b} == -1 ? 1 : ${b});`
-  else if startsWith(op, "checked")
-    let name = op === "checkedAdd" ? "add" : (op === "checkedSub" ? "sub" : "mul")
+  else if op === "quotient" || op === "remainder"
+    return division(step, lhs, a, b)
+  else if op === "shiftLeft" || op === "shiftRight"
+    const sign = op === "shiftLeft" ? "<<" : ">>"
+    const guard = target.empty? ? "" : `if ((uint64_t)${b} >= 64) goto L_${target}; `
 
-    return `if (__builtin_${name}_overflow((W)${a}, (W)${b}, &${dest})) return 2;`
+    return guard + `${lhs}(W)((uint64_t)${a} ${sign} ((uint64_t)${b} & 63));`
+  else if startsWith(op, "checked")
+    const name = op === "checkedAdd" ? "add" : (op === "checkedSub" ? "sub" : "mul")
+
+    return `if (__builtin_${name}_overflow((W)${a}, (W)${b}, &${dest})) ${reject(target, 2)}`
   else if op === "ult" || op === "ugt"
     return `${lhs}(uint64_t)${a} ${binary(op)} (uint64_t)${b};`
   end
@@ -214,7 +249,11 @@ func definition(fn: Routine): text
   return out + "}\n"
 end
 
-export func portable(unit: Unit): text
+export func portable(input: Unit): text
+  let unit = input
+
+  unit.routines = input.routines.map { |fn| selectInstructions(fn, wordsOnly: true) }
+
   let out = declarations(unit)
 
   for item of unit.data

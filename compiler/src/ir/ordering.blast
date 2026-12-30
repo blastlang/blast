@@ -27,7 +27,15 @@ func absolute(mut s: State, input: Value)
   const kind = input.kind
 
   if kind === "int"
-    invoke(mut s, "rt_abs", ["frame", s.location, input.code])
+    // Complement negative words, then add one with checked arithmetic.
+    // This also reports INT64_MIN at the original call site.
+    op(mut s, "slt", [input.code, "0"])
+    op(mut s, "select", [s.reg, "-1", "0"])
+
+    const mask = s.reg
+
+    op(mut s, "xor", [input.code, mask])
+    invoke(mut s, "bl_sub", ["frame", s.location, s.reg, mask])
   else if kind === "float"
     // The sign is the high bit. Blast has one representation of zero.
     op(mut s, "slt", [input.code, "0"])
@@ -65,13 +73,13 @@ export func orderedCall(mut s: State, name: text, inputs: Value[])
   const first = inputs[0]
   const kind = first.kind
 
-  if name === "rt_abs"
+  if name === "#abs"
     absolute(mut s, first)
 
     return
   end
 
-  if name === "rt_clamp"
+  if name === "#clamp"
     const low = inputs[1].code
     const high = inputs[2].code
     const tag = text(s.serial)
@@ -85,7 +93,7 @@ export func orderedCall(mut s: State, name: text, inputs: Value[])
     pick(mut s, kind, "sgt", first.code, low)
     pick(mut s, kind, "slt", s.reg, high)
   else
-    pick(mut s, kind, name === "rt_min" ? "slt" : "sgt", first.code, inputs[1].code)
+    pick(mut s, kind, name === "#min" ? "slt" : "sgt", first.code, inputs[1].code)
   end
 
   const result = s.reg
