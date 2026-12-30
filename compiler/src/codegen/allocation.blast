@@ -266,6 +266,7 @@ export func allocate(fn: Routine, arm: bool): Frame
 
   let labels: int[by text] = []
   let call = -2
+  let needsFrame = false
   let outgoing = 0
 
   for i in fn.steps
@@ -276,7 +277,16 @@ export func allocate(fn: Routine, arm: bool): Frame
     if step.op === "label"
       mut labels.setAt(step.target, i)
     else if step.op === "call" && !intrinsic(step.target)
-      call = i
+      // The cold blocks each end in a nonreturning error. No caller
+      // register is live across that edge to the next block. Arm64
+      // needs the link register only on paths that can return. x86-64
+      // still needs its stack aligned at every call.
+      if step.target !== "bl_error" || i + 1 >= fn.steps.length || fn.steps[i + 1].op !== "stop"
+        call = i
+        needsFrame = true
+      else if !arm || !fn.source.empty?
+        needsFrame = true
+      end
 
       if step.args.length > inputs + outgoing
         outgoing = step.args.length - inputs
@@ -412,7 +422,7 @@ export func allocate(fn: Routine, arm: bool): Frame
     saved: saved,
     saveOffset: offset,
     size: size,
-    calls: call >= 0,
+    calls: needsFrame,
     bounded: fn.bounded,
     last: a.last
   )

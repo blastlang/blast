@@ -26,6 +26,42 @@ test "a reconstructed failure frame cannot overlap its parent" do
   end
 end
 
+test "nonreturning errors do not keep registers alive into other failure blocks" do
+  let fn = routine("parse", ["frame", "word"])
+
+  fn.steps = [
+    Instruction(op: "branch", args: ["word"], target: "first", otherwise: "second"),
+    Instruction(op: "label", args: [], target: "first"),
+    Instruction(op: "call", target: "bl_error", args: ["frame", "0", "1", "0"]),
+    Instruction(op: "stop", args: []),
+    Instruction(op: "label", args: [], target: "second"),
+    Instruction(op: "call", target: "bl_error", args: ["frame", "0", "2", "0"]),
+    Instruction(op: "stop", args: [])
+  ]
+
+  const arm = allocate(fn, true)
+  const x64 = allocate(fn, false)
+
+  expect(arm.saved.empty?).toEqual(true)
+  expect(arm.calls).toEqual(false)
+  expect(arm.size).toEqual(0)
+  expect(x64.saved.empty?).toEqual(true)
+  expect(x64.calls).toEqual(true)
+
+  fn.source = "parse.blast"
+
+  expect(allocate(fn, true).calls).toEqual(true)
+
+  fn.source = ""
+  fn.steps[2] = Instruction(op: "call", target: "bl_print", args: ["frame", "0", "word"])
+  fn.steps[3] = Instruction(op: "jump", args: [], target: "second")
+
+  const returning = allocate(fn, true)
+
+  expect(returning.calls).toEqual(true)
+  expect(returning.saved.empty?).toEqual(false)
+end
+
 test "calls use the right register rules and only disposable comparisons stay in flags" do
   expect(intrinsic("bl_get")).toEqual(true)
   expect(intrinsic("bl_reserve")).toEqual(false)

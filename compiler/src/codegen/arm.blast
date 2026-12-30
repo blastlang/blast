@@ -12,7 +12,7 @@ import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransf
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
 import "./invariants" { constants, productSpan }
-import "./masks" { logicalMask }
+import "./masks" { logicalMask, narrowMask }
 import "./select" { factors }
 import "./encoding" { word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
@@ -36,6 +36,20 @@ func move(mut m: Machine, dst: int, src: int)
 end
 
 func literal(mut m: Machine, dst: int, value: int)
+  if value > 65535 && value < 4294967295 && bitAnd(value, 65535) !== 0
+    const mask = narrowMask(value)
+
+    if mask >= 0
+      emit(mut m, 0x320003e0 + mask * 1024 + dst)
+
+      if m.listing
+        line(mut m, `orr w${dst}, wzr, #${value}`)
+      end
+
+      return
+    end
+  end
+
   const fill = value < 0 ? 65535 : 0
 
   let first = true
@@ -971,6 +985,20 @@ func logical(mut m: Machine, step: Instruction, dst: int, a: int)
       end
 
       return
+    end
+
+    if op === "and"
+      const narrow = narrowMask(int(right))
+
+      if narrow >= 0
+        emit(mut m, 0x12000000 + narrow * 1024 + a * 32 + dst)
+
+        if m.listing
+          line(mut m, `and w${dst}, w${a}, #${right}`)
+        end
+
+        return
+      end
     end
   end
 
