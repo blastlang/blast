@@ -52,6 +52,25 @@ Use `./blast new myapp` for a private local package. Use `./blast hello.blast` t
 
 Use `//` or `/* … */` only when useful. A block comment closes at the first `*/`. The [comments fixture](../tests/compiler/comments.blast) shows delimiters inside strings and interpolations. [Values and methods](../examples/player.blast), [loops](../examples/laps.blast), [async file comparison](../examples/async.blast), [exact decimals and metric units](../examples/motion.blast), [arguments and logging](../examples/total.blast) and [local packages](../examples/workspace/dependencies.toml) all run with this compiler.
 
+## Debug a native program
+
+Build a hosted executable from a file or project. Set a breakpoint inside the loop in [total.blast](../examples/total.blast), run with a bad amount and step into the conversion.
+
+```sh
+work="$(mktemp -d)"
+./blast build --debug examples/total.blast -o "$work/total"
+lldb --no-lldbinit -b -o 'breakpoint set -f total.blast -l 9' \
+  -o 'run x' -o step -o bt -o continue "$work/total"
+```
+
+Look for `parseAmount` at line 2, `total` at line 9 and the script at line 15. Continuing reports `BLAST_INPUT` and the program exits with status 1. To stop on a runtime error before Blast handles it, set a breakpoint on `bl_error`.
+
+Blast's [native writer](../compiler/src/codegen/dwarf.blast) emits [DWARF 4](https://dwarfstd.org/doc/DWARF4.pdf) function names and line tables. Linux keeps them in the executable. On macOS, keep the sibling `.dSYM` bundle with the executable. Both names must be fresh. Debug symbols contain absolute source paths. Keep debug artifacts private and rebuild after editing the source.
+
+The compiler still optimizes the program. Statements without machine code can share a stop or disappear. Generated helpers may use internal names. Local variables, type descriptions, standard runtime internals and freestanding debug builds are outside this first version.
+
+The [debug checks](../tests/check-debug.sh) compare ordinary and debug behavior. Run `/bin/sh tests/check-debug.sh --lldb` on a host where LLDB can launch programs to step through an imported function. A separate test runtime turns its own final error exit into an abort to verify the native crash stack. This test disables core dumps.
+
 ## License
 
 The compiler and runtime use the [MIT License](../LICENSE). Keep its copyright and permission notices when distributing copies or substantial portions of Blast, including runtime code in a binary. Other dependencies have their own terms.

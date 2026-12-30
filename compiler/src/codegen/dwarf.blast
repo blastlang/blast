@@ -1,0 +1,203 @@
+// DWARF 4, sections 2.17, 6.2 and 7.5. Each routine owns a separate
+// sequence so linker placement never has to preserve distances between them.
+import "std:bits" { bitAnd }
+import "std:math" { quotient }
+
+import "./encoding" { appendBytes, chars, half, patchWord, wide, word }
+import "./image" { Image, Reference, Sequence }
+
+export type DebugSection
+  name: text
+  data: int[]
+  refs: Reference[]
+end
+
+// Line advances are signed, all other operands here are unsigned. Division
+// in Blast truncates toward zero, so remove the low bits before dividing.
+func leb(mut buffer: int[], value: int, signed: bool)
+  let n = value
+
+  while true
+    const low = bitAnd(n, 127)
+
+    n = quotient(n - low, 128)
+
+    if (n === 0 && (!signed || low < 64)) || (signed && n === -1 && low >= 64)
+      mut buffer.push(low)
+
+      break
+    end
+
+    mut buffer.push(low + 128)
+  end
+end
+
+func terminated(mut buffer: int[], value: text)
+  chars(mut buffer, value)
+  mut buffer.push(0)
+end
+
+func address(mut section: DebugSection, fn: Sequence, darwin: bool)
+  mut section.refs.push(Reference(
+    name: fn.symbol, kind: darwin ? "code" : "pointer", offset: section.data.length
+  ))
+
+  // Mach-O uses a local section relocation with an in-place addend. The ELF
+  // writer uses a reference to the function symbol and a zero RELA addend.
+  wide(mut section.data, darwin ? fn.start : 0)
+end
+
+func sectionOffset(mut info: DebugSection, target: text, darwin: bool)
+  if !darwin
+    mut info.refs.push(Reference(name: target, kind: "section", offset: info.data.length))
+  end
+
+  word(mut info.data, 0)
+end
+
+func abbreviations(): DebugSection
+  // Compile unit with children. Producer and name are inline strings, the
+  // statement list a section offset, low PC an address and high PC a size.
+  let data = [
+    1, 0x11, 1,
+    0x25, 8, 0x03, 8, 0x10, 0x17, 0x11, 1, 0x12, 6, 0, 0
+  ]
+
+  // Subprogram without children. Name, declaration file and line, PC range.
+  appendBytes(mut data, [
+    2, 0x2e, 0,
+    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 1, 0x12, 6, 0, 0, 0
+  ])
+
+  return DebugSection(name: "debug_abbrev", data, refs: [])
+end
+
+func program(mut lines: DebugSection, fn: Sequence, file: int, darwin: bool)
+  // DW_LNE_set_address, DW_LNS_set_file.
+  appendBytes(mut lines.data, [0, 9, 2])
+  address(mut lines, fn, darwin)
+  mut lines.data.push(4)
+  leb(mut lines.data, file, false)
+
+  let offset = 0
+  let line = 1
+
+  // Debuggers decide whether to step into a call at the entry address.
+  // Cover the prologue without treating it as an executable statement.
+  if fn.rows[0].offset > 0
+    mut lines.data.push(3)
+    leb(mut lines.data, fn.declaration - line, true)
+    appendBytes(mut lines.data, [6, 1, 6])
+
+    line = fn.declaration
+  end
+
+  for i in fn.rows
+    const row = fn.rows[i]
+
+    if row.offset !== offset
+      mut lines.data.push(2)
+      leb(mut lines.data, row.offset - offset, false)
+
+      offset = row.offset
+    end
+
+    if row.line !== line
+      mut lines.data.push(3)
+      leb(mut lines.data, row.line - line, true)
+
+      line = row.line
+    end
+
+    if i === 0
+      mut lines.data.push(10)
+    end
+
+    mut lines.data.push(1)
+  end
+
+  // Advance to the first byte beyond this function, then end the sequence.
+  mut lines.data.push(2)
+  leb(mut lines.data, fn.size - offset, false)
+  appendBytes(mut lines.data, [0, 1, 1])
+end
+
+export func dwarf(image: Image): DebugSection[]
+  const functions = image.sequences
+
+  if functions.empty?
+    return []
+  end
+
+  let files: int[by text] = []
+  let lines = DebugSection(name: "debug_line", data: [], refs: [])
+  let info = DebugSection(name: "debug_info", data: [], refs: [])
+
+  word(mut lines.data, 0)
+  half(mut lines.data, 4)
+  word(mut lines.data, 0)
+
+  // One-byte address units on both architectures. Use only standard and
+  // extended opcodes. Paths are absolute and have no directory index.
+  appendBytes(mut lines.data, [1, 1, 1, 251, 14, 13, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1, 0])
+
+  for fn of functions
+    if !files.has?(fn.source)
+      mut files.setAt(fn.source, files.length + 1)
+      terminated(mut lines.data, fn.source)
+      appendBytes(mut lines.data, [0, 0, 0])
+    end
+  end
+
+  mut lines.data.push(0)
+  patchWord(mut lines.data, 6, lines.data.length - 10)
+
+  const first = functions[0]
+  const last = functions[functions.length - 1]
+
+  word(mut info.data, 0)
+  half(mut info.data, 4)
+  sectionOffset(mut info, "debug_abbrev", image.target.darwin)
+  appendBytes(mut info.data, [8, 1])
+  terminated(mut info.data, "Blast")
+  terminated(mut info.data, last.source)
+  sectionOffset(mut info, "debug_line", image.target.darwin)
+  address(mut info, first, image.target.darwin)
+  word(mut info.data, last.start + last.size - first.start)
+
+  for fn of functions
+    const file = files[fn.source]
+
+    mut info.data.push(2)
+    terminated(mut info.data, fn.name)
+    leb(mut info.data, file, false)
+    leb(mut info.data, fn.declaration, false)
+    address(mut info, fn, image.target.darwin)
+    word(mut info.data, fn.size)
+    program(mut lines, fn, file, image.target.darwin)
+  end
+
+  mut info.data.push(0)
+  patchWord(mut info.data, 0, info.data.length - 4)
+  patchWord(mut lines.data, 0, lines.data.length - 4)
+
+  return [abbreviations(), info, lines]
+end
+
+test "line advances distinguish unsigned offsets and signed changes" do
+  let bytes: int[] = []
+
+  for value of [0, 127, 128, 624485]
+    leb(mut bytes, value, false)
+  end
+
+  expect(bytes).toEqual([0, 127, 128, 1, 229, 142, 38])
+
+  bytes = []
+
+  for value of [0, 63, 64, -64, -65, -624485]
+    leb(mut bytes, value, true)
+  end
+
+  expect(bytes).toEqual([0, 63, 192, 0, 64, 191, 127, 155, 241, 89])
+end

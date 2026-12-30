@@ -12,7 +12,7 @@ Blast · native development toolchain
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
   blast check [--profile bounded] [path]
-  blast build [--emit exe|obj|asm|ir|c] [path] -o new-output
+  blast build [--debug] [--emit exe|obj|asm|ir|c] [path] -o new-output
   blast build --profile bounded [--target host|aarch64-none-elf|x86_64-none-elf] [--emit obj|asm|ir|c] path -o new-output
   blast test [--mutate] [path]
   blast verify [--mutate] [path]
@@ -63,6 +63,7 @@ mutate=no
 frozen=no
 member=
 emit=
+debug=no
 profile=hosted
 target=
 unset BLAST_VERIFY_EDIT BLAST_PROPOSE_EDIT
@@ -90,6 +91,9 @@ while [ "$#" -gt 0 ]; do
           case "$2" in exe|obj|asm|ir|c) emit=$2 ;; *) tool_error 'Choose exe, obj, asm, ir or c.' ;; esac ;;
       esac
       shift 2 ;;
+    --debug)
+      if [ "$action" != build ]; then tool_error 'Use --debug with build.'; fi
+      debug=yes; shift ;;
     --no-cache)
       if [ "$action" != run ]; then tool_error 'Use --no-cache with run.'; fi
       reuse=no; shift ;;
@@ -118,6 +122,17 @@ if [ "$action" = build ]; then
   if [ "$#" -ne 2 ] || [ "$1" != -o ] || [ -z "$2" ]; then tool_error 'Provide -o and a fresh destination.'; fi
   case "$2" in /*) destination=$2 ;; *) destination=$PWD/$2 ;; esac
   if [ -e "$destination" ] || [ -L "$destination" ]; then tool_error 'Refusing to overwrite an existing file.'; fi
+  if [ "$debug" = yes ]; then
+    if [ "$profile" != hosted ] || [ "$emit" != exe ] || [ "$input" = - ]; then
+      tool_error 'Use --debug with a hosted executable and a file or project on disk.'
+    fi
+    if [ "$os" != linux ]; then
+      if [ -e "$destination.dSYM" ] || [ -L "$destination.dSYM" ]; then
+        tool_error 'Refusing to overwrite an existing debug bundle.'
+      fi
+      command -v dsymutil >/dev/null 2>&1 || tool_error 'Debug builds on macOS need dsymutil.'
+    fi
+  fi
 elif [ "$action" != run ] && [ "$#" -ne 0 ]; then
   tool_error 'Only run accepts program arguments.'
 fi
@@ -140,6 +155,7 @@ case "$action" in
   build) if [ "$emit" = exe ]; then format=obj; else format=$emit; fi ;;
   *) format=obj ;;
 esac
+if [ "$debug" = yes ]; then format=debug; fi
 
 compile_source() {
   BLAST_LIBRARY="$base/library" "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json" "$format" "$machine"
@@ -187,11 +203,13 @@ module() {
     crypto=yes
     reuse=no
   fi
-  if [ ! -f "$dir/$library.$format" ]; then
-    (cd "$base"; "$compiler" --core "library/$library.blast" "$dir/$library" "$format" "$machine") > "$dir/$library.$format"
+  core_format=$format
+  if [ "$format" = debug ]; then core_format=obj; fi
+  if [ ! -f "$dir/$library.$core_format" ]; then
+    (cd "$base"; "$compiler" --core "library/$library.blast" "$dir/$library" "$core_format" "$machine") > "$dir/$library.$core_format"
   fi
   case "$format" in
-    obj)
+    obj|debug)
       core="$dir/$library.o"
       if [ ! -s "$core" ] || [ ! -s "$unit" ]; then tool_error 'Missing native object. Rebuild the compiler with blast bootstrap.'; fi ;;
     asm) cat "$dir/$library.asm" "$dir/body" > "$dir/export" ;;
@@ -272,6 +290,17 @@ case "$action" in
       asm|c) cp "$dir/export" "$dir/product" ;;
       ir) cp "$dir/body" "$dir/product" ;;
     esac
+    if [ "$debug" = yes ] && [ "$os" != linux ]; then
+      # The linker records a map to temporary objects. Resolve it while
+      # they're still alive, then keep the symbols beside the executable.
+      dsymutil --verify "$dir/product" -o "$dir/symbols.dSYM"
+      symbols="$dir/symbols.dSYM/Contents"
+      bundle="$destination.dSYM"
+      mkdir "$bundle"
+      mkdir -p "$bundle/Contents/Resources/DWARF"
+      blast_publish "$symbols/Info.plist" "$bundle/Contents/Info.plist" 600
+      blast_publish "$symbols/Resources/DWARF/product" "$bundle/Contents/Resources/DWARF/${destination##*/}" 600
+    fi
     blast_publish "$dir/product" "$destination" "$permission" ;;
   run)
     . "$base/bootstrap/cache.sh"

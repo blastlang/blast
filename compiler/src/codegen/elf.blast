@@ -3,6 +3,7 @@
 import "std:bytes" { pack }
 import "std:io" { fail }
 
+import "./dwarf" { dwarf }
 import "./encoding" { appendBytes, chars, half, pad, patchWord, wide, word }
 import "./image" { Image, Reference }
 
@@ -18,7 +19,9 @@ type Section
 end
 
 func relocationCode(arm: bool, kind: text): int
-  if kind === "pointer"
+  if kind === "section"
+    return arm ? 258 : 10
+  else if kind === "pointer"
     return arm ? 257 : 1
   else if kind === "call"
     return arm ? 283 : 4
@@ -35,20 +38,26 @@ func relocationCode(arm: bool, kind: text): int
   return 0
 end
 
-func relocations(image: Image, refs: Reference[], first: int): int[]
+func relocations(image: Image, refs: Reference[], first: int, debug: int[by text]): int[]
   let data: int[] = []
 
   for ref of refs
     wide(mut data, ref.offset)
     word(mut data, relocationCode(image.target.arm, ref.kind))
-    word(mut data, image.indices[ref.name] + first)
-    wide(mut data, image.target.arm || ref.kind === "pointer" ? 0 : -4)
+
+    if ref.kind === "section"
+      word(mut data, debug[ref.name])
+      wide(mut data, 0)
+    else
+      word(mut data, image.indices[ref.name] + first)
+      wide(mut data, image.target.arm || ref.kind === "pointer" ? 0 : -4)
+    end
   end
 
   return data
 end
 
-func symbols(image: Image, mut names: int[]): int[]
+func symbols(image: Image, mut names: int[], debug: int[by text], base: int): int[]
   let data: int[] = []
 
   // Undefined index 0. On AArch64, mark the start of instructions with $x.
@@ -61,6 +70,16 @@ func symbols(image: Image, mut names: int[]): int[]
     chars(mut names, "$x")
     mut names.push(0)
     word(mut data, 65536)
+    wide(mut data, 0)
+    wide(mut data, 0)
+  end
+
+  // Local section symbols let the linker adjust offsets even if another
+  // object contributed debug info before ours.
+  for i of 0..<debug.length
+    word(mut data, 0)
+    half(mut data, 3)
+    half(mut data, base + i)
     wide(mut data, 0)
     wide(mut data, 0)
   end
@@ -104,32 +123,59 @@ func header(arm: bool, count: int, strings: int): int[]
 end
 
 export func elf(image: Image): bytes
-  const first = image.target.arm && image.code.length !== 0 ? 2 : 1
+  const start = image.target.arm && image.code.length !== 0 ? 2 : 1
+  const metadata = dwarf(image)
+  const first = start + metadata.length
 
   let names = [0]
-
-  const entries = symbols(image, mut names)
-
+  let debug: int[by text] = []
   let sections = [Section(name: ".text", data: image.code, flags: 6, alignment: 16)]
 
   if image.data.length > 0
     mut sections.push(Section(name: ".data.rel.ro", data: image.data, flags: 3))
   end
 
-  const table = sections.length + 1 + (image.calls.length > 0 ? 1 : 0) + (image.pointers.length > 0 ? 1 : 0)
+  const base = sections.length + 1
+
+  let extra = 0
+
+  for item of metadata
+    mut debug.setAt(item.name, start + debug.length)
+    mut sections.push(Section(name: "." + item.name, data: item.data, alignment: 1))
+
+    if !item.refs.empty?
+      extra += 1
+    end
+  end
+
+  const entries = symbols(image, mut names, debug, base)
+
+  const table = sections.length + 1 + extra + (image.calls.length > 0 ? 1 : 0) +
+    (image.pointers.length > 0 ? 1 : 0)
 
   if image.calls.length > 0
     mut sections.push(Section(
-      name: ".rela.text", data: relocations(image, image.calls, first),
+      name: ".rela.text", data: relocations(image, image.calls, first, debug),
       kind: 4, flags: 64, info: 1, link: table, stride: 24
     ))
   end
 
   if image.pointers.length > 0
     mut sections.push(Section(
-      name: ".rela.data.rel.ro", data: relocations(image, image.pointers, first),
+      name: ".rela.data.rel.ro", data: relocations(image, image.pointers, first, debug),
       kind: 4, flags: 64, info: 2, link: table, stride: 24
     ))
+  end
+
+  for i in metadata
+    const item = metadata[i]
+
+    if !item.refs.empty?
+      mut sections.push(Section(
+        name: ".rela." + item.name, data: relocations(image, item.refs, first, debug),
+        kind: 4, flags: 64, info: base + i, link: table, stride: 24
+      ))
+    end
   end
 
   const strings = table + 1

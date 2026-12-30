@@ -5,6 +5,7 @@
 | Goal | Guide |
 |---|---|
 | Run a script or build an executable | [Native builds](NATIVE.md) |
+| Step through a failing program in LLDB | [Debug a native program](NATIVE.md#debug-a-native-program) |
 | Get completion, diagnostics and navigation while you type | [Editor setup](EDITOR.md) |
 | Build a task tracker with a CLI, local store and browser view | [Local applications](APPS.md) |
 | Commit related records and upgrade a schema | [Local transactions and migrations](DATABASE.md) |

@@ -34,13 +34,13 @@ func floatOperation(code: text): text
   return ""
 end
 
-func onFailure(mut failures: Instruction[], location: text, kind: text): text
+func onFailure(mut failures: Instruction[], step: Instruction, kind: text): text
   const target = "__failure" + text(failures.length)
 
   mut failures.push(Instruction(op: "label", target: target, args: []))
 
   mut failures.push(Instruction(
-    op: "call", target: "bl_error", args: ["frame", location, kind, "0"]
+    op: "call", target: "bl_error", args: ["frame", step.args[1], kind, "0"], line: step.line
   ))
 
   mut failures.push(Instruction(op: "stop", args: []))
@@ -59,11 +59,14 @@ export func selectInstructions(fn: Routine): Routine
   let failures: Instruction[] = []
 
   out.slots = fn.slots
+  out.source = fn.source
+  out.display = fn.display
+  out.declaration = fn.declaration
 
   for step of fn.steps
     if step.op === "call" && step.target === "bl_float_compare"
       mut out.steps.push(Instruction(
-        op: "floatOrder", result: step.result, args: step.args
+        op: "floatOrder", result: step.result, args: step.args, line: step.line
       ))
 
       continue
@@ -74,19 +77,19 @@ export func selectInstructions(fn: Routine): Routine
       const op = floatOperation(step.args[2])
 
       if op !== ""
-        const overflow = onFailure(mut failures, step.args[1], "2")
+        const overflow = onFailure(mut failures, step, "2")
 
         let zero = ""
 
         if op === "floatDiv"
-          const target = onFailure(mut failures, step.args[1], "3")
+          const target = onFailure(mut failures, step, "3")
 
           zero = target
         end
 
         mut out.steps.push(Instruction(
           op: op, result: step.result, args: [step.args[3], step.args[4]],
-          target: overflow, otherwise: zero
+          target: overflow, otherwise: zero, line: step.line
         ))
 
         continue
@@ -101,10 +104,10 @@ export func selectInstructions(fn: Routine): Routine
         const kind = op === "checkedItem" ||
           op === "checkedByte" ? "1" : (op === "remainder" ? "3" : "2")
 
-        const target = onFailure(mut failures, step.args[1], kind)
+        const target = onFailure(mut failures, step, kind)
 
         mut out.steps.push(Instruction(
-          op: op, target: target, result: step.result, args: [step.args[2], step.args[3]]
+          op: op, target: target, result: step.result, args: [step.args[2], step.args[3]], line: step.line
         ))
 
         continue

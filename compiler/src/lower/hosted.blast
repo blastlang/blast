@@ -12,6 +12,7 @@ import "../ir/builder" {
 }
 import "../ir/enums" { emitCases }
 import "../ir/program" { Data, Unit, emptyUnit, routine, merge }
+import "../project/manifest" { child }
 import "../project/modules" { Source, standardFile }
 import "../syntax/cursor" { token, peek, need }
 import "../syntax/diagnostics" { Token, complain, report }
@@ -32,6 +33,10 @@ func begin(mut s: State, name: text, parent: text, from: text)
   s.known = []
   s.taskWords = 0
   s.roots = []
+
+  if s.options.debugRoot !== ""
+    s.body.display = name
+  end
 
   stack(mut s, "frame", 6)
   stringConstant(mut s, name)
@@ -64,6 +69,7 @@ func functionBody(mut s: State, idx: int)
   end
 
   s.body = routine(target(s, idx), ["caller", "from"])
+  s.body.declaration = decl.token.line
 
   begin(mut s, decl.name, "caller", "from")
 
@@ -184,6 +190,7 @@ func mainBody(mut s: State)
   const start = token(s.src.cursor)
 
   s.body = routine("blast_script", ["argc", "argv"])
+  s.body.declaration = start.line
 
   begin(mut s, "<script>", "0", "0")
 
@@ -250,6 +257,35 @@ func entry(mut output: Output, src: Source, decls: Decl[], options: Options)
   merge(mut output.unit, s.unit)
 end
 
+func locations(mut unit: Unit, src: Source, root: text)
+  const source = src.standard ?
+    child(envOr("BLAST_LIBRARY", ""), standardFile(src.file)) : child(root, src.file)
+
+  let sites: int[by text] = []
+
+  for item of unit.data
+    if item.kind === "site"
+      mut sites.setAt("&" + item.name, item.line)
+    end
+  end
+
+  // A checked operation in a multiline expression can have a more
+  // precise location than the statement that contains it.
+  for i in unit.routines
+    unit.routines[i].source = source
+
+    for j in unit.routines[i].steps
+      const step = unit.routines[i].steps[j]
+
+      if step.op === "call" && step.args.length >= 2 && step.args[0] === "frame"
+        if const line = sites.get(step.args[1])
+          unit.routines[i].steps[j].line = line
+        end
+      end
+    end
+  end
+end
+
 func moduleCode(
   mut output: Output,
   src: Source,
@@ -306,6 +342,10 @@ func moduleCode(
   end
 
   registered = s.decls
+
+  if options.debugRoot !== ""
+    locations(mut s.unit, src, options.debugRoot)
+  end
 
   merge(mut output.unit, s.unit)
 

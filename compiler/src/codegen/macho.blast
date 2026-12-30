@@ -4,6 +4,7 @@ import "std:bytes" { pack }
 import "std:io" { fail }
 import "std:text" { byteLength }
 
+import "./dwarf" { DebugSection, dwarf }
 import "./encoding" { align, appendBytes, chars, half, pad, wide, word }
 import "./image" { Image, Reference, symbol }
 
@@ -33,9 +34,10 @@ func section(
   word(mut out, 0)
 end
 
-func segments(mut out: int[], image: Image, count: int, start: int, constant: int, rel: int)
-  const size = constant + image.data.length
-
+func segments(
+  mut out: int[], image: Image, count: int, start: int, constant: int, rel: int,
+  debug: DebugSection[], size: int
+)
   word(mut out, 0x19)
   word(mut out, 72 + count * 80)
   fixed(mut out, "")
@@ -50,7 +52,7 @@ func segments(mut out: int[], image: Image, count: int, start: int, constant: in
 
   section(mut out, true, 0, image.code.length, start, rel, image.calls.length)
 
-  if count === 2
+  if image.data.length > 0
     section(
       mut out,
       false,
@@ -60,6 +62,27 @@ func segments(mut out: int[], image: Image, count: int, start: int, constant: in
       rel + 8 * image.calls.length,
       image.pointers.length
     )
+  end
+
+  let address = constant + image.data.length
+  let offset = rel + 8 * (image.calls.length + image.pointers.length)
+
+  for item of debug
+    fixed(mut out, "__" + item.name)
+    fixed(mut out, "__DWARF")
+    wide(mut out, address)
+    wide(mut out, item.data.length)
+    word(mut out, start + address)
+    word(mut out, 0)
+    word(mut out, item.refs.empty? ? 0 : offset)
+    word(mut out, item.refs.length)
+    word(mut out, 0x02000000)
+    word(mut out, 0)
+    word(mut out, 0)
+    word(mut out, 0)
+
+    address += item.data.length
+    offset += 8 * item.refs.length
   end
 end
 
@@ -97,7 +120,13 @@ func relocations(mut out: int[], image: Image, refs: Reference[])
 
     let flags = 0
 
-    if ref.kind === "pointer"
+    if ref.kind === "code"
+      // Local, eight-byte reference to section 1 (__TEXT,__text).
+      word(mut out, ref.offset)
+      word(mut out, 0x06000001)
+
+      continue
+    else if ref.kind === "pointer"
       flags = 0x0e000000
     else if ref.kind === "call"
       flags = 0x2d000000
@@ -117,12 +146,22 @@ func relocations(mut out: int[], image: Image, refs: Reference[])
 end
 
 export func macho(image: Image): bytes
-  const count = image.data.length === 0 ? 1 : 2
+  const debug = dwarf(image)
+  const count = (image.data.empty? ? 1 : 2) + debug.length
   const commands = 200 + 80 * count
   const start = 32 + commands
-  const data = count === 1 ? image.code.length : align(image.code.length, 8)
-  const rel = align(start + data + image.data.length, 8)
-  const symbols = rel + 8 * (image.calls.length + image.pointers.length)
+  const data = image.data.empty? ? image.code.length : align(image.code.length, 8)
+
+  let size = data + image.data.length
+  let records = image.calls.length + image.pointers.length
+
+  for item of debug
+    size += item.data.length
+    records += item.refs.length
+  end
+
+  const rel = align(start + size, 8)
+  const symbols = rel + 8 * records
 
   let entries: int[] = []
   let names = [0]
@@ -153,7 +192,7 @@ export func macho(image: Image): bytes
   word(mut out, commands)
   word(mut out, 0x2000)
   word(mut out, 0)
-  segments(mut out, image, count, start, data, rel)
+  segments(mut out, image, count, start, data, rel, debug, size)
 
   // LC_BUILD_VERSION for macOS 11 and later. No SDK-specific symbols.
   word(mut out, 0x32)
@@ -169,11 +208,24 @@ export func macho(image: Image): bytes
   end
 
   appendBytes(mut out, image.code)
-  pad(mut out, 8)
-  appendBytes(mut out, image.data)
+
+  if !image.data.empty?
+    pad(mut out, 8)
+    appendBytes(mut out, image.data)
+  end
+
+  for item of debug
+    appendBytes(mut out, item.data)
+  end
+
   pad(mut out, 8)
   relocations(mut out, image, image.calls)
   relocations(mut out, image, image.pointers)
+
+  for item of debug
+    relocations(mut out, image, item.refs)
+  end
+
   appendBytes(mut out, entries)
   appendBytes(mut out, names)
 

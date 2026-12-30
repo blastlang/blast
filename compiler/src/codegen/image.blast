@@ -34,6 +34,21 @@ type Branch
   opcode: int
 end
 
+export type Row
+  offset: int
+  line: int
+end
+
+export type Sequence
+  symbol: text
+  name: text
+  source: text
+  declaration: int
+  start: int
+  size: int
+  rows: Row[]
+end
+
 export type Image
   target: Target
   code: int[]
@@ -45,6 +60,7 @@ export type Image
   defined: int
   indices: int[by text]
   listing: text
+  sequences: Sequence[]
 end
 
 export type Machine
@@ -55,6 +71,7 @@ export type Machine
   start: int
   labels: int[by text]
   branches: Branch[]
+  rows: Row[]
   overflow: bool = false
   zero: bool = false
 end
@@ -62,7 +79,7 @@ end
 export func newImage(target: Target): Image
   return Image(
     target: target, code: [], data: [], symbols: [], calls: [], pointers: [],
-    locals: 0, defined: 0, indices: [], listing: target.listing ? ".text\n" : ""
+    locals: 0, defined: 0, indices: [], sequences: [], listing: target.listing ? ".text\n" : ""
   )
 end
 
@@ -81,8 +98,19 @@ end
 export func begin(image: Image, fn: Routine): Machine
   return Machine(
     image: image, frame: allocate(fn, image.target.arm), listing: image.target.listing,
-    name: fn.name, start: image.code.length, labels: [], branches: []
+    name: fn.name, start: image.code.length, labels: [], branches: [], rows: []
   )
+end
+
+// Record only real instructions. Labels and elided jumps consume no bytes.
+export func recordLine(mut m: Machine, offset: int, number: int)
+  if number === 0 || offset === m.image.code.length
+    return
+  end
+
+  if m.rows.empty? || m.rows[m.rows.length - 1].line !== number
+    mut m.rows.push(Row(offset: offset - m.start, line: number))
+  end
 end
 
 func exported(fn: Routine): bool
@@ -130,6 +158,18 @@ export func reference(mut m: Machine, kind: text, name: text)
 end
 
 export func finish(mut m: Machine, fn: Routine)
+  if m.rows.empty? && fn.source !== "" && fn.declaration > 0
+    mut m.rows.push(Row(offset: 0, line: fn.declaration))
+  end
+
+  if !m.rows.empty?
+    mut m.image.sequences.push(Sequence(
+      symbol: m.name, name: fn.display.empty? ? m.name : fn.display, source: fn.source,
+      declaration: fn.declaration > 0 ? fn.declaration : m.rows[0].line,
+      start: m.start, size: m.image.code.length - m.start, rows: m.rows
+    ))
+  end
+
   for fix of m.branches
     const distance = m.labels[fix.name] - fix.offset
 
