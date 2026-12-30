@@ -231,6 +231,7 @@ Word dropLast(SITE, Word address) {
 // Every closure entry has the same calling convention. The managed
 // environment transfers to the closure, while inputs stay with the caller.
 static const Byte function_layout[] = {0, 1};
+static const Byte cancellation_layout[] = {0, 0};
 // Loader, cached value, failure and state. The loader is cleared when
 // either outcome is published. Identity comparisons never inspect them.
 static const Byte lazy_scalar_layout[] = {1, 0, 1, 0};
@@ -255,7 +256,8 @@ Word bl_equal(Word a, Word b) {
 
   Word layout = buffer(a)->layout;
 
-  if (layout == WORD(function_layout) || layout == WORD(lazy_scalar_layout) ||
+  if (layout == WORD(function_layout) || layout == WORD(cancellation_layout) ||
+      layout == WORD(lazy_scalar_layout) ||
       layout == WORD(lazy_managed_layout)) return 0;
   if (layout <= 0) return memcmp(TEXT(a), TEXT(b), byte_count(layout, bl_len(a))) == 0;
 

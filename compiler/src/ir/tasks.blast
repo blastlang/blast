@@ -29,6 +29,11 @@ export type Task
   inputs: Value[]
 end
 
+export type Controls
+  limit: text = ""
+  signal: text = ""
+end
+
 func groupKind(s: State, tasks: Task[], separate: bool, settled: bool): text
   const kind = s.decls[tasks[0].index].result
 
@@ -56,12 +61,20 @@ func groupKind(s: State, tasks: Task[], separate: bool, settled: bool): text
   return kind
 end
 
-func childCases(mut s: State, tasks: Task[], name: text)
+func childCases(mut s: State, tasks: Task[], name: text, controlled: bool)
   const parent = s.body
 
-  let offset = 0
+  let offset = controlled ? 1 : 0
 
   s.body = routine(name, ["parent", "from", "captures", "out", "index"])
+
+  let signal = ""
+
+  if controlled
+    op(mut s, "load", ["captures"])
+
+    signal = s.reg
+  end
 
   for i in tasks
     const task = tasks[i]
@@ -72,6 +85,10 @@ func childCases(mut s: State, tasks: Task[], name: text)
     branchTo(mut s, s.reg, label, next)
     mark(mut s, label)
     site(mut s, task.token)
+
+    if controlled
+      perform(mut s, "bl_cancel_check", ["parent", s.location, signal])
+    end
 
     let args = ["parent", s.location]
 
@@ -84,6 +101,13 @@ func childCases(mut s: State, tasks: Task[], name: text)
     end
 
     invoke(mut s, target(s, task.index), args)
+
+    if controlled
+      const discard = managed(s.decls[task.index].result) ? s.reg : "0"
+
+      perform(mut s, "bl_cancel_guard", ["parent", s.location, signal, discard])
+    end
+
     store(mut s, "out", s.reg)
     exitCode(mut s, "0")
     mark(mut s, next)
@@ -161,17 +185,22 @@ export func submit(
   results: text,
   count: text,
   mask: text,
-  limit: text
+  controls: Controls
 )
   site(mut s, at)
 
   let args = ["frame", s.location, "&" + fn, captures, results, count, mask]
 
-  if limit === ""
+  if controls.limit === ""
     perform(mut s, "bl_dispatch", args)
   else
-    mut args.push(limit)
+    mut args.push(controls.limit)
     perform(mut s, "bl_dispatch_limited", args)
+  end
+
+  if controls.signal !== ""
+    forget(mut s, controls.signal)
+    perform(mut s, "bl_drop", [controls.signal])
   end
 
   s.effects += 1
@@ -184,7 +213,7 @@ export func dispatch(
   tasks: Task[],
   separate: bool,
   settled: bool,
-  limit: text,
+  controls: Controls,
   mut outputs: Value[]
 )
   let kind = groupKind(s, tasks, separate, settled)
@@ -213,8 +242,9 @@ export func dispatch(
 
   const count = text(tasks.length)
   const fn = s.prefix + "group" + tag
+  const controlled = controls.signal !== ""
 
-  let words = 0
+  let words = controlled ? 1 : 0
 
   for task of tasks
     words += task.inputs.length
@@ -245,6 +275,12 @@ export func dispatch(
 
   let offset = 0
 
+  if controlled
+    store(mut s, scratch, controls.signal)
+
+    offset = 1
+  end
+
   for task of tasks
     for input of task.inputs
       op(mut s, "offset", [scratch, text(offset)])
@@ -255,10 +291,10 @@ export func dispatch(
   end
 
   if settled
-    childCases(mut s, tasks, fn + "_call")
+    childCases(mut s, tasks, fn + "_call", controlled)
     settledCases(mut s, outcomes, fn, separate)
   else
-    childCases(mut s, tasks, fn)
+    childCases(mut s, tasks, fn, controlled)
   end
 
   let results = ""
@@ -295,7 +331,7 @@ export func dispatch(
     mask = s.reg
   end
 
-  submit(mut s, at, fn, scratch, results, count, mask, limit)
+  submit(mut s, at, fn, scratch, results, count, mask, controls)
 
   for i in tasks
     for input of tasks[i].inputs

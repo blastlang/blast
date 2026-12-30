@@ -105,6 +105,8 @@ end
 
 The first batch prints `{"index":0,"values":[4,0],"failed":1}`. The second prints `{"index":1,"values":[7],"failed":0}`. The batch size controls how many items you handle together. The limit caps how many workers run at once, including the caller.
 
+To share a time budget across all the batches, create one `deadline` before the loop and pass `cancel: job` to both `eachBatch` and `parallel.settled`. See [cancellation and deadlines](SYNTAX.md#cancel-a-group-or-a-series-of-batches).
+
 Selecting successes first keeps zero and even a successful `nil` for functions with optional results. Use [match](../examples/settled.blast) to see each error and its position. A group waits for all its workers. Blast has no standalone Promise objects. See [async calls and errors](SYNTAX.md#async-calls-and-errors) for `try`, `catch` and `finally`.
 
 ## Change a copy

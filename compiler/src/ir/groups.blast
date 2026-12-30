@@ -9,15 +9,16 @@ import "./builder" {
 import "./handlers" { captures, captureInput, joinWorker }
 import "./program" { routine }
 import "./ranges" { Walk, rangeBounds }
-import "./tasks" { settledCases, submit }
+import "./tasks" { Controls, settledCases, submit }
 
 export type Group
   at: Token
   source: Value
   name: text
   settled: bool
-  limit: text
+  controls: Controls
   count: text = ""
+  signal: text = ""
 end
 
 func bindWord(mut worker: State, at: Token, word: text)
@@ -69,7 +70,23 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
 
   group.count = s.reg
 
-  captures(mut s, mut worker, item, "", inputs)
+  const controlled = group.controls.signal !== ""
+
+  captures(mut s, mut worker, item, "", inputs, controlled ? 2 : 1)
+
+  if controlled
+    const index = text(s.locals.length + 1)
+
+    op(mut s, "offset", [inputs, index])
+    store(mut s, s.reg, group.controls.signal)
+    op(mut worker, "offset", ["captures", index])
+    op(mut worker, "load", [worker.reg])
+
+    group.signal = worker.reg
+
+    effect(mut worker, "bl_cancel_check", ["frame", "from", group.signal])
+  end
+
   captureInput(mut s, mut worker, inputs, range ? walk.first : source.code)
 
   const input = worker.reg
@@ -99,6 +116,10 @@ end
 
 export func closeGroup(mut s: State, mut worker: State, group: Group)
   let kind = worker.result.kind
+
+  if group.signal !== ""
+    effect(mut worker, "bl_cancel_check", ["frame", "from", group.signal])
+  end
 
   if kind !== "void"
     keep(mut worker, worker.result)
@@ -133,7 +154,7 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
   end
 
   submit(
-    mut s, group.at, group.name, group.name + "_inputs", output, group.count, "0", group.limit
+    mut s, group.at, group.name, group.name + "_inputs", output, group.count, "0", group.controls
   )
 
   if group.source.kind !== "Range"

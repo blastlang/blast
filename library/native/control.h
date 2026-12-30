@@ -191,20 +191,26 @@ Word bl_count(SITE, Word n) {
   return n;
 }
 
-Word rt_monotonicNanos(SITE) {
+static Word monotonic_nanos(void) {
 #if defined(__APPLE__)
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 
-  if (now == 0 || now > INT64_MAX) FAIL(17);
+  if (now == 0 || now > INT64_MAX) return -1;
 
   return (Word)now;
 #else
   struct timespec t;
 
-  if (clock_gettime(CLOCK_MONOTONIC, &t)) FAIL(17);
+  if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
 
   return (Word)t.tv_sec * INT64_C(1000000000) + t.tv_nsec;
 #endif
+}
+
+Word rt_monotonicNanos(SITE) {
+  Word now = monotonic_nanos();
+  if (now < 0) FAIL(17);
+  return now;
 }
 
 Word rt_sleep(SITE, Word duration) {

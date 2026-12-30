@@ -73,7 +73,7 @@ import "../ir/decoding" { decode }
 import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
 import "../ir/queries" { queryState, openQuery, closeQuery }
 import "../ir/tables" { newTable, setEntry, readEntry, column }
-import "../ir/tasks" { Task, dispatch }
+import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
 import "../ir/groups" { Group, openGroup, closeGroup }
 import "../ir/functions" { beginClosure, endClosure, namedFunction, invokeFunction }
@@ -1476,28 +1476,64 @@ func groupBlock(s: State): bool
   return false
 end
 
-func readLimit(mut s: State, mut limit: text)
+func readCancellation(mut s: State): text
   const at = token(s.src.cursor)
 
-  if at.raw !== "limit"
-    complain(at, "BLAST_ASYNC Use limit: count to cap concurrent work.")
-  end
-
-  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "cancel")
   need(mut s.src.cursor, ":")
-  expression(mut s, 1, "int")
-  requireType(at, s.result.kind, "int")
+  expression(mut s, 1, "std:async::Cancellation")
+  requireType(at, s.result.kind, "std:async::Cancellation")
 
-  limit = s.result.code
+  const index = findDecl(s.decls, s.result.kind)
 
-  requirePositive(mut s, at, limit, "37")
-
-  if peek(s.src.cursor) === ","
-    advance(mut s.src.cursor)
+  if index < 0 ||
+    s.decls[index].role !== "type" ||
+    s.decls[index].types !== ["std:internal::CancelSignal"] ||
+    s.decls[index].privateFields !== ["signal"]
+    complain(at, "BLAST_PROVIDER The std:async cancellation type does not match this compiler.")
   end
 
-  if peek(s.src.cursor) !== ")"
-    complain(token(s.src.cursor), "BLAST_ASYNC Put the concurrency limit last and supply it once.")
+  // Hold a snapshot even if a batch reassigns the original variable.
+  const handle = s.result
+
+  invoke(mut s, "bl_get", [handle.code, "0"])
+  invoke(mut s, "bl_keep", [s.reg])
+
+  const signal = s.reg
+
+  watch(mut s, signal)
+  drop(mut s, handle)
+
+  return signal
+end
+
+func groupControls(mut s: State, mut controls: Controls)
+  while peek(s.src.cursor) !== ")"
+    const at = token(s.src.cursor)
+
+    if at.raw === "limit" && controls.limit === ""
+      advance(mut s.src.cursor)
+      need(mut s.src.cursor, ":")
+      expression(mut s, 1, "int")
+      requireType(at, s.result.kind, "int")
+
+      controls.limit = s.result.code
+
+      requirePositive(mut s, at, controls.limit, "37")
+    else if at.raw === "cancel" && controls.signal === ""
+      const signal = readCancellation(mut s)
+
+      controls.signal = signal
+    else
+      complain(
+        at,
+        "BLAST_ASYNC Put limit: count and cancel: handle after the inputs, at most once each."
+      )
+    end
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
+    end
   end
 end
 
@@ -1528,14 +1564,11 @@ func awaitEach(mut s: State, at: Token, settled: bool)
 
   const source = s.result
 
-  let limit = ""
+  let controls = Controls()
 
   if peek(s.src.cursor) === ","
     advance(mut s.src.cursor)
-
-    if peek(s.src.cursor) !== ")"
-      readLimit(mut s, mut limit)
-    end
+    groupControls(mut s, mut controls)
   end
 
   need(mut s.src.cursor, ")")
@@ -1550,7 +1583,7 @@ func awaitEach(mut s: State, at: Token, settled: bool)
   s.serial += 1
 
   let worker = state(s.src, s.decls, name + "_", s.options)
-  let group = Group(at, source, name, settled, limit)
+  let group = Group(at, source, name, settled, controls)
 
   openGroup(mut s, mut worker, mut group, item, key)
 
@@ -1604,13 +1637,13 @@ export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
   end
 
   let tasks: Task[] = []
-  let limit = ""
+  let controls = Controls()
 
   while peek(s.src.cursor) !== ")"
     const child = token(s.src.cursor)
 
-    if child.raw === "limit" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
-      readLimit(mut s, mut limit)
+    if child.raw !== "" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+      groupControls(mut s, mut controls)
 
       break
     end
@@ -1651,7 +1684,7 @@ export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
   end
 
   advance(mut s.src.cursor)
-  dispatch(mut s, t, tasks, separate, settled, limit, mut outputs)
+  dispatch(mut s, t, tasks, separate, settled, controls, mut outputs)
 end
 
 func awaited(mut s: State, at: Token, hint: text)
@@ -2750,13 +2783,24 @@ func rangeMember(mut s: State, base: Value)
   drop(mut s, base)
 end
 
-export func batchSize(mut s: State, at: Token): text
+export func batchSize(mut s: State, at: Token, mut signal: text): text
   need(mut s.src.cursor, "(")
   expression(mut s, 1, "int")
   requireType(at, s.result.kind, "int")
+
+  const size = s.result.code
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+
+    const snapshot = readCancellation(mut s)
+
+    signal = snapshot
+  end
+
   need(mut s.src.cursor, ")")
 
-  return s.result.code
+  return size
 end
 
 func lazyMember(mut s: State, base: Value)
@@ -2817,9 +2861,11 @@ func member(mut s: State, hint: text)
       advance(mut s.src.cursor)
       advance(mut s.src.cursor)
 
-      const size = batchSize(mut s, name)
+      let signal = ""
 
-      let batches = Batches(at: name, source: base, size, tag: text(s.serial))
+      const size = batchSize(mut s, name, mut signal)
+
+      let batches = Batches(at: name, source: base, size, tag: text(s.serial), signal)
 
       collectBatches(mut s, mut batches)
 

@@ -15,7 +15,7 @@ This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) 
 
 | Import | Operations | Behavior |
 |---|---|---|
-| `std:async` | `Outcome<T>`, `Completion` | Inspect [async results](#async-results) from individual tasks. |
+| `std:async` | `Outcome<T>`, `Completion`, `Cancellation`, `cancellation`, `deadline` | Inspect [async results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
 | `std:collections` | `Stack`, `Queue`, `stack`, `queue` | Keep values in [removal order](#stacks-and-queues) with a fixed element type. |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes` and [format-specific readers](../docs/FILES.md) | Extract data, text or the original bytes from a local file. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |

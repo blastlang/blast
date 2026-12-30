@@ -54,8 +54,13 @@ check_groups 64 11 129
 
 for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/ownership.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/batches.blast
+done
+BLAST_THREADS=3 ./blast test --mutate --json tests/compiler/cancellation.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"retryable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 BLAST_THREADS=3 ./blast test --mutate --json tests/compiler/settled.blast > "$work/report"
 for name in 'saved?' 'Box.contains?' positive; do

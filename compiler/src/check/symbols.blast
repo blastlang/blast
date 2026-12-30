@@ -102,6 +102,7 @@ end
 
 export func nativeType(kind: text): bool
   return kind === "Lazy" ||
+    kind === "std:internal::CancelSignal" ||
     kind === "bytes" ||
     kind === "TextFiles" ||
     kind === "ByteFiles" ||
@@ -200,6 +201,8 @@ func namedType(mut src: Source, mut kind: text, nesting: int)
 
   if kind === "string"
     kind = "text"
+  else if kind === "CancelSignal" && src.standard && src.file === "std:async"
+    kind = "std:internal::CancelSignal"
   end
 
   if kind !== "text" &&
@@ -1034,12 +1037,14 @@ func bindImports(mut src: Source, decls: Decl[], core: bool)
         missingDefault(binding, decls)
       end
     else if startsWith(binding.module, "std:") && standardFile(binding.module) === ""
-      const transport = src.standard && src.file === "std:http" &&
-        startsWith(binding.key, "std:internal::http")
+      const trusted = src.standard && (
+        (src.file === "std:http" && startsWith(binding.key, "std:internal::http")) ||
+        (src.file === "std:async" && startsWith(binding.key, "std:internal::cancel"))
+      )
 
       const fields = primitive(binding.key)
 
-      if (!core && !transport && startsWith(binding.key, "std:internal::")) || fields.empty?
+      if (!core && !trusted && startsWith(binding.key, "std:internal::")) || fields.empty?
         misspelled(
           binding.token,
           "BLAST_PROVIDER",

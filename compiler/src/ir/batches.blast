@@ -12,6 +12,7 @@ export type Batches
   source: Value
   size: text
   tag: text
+  signal: text = ""
   scope: int = 0
   boundary: int = 0
   chunk: text = ""
@@ -110,6 +111,13 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
 
   requirePositive(mut s, b.at, b.size, "38")
 
+  if b.signal !== ""
+    slot(mut s)
+    store(mut s, s.reg, b.signal)
+    forget(mut s, b.signal)
+    bind(mut s, b.at, "#signal" + tag, "std:internal::CancelSignal", false, true, s.reg)
+  end
+
   let data = source.code
   let keys = ""
 
@@ -167,6 +175,10 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   branchTo(mut s, s.reg, "batchBody" + tag, "batchDone" + tag)
   mark(mut s, "batchBody" + tag)
 
+  if b.signal !== ""
+    effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
+  end
+
   // Clamp before adding so even the largest valid size can take a tail.
   invoke(mut s, "bl_sub", ["frame", s.location, length, first])
 
@@ -195,6 +207,10 @@ export func endBatches(mut s: State, b: Batches)
   restore(mut s, b.boundary)
   jump(mut s, "batchStep" + b.tag)
   mark(mut s, "batchStep" + b.tag)
+
+  if b.signal !== ""
+    effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
+  end
 
   if b.number !== ""
     op(mut s, "load", [b.number])

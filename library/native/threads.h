@@ -16,6 +16,77 @@ Word rt_threadId(SITE) {
 #endif
 }
 
+// A copied handle shares one terminal reason. The deadline is immutable
+// after publication. Ordinary cancellation handles never read the clock.
+enum { CANCEL_REQUESTED = 43, CANCEL_EXPIRED = 44 };
+
+Word bl_cancel_signal(SITE) {
+  return bl_new(WORD(cancellation_layout), 2);
+}
+
+Word bl_cancel_deadline(SITE, Word duration) {
+  Word n = bl_get(duration, 0), d = bl_get(duration, 1);
+  if (n < 0 || d <= 0) FAIL(45);
+  Word now = rt_monotonicNanos(HERE);
+  Wide ns = ((Wide)n * 1000000000 + d - 1) / d;
+  if (ns > INT64_MAX - now) FAIL(45);
+
+  Word signal = bl_cancel_signal(HERE);
+  bl_put(signal, 1, now + (Word)ns);
+  if (!ns) bl_put(signal, 0, CANCEL_EXPIRED);
+  return signal;
+}
+
+static Word cancellation_reason(Word signal, bool request) {
+  Word *state = PTR(bl_slot(signal, 0));
+  Word current = __atomic_load_n(state, __ATOMIC_ACQUIRE);
+  if (current) return current;
+
+  Word next = request ? CANCEL_REQUESTED : 0;
+  Word deadline = bl_get(signal, 1);
+  if (deadline) {
+    Word now = monotonic_nanos();
+    if (now < 0) return 17;
+    if (now >= deadline) next = CANCEL_EXPIRED;
+  }
+  if (!next) return 0;
+  if (__atomic_compare_exchange_n(state, &current, next, false,
+                                  __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return next;
+  return current;
+}
+
+Word bl_cancel_request(SITE, Word signal) {
+  if (cancellation_reason(signal, true) == 17) FAIL(17);
+  return 0;
+}
+
+Word bl_cancel_stopped(SITE, Word signal) {
+  Word reason = cancellation_reason(signal, false);
+  if (reason == 17) FAIL(17);
+  return reason != 0;
+}
+
+Word bl_cancel_expired(SITE, Word signal) {
+  Word reason = cancellation_reason(signal, false);
+  if (reason == 17) FAIL(17);
+  return reason == CANCEL_EXPIRED;
+}
+
+// A fixed call transfers its managed result directly to the group.
+// If it is too late to publish, release that result before unwinding.
+Word bl_cancel_guard(SITE, Word signal, Word discard) {
+  Word reason = cancellation_reason(signal, false);
+  if (reason) {
+    if (discard) bl_drop(discard);
+    FAIL(reason);
+  }
+  return 0;
+}
+
+Word bl_cancel_check(SITE, Word signal) {
+  return bl_cancel_guard(HERE, signal, 0);
+}
+
 typedef struct {
   Word parent, site, captures, data, first, end;
   Callback run;

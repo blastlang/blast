@@ -568,6 +568,44 @@ Fixed arguments run before dispatch. A failure in one of those arguments, an inv
 
 The first nonempty group reads `BLAST_THREADS`. Leave it unset or use `auto` for up to 16 threads based on available processors. A value from 1 through 64 limits the total including the caller. A group uses at most one thread per item. Set `BLAST_THREADS=1` to compare results with sequential execution. The [replay benchmark](PERFORMANCE.md#parallel-updates) measures the cost of repeated groups.
 
+### Cancel a group or a series of batches
+
+Use `cancellation()` for a handle that you can stop explicitly. Use `deadline(2.s)` for one that can also expire. Pass the same handle to every operation that shares the budget.
+
+```blast
+import "std:async" { Cancellation, deadline }
+
+async func parse(input: text, job: Cancellation): int
+  job.check()
+
+  return int(input)
+end
+
+const job = deadline(10.s)
+const rows = ["1", "2", "3"]
+
+try
+  rows.eachBatch(2, cancel: job) do |batch|
+    const values = await parallel(batch, limit: 2, cancel: job) { |row| parse(row, job) }
+
+    printJSON(values)
+  end
+catch error
+  print(error.code)
+finally
+  print("Finished")
+end
+```
+
+When the work fits the budget this prints `[1,2]`, `[3]` and `Finished`. The deadline starts when the handle is created. Zero expires immediately. Negative durations and durations beyond the monotonic clock raise `BLAST_DURATION`. Calling `job.cancel()` more than once is safe. Copies share the first recorded reason. `job.cancelled?` detects either reason and `job.expired?` detects a deadline. `job.check()` raises `BLAST_CANCELLED` or `BLAST_DEADLINE`.
+
+- Fixed arguments run before dispatch. Each worker checks the handle before starting its task and before publishing a successful return. A skipped task never evaluates its block. An existing task error takes precedence over a late cancellation.
+- `parallel.settled` preserves completed results and creates a failure with the original task index for each skipped or late result. `parallel` joins and reports the first error in input order to the caller's handler.
+- `eachBatch` and `batches` check before taking a chunk and at each normal step. Empty inputs have no checkpoints. A handle is captured once. Reassigning the variable in the block leaves that traversal on its original handle.
+- Cancellation is cooperative. Use `job.check()` inside long loops. A blocking call can finish after the deadline. A cancellation leaves earlier side effects in place. Use `finally` for cleanup, and pass the handle explicitly to nested groups that should stop together.
+
+See the [cancellation tests](../tests/compiler/cancellation.blast) for simultaneous requests, late results, throwing tasks and cleanup.
+
 ## Parallel loops
 
 ```blast

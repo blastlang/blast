@@ -1,0 +1,278 @@
+import "std:async" { Cancellation, cancellation, deadline }
+import "std:perf" { liveObjects }
+import "std:time" { sleep }
+
+func retryable?(handle: Cancellation)
+  return handle.expired? && codeOf(handle) === "BLAST_DEADLINE"
+end
+
+async func compute(n: int): int
+  return n + 1
+end
+
+async func stopAt(handle: Cancellation, n: int): text[]
+  const row = ["row-" + text(n)]
+
+  if n === 1
+    handle.cancel()
+  end
+
+  return row
+end
+
+async func reject(handle: Cancellation)
+  handle.cancel()
+
+  throw "original"
+end
+
+async func skipped(): text
+  throw "should have been skipped"
+end
+
+async func waitForEnd(handle: Cancellation): text
+  while !handle.cancelled?
+    sleep(1.ms)
+  end
+
+  return "late " + text(3)
+end
+
+func codeOf(handle: Cancellation): text
+  try
+    handle.check()
+
+    return "active"
+  catch error
+    return error.code
+  end
+end
+
+test "copies share cancellation, terminal reasons are stable and handles are independent" do
+  const first = cancellation()
+  const copy = first
+  const other = cancellation()
+  const expired = deadline(0.ms)
+  const manual = deadline(1_000.s)
+
+  expect(first !== other).toEqual(true)
+  expect(codeOf(first)).toEqual("active")
+  expect(first.cancelled?).toEqual(false)
+  expect(expired.expired?).toEqual(true)
+  expect(expired.cancelled?).toEqual(true)
+
+  copy.cancel()
+  first.cancel()
+  expired.cancel()
+  manual.cancel()
+
+  expect(codeOf(first)).toEqual("BLAST_CANCELLED")
+  expect(codeOf(other)).toEqual("active")
+  expect(codeOf(expired)).toEqual("BLAST_DEADLINE")
+  expect(codeOf(manual)).toEqual("BLAST_CANCELLED")
+  expect(manual.expired?).toEqual(false)
+  expect(retryable?(manual)).toEqual(false)
+  expect(retryable?(expired)).toEqual(true)
+end
+
+test "invalid durations fail in the caller" do
+  for wait of [-1.ms, 9223372036854775807.s]
+    try
+      const invalid = deadline(wait)
+
+      expect(codeOf(invalid)).toEqual("unreachable")
+    catch error
+      expect(error.code).toEqual("BLAST_DURATION")
+      expect(error.task).toEqual(nil)
+    end
+  end
+end
+
+test "preflight preserves every task index and skips mapped arguments" do
+  const stop = cancellation()
+
+  stop.cancel()
+
+  const [one, two, three] = await parallel.settled(
+    skipped(), compute(4), reject(stop), cancel: stop, limit: 2
+  )
+
+  expect(one.error()?.code).toEqual("BLAST_CANCELLED")
+  expect(two.error()?.task).toEqual(1)
+  expect(three.error()?.task).toEqual(2)
+
+  const mapped = await parallel.settled(
+    ["bad", "9"],
+    limit: 1,
+    cancel: deadline(0.s)
+  ) { |input| compute(int(input)) }
+
+  expect(mapped.map { |job| job.error()?.code }).toEqual(["BLAST_DEADLINE", "BLAST_DEADLINE"])
+  expect(mapped[0].error()?.task).toEqual(0)
+  expect(mapped[1].error()?.task).toEqual(1)
+
+  const empty = await parallel(0..<0, cancel: stop) { |n| compute(n) }
+
+  expect(empty.length).toEqual(0)
+end
+
+test "fixed arguments are evaluated before cancellation checks" do
+  try
+    const jobs = await parallel.settled(compute(int("bad")), cancel: deadline(0.s))
+
+    expect(jobs.length).toEqual(-1)
+  catch error
+    expect(error.code).toEqual("BLAST_INPUT")
+    expect(error.task).toEqual(nil)
+  end
+end
+
+test "late managed returns are discarded, earlier results stay valid and errors win" do
+  const before = liveObjects()
+
+  for i of 0..<32
+    const first = cancellation()
+
+    const fixed = await parallel.settled(
+      stopAt(first, 0),
+      stopAt(first, 1),
+      stopAt(first, 2),
+      limit: 1,
+      cancel: first
+    )
+
+    expect(fixed[0].value()).toEqual(["row-0"])
+    expect(fixed[1].error()?.code).toEqual("BLAST_CANCELLED")
+    expect(fixed[2].error()?.task).toEqual(2)
+
+    const second = cancellation()
+    const mapped = await parallel.settled(0..<3, cancel: second, limit: 1) { |n| stopAt(second, n) }
+
+    expect(mapped[0].value()).toEqual(["row-0"])
+    expect(mapped[1].error()?.code).toEqual("BLAST_CANCELLED")
+    expect(mapped[2].error()?.task).toEqual(2)
+
+    const third = cancellation()
+    const voids = await parallel.settled(reject(third), reject(third), limit: 1, cancel: third)
+
+    expect(voids[0].error()?.message).toEqual("original")
+    expect(voids[1].error()?.code).toEqual("BLAST_CANCELLED")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "a deadline also applies at result publication" do
+  const deadlineAt = deadline(5.ms)
+  const jobs = await parallel.settled(waitForEnd(deadlineAt), cancel: deadlineAt)
+
+  expect(jobs[0].error()?.code).toEqual("BLAST_DEADLINE")
+  expect(deadlineAt.expired?).toEqual(true)
+end
+
+test "batch cancellation checks a snapshot, releases the chunk and runs finally once" do
+  const before = liveObjects()
+
+  for i of 0..<16
+    let handle = cancellation()
+    let events: text[] = []
+
+    const original = handle
+
+    try
+      [1, 2, 3, 4].eachBatch(2, cancel: handle) do |rows, index|
+        try
+          mut events.push(toJSON(rows))
+
+          handle = cancellation()
+
+          original.cancel()
+        finally
+          mut events.push("batch")
+        end
+      end
+    catch error
+      mut events.push(error.code)
+    finally
+      mut events.push("group")
+    end
+
+    expect(events).toEqual(["[1,2]", "batch", "BLAST_CANCELLED", "group"])
+    expect(handle.cancelled?).toEqual(false)
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "a throwing group joins, releases results and preserves task order" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    const handle = cancellation()
+
+    try
+      const [a, b, c] = await parallel(
+        stopAt(handle, 0),
+        stopAt(handle, 1),
+        stopAt(handle, 2),
+        cancel: handle,
+        limit: 1
+      )
+
+      expect(a.length + b.length + c.length).toEqual(-1)
+    catch error
+      expect(error.task).toEqual(1)
+      expect(error.code).toEqual("BLAST_CANCELLED")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+async func notify(handle: Cancellation, n: int): int
+  handle.cancel()
+  handle.check()
+
+  return n
+end
+
+test "racing requests publish one shared reason without interrupting an unrelated group" do
+  const before = liveObjects()
+
+  for i of 0..<12
+    const handle = deadline(100.s)
+    const failures = await parallel.settled(0..<64) { |n| notify(handle, n) }
+
+    for index in failures
+      expect(failures[index].error()?.code).toEqual("BLAST_CANCELLED")
+      expect(failures[index].error()?.task).toEqual(index)
+    end
+
+    const success = await parallel([1, 2], cancel: cancellation()) { |n| compute(n) }
+
+    expect(success).toEqual([2, 3])
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "eager chunks and empty batches keep the same cancellation contract" do
+  const before = liveObjects()
+
+  for i of 0..<16
+    const empty: int[] = []
+
+    expect(empty.batches(1, cancel: deadline(0.s)).length).toEqual(0)
+    expect([1, 2, 3].batches(2, cancel: cancellation())).toEqual([[1, 2], [3]])
+
+    try
+      const batches = [1, 2, 3].batches(1, cancel: deadline(0.s))
+
+      expect(batches.length).toEqual(-1)
+    catch error
+      expect(error.code).toEqual("BLAST_DEADLINE")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
