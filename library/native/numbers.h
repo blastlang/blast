@@ -151,7 +151,7 @@ Word bl_decimal_text(Word x) {
   if (DECIMAL_SCALE % d) {
     int size = snprintf(digits, sizeof(digits), "%" PRId64 "/%" PRId64, n, d);
 
-    return bl_text(digits, size);
+    return bl_from_memory(WORD(digits), size);
   }
 
   UWord value = n < 0 ? -(UWord)n : (UWord)n;
@@ -164,5 +164,5 @@ Word bl_decimal_text(Word x) {
     rem %= d;
   }
 
-  return bl_text(digits, size);
+  return bl_from_memory(WORD(digits), size);
 }

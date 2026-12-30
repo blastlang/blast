@@ -261,18 +261,41 @@ test "bounded local addresses stay in direct loads and stores" do
   expect(problem(calculation(leak, "partial"))).toEqual(reason)
 end
 
-test "unchecked addition and pointer arithmetic are outside the bounded profile" do
+test "unchecked arithmetic is outside the bounded profile" do
   const reason = "BLAST_IR Invalid instruction stream in calc. Bounded arithmetic must be checked."
   const offset = Instruction(op: "offset", args: ["x", "0"], result: "partial")
+  const difference = Instruction(op: "sub", args: ["x", "1"], result: "partial")
 
   expect(problem(calculation(define(), "partial"))).toEqual(reason)
   expect(problem(calculation(offset, "partial"))).toEqual(reason)
+  expect(problem(calculation(difference, "partial"))).toEqual(reason)
+end
+
+test "only the hosted runtime can read and write individual bytes" do
+  const prefix = "BLAST_IR Invalid instruction stream in calc. Unknown operation "
+  const read = Instruction(op: "load8", args: ["x", "0"], result: "partial")
+  const store = Instruction(op: "store8", args: ["x", "1", "255"])
+
+  expect(problem(calculation(read, "partial"))).toEqual(prefix + "load8.")
+  expect(problem(calculation(store, "x"))).toEqual(prefix + "store8.")
+
+  let fn = routine("bytes", ["x"])
+
+  fn.steps = [store, read, finish()]
+
+  expect(problem(fn)).toEqual("")
+
+  fn.steps[0].args = ["x", "1"]
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in bytes. Invalid operands for store8.")
 end
 
 test "the first external call must already have a known signature" do
   const prefix = "BLAST_IR Invalid instruction stream in example. "
 
   expect(malformed("bl_len", ["0"])).toEqual("")
+  expect(malformed("memcpy", ["1", "2"])).toEqual(prefix + "Argument count mismatch for memcpy.")
+  expect(malformed("memset", ["1", "0", "3"])).toEqual(prefix + "Memory operations do not produce a value.")
 
   expect(malformed("bl_function", ["7", "0"])).toEqual(
     prefix + "A function value needs a four-argument entry point."

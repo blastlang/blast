@@ -85,15 +85,6 @@ Word bl_new(Word layout, Word length) {
   return WORD(b);
 }
 
-Word bl_zero_words(SITE, Word length) {
-  if (length < 0) FAIL(1);
-
-  Word result = bl_new(0, length);
-
-  memset(PTR(bl_data(result)), 0, byte_count(0, length));
-  return result;
-}
-
 // A sequential map can throw on its first item even when the full count
 // exceeds a signed word. Reserve at most 1 MiB up front. Larger ranges
 // grow as elements arrive, without evaluating an overflowing length.
@@ -232,25 +223,6 @@ static Word reserve_with_spare(Word address, Word extra, UWord spare) {
 
 Word bl_reserve(Word address, Word extra) {
   return reserve_with_spare(address, extra, UINT64_MAX);
-}
-
-// A full slice can share the existing buffer. A partial slice retains
-// only the selected entries so the rest of its source can be released.
-Word bl_slice(Word input, Word first, Word stop) {
-  if ((UWord)first > (UWord)stop || (UWord)stop > (UWord)bl_len(input)) return 0;
-  if (first == 0 && stop == bl_len(input)) return bl_keep(input);
-
-  Word layout = buffer(input)->layout;
-  Word count = stop - first;
-  Word result = bl_new(layout, count);
-
-  memcpy(TEXT(result), TEXT(input) + byte_count(layout, first), byte_count(layout, count));
-
-  if (layout == 1) {
-    for (Word i = 0; i < count; ++i) bl_keep(bl_get(result, i));
-  }
-
-  return result;
 }
 
 // This item already exists. Count only the elements after it, so even

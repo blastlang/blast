@@ -1,17 +1,9 @@
-Word bl_text(const void *p, size_t size) {
-  Word value = bl_new(-1, size);
-
-  if (size) memcpy(TEXT(value), p, size);
-
-  return value;
-}
-
 static Word external_text(SITE, const char *p) {
   size_t n = strlen(p);
 
   if (!valid_utf8((const Byte *)p, n)) FAIL(5);
 
-  return bl_text(p, n);
+  return bl_from_memory(WORD(p), n);
 }
 
 // Valid UTF-8 has the same unsigned byte order as Unicode scalar values.
@@ -23,34 +15,6 @@ Word bl_text_compare(Word left, Word right) {
   int order = memcmp(TEXT(left), TEXT(right), (size_t)(a < b ? a : b));
 
   return order ? order : (a > b) - (a < b);
-}
-
-Word bl_concat(Word left, Word right) {
-  Word n = bl_len(left), m = bl_len(right);
-  Word value = bl_new(-1, n + m);
-
-  memcpy(TEXT(value), TEXT(left), n);
-  memcpy(TEXT(value) + n, TEXT(right), m);
-  return value;
-}
-
-static Word append_span(Word slot, Word tail, Word first, Word length) {
-  if (!length) return 0;
-
-  // Reservation can move a unique buffer or detach a shared one. The
-  // source bytes always end before the new part of the destination.
-  bool self = *PTR(slot) == tail;
-  Word result = bl_reserve(slot, length);
-  Word n = bl_len(result);
-
-  memcpy(TEXT(result) + n, TEXT(self ? result : tail) + first, length);
-  TEXT(result)[n + length] = 0;
-  buffer(result)->length = n + length;
-  return 0;
-}
-
-Word bl_append(Word slot, Word tail) {
-  return append_span(slot, tail, 0, bl_len(tail));
 }
 
 static size_t integer_digits(char digits[24], Word x) {
@@ -71,7 +35,7 @@ Word bl_int_text(Word x) {
   char digits[24];
   size_t pos = integer_digits(digits, x);
 
-  return bl_text(digits + pos, sizeof(digits) - pos);
+  return bl_from_memory(WORD(digits + pos), sizeof(digits) - pos);
 }
 
 Word bl_append_int(Word slot, Word x) {
@@ -87,11 +51,6 @@ Word bl_append_int(Word slot, Word x) {
   return 0;
 }
 
-static bool boundary(Word text, Word i) {
-  return i == bl_len(text) ||
-    ((UWord)i < (UWord)bl_len(text) && (TEXT(text)[i] & 0xc0) != 0x80);
-}
-
 // Input text was validated at its boundary. Each byte except a UTF-8
 // continuation (10xxxxxx) starts one scalar. Copying a full word supports
 // unaligned offsets without reading past the end of the requested span.
@@ -100,7 +59,7 @@ static inline UWord continuations(UWord bytes) {
 }
 
 Word rt_countScalars(SITE, Word text, Word first, Word stop) {
-  if (stop < first || !boundary(text, first) || !boundary(text, stop)) FAIL(6);
+  if (!bl_valid_span(text, first, stop)) FAIL(6);
 
   const Byte *p = (const Byte *)TEXT(text) + first;
   size_t size = (size_t)(stop - first);
@@ -122,24 +81,8 @@ Word rt_countScalars(SITE, Word text, Word first, Word stop) {
   return count;
 }
 
-static void check_slice(SITE, Word text, Word a, Word b) {
-  if (b < a || !boundary(text, a) || !boundary(text, b)) FAIL(6);
-}
-
-Word rt_sliceBytes(SITE, Word text, Word a, Word b) {
-  check_slice(HERE, text, a, b);
-
-  return bl_slice(text, a, b);
-}
-
-Word bl_append_slice(SITE, Word slot, Word text, Word a, Word b) {
-  check_slice(HERE, text, a, b);
-
-  return append_span(slot, text, a, b - a);
-}
-
 Word rt_findText(SITE, Word text, Word needle, Word start) {
-  if (!boundary(text, start)) FAIL(6);
+  if (!bl_boundary(text, start)) FAIL(6);
   if (bl_len(needle) == 0) return start;
 
   char *p = memmem(TEXT(text) + start, bl_len(text) - start, TEXT(needle), bl_len(needle));
@@ -159,7 +102,7 @@ Word rt_codePoint(SITE, Word c) {
   }
 
   bytes[0] = (n == 1 ? 0 : n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0) | c;
-  return bl_text(bytes, n);
+  return bl_from_memory(WORD(bytes), n);
 }
 
 Word rt_validUtf8(SITE, Word input) {
@@ -173,41 +116,4 @@ Word rt_findByte(SITE, Word input, Word byte, Word start) {
   char *p = memchr(TEXT(input) + start, (int)byte, bl_len(input) - start);
 
   return p ? p - TEXT(input) : -1;
-}
-
-Word rt_joinBytes(SITE, Word pieces) {
-  Word length = 0;
-  Word pos = 0;
-
-  for (Word i = 0; i < bl_len(pieces); ++i) {
-    if (__builtin_add_overflow(length, bl_len(bl_get(pieces, i)), &length)) no_memory();
-  }
-
-  Word out = bl_new(-2, length);
-
-  for (Word i = 0; i < bl_len(pieces); ++i) {
-    Word part = bl_get(pieces, i);
-
-    memcpy(TEXT(out) + pos, TEXT(part), bl_len(part));
-    pos += bl_len(part);
-  }
-
-  return out;
-}
-
-Word rt_pack(SITE, Word items) {
-  Word out = bl_new(-2, bl_len(items));
-
-  for (Word i = 0; i < bl_len(items); ++i) {
-    Word item = bl_get(items, i);
-
-    if ((UWord)item > 255) {
-      bl_drop(out);
-      FAIL(51);
-    }
-
-    TEXT(out)[i] = (Byte)item;
-  }
-
-  return out;
 }

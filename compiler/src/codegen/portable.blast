@@ -84,13 +84,13 @@ func declarations(unit: Unit): text
     end
 
     for step of fn.steps
-      if step.op === "call"
+      if step.op === "call" && step.target !== "memcpy" && step.target !== "memset"
         mut functions.setAt(step.target, step.args.length)
       end
     end
   end
 
-  let out = "#include <stdint.h>\ntypedef int64_t W;\n"
+  let out = "#include <stdint.h>\n#include <string.h>\ntypedef int64_t W;\n"
 
   for name in functions
     out += `W ${name}(${parameters(functions[name])});\n`
@@ -114,6 +114,8 @@ func binary(op: text): text
     return ">="
   else if op === "add"
     return "+"
+  else if op === "sub"
+    return "-"
   else if op === "and"
     return "&"
   else if op === "or"
@@ -170,6 +172,12 @@ func statement(step: Instruction): text
       mut inputs.push(operand(input))
     end
 
+    if target === "memcpy" || target === "memset"
+      const source = (target === "memcpy" ? "(const void *)(intptr_t)" : "(int)") + inputs[1]
+
+      return `${target}((void *)(intptr_t)${inputs[0]}, ${source}, (size_t)${inputs[2]});`
+    end
+
     return lhs + target + "(" + join(inputs, ",") + ");"
   else if op === "label"
     return "L_" + target + ":"
@@ -191,7 +199,13 @@ func statement(step: Instruction): text
 
   const b = operand(args[1])
 
-  if op === "select"
+  if op === "load8"
+    return `${lhs}((const uint8_t *)(intptr_t)${a})[${b}];`
+  else if op === "store8"
+    return `((uint8_t *)(intptr_t)${a})[${b}] = (uint8_t)${operand(args[2])};`
+  else if op === "add" || op === "sub"
+    return `${lhs}(W)((uint64_t)${a} ${binary(op)} (uint64_t)${b});`
+  else if op === "select"
     return `${lhs}${a} ? ${b} : ${operand(args[2])};`
   else if op === "store"
     return `*(W *)(intptr_t)${a} = ${b};`

@@ -169,7 +169,9 @@ The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints av
 
 The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.
 
-The [text runtime](../library/native/text.h) checks both UTF-8 boundaries before changing a destination. When a string supplies its own bytes, the copy uses the buffer after any growth or detachment. The [JSON encoder](../compiler/src/ir/json.blast) also [quotes text](../library/core.blast) directly into the surrounding document.
+The [buffer runtime](../library/buffers.blast) checks both UTF-8 boundaries before changing a destination. When a string supplies its own bytes, the copy uses the buffer after any growth or detachment. The [JSON encoder](../compiler/src/ir/json.blast) also [quotes text](../library/core.blast) directly into the surrounding document.
+
+The same module builds byte sequences and slices of lists. A full slice takes another reference to its source. A shorter slice copies only the selected data and retains the selected owners. The [buffer tests](../tests/compiler/buffer-views.blast) check all 256 byte values and memory use after failed conversions. The compiler restricts untyped byte access to runtime entries and rejects it in bounded code.
 
 ## Word operations
 

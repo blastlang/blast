@@ -1,4 +1,4 @@
-import "std:bytes" { fromText, pack, slice, toText }
+import "std:bytes" { fromText, joinBytes, pack, slice, toText }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 import "std:text" { byteLength, replaceAll, split }
 
@@ -102,6 +102,41 @@ test "sibling tasks can unwind and reuse one shared input" do
   expect(replies[249]).toEqual("x\u0000🚀BLAST_SEPARATOR 12 7")
   expect(replies[254]).toEqual("x\u0000🚀BLAST_UNICODE 14 7")
   expect(replies[255]).toEqual("x\u0000🚀BLAST_RANGE 16 7")
+end
+
+test "packing and joining preserve every octet including zero" do
+  const values = (0..255).map { |i| i }
+  const input = pack(values)
+  const empty = pack([])
+  const copy = joinBytes([empty, slice(input, 0, 127), empty, slice(input, 127, 256), empty])
+
+  expect(copy.length).toEqual(256)
+  expect(joinBytes([]).length).toEqual(0)
+  expect(slice(input, 256, 256)).toEqual(empty)
+
+  for i of 0..255
+    expect(input[i]).toEqual(i)
+    expect(copy[i]).toEqual(i)
+  end
+end
+
+test "a rejected byte releases a partially written buffer" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for value of [-9223372036854775808, -1, 256, 9223372036854775807]
+    try
+      pack([1, 2, 3, value])
+
+      throw "expected rejection"
+    catch error
+      expect(error.code).toEqual("BLAST_RANGE")
+      expect(error.file).toEqual("buffer-views.blast")
+    end
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
 end
 
 print(roundTrip("aé"))

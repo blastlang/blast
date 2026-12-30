@@ -134,6 +134,10 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
       invalid(fn.name, "Argument count mismatch for " + name + ".")
     end
 
+    if (name === "memcpy" || name === "memset") && !step.result.empty?
+      invalid(fn.name, "Memory operations do not produce a value.")
+    end
+
     if name === "bl_function"
       const entry = step.args[0]
 
@@ -145,7 +149,7 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
     return
   end
 
-  if fn.bounded && (op === "add" || op === "offset")
+  if fn.bounded && (op === "add" || op === "sub" || op === "offset")
     invalid(fn.name, "Bounded arithmetic must be checked.")
   end
 
@@ -159,6 +163,10 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
   else if op === "select"
     arity = 3
     result = true
+  else if !fn.bounded && op === "load8"
+    result = true
+  else if !fn.bounded && op === "store8"
+    arity = 3
   else if op === "load"
     arity = 1
     result = true
@@ -166,7 +174,11 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
     if op === "publish" && (!fn.bounded || count !== 2 || step.args[0] !== "out")
       invalid(fn.name, "Only bounded results can be published.")
     end
-  else if findText("|eq|ne|slt|sle|sgt|sge|ult|ugt|add|and|or|xor|offset|", "|" + op + "|", 0) >= 0
+  else if findText(
+    "|eq|ne|slt|sle|sgt|sge|ult|ugt|add|sub|and|or|xor|offset|",
+    "|" + op + "|",
+    0
+  ) >= 0
     result = true
   else if (
     fn.bounded &&

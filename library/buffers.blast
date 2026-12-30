@@ -1,0 +1,199 @@
+import "std:internal" {
+  readWord, writeWord, wordAddress, nextWord, wordBelow, wordSum, wordDifference,
+  readOctet, writeOctet, copyBytes, clearBytes, newBuffer, reserveWords, retainWord, releaseWord, callerFailure
+}
+
+import "./slots" { bl_data, bl_len, bl_get }
+
+export func bl_zero_words(length: int): int
+  if length < 0
+    return callerFailure(1)
+  end
+
+  const result = newBuffer(0, length)
+
+  clearBytes(bl_data(result), wordAddress(0, length))
+
+  return result
+end
+
+// A full slice can share its source. A partial slice owns only the
+// selected entries so the rest of the buffer can be released.
+export func bl_slice(input: int, first: int, stop: int): int
+  if wordBelow(stop, first) || wordBelow(bl_len(input), stop)
+    return 0
+  end
+
+  if first === 0 && stop === bl_len(input)
+    retainWord(input)
+
+    return input
+  end
+
+  const layout = readWord(input, 3)
+  const count = wordDifference(stop, first)
+  const result = newBuffer(layout, count)
+  const data = bl_data(input)
+
+  if layout < 0
+    copyBytes(bl_data(result), wordSum(data, first), count)
+  else
+    copyBytes(bl_data(result), wordAddress(data, first), wordAddress(0, count))
+
+    if layout === 1
+      let i = 0
+
+      while i < count
+        retainWord(bl_get(result, i))
+
+        i = nextWord(i)
+      end
+    end
+  end
+
+  return result
+end
+
+export func bl_from_memory(address: int, length: int): int
+  const result = newBuffer(-1, length)
+
+  if length > 0
+    copyBytes(bl_data(result), address, length)
+  end
+
+  return result
+end
+
+export func bl_concat(left: int, right: int): int
+  const size = bl_len(left)
+  const tail = bl_len(right)
+  const result = newBuffer(-1, wordSum(size, tail))
+  const data = bl_data(result)
+
+  copyBytes(data, bl_data(left), size)
+  copyBytes(wordSum(data, size), bl_data(right), tail)
+
+  return result
+end
+
+export func bl_append_span(address: int, tail: int, first: int, length: int): int
+  if length === 0
+    return 0
+  end
+
+  // Reservation may move the original buffer. A self-append reads the
+  // source from its new location, before the incoming span.
+  const same = readWord(address, 0) === tail
+  const result = reserveWords(address, length)
+  const data = bl_data(result)
+  const size = bl_len(result)
+  const source = same ? data : bl_data(tail)
+  const stop = wordSum(size, length)
+
+  copyBytes(wordSum(data, size), wordSum(source, first), length)
+  writeOctet(data, stop, 0)
+  writeWord(result, 1, stop)
+
+  return 0
+end
+
+export func bl_append(address: int, tail: int): int
+  return bl_append_span(address, tail, 0, bl_len(tail))
+end
+
+export func rt_joinBytes(pieces: int): int
+  const count = bl_len(pieces)
+
+  let length = 0
+  let i = 0
+
+  while i < count
+    length = wordSum(length, bl_len(bl_get(pieces, i)))
+
+    if length < 0
+      return callerFailure(2)
+    end
+
+    i = nextWord(i)
+  end
+
+  const result = newBuffer(-2, length)
+
+  let next = bl_data(result)
+
+  i = 0
+
+  while i < count
+    const piece = bl_get(pieces, i)
+    const size = bl_len(piece)
+
+    copyBytes(next, bl_data(piece), size)
+
+    next = wordSum(next, size)
+    i = nextWord(i)
+  end
+
+  return result
+end
+
+export func rt_pack(items: int): int
+  const length = bl_len(items)
+  const result = newBuffer(-2, length)
+  const data = bl_data(result)
+
+  let i = 0
+
+  while i < length
+    const item = bl_get(items, i)
+
+    if !wordBelow(item, 256)
+      releaseWord(result)
+
+      return callerFailure(51)
+    end
+
+    writeOctet(data, i, item)
+
+    i = nextWord(i)
+  end
+
+  return result
+end
+
+// Text is valid UTF-8 when it enters the runtime. The end position is
+// valid, and every other boundary starts with a non-continuation byte.
+export func bl_boundary(input: int, index: int): bool
+  const length = bl_len(input)
+
+  if index === length
+    return true
+  end
+
+  if !wordBelow(index, length)
+    return false
+  end
+
+  const byte = readOctet(bl_data(input), index)
+
+  return byte < 128 || byte >= 192
+end
+
+export func bl_valid_span(input: int, first: int, stop: int): bool
+  return first <= stop && bl_boundary(input, first) && bl_boundary(input, stop)
+end
+
+export func rt_sliceBytes(input: int, first: int, stop: int): int
+  if !bl_valid_span(input, first, stop)
+    return callerFailure(6)
+  end
+
+  return bl_slice(input, first, stop)
+end
+
+export func bl_append_slice(address: int, input: int, first: int, stop: int): int
+  if !bl_valid_span(input, first, stop)
+    return callerFailure(6)
+  end
+
+  return bl_append_span(address, input, first, wordDifference(stop, first))
+end

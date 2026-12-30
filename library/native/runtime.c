@@ -44,6 +44,12 @@ extern Word bl_append_item(Word, Word);
 extern Word bl_push(SITE, Word, Word);
 extern Word bl_set_at(SITE, Word, Word, Word);
 
+// Implemented in library/buffers.blast.
+extern Word bl_from_memory(Word, Word);
+extern Word bl_concat(Word, Word);
+extern Word bl_boundary(Word, Word);
+extern Word bl_valid_span(Word, Word, Word);
+
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
 extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
@@ -53,8 +59,6 @@ extern Word bl_kind(SITE, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
 Word bl_drop(Word value);
-Word bl_text(const void *p, size_t size);
-Word bl_append(Word slot, Word tail);
 static void stop_workers(void);
 static bool send_all(int fd, Word data);
 static bool valid_utf8(const Byte *p, size_t size);

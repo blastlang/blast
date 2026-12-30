@@ -166,7 +166,7 @@ Word bl_show_float(Word bits) {
         int exponent = (int)strtol(e + 1, NULL, 10);
         length = (int)(e - digits) + snprintf(e, sizeof(digits) - (e - digits), "e%d", exponent);
       }
-      return bl_text(digits, length);
+      return bl_from_memory(WORD(digits), length);
     }
   }
   abort();

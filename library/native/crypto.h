@@ -7,7 +7,7 @@
 Word rt_cryptoVersion(SITE) {
   const char *version = OpenSSL_version(OPENSSL_VERSION);
 
-  return bl_text(version, strlen(version));
+  return bl_from_memory(WORD(version), strlen(version));
 }
 
 static bool canonical_public_key(EVP_PKEY *key, Word input) {

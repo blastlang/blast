@@ -278,7 +278,7 @@ Word rt_canonicalPath(SITE, Word path) {
 
   size_t len = strlen(p);
   bool valid = valid_utf8((const Byte *)p, len);
-  Word out = valid ? bl_text(p, len) : 0;
+  Word out = valid ? bl_from_memory(WORD(p), len) : 0;
 
   free(p);
 
@@ -320,7 +320,7 @@ Word rt_listDir(SITE, Word path) {
       break;
     }
 
-    Word text = bl_text(name, n);
+    Word text = bl_from_memory(WORD(name), n);
 
     bl_push(HERE, WORD(&entries), text);
     bl_drop(text);
