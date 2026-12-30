@@ -110,6 +110,19 @@ Each signed sort allocated three managed buffers. Each ranking allocated four. B
 
 Across six processes per build, mean / largest peak resident memory from `/usr/bin/time -l` was 6,635,520 / 8,011,776 bytes for the initial sort, 6,548,139 / 7,487,488 for inline writes and 5,865,472 / 5,881,856 for radix sort. The executable grew from 171,592 to 188,104 to 190,520 bytes. Scatter's slowest sample increased between the last two measurements. These inputs cover a limited set of key distributions on one machine.
 
+## Table operations
+
+```sh
+./blast bench tables
+./blast bench tables --json | ./blast tests/oracles/tables.blast
+```
+
+The [workload](../bench/tables.blast) visits 32,768 keys in the order `(i * 97391 + 371) % 32768`. It builds tables from integer keys and text names, then checks every row and its original position. Text conversion happens before timing.
+
+For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking the remainder modulo 8192 repeats each key four times. The first quarter of the input is the expected result. For `removeTail` the benchmark removes the last 16 keys from a shared table and checks every lookup in both the new and original versions. Timings end before validation.
+
+The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.

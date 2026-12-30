@@ -1,0 +1,71 @@
+import "std:io" { fail }
+import "std:perf" { bufferCopies, heapAllocs, managedBytes }
+import "std:time" { clockResolutionNanos }
+
+import "./stats" { describe, measurements, report }
+
+export type Series
+  name: text
+  observations: int[] = []
+  allocations: int = 0
+  copies: int = 0
+  bytes: int = 0
+end
+
+export func record(mut series: Series, elapsed: int, before: int, shared: int, bytes: int)
+  const allocations = heapAllocs() - before
+  const copies = bufferCopies() - shared
+  const held = managedBytes() - bytes
+
+  if elapsed < 0
+    fail("The monotonic clock moved backward.")
+  end
+
+  if series.observations.length >= 4
+    series.allocations += allocations
+    series.copies += copies
+
+    if series.observations.length === 4
+      series.bytes = held
+    else if held !== series.bytes
+      fail("The same input retained different amounts of managed storage.")
+    end
+  end
+
+  mut series.observations.push(elapsed)
+end
+
+func result(series: Series): JSON
+  return JSON({
+    name: series.name,
+    ns: measurements(describe(series.observations, 4, 1)),
+    observations: series.observations,
+    allocations: series.allocations,
+    bufferCopies: series.copies,
+    resultBytes: series.bytes
+  })
+end
+
+export func reportSeries(args: text[], rows: int, results: Series[])
+  const host = args[1]
+  const compiler = args[2]
+  const flags = "Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing, managed accounting on"
+  const resolution = clockResolutionNanos()
+
+  if args[0] === "json"
+    printJSON({
+      schema: 1, host, compiler, flags, rows, warmups: 4, samples: 51,
+      clockResolutionNs: resolution, results: results.map { |series| result(series) }
+    })
+  else
+    print(`Blast · ${host} · ${compiler} · ${flags}`)
+    print(`${rows} rows · 51 samples after 4 warmups · clock resolution ${resolution} ns`)
+
+    for series of results
+      const stats = describe(series.observations, 4, 1)
+
+      print(`${series.name} · ${report(stats)}`)
+      print(`51 samples total · ${series.allocations} allocations · ${series.copies} copies · ${series.bytes} bytes per result`)
+    end
+  end
+end

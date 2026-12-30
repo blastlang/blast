@@ -137,6 +137,14 @@ for name in 'sequence?' 'stable?'; do
 done
 ./blast bench ordering --json > "$work/samples.json"
 ./blast tests/oracles/ordering.blast < "$work/samples.json"
+./blast test --mutate --json bench/tables.blast > "$work/tables.json"
+for name in 'indexed?' 'prefix?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/tables.json"
+  done
+done
+./blast bench tables --json > "$work/samples.json"
+./blast tests/oracles/tables.blast < "$work/samples.json"
 ./blast test --mutate --json bench/frames.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"

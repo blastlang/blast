@@ -1,0 +1,35 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["insertInt", "insertText", "uniqueInt", "uniqueText", "uniqueBy", "removeTail"]
+const results = observations(summary, names.length)
+const rows = 32_768
+const words = [4 * rows, 4 * rows, rows, 8192, 8192, 4 * (rows - 16)]
+
+if summary.rows.int() !== rows
+  fail("Unexpected table input length.")
+end
+
+for i in results
+  const result = results[i]
+  const allocations = result.allocations.int()
+  const copies = result.bufferCopies.int()
+  const bytes = result.resultBytes.int()
+
+  if result.name.text() !== names[i] || copies < 0 || copies > allocations
+    fail("Unexpected table operation or invalid copy count.")
+  end
+
+  if allocations < 51 || allocations % 51 !== 0 || copies % 51 !== 0 || bytes < 8 * words[i]
+    fail("Missing allocations, inconsistent counts or incomplete table storage.")
+  end
+
+  if (i < 5 && copies !== 0) || (i === 5 && copies < 3 * 51)
+    fail("The table snapshots do not match the measured copies.")
+  end
+end
+
+print("Verified 306 measurements across table writes, distinct keys and removals.")
