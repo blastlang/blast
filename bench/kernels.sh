@@ -37,30 +37,57 @@ fi
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/blast-kernels.XXXXXXXX")
 trap 'rm -rf "$temporary"' EXIT
 trap 'exit 1' INT TERM HUP
-if [ -z "$output" ]; then output=$temporary/results; fi
-mkdir "$output"
-"$base/blast" build "$base/bench/kernels.blast" -o "$temporary/blast" > /dev/null
-"$base/blast" build "$base/bench/check-kernels.blast" -o "$temporary/check" > /dev/null
+# A comparison uses the exact programs behind the published measurements.
+# Stage private copies before compiling anything. A standalone distribution
+# can use an exported directory without a checkout or a network connection.
+read_fixture() {
+  if [ -n "${BLAST_KERNEL_REFERENCES:-}" ]; then
+    [ -f "$BLAST_KERNEL_REFERENCES/$1" ] && cat < "$BLAST_KERNEL_REFERENCES/$1"
+  elif [ -e "$base/.git" ]; then
+    GIT_NO_LAZY_FETCH=1 git --no-replace-objects -C "$base" cat-file blob "$revision:bench/reference/$1" 2>/dev/null
+  else
+    return 1
+  fi
+}
+
+stage_fixture() {
+  if ! read_fixture "$1" > "$ref/$1"; then
+    printf '%s\n' 'Set BLAST_KERNEL_REFERENCES to the exported comparison directory described in docs/PERFORMANCE.md.' >&2
+    exit 2
+  fi
+  if [ "$(blast_digest < "$ref/$1")" != "$2" ]; then
+    printf 'Comparison input %s differs from the recorded source.\n' "$1" >&2
+    exit 2
+  fi
+}
 
 languages=blast
 if [ "$compare" = yes ]; then
-  ref=$base/bench/reference
+  revision=454962412cc16a7e6c4772e2d7577d3e143ba4e6
+  ref=$temporary/reference
+  mkdir -p "$ref/blood"
+  stage_fixture kernels.rs 0d1430964b7be3dadbe5c04cf7789d54ef9afa25e5fa30ee559fd9b625314dac
+  stage_fixture blood/main.blood dfd33e0bf6cc41d539b9a04b7db275b09b132e44272b247b81d0aa1587ce25f4
+  stage_fixture blood/package.blood 019689311a7a958adfdd75eaeea64e8d45c0fd696c348028856dc9500baf323b
   rust=${RUSTC:-rustc}
   blood=${BLOOD:-blood}
-  if [ ! -f "$ref/kernels.rs" ] || [ ! -f "$ref/blood/main.blood" ]; then
-    printf '%s\n' 'The comparison fixtures are in the full development checkout.' >&2
-    exit 2
-  fi
   if ! command -v "$rust" > /dev/null 2>&1 || ! command -v "$blood" > /dev/null 2>&1; then
     printf '%s\n' 'Comparison needs rustc and blood. Set RUSTC and BLOOD to installed executables.' >&2
     exit 2
   fi
   blood=$(command -v "$blood")
   case "$blood" in /*) ;; *) blood=$PWD/$blood ;; esac
+fi
+
+if [ -z "$output" ]; then output=$temporary/results; fi
+mkdir "$output"
+"$base/blast" build "$base/bench/kernels.blast" -o "$temporary/blast" > /dev/null
+"$base/blast" build "$base/bench/check-kernels.blast" -o "$temporary/check" > /dev/null
+
+if [ "$compare" = yes ]; then
   "$rust" --edition=2021 -C opt-level=3 -C overflow-checks=yes "$ref/kernels.rs" -o "$temporary/rust"
-  mkdir "$temporary/fixture" "$temporary/home"
-  cp "$ref/blood/main.blood" "$ref/blood/package.blood" "$temporary/fixture/"
-  (cd "$temporary/fixture"; HOME="$temporary/home" "$blood" build --offline --release --opt 3 -o ../blood) \
+  mkdir "$temporary/home"
+  (cd "$ref/blood"; HOME="$temporary/home" "$blood" build --offline --release --opt 3 -o "$temporary/blood") \
     > "$output/blood-build.log"
   languages='blast rust blood'
 fi
@@ -86,6 +113,7 @@ fi
   printf 'Workload SHA-256: '
   blast_digest < "$base/bench/kernels.blast"
   if [ "$compare" = yes ]; then
+    printf 'Comparison source: %s\n' "$revision"
     "$rust" -V
     printf '%s\n' 'rustc --edition=2021 -C opt-level=3 -C overflow-checks=yes'
     "$blood" --version
@@ -94,6 +122,8 @@ fi
     blast_digest < "$ref/kernels.rs"
     printf 'Blood fixture SHA-256: '
     blast_digest < "$ref/blood/main.blood"
+    printf 'Blood package SHA-256: '
+    blast_digest < "$ref/blood/package.blood"
   fi
 } > "$output/environment.txt"
 

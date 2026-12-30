@@ -102,6 +102,21 @@ native examples/hello.blast > "$work/out"
 printf 'Hello, World!\n' > "$work/want"
 cmp "$work/out" "$work/want"
 native self-test
+native bench kernels --json > "$work/series"
+grep -qF '"language":"blast"' "$work/series"
+result=0
+native bench kernels --compare "$work/no-fixtures" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+test ! -e "$work/no-fixtures"
+grep -qF 'BLAST_KERNEL_REFERENCES' "$work/error"
+mkdir "$work/changed fixtures"
+printf '%s\n' 'changed' > "$work/changed fixtures/kernels.rs"
+result=0
+env -i PATH="$PATH" HOME="$work/user" BLAST_KERNEL_REFERENCES="$work/changed fixtures" \
+  ./blast bench kernels --compare "$work/invalid" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 2
+test ! -e "$work/invalid"
+grep -qF 'kernels.rs differs from the recorded source' "$work/error"
 native bench files --json > "$work/result"
 grep -qF '"checkedBatchesPerMode":54' "$work/result"
 grep -qF '"allocations":0,"bufferCopies":0,"liveDelta":0' "$work/result"

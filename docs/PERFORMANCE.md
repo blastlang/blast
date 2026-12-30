@@ -20,13 +20,21 @@ The [workload](../bench/kernels.blast) reads a seed at runtime. Each of six proc
 
 ### Compare native programs
 
-The development checkout includes original [Rust](../bench/reference/kernels.rs) and [Blood](../bench/reference/blood/main.blood) implementations. Supply installed `rustc` and `blood` commands, or set `RUSTC` and `BLOOD` to absolute paths. The [runner](../bench/kernels.sh) builds the Blood fixture offline in a temporary directory. The standalone compiler distribution includes the Blast workload and checker.
+The Blast workload and checker run on their own. For a three-language comparison, supply installed `rustc` and `blood` commands, or set `RUSTC` and `BLOOD` to absolute paths. The [runner](../bench/kernels.sh) reads the original [comparison programs](https://github.com/blastlang/blast/tree/454962412cc16a7e6c4772e2d7577d3e143ba4e6/bench/reference) from local Git history. It checks each file against its recorded digest and builds both programs offline in a temporary directory.
 
 ```sh
 work="$(mktemp -d)"
 ./blast bench kernels --compare "$work/runs" --json
 cat "$work/runs/environment.txt"
 cat "$work/runs/order.txt"
+```
+
+For a shallow checkout or standalone distribution, export the three files once in a full checkout. Copy that directory to the machine running the comparison and set `BLAST_KERNEL_REFERENCES` to its location. The runner checks an explicit directory even when local Git history is available.
+
+```sh
+refs="$(mktemp -d)"
+git archive 454962412cc16a7e6c4772e2d7577d3e143ba4e6:bench/reference | tar -x -C "$refs"
+export BLAST_KERNEL_REFERENCES="$refs"
 ```
 
 Each seed runs once per language. The six seeds in order are 1, 17, 65521, 90000003, 12345 and 2147483600. The runner uses all six permutations of the language order. Each `.samples` file retains the seed, minimum positive increment observed in 10,000 clock reads, sample number, four result and nanosecond pairs, and whole-process peak RSS in bytes. A clock step or RSS reported as 0 means the measurement was unavailable. Timed zeroes stay in the sample count and can be below clock resolution. On Linux, peak RSS collection requires GNU time. Summaries report `null` when RSS is unavailable. Review the raw observations and avoid comparing runs with different inputs or build options.
