@@ -87,6 +87,16 @@ for name in 'sumFits?' 'differenceFits?' 'productFits?'; do
   done
 done
 ./blast test tests/compiler/folding.blast
+./blast test compiler/src/ir/fractions.blast
+./blast test tests/compiler/fractions.blast
+./blast tests/compiler/fractions.blast > "$work/observed"
+printf '%s\n' '218394' '1001/60000 s' | cmp - "$work/observed"
+./blast emit tests/compiler/fractions.blast > "$work/fractions"
+test "$(grep -c '^words ratio_.* \[1001, 60000\]$' "$work/fractions")" = 1
+if grep -Eq 'call bl_(exact|fraction)\(' "$work/fractions"; then
+  printf '%s\n' 'A constant fraction was still built at runtime.' >&2
+  exit 1
+fi
 ./blast tests/oracles/folding.blast > "$work/observed"
 printf '%s\n' observed '[26,3,4607182418800017408,0]' > "$work/answers"
 cmp "$work/answers" "$work/observed"

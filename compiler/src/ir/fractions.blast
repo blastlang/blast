@@ -1,0 +1,245 @@
+import "std:math" { quotient }
+import "std:text" { codePoint }
+
+import "../check/numbers" { Fraction }
+import "./folding" { sumFits?, differenceFits?, productFits? }
+import "./program" { Data, Instruction, Unit }
+import "./verify" { immediate }
+
+const low = -9223372036854775808
+const scale = 1_000_000_000_000_000_000
+
+// Only fold calculations we can prove in signed words. The runtime
+// uses wider intermediates and reports failures at the original site.
+func reduced(n: int, d: int, decimal: bool): Fraction?
+  if d === 0 || d === low || (n === low && d < 0)
+    return nil
+  end
+
+  const bottom = d < 0 ? -d : d
+  const top = d < 0 ? -n : n
+  const mod = top % bottom
+
+  let a = bottom
+  let b = mod < 0 ? -mod : mod
+
+  while b !== 0
+    const rem = a % b
+
+    a = b
+    b = rem
+  end
+
+  const denominator = quotient(bottom, a)
+
+  if decimal && scale % denominator !== 0
+    return nil
+  end
+
+  return Fraction(top: quotient(top, a), bottom: denominator)
+end
+
+func arithmetic(op: text, x: Fraction, y: Fraction, decimal: bool): Fraction?
+  if op === "*"
+    if productFits?(x.top, y.top) && productFits?(x.bottom, y.bottom)
+      return reduced(x.top * y.top, x.bottom * y.bottom, decimal)
+    end
+
+    return nil
+  end
+
+  if !productFits?(x.top, y.bottom) || !productFits?(y.top, x.bottom)
+    return nil
+  end
+
+  const a = x.top * y.bottom
+  const b = y.top * x.bottom
+
+  if op === "/"
+    return reduced(a, b, decimal)
+  end
+
+  if !productFits?(x.bottom, y.bottom)
+    return nil
+  end
+
+  const denominator = x.bottom * y.bottom
+
+  return match op
+    "+" if sumFits?(a, b) => reduced(a + b, denominator, decimal)
+    "-" if differenceFits?(a, b) => reduced(a - b, denominator, decimal)
+    "%" if b !== 0 => reduced(a % b, denominator, decimal)
+    _ => nil
+  end
+end
+
+func scalar(name: text, x: Fraction, y: Fraction): text
+  if !productFits?(x.top, y.bottom) || !productFits?(y.top, x.bottom)
+    return ""
+  end
+
+  const a = x.top * y.bottom
+  const b = y.top * x.bottom
+
+  if name === "bl_compare"
+    return a < b ? "-1" : a > b ? "1" : "0"
+  end
+
+  if b === 0 || (a === low && b === -1)
+    return ""
+  end
+
+  return text(quotient(a, b))
+end
+
+// Fractions use the same immutable two-word layout as module constants.
+// Give a unit one shared copy of each new pair. Only live pairs are emitted.
+export type Fractions
+  values: Fraction[by text] = []
+  symbols: text[by text] = []
+  reserved: bool[by text] = []
+  data: Data[] = []
+
+  mut func intern(owner: text, number: Fraction): text
+    const top = text(number.top)
+    const bottom = text(number.bottom)
+    const key = top + "/" + bottom
+
+    if const found = this.symbols.get(key)
+      return found
+    end
+
+    const prefix = "ratio_" + owner + "_"
+
+    let next = this.data.length
+
+    while this.reserved.has?(prefix + text(next))
+      next += 1
+    end
+
+    const name = prefix + text(next)
+    const address = "&" + name
+
+    mut this.reserved.setAt(name, true)
+    mut this.values.setAt(address, number)
+    mut this.symbols.setAt(key, address)
+    mut this.data.push(Data(name, kind: "words", words: [top, bottom], text: ""))
+
+    return address
+  end
+
+  mut func fold(owner: text, step: Instruction): text
+    const args = step.args
+    const name = step.target
+
+    if name === "bl_fraction"
+      if immediate(args[0]) && immediate(args[1]) && int(args[1]) > 0
+        return mut this.intern(owner, Fraction(top: int(args[0]), bottom: int(args[1])))
+      end
+    else if name === "bl_exact"
+      const x = this.values.get(args[3])
+      const y = this.values.get(args[4])
+
+      if x !== nil && y !== nil && immediate(args[2]) && (args[5] === "0" || args[5] === "1")
+        const code = int(args[2])
+
+        if code < 0 || code > 127
+          return ""
+        end
+
+        if const number = arithmetic(codePoint(code), x, y, args[5] === "1")
+          return mut this.intern(owner, number)
+        end
+      end
+    else if name === "bl_neg"
+      if const x = this.values.get(args[2])
+        if x.top !== low
+          return mut this.intern(owner, Fraction(top: -x.top, bottom: x.bottom))
+        end
+      end
+    else if name === "bl_compare" || name === "bl_quotient"
+      const index = name === "bl_compare" ? 0 : 2
+      const x = this.values.get(args[index])
+      const y = this.values.get(args[index + 1])
+
+      if x !== nil && y !== nil
+        return scalar(name, x, y)
+      end
+    else if name === "bl_get"
+      if const x = this.values.get(args[0])
+        if args[1] === "0" || args[1] === "1"
+          return text(args[1] === "0" ? x.top : x.bottom)
+        end
+      end
+    end
+
+    return ""
+  end
+end
+
+export func fractions(input: Unit): Fractions
+  let pool = Fractions()
+
+  for item of input.data
+    if item.name.startsWith?("ratio_")
+      mut pool.reserved.setAt(item.name, true)
+    end
+
+    // Existing two-word data includes module-level decimal constants.
+    // Their words are immutable and only exact operations interpret
+    // the pair as a numerator and denominator.
+    if item.kind === "words"
+      const words = item.words ?? []
+
+      if words.length === 2 && int(words[1]) > 0
+        const number = Fraction(top: int(words[0]), bottom: int(words[1]))
+
+        mut pool.values.setAt("&" + item.name, number)
+      end
+    end
+  end
+
+  for fn of input.routines
+    if fn.name.startsWith?("ratio_")
+      mut pool.reserved.setAt(fn.name, true)
+    end
+  end
+
+  return pool
+end
+
+test "folding reduces signs and leaves nondecimal or oversized computations to the runtime" do
+  const half = Fraction(top: 1, bottom: 2)
+  const high = Fraction(top: 9223372036854775807, bottom: 1)
+  const one = Fraction(top: 1, bottom: 1)
+  const three = Fraction(top: 3, bottom: 1)
+
+  expect(reduced(2, -4, true)).toEqual(Fraction(top: -1, bottom: 2))
+  expect(reduced(0, 45, true)).toEqual(Fraction(top: 0, bottom: 1))
+  expect(arithmetic("+", half, half, true)).toEqual(one)
+  expect(arithmetic("/", one, three, true)).toEqual(nil)
+  expect(arithmetic("/", one, three, false)).toEqual(Fraction(top: 1, bottom: 3))
+  expect(arithmetic("+", high, one, false)).toEqual(nil)
+  expect(arithmetic("*", high, three, true)).toEqual(nil)
+  expect(arithmetic("+", high, half, true)).toEqual(nil)
+  expect(scalar("bl_compare", half, high)).toEqual("")
+end
+
+test "separate routines share one constant without taking an existing name" do
+  let pool = Fractions()
+
+  mut pool.reserved.setAt("ratio_a_0", true)
+
+  const item = Instruction(op: "call", target: "bl_fraction", args: ["1", "2"])
+  const first = mut pool.fold("a", item)
+  const other = mut pool.fold("b", item)
+  const read = Instruction(op: "call", target: "bl_get", args: [other, "1"])
+  const word = mut pool.fold("b", read)
+  const unknown = mut pool.fold("b", item.with(args: ["n", "1"]))
+
+  expect(pool.data.length).toEqual(1)
+  expect(first).toEqual("&ratio_a_1")
+  expect(other).toEqual(first)
+  expect(word).toEqual("2")
+  expect(unknown).toEqual("")
+end

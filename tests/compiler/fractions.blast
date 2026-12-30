@@ -1,0 +1,94 @@
+import "std:math" { quotient }
+import "std:perf" { heapAllocs, bufferCopies, liveObjects, managedBytes }
+
+func sum(repeat: int): int
+  let result = 0
+
+  repeat.times do |i|
+    const delta = 1 / (60_000.hz / 1001)
+    const limit = 3.s + 0.5.ms
+    const speed = 36.kmh
+    const price = 3.75 * 2.0 - 0.25
+    const rest = 13.ms % 5.ms
+
+    if speed === 10.mps && price === 7.25 && rest === 3.ms
+      result += quotient(limit, delta) + (i % 7)
+    end
+  end
+
+  return result
+end
+
+func period(): Duration
+  return 1 / (60_000.hz / 1001)
+end
+
+func failure(evaluate: () => text): text
+  try
+    return evaluate()
+  catch error
+    return error.code
+  end
+end
+
+test "constant decimal and unit calculations allocate no temporary fractions" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const result = sum(1200)
+  const allocated = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  expect(result).toEqual(218394)
+  expect(allocated).toEqual(0)
+  expect(copied).toEqual(0)
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "a shared constant survives updates to a list, closure captures and worker results" do
+  let samples = [period(), 1.s / 3]
+
+  const saved = samples
+  const read = { || samples[0] }
+
+  samples[0] += 1.s
+
+  expect(text(read())).toEqual("1001/60000 s")
+  expect(text(saved[0])).toEqual("1001/60000 s")
+  expect(text(samples[0])).toEqual("61001/60000 s")
+
+  const quantities = await parallel(0..63, limit: 4) do |i|
+    return i.even? ? period() : 1.s / 7
+  end
+
+  expect(quantities.length).toEqual(64)
+  expect(text(quantities[62])).toEqual("1001/60000 s")
+  expect(text(quantities[63])).toEqual("1/7 s")
+end
+
+test "large intermediate values still use the full width of the runtime" do
+  const big = 9223372036854775807.s
+  const minimum = (-9223372036854775808).s
+
+  expect(text(big / 2 + big / 2)).toEqual("9223372036854775807 s")
+  expect(text(minimum % -1.s)).toEqual("0 s")
+  expect(text(1.s / 9223372036854775807)).toEqual("1/9223372036854775807 s")
+  expect(text(-7.ms % 3.ms)).toEqual("-0.001 s")
+  expect(text(-10.s / -4.s)).toEqual("2.5")
+end
+
+test "an exceptional calculation remains catchable even when a later operand absorbs it" do
+  expect(failure { || text((-9223372036854775808).s / -1) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text((9223372036854775807.s + 1.s) * 0) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(1.s / 9223372036854775807 / 2) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(quotient((-9223372036854775808).s, -1.s)) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(12.s / 0) }).toEqual("BLAST_ZERO")
+  expect(failure { || text(2.ms % 0.ms) }).toEqual("BLAST_ZERO")
+  expect(failure { || text((0.5 + 0.5) / 3.0) }).toEqual("BLAST_INEXACT")
+  expect(failure { || text((1.s / 3) / (1.s / 7)) }).toEqual("BLAST_INEXACT")
+end
+
+print(sum(1200))
+print(period())

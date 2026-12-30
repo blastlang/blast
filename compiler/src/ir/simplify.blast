@@ -3,6 +3,7 @@ import "std:text" { startsWith }
 
 import "./program" { Data, Instruction, Routine, Unit, emptyUnit, routine }
 import "./folding" { constantWord, identity, unaryWord }
+import "./fractions" { Fractions, fractions }
 import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
@@ -115,8 +116,14 @@ func integerResult(name: text, left: text, right: text): text
   return identity(name, left, right)
 end
 
-func knownCall(step: Instruction): text
+func knownCall(step: Instruction, owner: text, mut pool: Fractions): text
   const args = step.args
+
+  if step.target === "bl_fraction" || step.target === "bl_exact" || step.target === "bl_neg" ||
+    step.target === "bl_quotient" || step.target === "bl_compare" ||
+    (step.target === "bl_get" && startsWith(args[0], "&"))
+    return mut pool.fold(owner, step)
+  end
 
   if args.length === 3
     if step.target === "rt_floatBits"
@@ -238,7 +245,7 @@ func logical(step: Instruction): Instruction
   return Instruction(op, args, result: step.result, line: step.line)
 end
 
-func rewrite(fn: Routine): Routine
+func rewrite(fn: Routine, mut pool: Fractions): Routine
   const steps = directBranches(reachable(fn.steps), fn.slots)
   const promoted = promotable(fn, steps)
 
@@ -290,7 +297,7 @@ func rewrite(fn: Routine): Routine
       step = Instruction(op: "jump", args: [], target: dest, line: step.line)
       folded = true
     else if step.op === "call" && !step.result.empty?
-      const known = knownCall(step)
+      const known = knownCall(step, fn.name, mut pool)
 
       if !known.empty?
         mut aliases.setAt(step.result, known)
@@ -366,7 +373,7 @@ end
 
 // Rewrite a reachable function before following its references so dead
 // branches and folded calls keep neither callees nor source sites alive.
-func referenced(mut routines: Routine[], data: Data[]): bool[by text]
+func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): bool[by text]
   let used: bool[by text] = []
   let functions: int[by text] = []
   let work = stack<text>([])
@@ -395,7 +402,7 @@ func referenced(mut routines: Routine[], data: Data[]): bool[by text]
 
     if functions.has(name)
       const index = functions[name]
-      const fn = rewrite(routines[index])
+      const fn = rewrite(routines[index], mut pool)
 
       mut routines.setAt(index, fn)
 
@@ -442,8 +449,9 @@ export func simplify(input: Unit): Unit
   verify(input)
 
   let routines = input.routines
+  let pool = fractions(input)
 
-  const used = referenced(mut routines, input.data)
+  const used = referenced(mut routines, input.data, mut pool)
 
   let out = emptyUnit()
 
@@ -454,6 +462,12 @@ export func simplify(input: Unit): Unit
   end
 
   for item of input.data
+    if used.has("&" + item.name)
+      mut out.data.push(item)
+    end
+  end
+
+  for item of pool.data
     if used.has("&" + item.name)
       mut out.data.push(item)
     end

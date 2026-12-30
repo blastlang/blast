@@ -40,6 +40,8 @@ The general sort builds short ordered runs of row indexes, then merges adjacent 
 
 The [verifier](../compiler/src/ir/verify.blast) checks operand names, arities and control flow. A [simplification pass](../compiler/src/ir/simplify.blast) removes unreachable blocks and promotes eligible scalar locals. The [allocator](../compiler/src/codegen/allocation.blast) tracks values across calls and loops. The [backend](../compiler/src/codegen/native.blast) emits Arm64 or x86-64 instructions and writes Mach-O or ELF objects. The driver builds the C runtime and links the program. A [bounded function](BOUNDED.md) uses a smaller profile and a caller-supplied destination. The [bootstrap checks](BOOTSTRAP.md) compare three successive generations. Independent input and output fixtures test what those compilers actually do.
 
+The [exact arithmetic pass](../compiler/src/ir/fractions.blast) stores equal literal fractions once per compilation unit. For example, `1 / (60000.hz / 1001)` becomes a shared pair of integers, `1001` and `60000`. The compiler folds a calculation only when it can prove each intermediate fits in a signed word and the result is representable. Other calculations use the runtime's wider intermediates and keep their original error locations. The [fraction tests](../tests/compiler/fractions.blast) cover heap use, shared constants and failures.
+
 Try changing just the operator. Both expressions parse. The second command should stop at the plus sign during type checking.
 
 ```sh
