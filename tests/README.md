@@ -33,6 +33,7 @@ Use these pairs for single-file compiler errors. Keep checks that need a running
 /bin/sh tests/check-core.sh
 /bin/sh tests/check-lazy.sh
 /bin/sh tests/check-workspace.sh
+/bin/sh tests/check-trial.sh
 /bin/sh tests/check-documents.sh
 /bin/sh tests/check-store.sh
 /bin/sh tests/check-http.sh

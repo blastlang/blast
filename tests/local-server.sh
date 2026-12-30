@@ -11,6 +11,8 @@ stop_server() {
 }
 
 start_server() {
+  # Clear a previous address before the parent can start polling.
+  : > server.url
   "$@" > server.url 2> server.err &
   server_pid=$!
   attempt=0

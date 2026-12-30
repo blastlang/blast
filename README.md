@@ -80,6 +80,7 @@ Coming from TypeScript? [Write your first Blast program](docs/TYPESCRIPT.md) usi
 | [Load on first use](docs/SYNTAX.md#lazy-values) | Run `./blast examples/lazy.blast` with no arguments, then try a price file and several items. |
 | [Values and methods](examples/player.blast) | Edit a copy with `mut`. The original score stays at 100. |
 | [One rule shared by a CLI and an HTTP server](docs/WORKSPACES.md#share-a-scoring-rule) | Preview an award with `./blast run --frozen --package player-cli examples/workspace Nova 100 400`. |
+| [Time Trial](docs/TIME_TRIAL.md) | Score a recording, watch the ghost cross 24 gates and share a leaderboard between the CLI and browser. |
 | [Scoring](examples/qualifying.blast) | Run `./blast examples/qualifying.blast 74000 1`, then add a millisecond. [Test the rule](docs/LAB.md) against known mistakes. |
 | [Iteration](examples/laps.blast) | Use `50.times do` and interpolate a lap number. |
 | [Batches](examples/batches.blast) | Process three orders at a time, limit work to two concurrent calls and [keep each result](docs/SYNTAX.md#collect-every-result). |

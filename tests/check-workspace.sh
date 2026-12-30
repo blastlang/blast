@@ -331,4 +331,5 @@ reject BLAST_BOUNDARY check "$entry"
 printf '%s\n' 'import "npm:sample" { greet };' > "$entry"
 reject BLAST_PROVIDER check "$entry"
 /bin/sh tests/check-players.sh
+/bin/sh tests/check-trial.sh
 printf '%s\n' 'Workspace contracts passed.'

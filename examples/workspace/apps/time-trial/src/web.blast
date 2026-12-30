@@ -1,0 +1,85 @@
+import "std:async" { deadline }
+import "std:database" { Database }
+import "std:http" { Request, Response, html, json, serve }
+import "std:text" { sliceBytes }
+
+import "workspace:trial" { Recording }
+import "./season" { Season, submit }
+import "./view" { page }
+
+func missing(): Response
+  return json({error: "notFound"}).withStatus(404)
+end
+
+func record(request: Request, db: Database<Season>): Response
+  return request.withJSON<Recording>(invalid: "invalidRun") do |run|
+    return match submit(db, run, deadline(2.s))
+      saved(score) => json(score).withStatus(201)
+      repeated(score) => json(score)
+      rejected(reason) => json({error: reason}).withStatus(422)
+      conflict(reason) => json({error: reason}).withStatus(409)
+    end
+  end
+end
+
+func handle(request: Request, db: Database<Season>): Response
+  const path = request.path
+
+  if request.method === "POST"
+    if path === "/runs"
+      return record(request, db)
+    end
+
+    return missing()
+  end
+
+  const snapshot = db.snapshot()
+  const season = snapshot.data
+  const course = season.current()
+
+  if path === "/course"
+    return json(course)
+  end
+
+  if path === "/runs"
+    const id = request.query.get("course") ?? course.id
+
+    return json(season.best(id))
+  end
+
+  if path.startsWith?("/runs/")
+    const id = sliceBytes(path, 6, path.byteLength)
+
+    if const lap = season.lap(id)
+      return json(lap)
+    end
+
+    return missing()
+  end
+
+  if path === "/standings"
+    return json(season.standings())
+  end
+
+  if path === "/"
+    const id = request.query.get("lap")
+
+    if id !== nil && season.lap(id).nil?
+      return missing()
+    end
+
+    return html(page(season, snapshot.revision, id))
+  end
+
+  return missing()
+end
+
+export func startServer(port: int, db: Database<Season>)
+  serve(port) do |request|
+    try
+      return handle(request, db)
+    catch error when error.code === "BLAST_DEADLINE" || error.code === "BLAST_CANCELLED"
+      return json({error: "retry"}).withStatus(503)
+    end
+  end
+end

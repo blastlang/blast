@@ -1,0 +1,549 @@
+import "std:async" { Cancellation, cancellation, deadline }
+import "std:math" { quotient }
+import "std:regex" { regex }
+import "std:time" { TickClock, tickClock }
+
+import "workspace:racing" { Lap, qualifies }
+
+export type Course
+  id: text
+  gates: int[]
+
+  func valid?
+    return identifier?(this.id) && this.gates.length === 24 &&
+      this.gates.all? { |lane| lane >= 1 && lane <= 5 }
+  end
+end
+
+export func identifier?(value: text)
+  return value.byteLength <= 32 && regex("^[a-z0-9][a-z0-9-]*$").matches?(value)
+end
+
+export func ridge(): Course
+  return Course(
+    id: "ridge",
+    gates: [3, 2, 1, 2, 4, 5, 3, 1, 2, 3, 5, 4, 2, 1, 3, 5, 4, 3, 1, 2, 4, 5, 2, 3]
+  )
+end
+
+export enum Direction
+  left
+  right
+end
+
+export type Turn
+  ms: int
+  move: Direction
+end
+
+export type Recording
+  id: text
+  course: text
+  driver: text
+  turns: Turn[]
+end
+
+export type Split
+  ms: int
+  lane: int
+end
+
+export type Result
+  rawMs: int
+  cones: int
+  adjustedMs: int
+  qualified: bool
+  splits: Split[]
+end
+
+export enum Verdict
+  finished(result: Result)
+  invalid(reason: text)
+end
+
+export type Position
+  ms: int
+  lane: int
+  passed: int
+  cones: int
+  meters: int
+  nextMs: int
+end
+
+export type Race
+  private course: Course
+  private splits: Split[]
+  private lane: int = 3
+  private cones: int = 0
+  private reached: int = -1
+  private lastTurn: int = -150
+  private crossing: int = 3000
+  private interval: int = 3000
+
+  func finished?
+    return this.splits.length === this.course.gates.length
+  end
+
+  func position(): Position
+    const now = this.reached.negative? ? 0 : this.reached
+    const passed = this.splits.length
+    const start = this.crossing - this.interval
+    const progress = this.finished? ? 0 : quotient((now - start) * 60, this.interval)
+
+    return Position(
+      ms: now, lane: this.lane, passed, cones: this.cones,
+      meters: passed * 60 + progress, nextMs: this.crossing
+    )
+  end
+
+  // Each gate is 60 m from the previous one. A clean line raises the
+  // speed from 20 to 25 to 30 m/s. A miss resets it to 20 m/s.
+  private mut func cross()
+    const target = this.course.gates[this.splits.length]
+
+    mut this.splits.push(Split(ms: this.crossing, lane: this.lane))
+
+    if target !== this.lane
+      this.cones += 1
+      this.interval = 3000
+    else
+      this.interval = this.interval === 3000 ? 2400 : 2000
+    end
+
+    if !this.finished?
+      this.crossing += this.interval
+    end
+  end
+
+  mut func advanceTo(ms: int)
+    if ms < this.reached
+      throw "Race time cannot move backward."
+    end
+
+    while !this.finished? && this.crossing <= ms
+      mut this.cross()
+    end
+
+    this.reached = this.finished? ? this.crossing : ms
+  end
+
+  // A turn on the line counts. Resolve only earlier crossings first.
+  mut func steer(turn: Turn): text?
+    if turn.ms < 0 || turn.ms > 72_000 || turn.ms <= this.reached ||
+      turn.ms - this.lastTurn < 150
+      return "invalidTime"
+    end
+
+    const lane = this.lane + (turn.move === .left ? -1 : 1)
+
+    if lane < 1 || lane > 5
+      return "outsideTrack"
+    end
+
+    mut this.advanceTo(turn.ms - 1)
+
+    if this.finished?
+      return "afterFinish"
+    end
+
+    this.lastTurn = turn.ms
+    this.lane = lane
+
+    mut this.advanceTo(turn.ms)
+
+    return nil
+  end
+
+  func result(): Result
+    if !this.finished?
+      throw "Finish all gates before scoring a lap."
+    end
+
+    const lap = Lap(raw: this.reached.ms, cones: this.cones)
+
+    return Result(
+      rawMs: this.reached,
+      cones: this.cones,
+      adjustedMs: quotient(lap.adjusted(), 1.ms),
+      qualified: qualifies(lap),
+      splits: this.splits
+    )
+  end
+end
+
+export func start(course: Course): Race
+  if !course.valid?
+    throw "Expected a named course with 24 gates in lanes 1 through 5."
+  end
+
+  return Race(course, splits: [])
+end
+
+export func driverName?(name: text)
+  return !name.empty? && name.length <= 24 && name.trim() === name &&
+    !regex("[\u0000-\u001f\u007f-\u009f]").matches?(name)
+end
+
+export func judge(course: Course, run: Recording, cancel: Cancellation): Verdict
+  cancel.check()
+
+  if run.course !== course.id
+    return .invalid(reason: "wrongCourse")
+  end
+
+  if !identifier?(run.id) || !driverName?(run.driver)
+    return .invalid(reason: "invalidDriverOrID")
+  end
+
+  if run.turns.length > 481
+    return .invalid(reason: "tooManyTurns")
+  end
+
+  let race = start(course)
+
+  for turn of run.turns
+    cancel.check()
+
+    const problem = mut race.steer(turn)
+
+    if problem !== nil
+      return .invalid(reason: problem)
+    end
+  end
+
+  mut race.advanceTo(72_000)
+
+  cancel.check()
+
+  return .finished(result: race.result())
+end
+
+export type Playback
+  private clock: TickClock
+  private race: Race
+  private turns: Turn[]
+  private cursor: int = 0
+  private elapsed: Duration
+  private cancel: Cancellation
+
+  func position(): Position
+    return this.race.position()
+  end
+
+  func finished?
+    return this.race.finished?
+  end
+
+  func result(): Result
+    return this.race.result()
+  end
+
+  private mut func applyThrough(now: int)
+    while this.cursor < this.turns.length && this.turns[this.cursor].ms <= now
+      const reason = mut this.race.steer(this.turns[this.cursor])
+
+      if reason !== nil
+        throw reason
+      end
+
+      this.cursor += 1
+    end
+
+    mut this.race.advanceTo(now)
+  end
+
+  // Accept cancellation between complete frames. Never publish part
+  // of a frame after consuming only some of its steering inputs.
+  mut func advance(elapsed: Duration): int
+    this.cancel.check()
+
+    if this.finished?
+      return 0
+    end
+
+    const count = mut this.clock.advance(elapsed)
+
+    if count.positive?
+      this.elapsed += this.clock.period() * count
+
+      mut this.applyThrough(this.elapsed >= 72.s ? 72_000 : quotient(this.elapsed, 1.ms))
+    end
+
+    return count
+  end
+end
+
+export func replay(course: Course, run: Recording, rate: Frequency, cancel: Cancellation): Playback
+  let playback = match judge(course, run, cancel)
+    invalid(reason) => throw reason
+
+    finished => Playback(
+      clock: tickClock(rate, 8), race: start(course), turns: run.turns,
+      elapsed: 0.s, cancel
+    )
+  end
+
+  mut playback.applyThrough(0)
+
+  return playback
+end
+
+export func demo(course: Course, id: text, driver: text): Recording
+  if !course.valid?
+    throw "Choose a valid course."
+  end
+
+  let turns: Turn[] = []
+  let lane = 3
+  let at = 0
+
+  for i in course.gates
+    const target = course.gates[i]
+
+    let ms = at + 500
+
+    while lane !== target
+      const move: Direction = lane < target ? .right : .left
+
+      mut turns.push(Turn(ms, move))
+
+      lane += lane < target ? 1 : -1
+      ms += 250
+    end
+
+    at += i === 0 ? 3000 : i === 1 ? 2400 : 2000
+  end
+
+  return Recording(id, course: course.id, driver, turns)
+end
+
+test "drivers and public ids reject blank, oversized and control input" do
+  expect(identifier?("practice-01")).toEqual(true)
+  expect(identifier?("")).toEqual(false)
+  expect(identifier?("-")).toEqual(false)
+  expect(identifier?("abc/def")).toEqual(false)
+  expect(identifier?("x".repeat(32))).toEqual(true)
+  expect(identifier?("x".repeat(33))).toEqual(false)
+
+  expect(driverName?("Nova 雪")).toEqual(true)
+  expect(driverName?("")).toEqual(false)
+  expect(driverName?("   ")).toEqual(false)
+  expect(driverName?("A\nB")).toEqual(false)
+  expect(driverName?("A\u001bB")).toEqual(false)
+  expect(driverName?("a".repeat(25))).toEqual(false)
+end
+
+test "a course needs 24 in-bounds gates and a usable identifier" do
+  const track = ridge()
+
+  expect(track.valid?).toEqual(true)
+  expect(track.with(id: "two words").valid?).toEqual(false)
+  expect(track.with(gates: [3]).valid?).toEqual(false)
+  expect(track.with(gates: (1..24).map { |i| 0 }).valid?).toEqual(false)
+  expect(track.with(gates: (1..24).map { |i| 6 }).valid?).toEqual(false)
+end
+
+test "the last gate closes the race once" do
+  let race = start(ridge())
+
+  expect(race.finished?).toEqual(false)
+
+  mut race.advanceTo(68_999)
+
+  expect(race.finished?).toEqual(false)
+  expect(race.position().meters).toEqual(1439)
+
+  mut race.advanceTo(69_000)
+
+  expect(race.finished?).toEqual(true)
+  expect(race.position().meters).toEqual(1440)
+
+  mut race.advanceTo(120_000)
+
+  expect(race.result().rawMs).toEqual(69_000)
+end
+
+func scored(run: Recording): Result
+  return match judge(ridge(), run, cancellation())
+    finished(result) => result
+    invalid(reason) => throw reason
+  end
+end
+
+test "standing still misses eighteen gates and five clean gates save 600 ms each" do
+  const run = Recording(id: "steady", course: "ridge", driver: "Nova", turns: [])
+  const result = scored(run)
+
+  expect(result.rawMs).toEqual(69_000)
+  expect(result.cones).toEqual(18)
+  expect(result.adjustedMs).toEqual(87_000)
+  expect(result.qualified).toEqual(false)
+  expect(result.splits.length).toEqual(24)
+end
+
+test "a clean run accelerates twice and then holds 30 m/s" do
+  const result = scored(demo(ridge(), "guide", "雪"))
+
+  expect(result.rawMs).toEqual(49_400)
+  expect(result.adjustedMs).toEqual(49_400)
+  expect(result.cones).toEqual(0)
+  expect(result.qualified).toEqual(true)
+  expect(result.splits[0]).toEqual(Split(ms: 3000, lane: 3))
+  expect(result.splits[1]).toEqual(Split(ms: 5400, lane: 2))
+  expect(result.splits[2]).toEqual(Split(ms: 7400, lane: 1))
+  expect(result.splits[23]).toEqual(Split(ms: 49_400, lane: 3))
+end
+
+test "a turn exactly on the line counts but one millisecond later misses" do
+  let early = start(ridge())
+  let late = start(ridge())
+
+  const shift = Turn(ms: 5400, move: .left)
+  const onTime = mut early.steer(shift)
+  const delayed = mut late.steer(shift.with(ms: 5401))
+
+  expect(onTime).toEqual(nil)
+  expect(delayed).toEqual(nil)
+  expect(early.position().cones).toEqual(0)
+  expect(early.position().nextMs).toEqual(7400)
+  expect(early.position().meters).toEqual(120)
+  expect(late.position().cones).toEqual(1)
+  expect(late.position().nextMs).toEqual(8400)
+end
+
+test "an overdue replay drains exactly eight ticks per call until it catches up" do
+  const tape = demo(ridge(), "test", "Ana")
+
+  let replaying = replay(ridge(), tape, 1.hz, cancellation())
+
+  expect(replaying.finished?).toEqual(false)
+
+  const first = mut replaying.advance(60.s)
+
+  expect(first).toEqual(8)
+  expect(replaying.position().ms).toEqual(8000)
+  expect(replaying.position().passed).toEqual(3)
+
+  6.times do
+    const count = mut replaying.advance(0.s)
+
+    expect(count).toEqual(8)
+  end
+
+  expect(replaying.finished?).toEqual(true)
+  expect(replaying.result().rawMs).toEqual(49_400)
+
+  const extra = mut replaying.advance(1.s)
+
+  expect(extra).toEqual(0)
+end
+
+test "all gate times survive fractional rates, idle frames and long stalls" do
+  const tape = demo(ridge(), "fast", "Ana")
+  const gaps = [0.ms, 3.ms, 12.ms, 8.ms, 56.ms, 21.ms, 480.ms]
+  const cancel = cancellation()
+
+  for rate of [30.hz, 60_000.hz / 1001, 73.hz, 120.hz, 240.hz]
+    let race = replay(ridge(), tape, rate, cancel)
+    let i = 0
+
+    while !race.finished? && i < 2000
+      const count = mut race.advance(gaps[i % gaps.length])
+
+      expect(count >= 0 && count <= 8).toEqual(true)
+
+      i += 1
+    end
+
+    const splits = race.result().splits
+
+    for index in splits
+      const at = index === 0 ? 3000 : 5400 + (index - 1) * 2000
+
+      expect(splits[index].ms).toEqual(at)
+      expect(splits[index].lane).toEqual(ridge().gates[index])
+    end
+  end
+end
+
+test "cancellation leaves a frame intact and expiration stops scoring" do
+  const tape = demo(ridge(), "cancel", "Ana")
+  const signal = cancellation()
+
+  let race = replay(ridge(), tape, 50.hz, signal)
+
+  const count = mut race.advance(40.ms)
+
+  expect(count).toEqual(2)
+
+  signal.cancel()
+
+  let message = ""
+
+  try
+    mut race.advance(120.ms)
+  catch error
+    message = error.code
+  end
+
+  expect(message).toEqual("BLAST_CANCELLED")
+  expect(race.position().ms).toEqual(40)
+
+  message = ""
+
+  try
+    const verdict = judge(ridge(), tape, deadline(0.ms))
+  catch error
+    message = error.code
+  end
+
+  expect(message).toEqual("BLAST_DEADLINE")
+end
+
+func problem(tape: Recording): text
+  return match judge(ridge(), tape, cancellation())
+    invalid(reason) => reason
+    finished => "accepted"
+  end
+end
+
+test "a recording has a finite duration and each steering input moves one lane" do
+  const tape = Recording(id: "practice", course: "ridge", driver: "Kai", turns: [])
+  const left = Turn(ms: 0, move: .left)
+  const right = Turn(ms: 150, move: .right)
+
+  expect(problem(tape.with(course: "elsewhere"))).toEqual("wrongCourse")
+  expect(problem(tape.with(driver: ""))).toEqual("invalidDriverOrID")
+  expect(problem(tape.with(id: ""))).toEqual("invalidDriverOrID")
+  expect(problem(tape.with(turns: (1..482).map { |i| left }))).toEqual("tooManyTurns")
+  expect(problem(tape.with(turns: [left, right]))).toEqual("accepted")
+  expect(problem(tape.with(turns: [left, right.with(ms: 149)]))).toEqual("invalidTime")
+  expect(problem(tape.with(turns: [left, left]))).toEqual("invalidTime")
+  expect(problem(tape.with(turns: [right, left]))).toEqual("invalidTime")
+  expect(problem(tape.with(turns: [left.with(ms: -1)]))).toEqual("invalidTime")
+  expect(problem(tape.with(turns: [left.with(ms: 72_001)]))).toEqual("invalidTime")
+  expect(problem(tape.with(turns: [left.with(ms: 69_001)]))).toEqual("afterFinish")
+
+  expect(problem(tape.with(turns: [
+    left,
+    left.with(ms: 200),
+    left.with(ms: 400)
+  ]))).toEqual("outsideTrack")
+end
+
+test "a turn at the start is already visible before the first tick" do
+  const tape = Recording(
+    id: "start", course: "ridge", driver: "Lee",
+    turns: [Turn(ms: 0, move: .right)]
+  )
+
+  let race = replay(ridge(), tape, 30.hz, cancellation())
+
+  expect(race.position().lane).toEqual(4)
+  expect(race.position().ms).toEqual(0)
+
+  const count = mut race.advance(10.ms)
+
+  expect(count).toEqual(0)
+  expect(race.position().lane).toEqual(4)
+end

@@ -143,6 +143,8 @@ instrument address examples/workspace/apps/player-cli
 mv "$work/instrumented" "$work/player-cli"
 instrument address examples/workspace/apps/player-api
 /bin/sh tests/check-players.sh "$work/player-cli" "$work/instrumented"
+instrument address examples/workspace/apps/time-trial
+/bin/sh tests/check-trial.sh "$work/instrumented"
 
 instrument address compiler/src/main.blast
 BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh

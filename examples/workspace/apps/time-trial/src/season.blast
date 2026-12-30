@@ -1,0 +1,191 @@
+import "std:async" { Cancellation }
+import "std:database" { Database, Snapshot, database }
+
+import "workspace:players" { Player }
+import "workspace:trial" { Course, Recording, Result, judge, ridge }
+
+export type Score
+  id: text
+  driver: text
+  course: text
+  rawMs: int
+  cones: int
+  adjustedMs: int
+  qualified: bool
+end
+
+export type LapRecord
+  run: Recording
+  result: Result
+
+  func score(): Score
+    return Score(
+      id: this.run.id,
+      driver: this.run.driver,
+      course: this.run.course,
+      rawMs: this.result.rawMs,
+      cones: this.result.cones,
+      adjustedMs: this.result.adjustedMs,
+      qualified: this.result.qualified
+    )
+  end
+end
+
+export type Season
+  courses: Course[]
+  laps: LapRecord[] = []
+
+  func current(): Course
+    return this.courses[this.courses.length - 1]
+  end
+
+  func lap(id: text): LapRecord?
+    return this.laps.find { |lap| lap.run.id === id }
+  end
+
+  func best(course: text): Score[]
+    return this.laps.select { |lap| lap.run.course === course }
+      .map { |lap| lap.score() }
+      .sortBy { |row| row.adjustedMs }
+      .uniqueBy { |row| row.driver }
+  end
+
+  func standings(): Player[]
+    let players: Player[by text] = []
+
+    for course of this.courses
+      for score of this.best(course.id)
+        const player = players.get(score.driver) ?? Player(name: score.driver)
+        const points = score.qualified ? 25 - score.cones : 0
+
+        const next = match player.award(points)
+          granted(player: updated) => updated
+          rejected(reason) => throw "Invalid saved lap."
+        end
+
+        mut players.setAt(score.driver, next)
+      end
+    end
+
+    return players.values().sortBy(descending: true) { |player| player.score }
+  end
+end
+
+export func openSeason(path: text): Database<Season>
+  return database(path, Season(courses: [ridge()]))
+end
+
+export enum Submission
+  saved(score: Score)
+  repeated(score: Score)
+  rejected(reason: text)
+  conflict(reason: text)
+end
+
+func publish(
+  db: Database<Season>, before: Snapshot<Season>, lap: LapRecord, cancel: Cancellation
+): Submission?
+  let next = before.data
+
+  mut next.laps.push(lap)
+  cancel.check()
+
+  if db.commit(before, next)
+    return .saved(score: lap.score())
+  end
+
+  return nil
+end
+
+export func submit(db: Database<Season>, run: Recording, cancel: Cancellation): Submission
+  for attempt of 1..8
+    cancel.check()
+
+    const before = db.snapshot()
+    const season = before.data
+    const course = season.current()
+
+    if const prior = season.lap(run.id)
+      return prior.run === run ? .repeated(score: prior.score()) : .conflict(reason: "idInUse")
+    end
+
+    if course.id !== run.course
+      return .conflict(reason: "courseChanged")
+    end
+
+    if season.laps.length >= 128
+      return .conflict(reason: "seasonFull")
+    end
+
+    const outcome: Submission? = match judge(course, run, cancel)
+      invalid(reason) => .rejected(reason)
+      finished(result) => publish(db, before, LapRecord(run, result), cancel)
+    end
+
+    if outcome !== nil
+      return outcome
+    end
+  end
+
+  return .conflict(reason: "retry")
+end
+
+export func changeCourse(db: Database<Season>, course: Course)
+  if !course.valid?
+    throw "Expected 24 lanes between 1 and 5 and a short course id."
+  end
+
+  const before = db.snapshot()
+
+  if before.data.courses.any? { |saved| saved.id === course.id }
+    throw "Choose a new course id."
+  end
+
+  if before.data.courses.length >= 32
+    throw "This season already has 32 courses."
+  end
+
+  let season = before.data
+
+  mut season.courses.push(course)
+
+  if !db.commit(before, season)
+    throw "The season changed. Reload it before choosing the next course."
+  end
+end
+
+func saved(course: text, id: text, driver: text, raw: int, cones: int): LapRecord
+  const run = Recording(id, driver, course, turns: [])
+  const adjusted = raw + cones * 1000
+
+  const result = Result(
+    rawMs: raw, cones, adjustedMs: adjusted, qualified: adjusted <= 75_000, splits: []
+  )
+
+  return LapRecord(run, result)
+end
+
+test "the first tied lap wins and each course counts once per driver" do
+  const season = Season(
+    courses: [ridge(), ridge().with(id: "sunset")],
+    laps: [
+      saved("ridge", "practice", "Ana", 69_000, 18),
+      saved("ridge", "first", "Kai", 60_000, 1),
+      saved("ridge", "tie", "Noa", 59_000, 2),
+      saved("ridge", "same", "Kai", 59_000, 2),
+      saved("ridge", "faster", "Ana", 49_400, 0),
+      saved("sunset", "second", "Kai", 65_000, 10),
+      saved("sunset", "late", "Noa", 65_001, 10)
+    ]
+  )
+
+  expect(season.current().id).toEqual("sunset")
+  expect(season.best("ridge").map { |row| row.id }).toEqual(["faster", "first", "tie"])
+  expect(season.best("missing")).toEqual([])
+
+  expect(season.standings()).toEqual([
+    Player(name: "Kai", score: 39),
+    Player(name: "Ana", score: 25),
+    Player(name: "Noa", score: 23)
+  ])
+end

@@ -65,6 +65,10 @@ curl -q -fsS --noproxy '*' "$origin/award" |
 
 The first request gets a sample bonus. The second posts it and returns the same player as the CLI. Stop the server with Ctrl+C. For a POST, the origin must match the server. A different origin or a missing one gives 403. The handler requires JSON (415), checks field names and types (400) and reports a rejected award with its reason (422). The [integration tests](../tests/check-players.sh) exercise both applications after moving the workspace.
 
+## Combine the packages
+
+[Blast Time Trial](TIME_TRIAL.md) uses both packages. The [trial library](../examples/workspace/packages/trial/src/lib.blast) replays steering inputs and sends the resulting lap to `racing`. The [season](../examples/workspace/apps/time-trial/src/season.blast) uses `players` to award points for the fastest qualifying run per driver and course. The [time-trial manifest](../examples/workspace/apps/time-trial/dependencies.toml) lists only its two direct dependencies.
+
 ## Pin an external package
 
 Keep a reviewed source snapshot in `vendor/NAME` under the project or workspace root. Include its manifest, source files, license and notices. Leave out repository metadata, links, local caches, secrets and build outputs. Follow the [reuse guide](REUSE.md) when redistributing a package. Blast neither downloads dependencies nor runs package installation scripts.

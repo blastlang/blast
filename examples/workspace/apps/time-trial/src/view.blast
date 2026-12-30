@@ -1,0 +1,200 @@
+import "std:http" { escapeHTML as escape }
+import "std:math" { quotient }
+import "std:url" { encodeForm }
+
+import "workspace:trial" { Course, Turn }
+import "./season" { LapRecord, Score, Season }
+import "./style" styles
+
+func timing(ms: int): text
+  const whole = quotient(ms, 1000)
+  const tail = text(1000 + ms % 1000)
+
+  return `${whole}.${tail[1..3]}`
+end
+
+func coordinate(lane: int): int
+  return 40 + 36 * (lane - 1)
+end
+
+func fraction(ms: int, total: int): text
+  return text(decimal.divide(ms, total, places: 6, rounding: "halfEven"))
+end
+
+func laneChanges(turns: Turn[], total: int): text
+  let lane = 3
+  let values = [text(coordinate(lane))]
+  let times = ["0"]
+
+  for turn of turns
+    lane += turn.move === .left ? -1 : 1
+
+    if turn.ms.zero?
+      values[0] = text(coordinate(lane))
+    else
+      mut times.push(fraction(turn.ms, total))
+      mut values.push(text(coordinate(lane)))
+    end
+  end
+
+  if turns.empty? || turns[turns.length - 1].ms < total
+    mut times.push("1")
+    mut values.push(text(coordinate(lane)))
+  end
+
+  return `<animate attributeName="cy" calcMode="discrete" values="${values.join(";")}"
+    keyTimes="${times.join(";")}" dur="${total}ms" fill="freeze"/>`
+end
+
+func ghost(lap: LapRecord): text
+  const splits = lap.result.splits
+  const total = lap.result.rawMs
+
+  let x = ["24"]
+  let times = ["0"]
+
+  for i in splits
+    mut x.push(text(24 + 41 * (i + 1)))
+    mut times.push(fraction(splits[i].ms, total))
+  end
+
+  return `<circle class="ghost" cx="24" cy="112" r="9">
+    <animate attributeName="cx" values="${x.join(";")}" keyTimes="${times.join(";")}"
+      dur="${total}ms" fill="freeze"/>
+    ${laneChanges(lap.run.turns, total)}
+  </circle>`
+end
+
+func diagram(course: Course, selected: LapRecord?): text
+  const rows = (1..5).map do |lane|
+    const y = coordinate(lane)
+
+    return `<path class="rail" d="M24 ${y}H1008"/><text x="2" y="${y + 4}">${lane}</text>`
+  end
+
+  let line = "M24 112"
+  let markers = ""
+  let labels = ""
+
+  for i in course.gates
+    const x = 24 + 41 * (i + 1)
+    const y = coordinate(course.gates[i])
+
+    line += ` L${x} ${y}`
+    markers += `<circle cx="${x}" cy="${y}" r="5"/>`
+
+    if (i + 1) % 4 === 0
+      labels += `<text text-anchor="middle" x="${x}" y="219">${i + 1}</text>`
+    end
+
+    if selected !== nil && selected.result.splits[i].lane !== course.gates[i]
+      const missed = coordinate(selected.result.splits[i].lane)
+
+      markers += `<path class="miss" d="M${x - 6} ${missed - 6}l12 12m0 -12l-12 12"/>`
+    end
+  end
+
+  const runner = selected === nil ? "" : ghost(selected)
+
+  return `<svg viewBox="0 0 1032 232" role="img" aria-label="Target lanes and recorded gate crossings">
+    ${rows.join()}
+    <text x="24" y="219">START</text>
+    ${labels}
+    <path class="line" d="${line}"/>
+    <g class="gates">${markers}</g>
+    ${runner}
+  </svg>`
+end
+
+func leaderboard(scores: Score[], id: text?): text
+  if scores.empty?
+    return `<p class="empty">No laps yet. Finish a run or submit a recording to set the first time.</p>`
+  end
+
+  const rows = scores.map do |row, i|
+    const selected = id === row.id ? "class=\"selected\"" : ""
+    const path = "/?" + encodeForm(["lap": row.id])
+    const status = row.qualified ? "Qualified" : "Practice"
+
+    return `<li ${selected}><a href="${escape(path)}">
+      <span class="place">${i + 1}</span>
+      <span class="driver">${escape(row.driver)}<small>${status} · ${row.cones} missed</small></span>
+      <strong>${timing(row.adjustedMs)} s</strong>
+      <span class="play" aria-label="Replay">▶</span>
+    </a></li>`
+  end
+
+  return `<ol>${rows.join()}</ol>`
+end
+
+func points(season: Season): text
+  const entries = season.standings()
+
+  if entries.empty?
+    return `<p class="empty">A qualifying time earns 25 points minus one for each miss.</p>`
+  end
+
+  const rows = entries.map do |player, i|
+    return `<li><span class="place">${i + 1}</span>
+      <span class="driver">${escape(player.name)}</span><strong>${player.score} pts</strong>
+    </li>`
+  end
+
+  return `<ol class="points">${rows.join()}</ol>`
+end
+
+func details(lap: LapRecord?): text
+  if lap === nil
+    return `<p>Pass through the marked lane at each gate. A miss adds one second and resets your speed.</p>`
+  end
+
+  const score = lap.score()
+
+  return `<p><b>${escape(score.driver)}</b> · ${timing(score.rawMs)} s on track
+    + ${score.cones} s in penalties = <b>${timing(score.adjustedMs)} s</b></p>`
+end
+
+export func page(season: Season, revision: int, id: text?): text
+  const lap: LapRecord? = id === nil ? nil : season.lap(id)
+  const active = lap?.run?.course ?? season.current().id
+  const course = season.courses.find { |saved| saved.id === active } ?? throw "Missing course."
+  const scores = season.best(course.id)
+  const mode = lap === nil ? "Course map" : "Ghost replay"
+  const refresh = lap === nil ? "<meta http-equiv=\"refresh\" content=\"12\">" : ""
+  const live = lap === nil ? "Live" : "Back to live"
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+${refresh}
+<title>${escape(course.id)} · Blast Time Trial</title>
+<style>${styles()}</style>
+</head>
+<body><main>
+<header>
+  <a class="brand" href="/"><i></i>Blast <span>Time Trial</span></a>
+  <a class="live" href="/">${live} · Rev ${revision}</a>
+</header>
+<section class="track">
+  <div class="heading">
+    <div><small>${mode}</small><h1>${escape(course.id)}</h1></div>
+    <div class="meta">1.44 km · 24 gates<br>Qualify in 75.000 s</div>
+  </div>
+  ${diagram(course, lap)}
+  ${details(lap)}
+</section>
+<div class="columns">
+  <section><div class="heading"><h2>Best laps</h2>
+    <small>${scores.length} ${scores.length === 1 ? "driver" : "drivers"}</small></div>
+    ${leaderboard(scores, id)}
+  </section>
+  <section><div class="heading"><h2>Season</h2>
+    <small>${season.courses.length} ${season.courses.length === 1 ? "course" : "courses"}</small></div>
+    ${points(season)}
+  </section>
+</div>
+<footer>Best time per driver on each course <a href="/runs">Current results · JSON</a></footer>
+</main></body></html>`
+end
