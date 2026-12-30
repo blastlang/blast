@@ -64,7 +64,7 @@ awk '
     print "  if (memcmp(storage, expected, sizeof storage)) return " NR ";"
   }
   END {
-    if (NR<95 || NR>254) exit 3
+    if (NR<127 || NR>254) exit 3
     print "  return 0;\n}"
   }
 ' tests/oracles/bounded.txt > "$work/driver.c"

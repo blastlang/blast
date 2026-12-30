@@ -1,6 +1,6 @@
 // AArch64. Keep x18 available for the platform. The allocator leaves x0-x8
 // and x16-x17 free for argument setup, addresses and multi-instruction ops.
-import "std:bits" { bitAnd, bitXor, shiftRight }
+import "std:bits" { bitAnd, bitXor, shiftRight, trailingZeros }
 import "std:io" { fail }
 import "std:math" { quotient }
 import "std:text" { byteLength, sliceBytes, startsWith }
@@ -705,17 +705,45 @@ end
 
 // Return the exponent only for a power of two greater than one.
 func powerShift(n: int): int
-  if n < 2 || bitAnd(n, n - 1) !== 0
+  if !n.powerOfTwo?
     return 0
   end
 
-  let count = 1
+  return trailingZeros(n)
+end
 
-  while shiftRight(n, count) > 1
-    count += 1
+func shiftedProduct(mut m: Machine, dst: int, src: int, shift: int)
+  emit(mut m, 0x8b000000 + src * 65536 + shift * 1024 + src * 32 + dst)
+
+  if m.listing
+    line(mut m, `add ${reg(dst)}, ${reg(src)}, ${reg(src)}, lsl #${shift}`)
+  end
+end
+
+// For a factor of 2^k + 1 with k > 0, the two signed limits give
+// the same magnitude L because the odd factor cannot divide 2^63.
+// Unsigned (x + L) < 2L + 1 checks the whole interval [-L, L].
+func checkProductRange(mut m: Machine, src: int, factor: int, failure: text): bool
+  const span = 2 * quotient(9223372036854775807, factor) + 1
+  const mask = logicalMask(span)
+
+  if mask < 0
+    return false
   end
 
-  return count
+  emit(mut m, 0xb20003f1 + mask * 1024)
+  emit(mut m, 0x8b510410 + src * 32)
+  emit(mut m, 0xeb11021f)
+
+  if m.listing
+    line(mut m, `orr x17, xzr, #${span}`)
+    line(mut m, `add x16, ${reg(src)}, x17, lsr #1`)
+    line(mut m, "cmp x16, x17")
+  end
+
+  condition(mut m, 2, failure)
+
+  return true
 end
 
 func multiply(mut m: Machine, step: Instruction, dst: int)
@@ -779,6 +807,16 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
 
     if n > 2
       shifted = powerShift(n - 1)
+
+      if shifted > 0
+        const checked = checkProductRange(mut m, src, n, failure)
+
+        if checked
+          shiftedProduct(mut m, dst, src, shifted)
+
+          return
+        end
+      end
     end
   end
 
@@ -791,11 +829,7 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
   if shifted > 0
     // x * (2^k + 1) has the same low word as x + (x << k).
     // The signed high word still checks the entire product for overflow.
-    emit(mut m, 0x8b000000 + src * 65536 + shifted * 1024 + src * 32 + dst)
-
-    if m.listing
-      line(mut m, `add ${reg(dst)}, ${reg(src)}, ${reg(src)}, lsl #${shifted}`)
-    end
+    shiftedProduct(mut m, dst, src, shifted)
   else
     three(mut m, 0x9b007c00, "mul", dst, src, other)
   end
