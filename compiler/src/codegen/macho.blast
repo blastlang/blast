@@ -1,0 +1,181 @@
+// Mach-O 64-bit object files. Keep code and relocatable, read-only
+// constants in distinct sections. The linker resolves all cross references.
+import "std:bytes" { pack }
+import "std:io" { fail }
+import "std:text" { byteLength }
+
+import "./encoding" { align, appendBytes, chars, half, pad, wide, word }
+import "./image" { Image, Reference, symbol }
+
+func fixed(mut out: int[], name: text)
+  chars(mut out, name)
+
+  for (let i = byteLength(name); i < 16; i += 1)
+    mut out.push(0)
+  end
+end
+
+func section(
+  mut out: int[], code: bool, address: int, size: int, start: int,
+  relocations: int, count: int
+)
+  fixed(mut out, code ? "__text" : "__const")
+  fixed(mut out, code ? "__TEXT" : "__DATA_CONST")
+  wide(mut out, address)
+  wide(mut out, size)
+  word(mut out, start + address)
+  word(mut out, code ? 2 : 3)
+  word(mut out, count === 0 ? 0 : relocations)
+  word(mut out, count)
+  word(mut out, code ? 0x80000400 : 0)
+  word(mut out, 0)
+  word(mut out, 0)
+  word(mut out, 0)
+end
+
+func segments(mut out: int[], image: Image, count: int, start: int, constant: int, rel: int)
+  const size = constant + image.data.length
+
+  word(mut out, 0x19)
+  word(mut out, 72 + count * 80)
+  fixed(mut out, "")
+  wide(mut out, 0)
+  wide(mut out, size)
+  wide(mut out, start)
+  wide(mut out, size)
+  word(mut out, 7)
+  word(mut out, 7)
+  word(mut out, count)
+  word(mut out, 0)
+
+  section(mut out, true, 0, image.code.length, start, rel, image.calls.length)
+
+  if count === 2
+    section(
+      mut out,
+      false,
+      constant,
+      image.data.length,
+      start,
+      rel + 8 * image.calls.length,
+      image.pointers.length
+    )
+  end
+end
+
+func tables(mut out: int[], image: Image, entries: int, strings: int)
+  const count = image.symbols.length
+
+  // LC_SYMTAB and LC_DYSYMTAB. The latter describes the three adjacent
+  // symbol ranges. A relocatable object has no dynamic loader tables.
+  word(mut out, 2)
+  word(mut out, 24)
+  word(mut out, entries)
+  word(mut out, count)
+  word(mut out, entries + count * 16)
+  word(mut out, strings)
+
+  word(mut out, 11)
+  word(mut out, 80)
+  word(mut out, 0)
+  word(mut out, image.locals)
+  word(mut out, image.locals)
+  word(mut out, image.defined - image.locals)
+  word(mut out, image.defined)
+  word(mut out, count - image.defined)
+
+  for (let i = 0; i < 12; i += 1)
+    word(mut out, 0)
+  end
+end
+
+func relocations(mut out: int[], image: Image, refs: Reference[])
+  // Entries are ordered by descending section offset. Use a symbol index
+  // even for local targets so the linker can move independent functions.
+  for (let i = refs.length - 1; i >= 0; i -= 1)
+    const ref = refs[i]
+
+    let flags = 0
+
+    if ref.kind === "pointer"
+      flags = 0x0e000000
+    else if ref.kind === "call"
+      flags = 0x2d000000
+    else if ref.kind === "page" && image.target.arm
+      flags = 0x3d000000
+    else if ref.kind === "pageOff" && image.target.arm
+      flags = 0x4c000000
+    else if ref.kind === "rip" && !image.target.arm
+      flags = 0x1d000000
+    else
+      fail("BLAST_MACHO Invalid relocation " + ref.kind + ".")
+    end
+
+    word(mut out, ref.offset)
+    word(mut out, flags + image.indices[ref.name])
+  end
+end
+
+export func macho(image: Image): bytes
+  const count = image.data.length === 0 ? 1 : 2
+  const commands = 200 + 80 * count
+  const start = 32 + commands
+  const data = count === 1 ? image.code.length : align(image.code.length, 8)
+  const rel = align(start + data + image.data.length, 8)
+  const symbols = rel + 8 * (image.calls.length + image.pointers.length)
+
+  let entries: int[] = []
+  let names = [0]
+
+  for item of image.symbols
+    word(mut entries, names.length)
+    chars(mut names, symbol(image.target, item.name))
+    mut names.push(0)
+    mut entries.push((item.section === 0 ? 0 : 14) + (item.global ? 1 : 0))
+    mut entries.push(item.section)
+    half(mut entries, 0)
+    wide(mut entries, item.offset + (item.section === 2 ? data : 0))
+  end
+
+  pad(mut names, 8)
+
+  if symbols + entries.length + names.length > 0x7fffffff || image.symbols.length >= 0x1000000
+    fail("BLAST_MACHO Object exceeds the supported file size.")
+  end
+
+  let out: int[] = []
+
+  word(mut out, 0xfeedfacf)
+  word(mut out, image.target.arm ? 0x0100000c : 0x01000007)
+  word(mut out, image.target.arm ? 0 : 3)
+  word(mut out, 1)
+  word(mut out, 4)
+  word(mut out, commands)
+  word(mut out, 0x2000)
+  word(mut out, 0)
+  segments(mut out, image, count, start, data, rel)
+
+  // LC_BUILD_VERSION for macOS 11 and later. No SDK-specific symbols.
+  word(mut out, 0x32)
+  word(mut out, 24)
+  word(mut out, 1)
+  word(mut out, 0x000b0000)
+  word(mut out, 0)
+  word(mut out, 0)
+  tables(mut out, image, symbols, names.length)
+
+  if out.length !== start
+    fail("BLAST_MACHO Incorrect load command length.")
+  end
+
+  appendBytes(mut out, image.code)
+  pad(mut out, 8)
+  appendBytes(mut out, image.data)
+  pad(mut out, 8)
+  relocations(mut out, image, image.calls)
+  relocations(mut out, image, image.pointers)
+  appendBytes(mut out, entries)
+  appendBytes(mut out, names)
+
+  return pack(out)
+end

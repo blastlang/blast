@@ -1,0 +1,70 @@
+import "std:bytes" { fromText, joinBytes, pack }
+
+test "shortest and longest scalar encodings cross every block boundary" do
+  const units = [
+    [0],
+    [127],
+    [194, 128],
+    [223, 191],
+    [224, 160, 128],
+    [237, 159, 191],
+    [238, 128, 128],
+    [239, 191, 191],
+    [240, 144, 128, 128],
+    [244, 143, 191, 191]
+  ]
+
+  let prefix = ""
+
+  130.times do
+    const before = fromText(prefix)
+
+    for unit of units
+      const data = pack(unit)
+
+      expect(joinBytes([before, data]).validUtf8?).toEqual(true)
+      expect(joinBytes([before, data, before]).validUtf8?).toEqual(true)
+
+      for stop of 1..<unit.length
+        const partial = data.slice(0, stop)
+
+        expect(joinBytes([before, partial]).validUtf8?).toEqual(false)
+        expect(joinBytes([before, partial, fromText("A")]).validUtf8?).toEqual(false)
+      end
+    end
+
+    prefix += "a"
+  end
+end
+
+test "continuations, overlong forms, surrogates and out-of-range scalars fail" do
+  const invalid = [
+    [128],
+    [191],
+    [192, 128],
+    [193, 191],
+    [194, 127],
+    [224, 159, 191],
+    [225, 192, 128],
+    [237, 160, 128],
+    [237, 191, 191],
+    [240, 143, 191, 191],
+    [240, 159, 65, 128],
+    [240, 159, 154, 192],
+    [244, 144, 128, 128],
+    [245, 128, 128, 128],
+    [255]
+  ]
+
+  let prefix = "𐀀🚀☀🐘Α"
+
+  64.times do
+    for unit of invalid
+      const data = joinBytes([fromText(prefix), pack(unit), fromText("λ🙂abc")])
+
+      expect(data.validUtf8?).toEqual(false)
+    end
+
+    prefix += "x"
+  end
+end

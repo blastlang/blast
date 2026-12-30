@@ -2,6 +2,9 @@
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
+. ./bootstrap/platform.sh
+. ./tests/thread-start.sh
+export BLAST_MEMORY_AUDIT=1
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-workers.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
@@ -38,7 +41,50 @@ exercise 3 1003 -7
 exercise 8 1003 -7
 exercise 16 4097 11
 exercise 64 129 19
-for count in 0 -1 32768 many; do
+for workers in 1 3 12 64; do
+  BLAST_THREADS=$workers ./blast test tests/compiler/workers.blast
+  BLAST_THREADS=$workers ./blast test bench/replay.blast
+done
+check_thread_start -O2
+cat > "$work/ranges.blast" <<'BLAST'
+func mark(n: int): int
+  print(n)
+
+  return n
+end
+
+const scale = 10
+
+parallel for n of mark(-3)..<mark(4)
+  if n === 1
+    continue
+  end
+
+  print(n * scale)
+end
+
+const last = 9223372036854775807
+
+parallel for n of last - 1..last
+  print(n)
+end
+
+parallel for n of 4..2
+  print(n)
+end
+BLAST
+./blast build "$work/ranges.blast" -o "$work/ranges"
+printf '%s\n' -3 4 -30 -20 -10 0 20 30 9223372036854775806 9223372036854775807 > "$work/expected"
+for workers in 1 3 12; do
+  BLAST_THREADS=$workers "$work/ranges" > "$work/rows"
+  {
+    head -n 2 "$work/rows"
+    sed -n '3,8p' "$work/rows" | sort -n
+    sed -n '9,$p' "$work/rows" | sort
+  } > "$work/actual"
+  cmp "$work/actual" "$work/expected"
+done
+for count in 0 -1 65 32768 many; do
   result=0
   BLAST_THREADS="$count" "$work/parallel" 100 3 > "$work/out" 2> "$work/error" || result=$?
   test "$result" = 1 && test ! -s "$work/out" && grep -qF BLAST_WORKERS "$work/error" || exit 1

@@ -12,20 +12,56 @@ Start with [motion.blast](../examples/motion.blast). The expression `108.kmh / 1
 | Scan | Recognize numbers, unit names, operators and source positions | [Lexer](../compiler/src/syntax/lexer.blast) |
 | Declare | Collect exported names, record layouts, signatures and module bindings | [Symbols](../compiler/src/check/symbols.blast) |
 | Parse and check | Group operands by precedence and derive `Length` from `Speed / Frequency` | [Expressions](../compiler/src/lower/expressions.blast), [statements](../compiler/src/lower/statements.blast) and [numeric rules](../compiler/src/check/numbers.blast) |
-| Generate | Emit LLVM IR, checked arithmetic and source information for failures | [Emitter](../compiler/src/lower/hosted.blast), [arithmetic](../compiler/src/ir/arithmetic.blast) and [IR helpers](../compiler/src/ir/builder.blast) |
-| Compile and link | Run LLVM through `clang -x ir`. Use a development build for `run` and an optimized file for `build` | [Driver](../bootstrap/driver.sh) |
-| Execute | Calculate the distance, print `0.25 m` and preserve Blast frames on failure | [Runtime](../library/core.blast) and [exact arithmetic](../library/llvm/exact.ll) |
+| Generate | Emit Blast instructions, checked arithmetic and source information for failures | [Emitter](../compiler/src/lower/hosted.blast), [arithmetic](../compiler/src/ir/arithmetic.blast) and [IR helpers](../compiler/src/ir/builder.blast) |
+| Compile and link | Encode the target instructions, write an object and link it with the runtime | [Driver](../bootstrap/driver.sh) |
+| Execute | Calculate the distance, print `0.25 m` and preserve Blast frames on failure | [Runtime](../library/core.blast) and [exact arithmetic](../library/native/numbers.h) |
 
-The [native compiler](BOOTSTRAP.md) checks the same source language for `check`, `test`, `run` and `build`. Parsing, type checks and lowering share a pass over each function body. The driver combines [LLVM IR](https://llvm.org/docs/LangRef.html) with runtime modules and uses the [Clang driver](https://clang.llvm.org/docs/Toolchain.html) to select the platform backend and linker. A [bounded function](BOUNDED.md) uses a smaller profile and a caller-supplied destination. The [bootstrap checks](BOOTSTRAP.md) compare three successive generations. Independent input and output fixtures test what those compilers actually do.
+The [native compiler](BOOTSTRAP.md) checks the same source language for `check`, `test`, `run` and `build`. Parsing, type checks and lowering share a pass over each function body.
+
+The [enum emitter](../compiler/src/ir/enums.blast) shares one immutable name per case across importing modules. Plain enums are just that address, or zero for a missing value. The [regular expression compiler](../library/regex/compile.blast) uses plain cases to classify its instructions.
+
+When an enum carries data, slot zero stores the immutable case name. The remaining slots store only the active case's fields. A case without fields shares a constant buffer containing its tag, so a successful void task needs no heap allocation for the result itself. The [layout checker](../compiler/src/check/instances.blast) accounts for the widest case and checks all paths for cycles. The first word is unowned, so equality checks the tags before inspecting fields with different layouts. A `match` reads the tag once, borrows fields in the selected arm and retains the result before releasing the subject. The compiler delays optional boxing until it knows the result types of all returning arms.
+
+The [query checker](../compiler/src/check/queries.blast) recognizes collection blocks and can propose a type-checked rewrite for familiar spellings. The [query emitter](../compiler/src/ir/queries.blast) walks items directly. It derives the output type from the block and emits initialization on a path that also runs for empty inputs. Each `groupBy` list belongs to a private table until the query finishes. A later item with the same key appends to that list. A `flatMap` block releases its temporary list before moving to the next item.
+
+For lists and tables, `map` allocates the full output once. Managed slots start at zero so a failure partway through drops only the initialized elements. The [table emitter](../compiler/src/ir/tables.blast) gives `mapValues` a new column and shares the original keys and lookup index. The [query tests](../tests/compiler/queries.blast) check that later changes to either table leave the other one intact.
+
+The [verifier](../compiler/src/ir/verify.blast) checks operand names, arities and control flow. A [simplification pass](../compiler/src/ir/simplify.blast) removes unreachable blocks and promotes eligible scalar locals. The [allocator](../compiler/src/codegen/allocation.blast) tracks values across calls and loops. The [backend](../compiler/src/codegen/native.blast) emits Arm64 or x86-64 instructions and writes Mach-O or ELF objects. The driver builds the C runtime and links the program. A [bounded function](BOUNDED.md) uses a smaller profile and a caller-supplied destination. The [bootstrap checks](BOOTSTRAP.md) compare three successive generations. Independent input and output fixtures test what those compilers actually do.
 
 Try changing just the operator. Both expressions parse. The second command should stop at the plus sign during type checking.
 
 ```sh
-echo 'print(108.kmh / 120.hz);' | ./blast -
-echo 'print(108.kmh + 120.hz);' | ./blast check --json -
+echo 'print(108.kmh / 120.hz)' | ./blast -
+echo 'print(108.kmh + 120.hz)' | ./blast check --json -
 ```
 
 The [diagnostic test](../tests/ui/units/speed-plus-frequency.blast) pairs this invalid expression with its [expected error](../tests/ui/units/speed-plus-frequency.stderr). See [how to add a case](../tests/README.md#add-a-diagnostic-case).
+
+## Module bindings
+
+The [loader](../compiler/src/project/modules.blast) visits dependencies before their importers. The [declaration pass](../compiler/src/check/symbols.blast) resolves each import before reading signatures in that file. A default and a named export can point to the same declaration. Either way, the defining file and original name determine the type's identity. A local alias changes only how the importer spells it.
+
+The [dependency graph](../compiler/src/driver/graph.blast) reports the original name and local alias. [Editor navigation](../compiler/src/driver/navigation.blast) uses the same resolved declaration for both tokens. [Import completion](../compiler/src/driver/imports.blast) fills the gap at the cursor with a temporary name and asks the loader to resolve it using the open buffers. Only public exports of that module are candidates. The [workspace tests](../tests/check-workspace.sh) check the public boundary, including a file with no exports.
+
+## Standard modules
+
+Standard imports can use built-in functions or load ordinary Blast source. The [module resolver](../compiler/src/project/modules.blast) maps public names to files in the installation. For example, `std:regex` uses [a matcher](../library/regex.blast) and its [private compiler](../library/regex/compile.blast). Both appear in `blast graph`. Their contents contribute to the program fingerprint. A project file of the same name cannot override a standard import.
+
+The checker enforces private fields and methods at a file boundary. A record with private fields can only be constructed in that file. Automatic JSON encoding includes public fields. The [module tests](../tests/compiler/visibility.blast) use a validating factory and a mutable method across this boundary.
+
+## Generic types
+
+The [type checker](../compiler/src/check/parameters.blast) gives each parameter a distinct identity. It checks a generic body once with these opaque types and discards the temporary instructions. [Inference](../compiler/src/check/inference.blast) matches a call against its declared types. A list of orders supplies `Order` for `T` in `T[]`.
+
+The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
+
+## Control flow
+
+[Presence analysis](../compiler/src/check/presence.blast) records which immutable bindings a Boolean expression proves are present. At a join only facts shared by all incoming paths survive. A branch that returns contributes no incoming path. A loop body may never execute, so it cannot establish a fact after the loop.
+
+The [verifier](../compiler/src/ir/verify.blast) runs before and after simplification. It checks operand names, argument counts and branch destinations. External calls must match a [known runtime signature](../compiler/src/ir/runtime.blast). The verifier takes standard function signatures from the same [table](../compiler/src/check/builtins.blast) as the type checker. A result must be defined on every path reaching its use. The [control-flow pass](../compiler/src/ir/flow.blast) computes immediate dominators in reverse postorder, following the approach described in [A Simple, Fast Dominance Algorithm](https://www.doc.ic.ac.uk/~livshits/classes/CO444H/reading/dom14.pdf). It also checks reads of single-word locals whose addresses stay private to the function. For a read before a block’s first store, walking backwards must encounter a store on every path to the entry. Stores through pointers and calls need separate runtime and compiler tests.
+
+The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
 ## Source boundaries
 
@@ -33,7 +69,7 @@ The [diagnostic test](../tests/ui/units/speed-plus-frequency.blast) pairs this i
 |---|---|---|
 | [compiler](../compiler) | Parse, check and lower the language, including workspace resolution | Rebuild the compiler from the previous native generation |
 | [library](../library/README.md) | Implement standard functions, runtime values and the platform ABI | Keep type signatures in [builtins.blast](../compiler/src/check/builtins.blast) consistent with definitions |
-| [bootstrap](../bootstrap) and [blast](../blast) | Select commands, supervise tests, invoke LLVM and verify the seed | Leave language rules in Blast |
+| [bootstrap](../bootstrap) and [blast](../blast) | Select commands, supervise tests, link native objects and verify the seed | Leave language rules in Blast |
 | [tests](../tests) and [bench](../bench) | Check behavior and track performance | Keep expected outputs independent of the implementation under test |
 | [examples](../examples) | Small runnable programs and workspaces | Use implemented features |
 | [tools](../tools) | Developer programs written in Blast | Exercise the same library that application authors use |
@@ -42,10 +78,32 @@ The [diagnostic test](../tests/ui/units/speed-plus-frequency.blast) pairs this i
 
 ## Values and exclusive changes
 
-The [record checker](../compiler/src/check/symbols.blast) registers declarations before validating their layouts. The [value runtime](../library/llvm/values.ll) uses deterministic ownership counts and copy-on-write storage for nested values. Copies may share storage until the program edits one of them. Check the original, the edited copy and an undo whenever this code changes.
+The [record checker](../compiler/src/check/symbols.blast) registers declarations before validating their layouts. The [value runtime](../library/native/values.h) uses deterministic ownership counts and copy-on-write storage for nested values. Copies may share storage until the program edits one of them. Check the original, the edited copy and an undo whenever this code changes.
 
-The [call checker](../compiler/src/lower/expressions.blast) treats a writable argument as a local followed by a path of known fields. Two writes overlap when they share a root and one path is a prefix of the other. A normal argument that could observe a change through another parameter gets a snapshot before the call. The checker currently limits mutable calls to statements and protects the owner of a list during in-place iteration. The compiler lowers `parallel for` to a [native worker function](../compiler/src/lower/statements.blast). Workers can edit their own element. Captured values are read-only. The [thread runtime](../library/llvm/threads.ll) joins workers before the next statement.
+The [call checker](../compiler/src/lower/expressions.blast) treats a writable argument as a local followed by a path of fields and indexes. Two simultaneous writes to the same root must diverge at distinct fields or statically distinct positions. Dynamic indexes can coincide. A checked position is evaluated once and reused when the write detaches shared storage. A normal argument that could observe a change through another parameter gets a snapshot before the call. The checker permits one leading mutable call in a statement, an initializer or a return value. The result can feed the usual field reads, arithmetic and fallbacks. Another call in the expression cannot take a mutable argument. The [collection tests](../tests/compiler/stacks.blast) check that a returned field survives cleanup in `finally`.
 
-The [task emitter](../compiler/src/ir/tasks.blast) lowers `await parallel(...)` to the same scheduler. All argument expressions finish before dispatch. The parent owns temporary arguments through the join. A worker stores its result in a distinct slot, and the caller takes ownership in source order. Small groups share at most 64 words of scratch space per function activation. Larger groups use a temporary managed buffer. A homogeneous result list receives values directly. Nested dispatch stays on the current worker. Each child carries the original call site for diagnostics. A worker cannot declare the whole process successful with `exit(0)`.
+In-place iteration protects the owner of the list for the duration of the loop. The compiler lowers `parallel for` to a [native worker function](../compiler/src/lower/statements.blast). Workers can edit their own element. Captured values are read-only. The [thread runtime](../library/native/threads.h) waits for every job before the next statement.
 
-A direct `await` is an ordinary call after type checking. There are no detached tasks or suspended stack frames.
+For an integer range, the compiler reads the [bounds](../compiler/src/ir/ranges.blast) once and checks the [count](../library/range.blast) before dispatch. It passes the lower bound along with the other captures. Each callback adds its zero-based position to that bound. The [range tests](../tests/compiler/ranges.blast) check that this needs no list of values.
+
+The caller handles the first contiguous range. It starts helpers on demand and reuses them across groups. Each helper sleeps on a condition variable between jobs. The caller publishes a job under the slot’s mutex and waits for the helper to clear the slot before it can release the frame. A failed thread creation raises `BLAST_THREAD` before the first callback. Already started helpers remain available for a retry. Normal shutdown joins every helper. The [startup test](../tests/thread-start.sh) fails a launch partway through and checks the [inputs, recovery](../tests/runtime/thread-start.blast) and join count.
+
+The [task emitter](../compiler/src/ir/tasks.blast) lowers `await parallel(...)` to the same scheduler. With a fixed group, all argument expressions finish before dispatch. The parent owns temporary arguments through the join. A worker stores its result in a distinct slot, and the caller takes ownership in source order. Small groups share at most 64 words of scratch space per function activation. Larger groups use a temporary managed buffer. A homogeneous result list receives values directly. Nested dispatch stays on the current worker. Each child carries the original call site for diagnostics. A worker cannot declare the whole process successful with `exit(0)`.
+
+The [collection group emitter](../compiler/src/ir/groups.blast) shares a read-only input across workers, evaluates the call arguments per item and reserves one result slot per input. A call can further limit the configured worker count. The [batch emitter](../compiler/src/ir/batches.blast) snapshots the source and clamps each batch to the remaining length before updating its position. `eachBatch` releases the current batch when the block ends. `batches` keeps the batches in a result list.
+
+A direct `await` is an ordinary call after type checking. There are no detached tasks or suspended stack frames. When the caller catches an error from `parallel`, the scheduler joins the group and chooses the lowest failing input index. With `parallel.settled` each worker uses the same [error boundary](../library/native/control.h) as `try` and moves either its result or its original error into a [typed case](../library/async.blast). The [async checks](../tests/check-async.sh) use two blocking reads to require actual overlap and count distinct worker IDs to verify the per-call limit.
+
+## Closures and lazy values
+
+The [function emitter](../compiler/src/ir/functions.blast) gathers the locals a block actually reads. It places snapshots of those values in an environment owned by the closure. Nested blocks can retain an outer capture after the caller returns. The [value runtime](../library/native/values.h) releases chains of environments iteratively.
+
+Each `Lazy<T>` owns a zero-argument loader until its first read. The [runtime](../library/native/lazy.h) lets one reader claim the work and runs the loader outside the wait lock. It saves either the returned value or a caught error, releases the closure and publishes the final state. Later readers use that state to distinguish a successful `nil` from a failure or an unused handle. The [concurrent tests](../tests/runtime/lazy.blast) use exclusive file creation to detect a second load.
+
+## Values and recovery
+
+The [optional lowering](../compiler/src/ir/optional.blast) represents `nil` with a zero word. Managed payloads already have nonzero addresses. An optional scalar uses a box so zero and false remain present. The [query emitter](../compiler/src/ir/queries.blast) chooses an identity from the result type and stops searches early. The [range emitter](../compiler/src/ir/ranges.blast) walks endpoints directly and tests the stop before incrementing the greatest signed integer.
+
+Finite floats move across calls as 64-bit words. [Instruction selection](../compiler/src/codegen/select.blast) moves common arithmetic and comparisons into the CPU emitters. The result check rejects an all-ones exponent and canonicalizes zero. Division checks the divisor first. The [portable implementation](../library/native/floats.h) provides the same rules for the seed and instrumented tests.
+
+The [handler emitter](../compiler/src/ir/handlers.blast) records the scopes that a return, loop exit or error leaves. The [runtime](../library/native/control.h) releases owned temporaries on a failing path. A thrown error records the original stack. Only an uncaught error renders the full trace for display. The [recovery tests](../tests/compiler/errors.blast) exercise nested handlers, partial construction, rethrowing and worker errors.

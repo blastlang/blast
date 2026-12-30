@@ -1,0 +1,91 @@
+import "std:text" { byteLength, endsWith, sliceBytes }
+
+import "../syntax/cursor" { Cursor, advance, need, peek, token }
+import "../syntax/diagnostics" { Token, complain }
+import "./optional" { payload }
+
+export func checkKey(at: Token, key: text)
+  if key !== "text" && key !== "int"
+    complain(at, "BLAST_KEY_TYPE A table key must be text or an int.")
+  end
+end
+
+export func tableType(item: text, key: text): text
+  return item + "[by " + key + "]"
+end
+
+// Keep 'by' contextual. Existing bindings named by stay valid.
+export func collectionSuffix(mut c: Cursor, mut kind: text)
+  need(mut c, "[")
+
+  if peek(c) === "]"
+    kind += "[]"
+  else
+    if peek(c) !== "by"
+      complain(token(c), "BLAST_SYNTAX Use [] for a list or [by text] or [by int] for a table.")
+    end
+
+    advance(mut c)
+
+    const key = peek(c) === "string" ? "text" : peek(c)
+
+    checkKey(token(c), key)
+
+    kind = tableType(kind, key)
+
+    advance(mut c)
+  end
+
+  need(mut c, "]")
+end
+
+export func keyType(kind: text): text
+  if endsWith(kind, "[by text]")
+    return "text"
+  end
+
+  if endsWith(kind, "[by int]")
+    return "int"
+  end
+
+  return ""
+end
+
+export func element(kind: text): text
+  if endsWith(kind, "[]")
+    return sliceBytes(kind, 0, byteLength(kind) - 2)
+  end
+
+  const key = keyType(kind)
+
+  if key !== ""
+    return sliceBytes(kind, 0, byteLength(kind) - byteLength(tableType("", key)))
+  end
+
+  return ""
+end
+
+// Inferred collections can grow through repeated bindings and map calls
+// even when no type annotation appears in the source.
+export func checkContainer(at: Token, item: text)
+  if byteLength(item) < 129
+    return
+  end
+
+  let kind = item
+  let depth = 1
+
+  while true
+    kind = element(payload(kind))
+
+    if kind === ""
+      return
+    end
+
+    depth += 1
+
+    if depth > 64
+      complain(at, "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
+    end
+  end
+end

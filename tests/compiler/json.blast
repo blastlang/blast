@@ -1,0 +1,187 @@
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects }
+
+type Package
+  id: text
+  delivered: bool
+  discount: decimal?
+end
+
+test "records, tables and shorthand fields use one encoding" do
+  const parcel = Package(id: "P\"7", delivered: false)
+  const stock = ["ink": 0, "paper": 9]
+  const encoded = toJSON({parcel, stock, factors: [1, true, null, "ok"]})
+
+  expect(encoded).toEqual("{\"parcel\":{\"id\":\"P\\\"7\",\"delivered\":false,\"discount\":null},\"stock\":{\"ink\":0,\"paper\":9},\"factors\":[1,true,null,\"ok\"]}")
+end
+
+test "text controls, escapes and supplementary characters round-trip" do
+  const input = parseJSON("{\"first\":\"\\uD83D\\uDE80\",\"quote\":\"\\\"\",\"break\":\"\\n\"}")
+
+  expect(input.first.text()).toEqual("🚀")
+  expect(input.quote.text()).toEqual("\"")
+  expect(input["break"].text()).toEqual("\n")
+  expect(toJSON("a\u0000b")).toEqual("\"a\\u0000b\"")
+end
+
+test "a JSON value remains structured inside a second document" do
+  const parsed = parseJSON(" [ 0, 0.25, false, null, {\"k\":3} ] ")
+
+  expect(parsed.length).toEqual(5)
+  expect(parsed[0].int()).toEqual(0)
+  expect(parsed[1].decimal()).toEqual(0.25)
+  expect(parsed[2].bool()).toEqual(false)
+  expect(parsed[3].kind()).toEqual("null")
+  expect(parsed[4].has?("absent")).toEqual(false)
+  expect(parsed[4].has?("k")).toEqual(true)
+  expect(parsed[4].k.int()).toEqual(3)
+  expect(toJSON({data: parsed})).toEqual("{\"data\":[0,0.25,false,null,{\"k\":3}]}")
+end
+
+test "malformed JSON cannot produce a partial value" do
+  const malformed = ["[1,]", "{\"a\":1,\"a\":2}", "\"\\uDEAD\"", "true false", "01", "1e"]
+  const before = liveObjects()
+
+  let rejected = 0
+
+  for input of malformed
+    try
+      const value = parseJSON(input)
+
+      printJSON(value)
+    catch
+      rejected += 1
+    end
+  end
+
+  expect(rejected).toEqual(6)
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "JSON preserves float numbers and supports an explicit approximate read" do
+  const output = toJSON({weight: 1.125f, area: 1.75e80f, count: 0f})
+  const parsed = parseJSON(output)
+
+  expect(output).toEqual(`{"weight":1.125,"area":1.75e80,"count":0}`)
+  expect(parsed.weight.float()).toEqual(1.125f)
+  expect(parsed.area.float()).toEqual(1.75e80f)
+  expect(parsed.count.float()).toEqual(0f)
+end
+
+test "optional JSON lookup distinguishes a missing field from null and zero" do
+  const row = JSON({count: 0, note: null, values: [false, ""]})
+
+  expect(row.get("absent") === nil).toEqual(true)
+  expect(row.get("note")?.kind() ?? "missing").toEqual("null")
+  expect(row.get("count")?.int() ?? -1).toEqual(0)
+  expect(row.get("values")?.get(0)?.bool() ?? true).toEqual(false)
+  expect(row.values.get(1)?.text() ?? "missing").toEqual("")
+  expect(row.values.get(-1) === nil).toEqual(true)
+  expect(row.values.get(2) === nil).toEqual(true)
+  expect(row.get("missing")?.get(0)?.text() ?? "fallback").toEqual("fallback")
+end
+
+test "JSON fields are an independent ordered snapshot" do
+  const input = JSON({"a\"b": {"": [true, null]}, "🚀": 8})
+
+  let fields = input.fields()
+
+  expect(fields["a\"b"][""][0].bool()).toEqual(true)
+
+  mut fields.setAt("🚀", JSON(9))
+  mut fields.setAt("total", JSON([1, 2]))
+  expect(input["🚀"].int()).toEqual(8)
+  expect(toJSON(fields)).toEqual(`{"a\\"b":{"":[true,null]},"🚀":9,"total":[1,2]}`)
+  expect(JSON({}).fields().length).toEqual(0)
+end
+
+test "an optional lookup still reports the wrong container type" do
+  let issues: text[] = []
+
+  try
+    printJSON(JSON([]).get("a"))
+  catch error
+    mut issues.push(error.message)
+  end
+
+  try
+    printJSON(JSON({}).get(-1))
+  catch error
+    mut issues.push(error.message)
+  end
+
+  try
+    printJSON(JSON(null).fields())
+  catch error
+    mut issues.push(error.message)
+  end
+
+  expect(issues.length).toEqual(3)
+  expect(issues[0]).toEqual("Expected a JSON object. Got array.")
+  expect(issues[1]).toEqual("Expected a JSON array. Got object.")
+  expect(issues[2]).toEqual("Expected a JSON object. Got null.")
+end
+
+func answers(value: JSON?): bool[]
+  return [
+    value.object?,
+    value.array?,
+    value.text?,
+    value.number?,
+    value.bool?,
+    value.null?,
+    value.nil?,
+    value.present?
+  ]
+end
+
+test "exactly one JSON kind matches and a missing lookup has none" do
+  const row = parseJSON(`[{}, [], "", -1.5e30, false, null, true, 0]`)
+
+  expect(answers(row.get(0))).toEqual([true, false, false, false, false, false, false, true])
+  expect(answers(row.get(1))).toEqual([false, true, false, false, false, false, false, true])
+  expect(answers(row.get(2))).toEqual([false, false, true, false, false, false, false, true])
+  expect(answers(row.get(3))).toEqual([false, false, false, true, false, false, false, true])
+  expect(answers(row.get(4))).toEqual([false, false, false, false, true, false, false, true])
+  expect(answers(row.get(5))).toEqual([false, false, false, false, false, true, false, true])
+  expect(answers(row.get(8))).toEqual([false, false, false, false, false, false, true, false])
+  expect(row[6].bool?).toEqual(true)
+  expect(row[7].number?).toEqual(true)
+  expect(row[2].kind()).toEqual("string")
+end
+
+func title(message: JSON): text
+  if !message.object?
+    return "invalid"
+  end
+
+  const name = message.get("name")
+
+  if !name.text?
+    return "anonymous"
+  end
+
+  return name.text().trim()
+end
+
+test "kind checks narrow a single lookup while retaining null and ordinary field names" do
+  const message = JSON({name: "  Ada  ", object: false, "text?": 8, note: null})
+
+  expect(title(message)).toEqual("Ada")
+  expect(title(JSON({name: ""}))).toEqual("")
+  expect(title(JSON({name: false}))).toEqual("anonymous")
+  expect(title(JSON({name: null}))).toEqual("anonymous")
+  expect(title(JSON({}))).toEqual("anonymous")
+  expect(title(JSON([]))).toEqual("invalid")
+  expect(message.object.bool()).toEqual(false)
+  expect(message["text?"].int()).toEqual(8)
+  expect(message.get("name")?.text? ?? false).toEqual(true)
+  expect(message.get("absent")?.text?).toEqual(nil)
+  expect(message.get("absent").text?).toEqual(false)
+  expect(message.get("note").null?).toEqual(true)
+  expect(message.get("note").nil?).toEqual(false)
+  expect(message.get("absent").null?).toEqual(false)
+  expect(message.get("absent").nil?).toEqual(true)
+  expect(JSON({}).object?()).toEqual(true)
+  expect(JSON(["a", true, null]).values().select { |item| item.text? }).toEqual([JSON("a")])
+end

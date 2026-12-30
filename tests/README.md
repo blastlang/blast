@@ -29,8 +29,20 @@ Use these pairs for single-file compiler errors. Keep checks that need a running
 ```sh
 /bin/sh tests/check-ui.sh
 /bin/sh tests/check-language.sh
+/bin/sh tests/check-editor.sh
+/bin/sh tests/check-core.sh
+/bin/sh tests/check-lazy.sh
+/bin/sh tests/check-workspace.sh
+/bin/sh tests/check-documents.sh
+/bin/sh tests/check-store.sh
+/bin/sh tests/check-http.sh
+/bin/sh tests/check-board.sh
 /bin/sh tests/check-source.sh
 ./blast self-test
 ```
 
 The [source checks](check-source.sh) validate imports between [compiler layers](../compiler/README.md), examples and documentation. The [native suite](check-native.sh) runs the diagnostic, language, runtime and mutation checks. The [distribution test](check-distribution.sh) rebuilds the compiler in a clean directory and runs the native suite there. See [verification commands](../CONTRIBUTING.md#verify-a-change) for sanitizers and cross-target builds.
+
+The [local app tests](check-board.sh) use temporary data. The HTTP checks bind to an OS-selected loopback port. If curl is missing, the scripts explicitly report skipped live requests. The command-line and in-process tests still run.
+
+The [lazy tests](check-lazy.sh) use exclusive file creation to detect a second load, including when the first load throws. The [workspace checks](check-workspace.sh) exercise default and named bindings, module visibility and verified import corrections.

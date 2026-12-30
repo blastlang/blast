@@ -1,0 +1,633 @@
+import "std:text" { codePoint, scalarAtByte }
+
+export type CharacterSet
+  intervals: int[]
+  negated: bool
+end
+
+export enum Action
+  literal
+  characterSet
+  any
+  start
+  stop
+  boundary
+  inside
+  jump
+  split
+  save
+  accept
+end
+
+export type Instruction
+  op: Action
+  argument: int = 0
+  next: int = -1
+  other: int = -1
+end
+
+export type Program
+  steps: Instruction[]
+  sets: CharacterSet[]
+  names: int[by text]
+  groups: int = 0
+  entry: int = 0
+  prefix: text = ""
+  initialSet: int = -1
+  anchored: bool = false
+  atEnd: bool = false
+  literal: bool = false
+end
+
+type Pattern
+  chars: text[]
+  pos: int = 0
+  program: Program
+
+  func peek(): text
+    return this.chars.get(this.pos) ?? ""
+  end
+
+  mut func take(): text
+    if this.pos === this.chars.length
+      throw invalid(this, "Expected another character.")
+    end
+
+    const ch = this.chars[this.pos]
+
+    this.pos += 1
+
+    return ch
+  end
+
+  mut func emit(step: Instruction): int
+    const id = this.program.steps.length
+
+    if id >= 4096
+      throw invalid(this, "The pattern exceeds 4096 instructions.")
+    end
+
+    mut this.program.steps.push(step)
+
+    return id
+  end
+end
+
+// Every fragment has one open link. Concatenation only has to patch
+// that link, even when the fragment contains alternatives and loops.
+type Fragment
+  first: int
+  last: int
+  nullable: bool
+end
+
+func invalid(p: Pattern, reason: text): text
+  return `Invalid regular expression at scalar ${p.pos}. ${reason}`
+end
+
+func single(mut p: Pattern, op: Action, argument: int): Fragment
+  const id = mut p.emit(Instruction(op: op, argument: argument))
+
+  const nullable = match op
+    literal, characterSet, any => false
+    start, stop, boundary, inside, jump, split, save, accept => true
+  end
+
+  return Fragment(first: id, last: id, nullable: nullable)
+end
+
+func choice(mut p: Pattern, left: Fragment, right: Fragment): Fragment
+  const join = mut p.emit(Instruction(op: Action.jump))
+  const split = mut p.emit(Instruction(op: Action.split, next: left.first, other: right.first))
+
+  p.program.steps[left.last].next = join
+  p.program.steps[right.last].next = join
+
+  return Fragment(first: split, last: join, nullable: left.nullable || right.nullable)
+end
+
+func digit?(c: int)
+  return c >= 48 && c <= 57
+end
+
+func letter?(c: int)
+  return c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+end
+
+export func word?(c: int)
+  return digit?(c) || letter?(c)
+end
+
+func intervals(mut p: Pattern, inSet: bool): int[]
+  let token = mut p.take()
+
+  if token === "\\"
+    const escaped = mut p.take()
+
+    token = escaped
+
+    if token === "d"
+      return [48, 57]
+    else if token === "D"
+      return [0, 47, 58, 0x10ffff]
+    else if token === "w"
+      return [48, 57, 65, 90, 95, 95, 97, 122]
+    else if token === "W"
+      return [0, 47, 58, 64, 91, 94, 96, 96, 123, 0x10ffff]
+    else if token === "s"
+      return [9, 13, 32, 32]
+    else if token === "S"
+      return [0, 8, 14, 31, 33, 0x10ffff]
+    else if token === "n"
+      return [10, 10]
+    else if token === "r"
+      return [13, 13]
+    else if token === "t"
+      return [9, 9]
+    else if token === "f"
+      return [12, 12]
+    else if token === "v"
+      return [11, 11]
+    else if inSet && token === "b"
+      return [8, 8]
+    else if word?(scalarAtByte(token, 0))
+      throw invalid(p, "Unsupported escape \\" + token + ".")
+    end
+  end
+
+  const point = scalarAtByte(token, 0)
+
+  return [point, point]
+end
+
+func characterSet(mut p: Pattern, values: int[], negated: bool): Fragment
+  const id = p.program.sets.length
+
+  mut p.program.sets.push(CharacterSet(intervals: values, negated: negated))
+
+  return single(mut p, Action.characterSet, id)
+end
+
+func brackets(mut p: Pattern): Fragment
+  p.pos += 1
+
+  const negated = p.peek() === "^"
+
+  if negated
+    p.pos += 1
+  end
+
+  let ranges: int[] = []
+
+  while p.peek() !== "]"
+    if p.peek() === ""
+      throw invalid(p, "Close the character set with ].")
+    end
+
+    const left = intervals(mut p, true)
+
+    if p.peek() === "-" && (p.chars.get(p.pos + 1) ?? "") !== "]"
+      p.pos += 1
+
+      const right = intervals(mut p, true)
+
+      if left.length !== 2 || right.length !== 2 || left[0] > right[0]
+        throw invalid(p, "Use an ascending range of two individual characters.")
+      end
+
+      mut ranges.push(left[0])
+      mut ranges.push(right[0])
+    else
+      for bound of left
+        mut ranges.push(bound)
+      end
+    end
+  end
+
+  if ranges.empty?
+    throw invalid(p, "An empty character set matches nothing.")
+  end
+
+  p.pos += 1
+
+  return characterSet(mut p, ranges, negated)
+end
+
+func number(mut p: Pattern): int
+  const start = p.pos
+
+  let result = 0
+
+  while p.pos < p.chars.length
+    const point = scalarAtByte(p.peek(), 0)
+
+    if !digit?(point)
+      break
+    end
+
+    result = result * 10 + point - 48
+
+    if result > 256
+      throw invalid(p, "Repeat counts must be between 0 and 256.")
+    end
+
+    p.pos += 1
+  end
+
+  if p.pos === start
+    throw invalid(p, "Expected a repeat count.")
+  end
+
+  return result
+end
+
+// Copy only links within the atom. The open link at the exit stays
+// open. Captures keep the original group numbers in every repetition.
+func duplicate(mut p: Pattern, part: Fragment, start: int, stop: int): Fragment
+  const offset = p.program.steps.length - start
+
+  for i of start..<stop
+    let step = p.program.steps[i]
+
+    if step.next >= 0
+      step.next += offset
+    end
+
+    if step.other >= 0
+      step.other += offset
+    end
+
+    mut p.emit(step)
+  end
+
+  return Fragment(first: part.first + offset, last: part.last + offset, nullable: part.nullable)
+end
+
+func position?(op: Action)
+  return match op
+    start, stop, boundary, inside => true
+    literal, characterSet, any, jump, split, save, accept => false
+  end
+end
+
+func repeat(mut p: Pattern, part: Fragment, start: int): Fragment
+  const token = p.peek()
+
+  if token !== "+" && token !== "*" && token !== "?" && token !== "{"
+    return part
+  end
+
+  if part.first === part.last &&
+    position?(p.program.steps[part.first].op)
+    throw invalid(p, "A position cannot be repeated.")
+  end
+
+  p.pos += 1
+
+  let low = token === "+" ? 1 : 0
+  let high = token === "?" ? 1 : -1
+
+  if token === "{"
+    const minimum = number(mut p)
+
+    low = minimum
+    high = minimum
+
+    if p.peek() === ","
+      p.pos += 1
+      high = -1
+
+      if p.peek() !== "}"
+        const maximum = number(mut p)
+
+        high = maximum
+
+        if high < low
+          throw invalid(p, "The upper repeat count is smaller than the lower count.")
+        end
+      end
+    end
+
+    if p.peek() !== "}"
+      throw invalid(p, "Close the repeat count with }.")
+    end
+
+    p.pos += 1
+  end
+
+  const lazy = p.peek() === "?"
+
+  if lazy
+    p.pos += 1
+  end
+
+  if ["+", "*", "?", "{"].contains?(p.peek())
+    throw invalid(p, "Unexpected second quantifier.")
+  end
+
+  if high === 0
+    return single(mut p, Action.jump, 0)
+  end
+
+  const count = high < 0 ? (low === 0 ? 1 : low) : high
+  const stop = p.program.steps.length
+
+  let pieces = [part]
+
+  for i of 1..<count
+    const copy = duplicate(mut p, part, start, stop)
+
+    mut pieces.push(copy)
+  end
+
+  // Once a bounded repetition skips one optional copy, it has finished.
+  let finish = -1
+
+  if high < 0 || high > low
+    const join = mut p.emit(Instruction(op: Action.jump))
+
+    finish = join
+  end
+
+  let first = part.first
+  let last = -1
+
+  for i in pieces
+    const piece = pieces[i]
+    const loop = high < 0 && i === count - 1
+
+    let entry = piece.first
+    let exit = piece.last
+
+    if loop || i >= low
+      const branch = Instruction(
+        op: Action.split,
+        next: lazy ? finish : entry,
+        other: lazy ? entry : finish
+      )
+
+      const fork = mut p.emit(branch)
+
+      if loop
+        p.program.steps[exit].next = fork
+        exit = finish
+      end
+
+      if loop && low === 0 && part.nullable
+        // Give the first iteration a separate entry. If the body can
+        // match empty, it can still record its captures once before the
+        // cycle guard stops the loop.
+        const initial = mut p.emit(branch)
+
+        entry = initial
+      else if i >= low
+        entry = fork
+      end
+    end
+
+    if last < 0
+      first = entry
+    else
+      p.program.steps[last].next = entry
+    end
+
+    last = exit
+  end
+
+  if finish >= 0 && high > low
+    p.program.steps[last].next = finish
+    last = finish
+  end
+
+  return Fragment(first: first, last: last, nullable: low === 0 || part.nullable)
+end
+
+func groupName(mut p: Pattern): text
+  let name = ""
+
+  while p.peek() !== "" && p.peek() !== ">"
+    const ch = mut p.take()
+    const point = scalarAtByte(ch, 0)
+
+    if !letter?(point) && (name.empty? || !digit?(point))
+      throw invalid(p, "Use letters, digits and underscores for a group name.")
+    end
+
+    name += ch
+  end
+
+  if name.empty? || p.peek() !== ">"
+    throw invalid(p, "Give the capture a name inside < and >.")
+  end
+
+  if p.program.names.has?(name)
+    throw invalid(p, "Repeated group name " + name + ".")
+  end
+
+  p.pos += 1
+
+  return name
+end
+
+func group(mut p: Pattern, depth: int): Fragment
+  if depth >= 32
+    throw invalid(p, "Group nesting exceeds 32 levels.")
+  end
+
+  p.pos += 1
+
+  let capture = true
+  let name = ""
+
+  if p.peek() === "?"
+    p.pos += 1
+
+    const form = mut p.take()
+
+    if form === ":"
+      capture = false
+    else if form === "<"
+      const label = groupName(mut p)
+
+      name = label
+    else
+      throw invalid(p, "Use a capture, (?:...) or (?<name>...).")
+    end
+  end
+
+  const id = p.program.groups
+
+  if capture
+    if id >= 32
+      throw invalid(p, "Use at most 32 captures.")
+    end
+
+    p.program.groups += 1
+
+    if name !== ""
+      mut p.program.names.setAt(name, id)
+    end
+  end
+
+  const body = alternation(mut p, depth + 1)
+
+  if p.peek() !== ")"
+    throw invalid(p, "Close the group with ).")
+  end
+
+  p.pos += 1
+
+  if !capture
+    return body
+  end
+
+  const enter = mut p.emit(Instruction(op: Action.save, argument: id * 2, next: body.first))
+  const leave = mut p.emit(Instruction(op: Action.save, argument: id * 2 + 1))
+
+  p.program.steps[body.last].next = leave
+
+  return Fragment(first: enter, last: leave, nullable: body.nullable)
+end
+
+func atom(mut p: Pattern, depth: int): Fragment
+  const ch = p.peek()
+
+  if ch === "("
+    return group(mut p, depth)
+  end
+
+  if ch === "["
+    return brackets(mut p)
+  end
+
+  if ch === "^" || ch === "$" || ch === "."
+    p.pos += 1
+
+    const action = ch === "^" ? Action.start : ch === "$" ? Action.stop : Action.any
+
+    return single(mut p, action, 0)
+  end
+
+  if ch === "\\"
+    const marker = p.chars.get(p.pos + 1) ?? ""
+
+    if marker === "b" || marker === "B"
+      p.pos += 2
+
+      return single(mut p, marker === "b" ? Action.boundary : Action.inside, 0)
+    end
+  end
+
+  if ["+", "*", "?", "{", "}", "]"].contains?(ch)
+    throw invalid(p, "Unexpected " + ch + ". Escape it to match the literal character.")
+  end
+
+  const ranges = intervals(mut p, false)
+
+  if ranges.length === 2 && ranges[0] === ranges[1]
+    return single(mut p, Action.literal, ranges[0])
+  end
+
+  return characterSet(mut p, ranges, false)
+end
+
+func sequence(mut p: Pattern, depth: int): Fragment
+  let first = -1
+  let last = -1
+  let nullable = true
+
+  while p.peek() !== "" && p.peek() !== ")" && p.peek() !== "|"
+    const start = p.program.steps.length
+    const one = atom(mut p, depth)
+    const piece = repeat(mut p, one, start)
+
+    nullable = nullable && piece.nullable
+
+    if last < 0
+      first = piece.first
+    else
+      p.program.steps[last].next = piece.first
+    end
+
+    last = piece.last
+  end
+
+  if first < 0
+    return single(mut p, Action.jump, 0)
+  end
+
+  return Fragment(first: first, last: last, nullable: nullable)
+end
+
+func alternation(mut p: Pattern, depth: int): Fragment
+  let body = sequence(mut p, depth)
+
+  while p.peek() === "|"
+    p.pos += 1
+
+    const right = sequence(mut p, depth)
+    const branches = choice(mut p, body, right)
+
+    body = branches
+  end
+
+  return body
+end
+
+// Stop at the first choice or character class. The literal before it
+// is required on every path, even when it crosses capture boundaries.
+func prefix(mut code: Program)
+  let i = code.entry
+  let value = ""
+
+  while true
+    const step = code.steps[i]
+
+    if step.op === Action.literal && !code.atEnd
+      value += codePoint(step.argument)
+    else if step.op === Action.start && value.empty? && !code.atEnd
+      code.anchored = true
+    else if step.op === Action.stop
+      code.atEnd = true
+    else if step.op === Action.characterSet && value.empty? && !code.anchored && !code.atEnd
+      const set = code.sets[step.argument]
+
+      if !set.negated && set.intervals.length <= 16 && set.intervals.all? { |n| n < 128 }
+        code.initialSet = step.argument
+      end
+
+      break
+    else if step.op !== Action.save && step.op !== Action.jump
+      code.literal = step.op === Action.accept
+
+      break
+    end
+
+    i = step.next
+  end
+
+  code.prefix = value
+end
+
+export func compile(source: text): Program
+  if source.byteLength > 8192
+    throw "Regular expressions must fit in 8192 UTF-8 bytes."
+  end
+
+  let p = Pattern(chars: source.chars(), program: Program(steps: [], sets: [], names: []))
+
+  const body = alternation(mut p, 0)
+
+  if p.pos !== p.chars.length
+    throw invalid(p, "Unexpected closing parenthesis.")
+  end
+
+  const endState = mut p.emit(Instruction(op: Action.accept))
+
+  p.program.steps[body.last].next = endState
+  p.program.entry = body.first
+
+  prefix(mut p.program)
+
+  return p.program
+end

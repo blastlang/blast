@@ -1,0 +1,992 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, findText, sliceBytes, split, startsWith, endsWith, trim }
+
+import "./cursor" { startsMatch }
+import "./diagnostics" { Token, complain }
+import "./lexer" { scan }
+
+enum Group
+  standardImport
+  localImport
+  fixed
+  changing
+  assignment
+  assertion
+  exit
+  finish
+  statement
+end
+
+// A row is a whole statement or a block header, even when its arguments
+// span several lines. Keep literals, templates and comments verbatim.
+type Row
+  kind: Group
+  body: text
+  opens: int
+  closes: bool
+  wide: bool
+end
+
+func newline(text: text): text
+  const i = findText(text, "\n", 0)
+
+  if i > 0 && byteAt(text, i - 1) === 13
+    return "\r\n"
+  end
+
+  return i < 0 && findText(text, "\r", 0) >= 0 ? "\r" : "\n"
+end
+
+func through(tokens: Token[], at: int, open: text, close: text): int
+  let depth = 1
+  let templates = 0
+  let i = at + 1
+
+  while i < tokens.length - 1
+    const t = tokens[i]
+
+    if open === "`" && t.kind === "close" && templates === 0
+      return i + 1
+    else if t.kind === "open"
+      templates += 1
+    else if t.kind === "close"
+      templates -= 1
+    else if templates === 0 && t.raw === close
+      depth -= 1
+
+      if depth === 0
+        return i + 1
+      end
+    else if templates === 0 && t.raw === open
+      depth += 1
+    end
+
+    i += 1
+  end
+
+  complain(tokens[at], "BLAST_SYNTAX Expected " + close + ".")
+
+  return at
+end
+
+func continuation(raw: text): bool
+  return raw !== "" && findText(
+    " . .. ..< , + - * / % < > <= >= === !== && || ? ?? ?. : => = += -= *= /= %= ",
+    " " + raw + " ",
+    0
+  ) >= 0
+end
+
+func continues(before: Token, next: Token): bool
+  if before.raw === "return"
+    return false
+  end
+
+  return continuation(before.raw) || continuation(next.raw) ||
+    next.raw === "(" || next.raw === "{" ||
+    before.raw === "as" || next.raw === "as" ||
+    next.raw === ";" || next.raw === "do" || before.raw === "await"
+end
+
+// A specialized function can stand alone as a value. Its final '>'
+// closes type arguments, while a comparison still needs a right operand.
+func specialized(tokens: Token[], start: int, stop: int): bool
+  if stop <= start || tokens[stop - 1].raw !== ">"
+    return false
+  end
+
+  let depth = 1
+  let i = stop - 1
+
+  while i > start
+    i -= 1
+
+    if tokens[i].raw === ">"
+      depth += 1
+    else if tokens[i].raw === "<"
+      depth -= 1
+
+      if depth === 0
+        return i > start && tokens[i - 1].kind === "name" &&
+          tokens[i - 1].offset + tokens[i - 1].raw.byteLength === tokens[i].offset
+      end
+    end
+  end
+
+  return false
+end
+
+func endOfLine(tokens: Token[], start: int): int
+  const last = tokens.length - 1
+
+  let i = start
+
+  while i < last
+    const token = tokens[i]
+
+    if i > start &&
+      (tokens[i - 1].raw === "?" || tokens[i - 1].raw === ">") &&
+      token.line > tokens[i - 1].line &&
+      (tokens[start + 1].raw === ":" || (tokens[start].raw === "private" && tokens[start + 2].raw === ":"))
+      return i
+    end
+
+    if i > start && token.line > tokens[i - 1].line &&
+      (!continues(tokens[i - 1], token) || specialized(tokens, start, i))
+      return i
+    end
+
+    if token.kind === "open"
+      i = through(tokens, i, "`", "`")
+    else if token.raw === "{"
+      i = through(tokens, i, "{", "}")
+    else if token.raw === "("
+      i = through(tokens, i, "(", ")")
+    else if token.raw === "["
+      i = through(tokens, i, "[", "]")
+    else if token.raw === ";"
+      return i + 1
+    else if token.raw === "do"
+      i += 1
+
+      if tokens[i].raw === "|"
+        return through(tokens, i, "|", "|")
+      end
+
+      return i
+    else
+      i += 1
+    end
+  end
+
+  if start >= last || (continuation(tokens[last - 1].raw) && !specialized(tokens, start, last))
+    complain(tokens[start], "BLAST_SYNTAX Expected a complete statement before formatting.")
+  end
+
+  return last
+end
+
+func header(tokens: Token[], start: int): int
+  let i = start
+
+  const last = tokens.length - 1
+
+  if tokens[i].raw === "else"
+    if tokens[i + 1].raw !== "if" || tokens[i + 1].line !== tokens[i].line
+      return i
+    end
+
+    i += 1
+  end
+
+  if tokens[i].raw === "export"
+    i += 1
+
+    if tokens[i].raw === "default"
+      i += 1
+    end
+  else if tokens[i].raw === "private" && i < last && tokens[i + 1].raw !== ":"
+    i += 1
+  end
+
+  if (
+    i < last &&
+    (tokens[i].raw === "mut" || tokens[i].raw === "async" || tokens[i].raw === "parallel")
+  )
+    i += 1
+  end
+
+  return i
+end
+
+func opensBlock(tokens: Token[], start: int, stop: int): bool
+  const word = tokens[header(tokens, start)].raw
+
+  if word === "type" || word === "enum"
+    return tokens[stop - 1].raw !== ";" && tokens[stop - 1].raw !== "}"
+  end
+
+  return word === "try" || word === "catch" || word === "finally" || word === "if" || word === "while" || word === "for" || word === "func" || word === "else" ||
+    tokens[stop - 1].raw === "do" || tokens[stop - 1].raw === "|"
+end
+
+func boundary(tokens: Token[], start: int): int
+  let i = header(tokens, start)
+
+  const last = tokens.length - 1
+  const head = tokens[i].raw
+
+  if head === "catch" && tokens[i + 1].line === tokens[i].line && tokens[i + 1].kind === "name"
+    return i + 2
+  end
+
+  if head === "try" || head === "catch" || head === "finally" || head === "else" || head === "end"
+    return i + 1
+  end
+
+  let at = i + 2
+
+  if (head === "func" || head === "type" || head === "enum") && at < last && tokens[at].raw === "<"
+    at = through(tokens, at, "<", ">")
+  end
+
+  if (head === "type" || head === "enum") && at <= last && tokens[at].raw !== "="
+    return at
+  end
+
+  if head === "func"
+    if at <= last && tokens[at].raw !== "(" && endsWith(tokens[i + 1].raw, "?")
+      i = at
+    else
+      if at >= last || tokens[at].raw !== "("
+        complain(tokens[i], "BLAST_SYNTAX Expected ( in the function header.")
+      end
+
+      i = through(tokens, at, "(", ")")
+    end
+
+    if tokens[i].raw === ":"
+      i += 1
+
+      while i < last && tokens[i].raw === "("
+        i = through(tokens, i, "(", ")")
+
+        if i >= last || tokens[i].raw !== "=>"
+          break
+        end
+
+        i += 1
+      end
+
+      if tokens[i - 1].raw !== ")"
+        i += 1
+
+        if i < last && tokens[i].raw === "<"
+          i = through(tokens, i, "<", ">")
+        end
+      end
+
+      if i < last && tokens[i].raw === "?"
+        i += 1
+      end
+
+      while i < last && tokens[i].raw === "["
+        i = through(tokens, i, "[", "]")
+
+        if i < last && tokens[i].raw === "?"
+          i += 1
+        end
+      end
+    end
+
+    return i
+  end
+
+  if head === "if" || head === "while" || head === "for"
+    if tokens[i + 1].raw === "("
+      const stop = through(tokens, i + 1, "(", ")")
+
+      if !continues(tokens[stop - 1], tokens[stop])
+        return stop
+      end
+    end
+
+    return endOfLine(tokens, i + 1)
+  end
+
+  return endOfLine(tokens, start)
+end
+
+func after(t: Token): int
+  return t.offset + byteLength(t.raw)
+end
+
+func breakConditions(tokens: Token[], first: int, stop: int, indent: text, nl: text): text
+  const source = tokens[first].source
+  const head = tokens[first].raw
+  const at = first + (head === "else" ? 2 : 1)
+
+  const header = (head === "if" || head === "while" || head === "else") &&
+    tokens[at].raw === "(" &&
+    through(tokens, at, "(", ")") === stop
+
+  const from = tokens[first].offset
+  const finish = after(tokens[stop - 1])
+
+  let depth = 0
+  let i = first
+  let pieces: int[] = []
+
+  while i < stop
+    const op = tokens[i].raw
+
+    if op === "(" || op === "[" || op === "{"
+      depth += 1
+    else if op === ")" || op === "]" || op === "}"
+      depth -= 1
+    else if (op === "&&" || op === "||") && depth === (header ? 1 : 0)
+      mut pieces.push(i)
+    end
+
+    i += 1
+  end
+
+  if pieces.length === 0
+    return sliceBytes(source, from, finish)
+  end
+
+  const line = nl + indent + "  "
+
+  let out = ""
+  let start = from
+
+  if header
+    out = sliceBytes(source, from, after(tokens[at])) + line
+    start = tokens[at + 1].offset
+  end
+
+  for point of pieces
+    out += sliceBytes(source, start, after(tokens[point])) + line
+    start = tokens[point + 1].offset
+  end
+
+  if header
+    return out + sliceBytes(source, start, after(tokens[stop - 2])) + nl + indent + ")"
+  end
+
+  return out + sliceBytes(source, start, finish)
+end
+
+// Continuations follow the line where their innermost group opened.
+// Two delimiters on one line, such as printJSON({, share an indentation.
+func multiline(tokens: Token[], first: int, stop: int, indent: text, nl: text): text
+  const source = tokens[first].source
+  const finish = after(tokens[stop - 1])
+
+  let levels: text[] = []
+  let margin = indent
+  let out = ""
+  let from = tokens[first].offset
+  let i = first
+
+  while i < stop
+    const t = tokens[i]
+    const closes = t.raw === ")" || t.raw === "]" || t.raw === "}"
+
+    if startsMatch(tokens, i) || t.raw === "do"
+      return sliceBytes(source, tokens[first].offset, finish)
+    end
+
+    if i > first && t.line > tokens[i - 1].line
+      const start = after(tokens[i - 1])
+      const gap = sliceBytes(source, start, t.offset)
+      const parent = levels.last ?? indent
+
+      margin = closes ? parent : parent + "  "
+      out += sliceBytes(source, from, start) + between(gap, 0, margin, nl, closes)
+      from = t.offset
+    end
+
+    if t.kind === "open"
+      i = through(tokens, i, "`", "`")
+
+      continue
+    end
+
+    if t.raw === "(" || t.raw === "[" || t.raw === "{"
+      mut levels.push(margin)
+    else if closes && !levels.empty?
+      mut levels.dropLast()
+    end
+
+    i += 1
+  end
+
+  return out + sliceBytes(source, from, finish)
+end
+
+// Break long comma-separated groups at their own depth. For example,
+// splitting a call must leave commas inside a nested call alone.
+func wrapped(tokens: Token[], first: int, stop: int, indent: text, nl: text): text
+  const source = tokens[first].source
+  const begin = tokens[first].offset
+  const finish = after(tokens[stop - 1])
+  const original = sliceBytes(source, begin, finish)
+
+  if tokens[first].line !== tokens[stop - 1].line
+    return multiline(tokens, first, stop, indent, nl)
+  end
+
+  if finish - begin + byteLength(indent) <= 100
+    return original
+  end
+
+  let i = first
+
+  while i < stop
+    if (tokens[i].kind === "open" || (i > first && trim(sliceBytes(
+      source,
+      after(tokens[i - 1]),
+      tokens[i].offset
+    )) !== ""))
+      return original
+    end
+
+    i += 1
+  end
+
+  i = first
+
+  while i < stop
+    const raw = tokens[i].raw
+
+    if raw !== "(" && raw !== "{" && raw !== "["
+      i += 1
+
+      continue
+    end
+
+    let depth = 1
+    let j = i + 1
+    let separators: int[] = []
+
+    while j < stop && depth > 0
+      const part = tokens[j].raw
+
+      if part === "(" || part === "{" || part === "["
+        depth += 1
+      else if part === ")" || part === "}" || part === "]"
+        depth -= 1
+      else if depth === 1 && part === ","
+        mut separators.push(j)
+      end
+
+      j += 1
+    end
+
+    if depth === 0 && separators.length > 0 && after(tokens[j - 1]) - tokens[i].offset > 32
+      let text = sliceBytes(source, begin, after(tokens[i]))
+      let next = i + 1
+
+      for comma of separators
+        text += nl + indent + "  " + sliceBytes(source, tokens[next].offset, after(tokens[comma]))
+        next = comma + 1
+      end
+
+      if next < j - 1
+        text += nl + indent + "  " + sliceBytes(source, tokens[next].offset, after(tokens[j - 2]))
+      end
+
+      return text + nl + indent + sliceBytes(source, tokens[j - 1].offset, finish)
+    end
+
+    i += 1
+  end
+
+  return breakConditions(tokens, first, stop, indent, nl)
+end
+
+// A match can open in a return, a binding or another arm. Groups
+// consumed as one row already contain their corresponding end.
+func matchDepth(tokens: Token[], start: int, stop: int): int
+  let count = 0
+  let i = start
+
+  while i < stop
+    const t = tokens[i]
+
+    if t.kind === "open"
+      i = through(tokens, i, "`", "`")
+    else if t.raw === "(" || t.raw === "[" || t.raw === "{"
+      i = through(tokens, i, t.raw, t.raw === "(" ? ")" : t.raw === "[" ? "]" : "}")
+    else
+      if t.raw === "match" && i + 1 < stop && startsMatch(tokens, i)
+        count += 1
+      end
+
+      i += 1
+    end
+  end
+
+  return count
+end
+
+// Follow the writable path only. An equals sign inside a call,
+// an index or a field declaration does not assign the leading name.
+func assignment(tokens: Token[], start: int, stop: int): bool
+  if tokens[start].kind !== "name"
+    return false
+  end
+
+  let i = start + 1
+
+  while i < stop
+    const part = tokens[i].raw
+
+    if part === "." && i + 1 < stop && tokens[i + 1].kind === "name"
+      i += 2
+    else if part === "["
+      i = through(tokens, i, "[", "]")
+    else
+      return part === "=" || part === "+=" || part === "-=" ||
+        part === "*=" || part === "/=" || part === "%="
+    end
+  end
+
+  return false
+end
+
+func group(tokens: Token[], start: int, stop: int): Group
+  const first = tokens[start].raw
+
+  if first === "import"
+    return startsWith(tokens[start + 1].raw, "\"std:") ? Group.standardImport : Group.localImport
+  else if first === "const"
+    return Group.fixed
+  else if first === "let"
+    return Group.changing
+  else if first === "return" || first === "break" || first === "continue" || first === "throw"
+    return Group.exit
+  else if first === "end"
+    return Group.finish
+  else if assignment(tokens, start, stop)
+    return Group.assignment
+  else if first === "expect" && tokens[start + 1].raw === "("
+    return Group.assertion
+  end
+
+  return Group.statement
+end
+
+func classify(tokens: Token[], start: int, stop: int, indent: text, nl: text): Row
+  const first = tokens[start].raw
+  const closes = first === "end" || first === "else" || first === "catch" || first === "finally"
+  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matchDepth(tokens, start, stop)
+  const body = wrapped(tokens, start, stop, indent, nl)
+  const wide = findText(body, nl, 0) >= 0
+  const kind = group(tokens, start, stop)
+
+  return Row(kind: kind, body: body, opens: opens, closes: closes, wide: wide)
+end
+
+// An opening line stays with its first statement and end with its last.
+// Keep a deliberate blank line between related calls or assignments.
+func padding(previous: Row, current: Row): int
+  if previous.opens > 0 || current.closes
+    return 1
+  end
+
+  const a = previous.kind
+  const b = current.kind
+
+  if a === Group.standardImport || a === Group.localImport
+    return a === b ? 1 : 2
+  end
+
+  if previous.wide || current.wide || a === Group.finish || current.opens > 0 || b === Group.exit
+    return 2
+  end
+
+  if a === Group.fixed || a === Group.changing
+    return a === b ? 1 : 2
+  end
+
+  if b === Group.fixed || b === Group.changing || (a === Group.assertion && b !== Group.assertion)
+    return 2
+  end
+
+  return (a === Group.assignment) !== (b === Group.assignment) ? 2 : 0
+end
+
+func between(gap: text, count: int, indent: text, nl: text, closes: bool): text
+  const line = findText(gap, nl, 0)
+
+  if trim(gap) !== ""
+    if line < 0
+      return gap
+    end
+
+    const lines = split(gap, nl)
+    const last = lines.length - 1
+    const comments = closes ? indent + "  " : indent
+    const block = findText(gap, "/*", 0) >= 0
+
+    let out = lines[0] + nl
+    let i = 1
+
+    if count === 2 && (last === 1 || trim(lines[1]) !== "") && (!block || trim(lines[0]) === "")
+      out += nl
+    end
+
+    while i < last
+      const text = lines[i]
+
+      if !block && startsWith(trim(text), "//")
+        out += comments + sliceBytes(text, findText(text, "//", 0), byteLength(text))
+      else
+        out += text
+      end
+
+      out += nl
+      i += 1
+    end
+
+    return out + (trim(lines[last]) === "" ? indent : lines[last])
+  end
+
+  const preserve = count === 0 && line >= 0 && findText(gap, nl, line + byteLength(nl)) >= 0
+
+  return (count === 2 || preserve ? nl + nl : nl) + indent
+end
+
+func verifyTokens(original: Token[], formatted: Token[])
+  if original.length !== formatted.length
+    fail("Formatting changed the token count.")
+  end
+
+  for i in original
+    const a = original[i]
+    const b = formatted[i]
+
+    if a.raw !== b.raw || a.kind !== b.kind || a.leading !== b.leading
+      fail("Formatting changed a token or literal.")
+    end
+
+    if i > 0 && a.raw === "if" && original[i - 1].raw === "else"
+      if (a.line === original[i - 1].line) !== (b.line === formatted[i - 1].line)
+        fail("Formatting changed the meaning of an else branch.")
+      end
+    end
+  end
+end
+
+// Move the source before the exact binding or list, keeping aliases
+// and comments. Leave partial imports for the parser to diagnose.
+func migrateImports(source: text, tokens: Token[]): text
+  let i = 0
+  let start = 0
+  let out = ""
+
+  while tokens[i].raw === "import"
+    const stop = boundary(tokens, i)
+    const endAt = tokens[stop - 1].raw === ";" ? stop - 1 : stop
+
+    if endAt === i + 5 && tokens[i + 1].kind === "string" &&
+      tokens[i + 2].kind === "name" && tokens[i + 3].raw === "as" && tokens[i + 4].kind === "name"
+      const first = tokens[i + 2].offset
+      const last = after(tokens[i + 4])
+
+      out += sliceBytes(source, start, first) + "{ " + sliceBytes(source, first, last) + " }"
+      start = last
+    else if (
+      endAt >= i + 4 &&
+      tokens[endAt - 2].raw === "from" &&
+      tokens[endAt - 1].kind === "string" &&
+      ((endAt === i + 4 && tokens[i + 1].kind === "name") ||
+        (tokens[i + 1].raw === "{" && tokens[endAt - 3].raw === "}") ||
+        (tokens[i + 1].kind === "name" && tokens[i + 2].raw === "," &&
+          tokens[i + 3].raw === "{" && tokens[endAt - 3].raw === "}"))
+    )
+      const path = tokens[endAt - 1]
+      const from = tokens[endAt - 2]
+      const last = tokens[endAt - 3]
+      const before = sliceBytes(source, after(tokens[i]), tokens[i + 1].offset)
+      const left = sliceBytes(source, after(last), from.offset)
+      const right = sliceBytes(source, after(from), path.offset)
+
+      out += sliceBytes(source, start, after(tokens[i])) + " " + path.raw
+      out += trim(before) === "" ? " " : before
+      out += sliceBytes(source, tokens[i + 1].offset, after(last))
+
+      if trim(left + right) !== ""
+        out += left + right
+      end
+
+      start = after(path)
+    end
+
+    i = stop
+  end
+
+  return start === 0 ? source : out + sliceBytes(source, start, byteLength(source))
+end
+
+// Only remove a delimiter when its neighbors are unambiguous. The
+// scanner checks every surviving token, including template contents.
+func cleanHeader(tokens: Token[], start: int, stop: int, mut skipped: bool[by int])
+  const at = header(tokens, start)
+  const word = tokens[at].raw
+
+  if word !== "if" && word !== "while" && word !== "for"
+    return
+  end
+
+  if (
+    stop < at + 2 ||
+    tokens[at].line !== tokens[stop - 1].line ||
+    tokens[stop].line === tokens[at].line
+  )
+    return
+  end
+
+  let first = at + 1
+  let last = stop
+
+  const source = tokens[at].source
+
+  if word === "for"
+    for (let i = first; i < last; i += 1)
+      if tokens[i].raw === ";"
+        return
+      end
+    end
+  end
+
+  while first + 2 < last && tokens[first].raw === "(" && through(tokens, first, "(", ")") === last
+    const left = sliceBytes(source, after(tokens[first - 1]), tokens[first + 1].offset)
+    const right = sliceBytes(source, after(tokens[last - 2]), tokens[last - 1].offset)
+
+    if trim(left) !== "(" || trim(right) !== ""
+      return
+    end
+
+    last -= 1
+
+    mut skipped.setAt(first, true)
+    mut skipped.setAt(last, true)
+
+    first += 1
+
+    if word === "for"
+      break
+    end
+  end
+
+  if word === "for" && first + 1 < last && tokens[first].raw === "const"
+    const gap = sliceBytes(source, after(tokens[first - 1]), tokens[first + 1].offset)
+
+    if trim(gap) === "const"
+      mut skipped.setAt(first, true)
+    end
+  end
+end
+
+func textSpelling(tokens: Token[], start: int, i: int): bool
+  if tokens[i].raw !== "string"
+    return false
+  end
+
+  if tokens[i + 1].raw === "("
+    return i === 0 || tokens[i - 1].raw !== "."
+  end
+
+  if i < start + 2
+    return false
+  end
+
+  if tokens[i - 1].raw === "by" && tokens[i - 2].raw === "["
+    return true
+  end
+
+  if tokens[i - 1].raw !== ":"
+    return false
+  end
+
+  const kind = tokens[header(tokens, start)].raw
+
+  return kind === "func" || kind === "type" || i === start + 2 ||
+    (i === start + 3 && (kind === "const" || kind === "let" || tokens[start].raw === "private"))
+end
+
+func clean(source: text, tokens: Token[], file: text): text
+  let start = 0
+  let before = 0
+  let result = ""
+  let expected: Token[] = []
+
+  while start < tokens.length - 1
+    const stop = boundary(tokens, start)
+    const last = stop - 1
+
+    let skipped: bool[by int] = []
+
+    cleanHeader(tokens, start, stop, mut skipped)
+
+    if tokens[last].raw === ";" && last > start
+      const next = tokens[stop]
+      const gap = sliceBytes(source, after(tokens[last - 1]), tokens[last].offset)
+
+      if (
+        trim(gap) === "" &&
+        (next.raw === "" || (next.line > tokens[last].line && !continues(tokens[last - 1], next)))
+      )
+        mut skipped.setAt(last, true)
+      end
+    end
+
+    let i = start
+
+    while i < stop
+      let item = tokens[i]
+
+      if skipped.has(i)
+        const open = item.raw === "(" || item.raw === "const"
+        const left = after(tokens[i - 1])
+
+        while i + 1 < stop && skipped.has(i + 1)
+          i += 1
+        end
+
+        result += sliceBytes(source, before, left)
+
+        if open
+          result += " "
+          before = tokens[i + 1].offset
+        else
+          before = after(tokens[i])
+        end
+      else
+        if i > start && i + 1 < stop &&
+          (item.raw === "=>" || (item.raw === "=" && tokens[i - 1].raw === ">"))
+          const left = after(tokens[i - 1])
+          const right = tokens[i + 1].offset
+
+          if tokens[i - 1].line === item.line && tokens[i + 1].line === item.line &&
+            trim(sliceBytes(source, left, item.offset)) === "" &&
+            trim(sliceBytes(source, after(item), right)) === ""
+            result += sliceBytes(source, before, left) + " " + item.raw + " "
+            before = right
+          end
+        end
+
+        if textSpelling(tokens, start, i)
+          result += sliceBytes(source, before, item.offset) + "text"
+          before = after(item)
+          item.raw = "text"
+        end
+
+        mut expected.push(item)
+      end
+
+      i += 1
+    end
+
+    start = stop
+  end
+
+  if before === 0
+    return source
+  end
+
+  result += sliceBytes(source, before, byteLength(source))
+
+  mut expected.push(tokens[tokens.length - 1])
+  verifyTokens(expected, scan(result, file))
+
+  return result
+end
+
+export func formatSource(input: text, file: text): text
+  const original = scan(input, file)
+  const source = migrateImports(input, original)
+  const tokens = input === source ? original : scan(source, file)
+  const nl = newline(source)
+
+  let out = ""
+  let indent = ""
+  let start = 0
+  let previous = Row(kind: Group.statement, body: "", opens: 0, closes: false, wide: false)
+
+  while start < tokens.length - 1
+    const token = tokens[start]
+    const stop = boundary(tokens, start)
+
+    if stop <= start || stop >= tokens.length
+      complain(token, "BLAST_SYNTAX Incomplete statement.")
+    end
+
+    if token.raw === "end" ||
+      token.raw === "else" ||
+      token.raw === "catch" ||
+      token.raw === "finally"
+      if indent === ""
+        complain(token, "BLAST_SYNTAX Unexpected block delimiter.")
+      end
+
+      indent = sliceBytes(indent, 2, byteLength(indent))
+    end
+
+    const current = classify(tokens, start, stop, indent, nl)
+
+    if start === 0
+      const prefix = sliceBytes(source, 0, token.offset)
+
+      if trim(prefix) !== ""
+        out += prefix
+      end
+    else
+      const gap = sliceBytes(source, after(tokens[start - 1]), token.offset)
+
+      out += between(gap, padding(previous, current), indent, nl, current.closes)
+    end
+
+    out += current.body
+
+    let levels = current.opens
+
+    while levels > 0
+      indent += "  "
+      levels -= 1
+    end
+
+    previous = current
+    start = stop
+  end
+
+  if indent !== ""
+    complain(tokens[start], "BLAST_SYNTAX Expected end to close the block.")
+  end
+
+  if start === 0
+    return source
+  end
+
+  const suffix = sliceBytes(source, after(tokens[start - 1]), byteLength(source))
+
+  if trim(suffix) !== ""
+    out += suffix
+  end
+
+  if byteAt(out, byteLength(out) - 1) !== 10 && byteAt(out, byteLength(out) - 1) !== 13
+    out += nl
+  end
+
+  const formatted = scan(out, file)
+
+  verifyTokens(tokens, formatted)
+
+  return clean(out, formatted, file)
+end
+
+test "an operator continues the statement and a block header opens the body" do
+  const reference = scan("const copy = identity<List<int>>", "functions.blast")
+  const comparison = scan("const open = left >\nright", "conditions.blast")
+
+  expect(specialized(reference, 0, reference.length - 1)).toEqual(true)
+  expect(specialized(comparison, 0, comparison.length - 2)).toEqual(false)
+
+  const tokens = scan("if ready\nsubmit()\nend\namount +\nfee", "lines.blast")
+
+  expect(continues(tokens[1], tokens[2])).toEqual(false)
+  expect(continues(tokens[7], tokens[8])).toEqual(true)
+  expect(continues(tokens[6], tokens[7])).toEqual(true)
+  expect(opensBlock(tokens, 0, 2)).toEqual(true)
+  expect(opensBlock(tokens, 2, 5)).toEqual(false)
+end
+
+test "a legacy text type can share a spelling with a method" do
+  const tokens = scan("const title: string = row.string(0)", "text.blast")
+
+  expect(textSpelling(tokens, 0, 3)).toEqual(true)
+  expect(textSpelling(tokens, 0, 7)).toEqual(false)
+end

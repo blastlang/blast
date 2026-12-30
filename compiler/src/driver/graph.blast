@@ -1,56 +1,83 @@
-import { fromText } from "std:bytes";
-import { sha256 } from "std:crypto";
-import { join } from "std:text";
-import { Decl } from "../check/symbols";
-import { position } from "../project/manifest";
-import { Source } from "../project/modules";
-import { Project, relative } from "../project/workspace";
-import { quoted } from "../syntax/diagnostics";
+import "std:bytes" { fromText }
+import "std:crypto" { sha256 }
+import "std:text" { join }
 
-func edges(unit: Source, json: bool): string
-  let origins: string[] = [];
-  for (const binding of unit.bindings)
-    if (position(origins, binding.module) < 0)
-      mut origins.push(binding.module);
+import "../check/symbols" { Decl, findDecl }
+import "../project/manifest" { position }
+import "../project/modules" { Source }
+import "../project/workspace" { Project, relative }
+
+func dependencies(unit: Source): text[]
+  let origins: text[] = []
+
+  for binding of unit.bindings
+    if position(origins, binding.module) < 0
+      mut origins.push(binding.module)
     end
   end
-  if (!json)
-    return origins.length === 0 ? "" : " -> " + join(origins, ", ");
+
+  if unit.settled && !origins.contains?("std:async")
+    mut origins.push("std:async")
   end
-  let imports: string[] = [];
-  for (const module of origins)
-    let entries: string[] = [];
-    for (const b of unit.bindings)
-      if (b.module === module)
-        const entry = `{"name":${quoted(b.token.raw)},"as":${quoted(b.name)},"key":${quoted(b.key)}}`;
-        mut entries.push(entry);
-      end
-    end
-    mut imports.push(`{"from":${quoted(module)},"bindings":[${join(entries, ",")}]}`);
-  end
-  return "[" + join(imports, ",") + "]";
+
+  return origins
 end
 
-export func graph(project: Project, files: Source[], decls: Decl[], id: string, json: bool)
-  let rows: string[] = [];
-  for (const unit of files)
-    if (json)
-      const owner = unit.owner < 0 ? "null" : quoted(project.manifests[unit.owner].name);
-      const hash = sha256(fromText(unit.text));
-      let names: string[] = [];
-      for (const decl of decls)
-        if (decl.token.file === unit.file && decl.exposed)
-          mut names.push(quoted(decl.name));
+func edges(unit: Source, origins: text[], decls: Decl[]): JSON[]
+  let imports: JSON[] = []
+
+  for module of origins
+    let bindings: JSON[] = []
+
+    for b of unit.bindings
+      if b.module === module
+        const name = b.primary ? decls[findDecl(decls, b.key)].name : b.token.raw
+
+        mut bindings.push({name, as: b.name, key: b.key})
+      end
+    end
+
+    mut imports.push({from: module, bindings})
+  end
+
+  return imports
+end
+
+export func graph(project: Project, files: Source[], decls: Decl[], id: text, json: bool)
+  let modules: JSON[] = []
+
+  for unit of files
+    const origins = dependencies(unit)
+
+    if json
+      const owner = unit.owner < 0 ? JSON(null) : JSON(project.manifests[unit.owner].name)
+      const hash = sha256(fromText(unit.text))
+
+      let names: text[] = []
+      let primary: text? = nil
+
+      for decl of decls
+        if decl.token.file === unit.file && decl.exposed
+          mut names.push(decl.name)
+        end
+
+        if decl.token.file === unit.file && decl.primary
+          primary = decl.name
         end
       end
-      const row = `{"path":${quoted(unit.file)},"package":${owner},"source":${quoted(hash)},"exports":[${join(names, ",")}],"imports":${edges(unit, true)}}`;
-      mut rows.push(row);
+
+      mut modules.push({
+        path: unit.file, package: owner, source: hash,
+        exports: names, default: primary, imports: edges(unit, origins, decls)
+      })
     else
-      print(unit.file + edges(unit, false));
+      print(unit.file + (origins.length === 0 ? "" : " -> " + join(origins, ", ")))
     end
   end
-  if (json)
-    const entry = relative(project.root, project.entry);
-    print(`{"schema":1,"ok":true,"stage":"graph","entry":${quoted(entry)},"source":${quoted(id)},"modules":[${join(rows, ",")}]}`);
+
+  if json
+    const entry = relative(project.root, project.entry)
+
+    printJSON({schema: 1, ok: true, stage: "graph", entry, source: id, modules})
   end
 end

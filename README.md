@@ -2,10 +2,10 @@
 
 [Get started](#try-blast) · [Examples](examples) · [Guides](docs/README.md) · [Language](docs/SYNTAX.md) · [Standard library](library/README.md) · [Performance](docs/PERFORMANCE.md) · [Contributing](CONTRIBUTING.md)
 
-Blast is a general-purpose programming language in development. Start with one line, add types where they help, and build a native executable from the same file. The [compiler](compiler/src/main.blast) is written in Blast and generates machine code through LLVM.
+Blast is a general-purpose programming language in development. Start with one line, add types where they help, and build a native executable from the same file. The [compiler](compiler/src/main.blast) is written in Blast. Its [native backend](compiler/src/codegen) emits Arm64 and x86-64 machine code.
 
 ```blast
-print("Hello, World!");
+print("Hello, World!")
 ```
 
 ## Try Blast
@@ -18,18 +18,21 @@ On Apple silicon with the macOS command line tools installed, run these commands
 ./blast test examples/motion.blast
 ```
 
-The first command builds the local compiler from a [checked seed](docs/BOOTSTRAP.md). Later runs reuse it. The native workflow works offline with a POSIX shell, Clang, gzip and system utilities.
+The first command builds the local compiler from a [checked seed](docs/BOOTSTRAP.md). Later runs reuse it. The native workflow works offline with a POSIX shell, a C toolchain, gzip and system utilities. The [document readers](docs/FILES.md) also use zlib.
+
+Connect [your editor](docs/EDITOR.md) to `./blast lsp` for completion, diagnostics, quick fixes, navigation and formatting.
 
 The [motion example](examples/motion.blast) computes the distance traveled in one frame. The compiler checks the units. The program prints `One frame covers 0.25 m` and `0.3`.
 
 ```blast
 func distancePerFrame(speed: Speed, rate: Frequency): Length
-  return speed / rate;
+  return speed / rate
 end
 
-const distance = distancePerFrame(108.kmh, 120.hz);
-print(`One frame covers ${distance}`);
-print(0.1 + 0.2);
+const distance = distancePerFrame(108.kmh, 120.hz)
+
+print(`One frame covers ${distance}`)
+print(0.1 + 0.2)
 ```
 
 To build an optimized executable, choose a new output path.
@@ -43,13 +46,40 @@ work="$(mktemp -d)"
 
 The [dispatch tests](examples/dispatch.blast) must catch both an implementation that accepts every order and one that rejects every order. A crash counts as a different failure.
 
+## Run a local app
+
+[Blast Board](docs/APPS.md) is a task tracker with a terminal interface and a browser view. Both use the same [task model](examples/board/src/board.blast) and JSON file. Run it in a temporary directory to try it with disposable data.
+
+```sh
+work="$(mktemp -d)"
+./blast verify --frozen --mutate examples/board
+./blast build --frozen examples/board -o "$work/board"
+export BLAST_BOARD_FILE="$work/tasks.json"
+"$work/board" add "Try my first Blast app" high
+"$work/board" serve 0
+```
+
+Open the loopback URL printed by the program. Change a task, stop the server with Ctrl+C and run `"$work/board" list` in the same shell. The server runs locally and needs no browser scripts, package manager or external service.
+
 ## What works together
+
+Coming from TypeScript? [Write your first Blast program](docs/TYPESCRIPT.md) using familiar declarations, short collection blocks and typed async results.
 
 | Try it | What to look for |
 |---|---|
+| [Orders](examples/orders.blast) | Filter orders, sum exact prices and handle a missing match before printing JSON. |
+| [Invoices](examples/invoices.blast) | Group paid invoices by customer and total each group while keeping customer names. |
+| [Payments](examples/payment.blast) | Parse a payment state and [handle every case](docs/SYNTAX.md#enums-and-match), including an unfamiliar input. |
+| [Price lookup](examples/lookup.blast) | Use [cases with data](docs/SYNTAX.md#cases-with-data) to distinguish a missing product, an unknown price and a free item. |
+| [Order fulfillment](examples/fulfillment.blast) | Drain a [queue](library/README.md#stacks-and-queues) in arrival order and review the latest shipment on a stack. |
+| [Undo and redo](examples/history.blast) | Run `./blast test --mutate examples/history.blast` to check that editing a copy preserves the original history. |
+| [Fit a line](examples/fit.blast) | Run `./blast examples/fit.blast` to fit four readings, predict the next value and handle a missing model. |
+| [Read a file](docs/FILES.md) | Run `./blast examples/read.blast compiler/dependencies.toml`. Try JSON, YAML, XML, delimited data, documents or spreadsheets. |
+| [Load on first use](docs/SYNTAX.md#lazy-values) | Run `./blast examples/lazy.blast` with no arguments, then try a price file and several items. |
 | [Values and methods](examples/player.blast) | Edit a copy with `mut`. The original score stays at 100. |
 | [Scoring](examples/qualifying.blast) | Run `./blast examples/qualifying.blast 74000 1`, then add a millisecond. [Test the rule](docs/LAB.md) against known mistakes. |
 | [Iteration](examples/laps.blast) | Use `50.times do` and interpolate a lap number. |
+| [Batches](examples/batches.blast) | Process three orders at a time, limit work to two concurrent calls and [keep each result](docs/SYNTAX.md#collect-every-result). |
 | [Async calls](examples/async.blast) | Read two files with `await parallel(...)`. Try `./blast examples/async.blast examples/hello.blast examples/motion.blast`. |
 | [Parallel work](examples/parallel.blast) | Update independent roster entries and join before reading the results. |
 | [Diagnostics](examples/total.blast) | Run `./blast run --json examples/total.blast 10 oops` to see a deliberate error with caller locations. |
@@ -61,7 +91,7 @@ Use `./blast --help` for commands, `./blast self-test` for the native test suite
 
 ## Project status
 
-This is an unversioned development build. The tested host is macOS on Apple silicon. The [cross-target checks](tests/check-cross.sh) inspect generated ELF objects for AArch64 and x86-64 without executing them on those targets.
+This is an unversioned development build. The compiler has bootstrapped on macOS with Apple silicon and in [Linux guests](docs/NATIVE.md#requirements) for AArch64 and x86-64. The [cross-target checks](tests/check-cross.sh) inspect generated ELF objects for AArch64 and x86-64 without executing them on those targets.
 
 ## Working on Blast
 

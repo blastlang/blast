@@ -1,0 +1,91 @@
+import "./builder" {
+  State, Value, value, take, keep, invoke, effect, op, slot, store,
+  mark, jump, branchTo, unreachable
+}
+
+// All inputs have a single concrete type. Keep the comparison separate
+// from the selection so the result preserves the original value and unit.
+export func compareWords(mut s: State, kind: text, test: text, left: text, right: text)
+  if kind === "int"
+    op(mut s, test, [left, right])
+  else
+    invoke(mut s, kind === "float" ? "bl_float_compare" : "bl_compare", [left, right])
+    op(mut s, test, [s.reg, "0"])
+  end
+end
+
+func pick(mut s: State, kind: text, test: text, left: text, right: text)
+  compareWords(mut s, kind, test, left, right)
+  op(mut s, "select", [s.reg, left, right])
+end
+
+func absolute(mut s: State, input: Value)
+  const kind = input.kind
+
+  if kind === "int"
+    invoke(mut s, "rt_abs", ["frame", s.location, input.code])
+  else if kind === "float"
+    // The sign is the high bit. Blast has one representation of zero.
+    op(mut s, "slt", [input.code, "0"])
+
+    const negative = s.reg
+
+    op(mut s, "xor", [input.code, "-9223372036854775808"])
+    op(mut s, "select", [negative, s.reg, input.code])
+  else
+    const tag = text(s.serial)
+
+    slot(mut s)
+
+    const place = s.reg
+
+    invoke(mut s, "bl_get", [input.code, "0"])
+    op(mut s, "slt", [s.reg, "0"])
+    branchTo(mut s, s.reg, "negate" + tag, "positive" + tag)
+    mark(mut s, "negate" + tag)
+    invoke(mut s, "bl_neg", ["frame", s.location, input.code])
+    store(mut s, place, s.reg)
+    jump(mut s, "absolute" + tag)
+    mark(mut s, "positive" + tag)
+    keep(mut s, value(kind, input.code))
+    store(mut s, place, input.code)
+    jump(mut s, "absolute" + tag)
+    mark(mut s, "absolute" + tag)
+    op(mut s, "load", [place])
+  end
+
+  take(mut s, kind, s.reg)
+end
+
+export func orderedCall(mut s: State, name: text, inputs: Value[])
+  const first = inputs[0]
+  const kind = first.kind
+
+  if name === "rt_abs"
+    absolute(mut s, first)
+
+    return
+  end
+
+  if name === "rt_clamp"
+    const low = inputs[1].code
+    const high = inputs[2].code
+    const tag = text(s.serial)
+
+    compareWords(mut s, kind, "sgt", low, high)
+    branchTo(mut s, s.reg, "invalidBounds" + tag, "clamp" + tag)
+    mark(mut s, "invalidBounds" + tag)
+    effect(mut s, "bl_error", ["frame", s.location, "12", "0"])
+    unreachable(mut s)
+    mark(mut s, "clamp" + tag)
+    pick(mut s, kind, "sgt", first.code, low)
+    pick(mut s, kind, "slt", s.reg, high)
+  else
+    pick(mut s, kind, name === "rt_min" ? "slt" : "sgt", first.code, inputs[1].code)
+  end
+
+  const result = s.reg
+
+  keep(mut s, value(kind, result))
+  take(mut s, kind, result)
+end

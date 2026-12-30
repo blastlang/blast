@@ -1,0 +1,364 @@
+import "std:async" { Outcome, Completion }
+import "std:bytes" { pack, joinBytes }
+import "std:math" { min }
+import "std:perf" { liveObjects }
+
+async func echo<T>(value: T): T
+  return value
+end
+
+async func send(n: int)
+  if n < 0
+    throw "rejected " + text(n)
+  end
+end
+
+async func parse(value: text): int
+  return int(value)
+end
+
+async func format(value: int, position: int, prefix: text): text
+  if value < 0
+    throw prefix + "!" + text(position)
+  end
+
+  return `${prefix}${value}:${position}`
+end
+
+func summary(item: Outcome<int>): text
+  return match item
+    failure(error) => "failed at " + text(error.task ?? -1)
+    success(value) => text(value)
+  end
+end
+
+func completed(item: Completion): text
+  return match item
+    failure(error) => error.message
+    success => "done"
+  end
+end
+
+test "empty collections stay empty and size counts items" do
+  const input: text[] = []
+
+  let visits = 0
+
+  input.eachBatch(3) do
+    visits += 1
+  end
+
+  expect(visits).toEqual(0)
+  expect(input.batches(1)).toEqual([])
+  expect([1, 2, 3, 4, 5].batches(2)).toEqual([[1, 2], [3, 4], [5]])
+  expect([1, 2, 3, 4].batches(2)).toEqual([[1, 2], [3, 4]])
+  expect([1, 2].batches(1)).toEqual([[1], [2]])
+  expect([1, 2].batches(0x7fff_ffff_ffff_ffff)).toEqual([[1, 2]])
+  expect((4..<4).batches(5)).toEqual([])
+  expect((4..2).batches(1)).toEqual([])
+  expect((-3..<3).batches(4)).toEqual([[-3, -2, -1, 0], [1, 2]])
+  expect((-1..3).batches(2)).toEqual([[-1, 0], [1, 2], [3]])
+
+  const high = 0x7fff_ffff_ffff_ffff
+
+  expect((high - 2..high).batches(2)).toEqual([[high - 2, high - 1], [high]])
+end
+
+test "each block sees an immutable snapshot with a zero based batch index" do
+  let rows = [["a"], ["b"], ["c"], ["d"], ["e"]]
+  let saved: text[][][] = []
+  let indices: int[] = []
+  let size = 2
+
+  rows.eachBatch(size) do |items, i|
+    mut saved.push(items)
+    mut indices.push(i)
+    mut rows.push(["after"])
+
+    rows[2][0] = "changed"
+    size = 1
+  end
+
+  expect(saved).toEqual([[["a"], ["b"]], [["c"], ["d"]], [["e"]]])
+  expect(indices).toEqual([0, 1, 2])
+  expect(rows.length).toEqual(8)
+
+  saved[0][0][0] = "edited"
+
+  expect(rows[0][0]).toEqual("a")
+end
+
+test "table batches preserve insertion order, keys and absent values" do
+  const input: int?[by text] = ["b": nil, "a": 0, "c": -1]
+  const groups = input.batches(2)
+
+  expect(groups.length).toEqual(2)
+  expect(groups[0].keys()).toEqual(["b", "a"])
+  expect(groups[0].values()).toEqual([nil, 0])
+  expect(groups[1]["c"]).toEqual(-1)
+
+  const names = [9: "nine", -1: "minus", 2: "two"]
+
+  let rows: text[] = []
+
+  names.eachBatch(2) do |table|
+    mut rows.push(toJSON(table))
+  end
+
+  expect(rows).toEqual(["{\"9\":\"nine\",\"-1\":\"minus\"}", "{\"2\":\"two\"}"])
+end
+
+test "a byte batch uses byte offsets and can be joined without decoding" do
+  const input = pack([0, 240, 159, 154, 128, 255, 10])
+  const chunks = input.batches(3)
+
+  expect(chunks.length).toEqual(3)
+  expect(chunks[0]).toEqual(pack([0, 240, 159]))
+  expect(chunks[1]).toEqual(pack([154, 128, 255]))
+  expect(chunks[2]).toEqual(pack([10]))
+  expect(joinBytes(chunks)).toEqual(input)
+
+  let lengths: int[] = []
+
+  input.eachBatch(4) do |part|
+    mut lengths.push(part.length)
+  end
+
+  expect(lengths).toEqual([4, 3])
+end
+
+test "return skips a single batch and finally releases its locals" do
+  let seen: int[] = []
+
+  let finished: int[] = []
+
+  (0..<7).eachBatch(2) do |group, index|
+    try
+      if index === 1
+        return
+      end
+
+      mut seen.push(group.sum)
+    finally
+      mut finished.push(index)
+    end
+  end
+
+  expect(seen).toEqual([1, 9, 6])
+  expect(finished).toEqual([0, 1, 2, 3])
+end
+
+test "async blocks read captured values, indexes and keys in source order" do
+  const prefix = "n="
+  const values = [5, 0, 4, 7, 2]
+  const labels = await parallel(values, limit: 2) { |n, i| format(n, i, prefix) }
+  const entries = ["tea": 2, "rice": 4, "milk": 9]
+  const prices = await parallel(entries) { |price, name| echo(name + text(price)) }
+  const codes = [12: 4, 3: 9]
+  const keys = await parallel(codes, limit: 1) { |v, k| echo([v, k]) }
+  const span = await parallel(-2..1) { |n, i| echo(n + i) }
+
+  expect(labels).toEqual(["n=5:0", "n=0:1", "n=4:2", "n=7:3", "n=2:4"])
+  expect(prices).toEqual(["tea2", "rice4", "milk9"])
+  expect(keys).toEqual([[4, 12], [9, 3]])
+  expect(span).toEqual([-2, 0, 2, 4])
+end
+
+test "one outcome per input includes failures while computing block arguments" do
+  const values = ["5", "x", "0", "4", "y"]
+  const rows = await parallel.settled(values, limit: 3) { |word| parse(word) }
+  const arguments = await parallel.settled(values, limit: 1) { |word| echo(int(word)) }
+  const expected = ["5", "failed at 1", "0", "4", "failed at 4"]
+
+  expect(rows.map { |row| summary(row) }).toEqual(expected)
+  expect(arguments.map { |row| summary(row) }).toEqual(expected)
+
+  const results = await parallel.settled(-2..1) { |n| send(n) }
+
+  expect(results.map { |row| completed(row) }).toEqual([
+    "rejected -2",
+    "rejected -1",
+    "done",
+    "done"
+  ])
+end
+
+test "empty groups do no work and void calls join cleanly" do
+  const empty: text[] = []
+  const outputs = await parallel(empty) { |word| parse(word) }
+  const outcomes = await parallel.settled(0..<0, limit: 3) { |n| send(n) }
+
+  await parallel(0..3, limit: 2) { |n| send(n) }
+
+  expect(outputs.length).toEqual(0)
+  expect(outcomes.length).toEqual(0)
+end
+
+test "nested batches preserve a full tail and its own task positions" do
+  let results: text[][] = []
+
+  ["1", "2", "oops", "4", "no"].eachBatch(2) do |items|
+    const rows = await parallel.settled(items, limit: 2) { |word| parse(word) }
+
+    mut results.push(rows.map { |row| summary(row) })
+  end
+
+  expect(results).toEqual([["1", "2"], ["failed at 0", "4"], ["failed at 0"]])
+end
+
+test "invalid sizes and concurrency limits fail even on empty input" do
+  let codes: text[] = []
+
+  for n of [0, -1]
+    try
+      const rows = (0..<0).batches(n)
+
+      expect(rows.length).toEqual(-1)
+    catch error
+      mut codes.push(error.code)
+    end
+
+    try
+      [1, 2].eachBatch(n) do
+        expect(n).toEqual(3)
+      end
+    catch error
+      mut codes.push(error.code)
+    end
+
+    try
+      const jobs = await parallel.settled(1..<1, limit: n) { |i| echo(i) }
+
+      expect(jobs.length).toEqual(-1)
+    catch error
+      mut codes.push(error.code)
+    end
+
+    try
+      await parallel(send(1), limit: n)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  expect(codes).toEqual([
+    "BLAST_BATCH_SIZE", "BLAST_BATCH_SIZE", "BLAST_LIMIT", "BLAST_LIMIT",
+    "BLAST_BATCH_SIZE", "BLAST_BATCH_SIZE", "BLAST_LIMIT", "BLAST_LIMIT"
+  ])
+end
+
+test "a bad concurrency limit wins before counting or allocating a range" do
+  const high = 0x7fff_ffff_ffff_ffff
+
+  let codes: text[] = []
+
+  try
+    const jobs = await parallel.settled(0..<high, limit: 0) { |n| echo(n) }
+
+    expect(jobs.length).toEqual(-1)
+  catch error
+    expect(error.task).toEqual(nil)
+
+    mut codes.push(error.code)
+  end
+
+  try
+    const jobs = await parallel(0..high, limit: -1) { |n| echo(n) }
+
+    expect(jobs.length).toEqual(-1)
+  catch error
+    expect(error.task).toEqual(nil)
+
+    mut codes.push(error.code)
+  end
+
+  expect(codes).toEqual(["BLAST_LIMIT", "BLAST_LIMIT"])
+end
+
+test "failed groups release finished siblings, active batches and captures" do
+  const before = liveObjects()
+
+  for round of 0..<128
+    try
+      [4, -1, -2, 7, 8].eachBatch(4) do |batch|
+        const results = await parallel(batch, limit: 3) { |n, i| format(n, i, text(round)) }
+
+        expect(results.length).toEqual(-1)
+      end
+    catch error
+      expect(error.task).toEqual(1)
+      expect(error.message).toEqual(text(round) + "!1")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+async func adjust(input: int[by text], amount: int): int[by text]
+  let values = input.mapValues { |n| n + amount }
+
+  mut values.setAt("extra", amount)
+  mut values.remove("old")
+
+  return values
+end
+
+test "workers can each edit a table that began with the same keys" do
+  const initial = ["a": 3, "old": 0, "b": -2]
+  const before = liveObjects()
+
+  8.times do
+    const tables = await parallel(0..<65, limit: 4) { |n| adjust(initial, n) }
+
+    for i in tables
+      const table = tables[i]
+
+      expect(table.keys()).toEqual(["a", "b", "extra"])
+      expect(table["extra"]).toEqual(i)
+      expect(table["a"]).toEqual(3 + i)
+      expect(table["b"]).toEqual(i - 2)
+    end
+  end
+
+  expect(initial.keys()).toEqual(["a", "old", "b"])
+  expect(initial.values()).toEqual([3, 0, -2])
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "batch boundaries and settled positions agree with a sequential walk" do
+  for count of 0..17
+    let input: text[] = []
+
+    for i of 0..<count
+      mut input.push(i % 4 === 1 ? "bad" : text(i))
+    end
+
+    for width of [1, 2, 3, 5, 8, 16, 20]
+      let seen = 0
+
+      input.eachBatch(width) do |batch, index|
+        const jobs = await parallel.settled(batch, limit: 3) { |word| parse(word) }
+
+        expect(index * width).toEqual(seen)
+        expect(jobs.length).toEqual(min(width, count - seen))
+
+        for position in jobs
+          const job = jobs[position]
+
+          if seen % 4 === 1
+            expect(job.failure?).toEqual(true)
+            expect(job.error()?.task).toEqual(position)
+            expect(job.error()?.code).toEqual("BLAST_INPUT")
+          else
+            expect(job.success?).toEqual(true)
+            expect(job.value()).toEqual(seen)
+          end
+
+          seen += 1
+        end
+      end
+
+      expect(seen).toEqual(count)
+    end
+  end
+end

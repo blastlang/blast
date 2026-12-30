@@ -1,0 +1,189 @@
+import "std:files" {
+  readBytes, readCSV, readData, readDocument, readDOC, readDOCX, readJSON, readJSONLines, readPDF,
+  readRecords, readText, readTOML, readTSV, readXLS, readXLSX, readXML, readYAML
+}
+import "std:perf" { liveObjects }
+
+type Status
+  ok: bool
+  value: int
+end
+
+type Reading
+  v: int
+end
+
+type Item
+  name: text
+  qty: text
+end
+
+type Listing
+  id: int
+end
+
+type Catalog
+  title: text
+  rows: Listing[]
+end
+
+type Node
+  name: text
+  attributes: text[by text]
+  children: JSON[]
+end
+
+test "structured readers can load directly into application types" do
+  const status: Status = readData("status.JsOn")
+  const rows: Reading[] = readJSONLines("rows.ndjson")
+  const csv: text[][] = readCSV("items.csv")
+  const items: Item[] = readRecords("items.csv")
+  const catalog: Catalog = readTOML("shop.toml")
+  const sheet: JSON[][][by text] = readXLSX("stock.xlsx")
+
+  expect(status).toEqual(Status(ok: true, value: 42))
+  expect(readJSON<Status>("status.JsOn")).toEqual(status)
+  expect(rows).toEqual([Reading(v: 1), Reading(v: 2)])
+  expect(readData<Reading[]>("rows.ndjson")).toEqual(rows)
+  expect(readJSONLines<Reading[]>("rows.ndjson")[1].v).toEqual(2)
+  expect(csv[1]).toEqual(["Tea, green", "3"])
+  expect(items[1]).toEqual(Item(name: "multi\nline", qty: "5"))
+  expect(readTSV<text[][]>("items.tsv")[1]).toEqual(["1", "A\tB"])
+  expect(catalog).toEqual(Catalog(title: "book", rows: [Listing(id: 5), Listing(id: 6)]))
+  expect(readYAML<text[]>("head.yml")).toEqual(["one", "two"])
+  expect(readXML<Node>("record.xml").attributes["id"]).toEqual("7")
+  expect(sheet["Stock"][0][0].text()).toEqual("Tea")
+  expect(readXLS<JSON[][][by text]>("items.xls")["Items"][1][2].bool()).toEqual(true)
+  expect(readData<text>("word.docx")).toEqual("One & two\t🚀\nThree")
+end
+
+test "a well-formed JSON line can still fail its row type" do
+  let issue = ""
+
+  try
+    printJSON(readJSONLines<Reading[]>("invalid-row.ndjson"))
+  catch error
+    issue = error.message
+  end
+
+  expect(issue).toEqual("Expected int at $[1].v.")
+end
+
+func invalid(path: text): text
+  try
+    if path === "duplicate.csv"
+      return readRecords(path).kind()
+    end
+
+    return readData(path).kind()
+  catch error
+    return error.code + " " + error.message
+  end
+end
+
+test "dispatch retains JSON types and identifies a failed JSON Lines row" do
+  expect(readData("status.JsOn").value.int()).toEqual(42)
+  expect(readJSON("status.JsOn").ok.bool()).toEqual(true)
+  expect(readData("rows.ndjson")[1].v.int()).toEqual(2)
+  expect(readJSONLines("rows.ndjson").sum { |row| row.v.int() }).toEqual(3)
+  expect(invalid("bad.jsonl").contains?("row 2")).toEqual(true)
+  expect(invalid("malformed.json").contains?("Duplicate object key")).toEqual(true)
+  expect(invalid("missing.json").startsWith?("BLAST_IO ")).toEqual(true)
+end
+
+test "CSV and TSV keep text, quoted separators and embedded newlines" do
+  expect(readCSV("items.csv")[1][0].text()).toEqual("Tea, green")
+  expect(readData("items.csv")[1][1].text()).toEqual("3")
+  expect(readRecords("items.csv")[1].name.text()).toEqual("multi\nline")
+  expect(readTSV("items.tsv")[1][1].text()).toEqual("A\tB")
+  expect(readRecords("items.tsv")[0].id.text()).toEqual("1")
+  expect(invalid("duplicate.csv").contains?("unique")).toEqual(true)
+  expect(invalid("quote.tsv").contains?("closing quote")).toEqual(true)
+end
+
+test "YAML resolves plain numbers, preserves literal text and folds prose" do
+  const data = readYAML("flow.yaml")
+
+  expect(readData("head.yml")[1].text()).toEqual("two")
+  expect(data.title.text()).toEqual("Report #1")
+  expect(data.rows[0].id.int()).toEqual(1)
+  expect(data.rows[0].link.text()).toEqual("https://example.com/#entry")
+  expect(data.rows[0].flags[0].decimal()).toEqual(1.25)
+  expect(data.rows[0].flags[1].bool()).toEqual(true)
+  expect(data.rows[0].flags[2].kind()).toEqual("null")
+  expect(data.rows[0].flags[3].k.text()).toEqual("it's")
+  expect(data.rows[1].id.float()).toEqual(-100f)
+  expect(data.body.text()).toEqual("first\n\nsecond\n")
+  expect(data.summary.text()).toEqual("one two")
+  expect(data.list[0].text()).toEqual("plain")
+  expect(invalid("duplicate.yaml").contains?("Duplicate key")).toEqual(true)
+  expect(invalid("indent.yaml").contains?("indentation")).toEqual(true)
+  expect(invalid("tag.yml").contains?("Tags")).toEqual(true)
+  expect(invalid("anchor.yml").contains?("anchors")).toEqual(true)
+  expect(invalid("multiple.yml").contains?("second document")).toEqual(true)
+  expect(invalid("unclosed.yaml").contains?("closing bracket")).toEqual(true)
+end
+
+test "TOML and XML retain repeated structures and attributes" do
+  const order = readXML("record.xml")
+
+  expect(readTOML("shop.toml").rows[0].id.int()).toEqual(5)
+  expect(readData("shop.toml").rows[1].id.int()).toEqual(6)
+  expect(order.name.text()).toEqual("order")
+  expect(order.attributes.id.text()).toEqual("7")
+  expect(order.children[0].children[0].text()).toEqual("A & B")
+  expect(readData("record.xml").children[1].text()).toEqual(" <raw> ")
+  expect(invalid("invalid.toml").contains?("Duplicate TOML table")).toEqual(true)
+  expect(invalid("entity.xml").contains?("entity declarations")).toEqual(true)
+end
+
+test "document readers extract the main story without reading metadata" do
+  expect(readText("data.TXT")).toEqual("\ufeffone\ntwo\n")
+  expect(readData("data.TXT").text()).toEqual("one\ntwo\n")
+  expect(readDocument("old.doc")).toEqual("Blast 🚀")
+  expect(readDOC("old.doc")).toEqual("Blast 🚀")
+  expect(readDOCX("word.docx")).toEqual("One & two\t🚀\nThree")
+  expect(readData("word.docx").text()).toEqual("One & two\t🚀\nThree")
+  expect(readPDF("text.PDF")).toEqual("Hi (Blast) A\n🚀ABC")
+  expect(readData("text.PDF").text()).toEqual("Hi (Blast) A\n🚀ABC")
+  expect(readDocument("empty.pdf")).toEqual("")
+  expect(readBytes("binary.data").u16LE(0)).toEqual(0x6172)
+  expect(invalid("binary.data").contains?("readBytes")).toEqual(true)
+end
+
+test "worksheets preserve types, coordinates, rich text and saved results" do
+  const stock = readXLSX("stock.xlsx").Stock
+  const items = readXLS("items.xls").Items
+
+  expect(stock[0][0].text()).toEqual("Tea")
+  expect(stock[0][1].kind()).toEqual("null")
+  expect(stock[0][2].bool()).toEqual(true)
+  expect(stock[1].length).toEqual(0)
+  expect(stock[2][0].int()).toEqual(4)
+  expect(readData("stock.xlsx").Stock[2][1].text()).toEqual("🚀")
+  expect(stock[2][2].kind()).toEqual("null")
+  expect(items[0][0].text()).toEqual("name")
+  expect(items[1][0].decimal()).toEqual(1.25)
+  expect(items[1][1].kind()).toEqual("null")
+  expect(readData("items.xls").Items[1][2].bool()).toEqual(true)
+end
+
+test "corrupt and unsupported documents fail before yielding partial data" do
+  const cases = [
+    "crc.docx": "checksum", "path.docx": "part name", "cycle.xls": "chain",
+    "external.xlsx": "local worksheet", "far.xlsx": "XFD", "wrong-row.xlsx": "row",
+    "protected.doc": "Encrypted", "cycle.pdf": "page tree", "protected.pdf": "Encrypted",
+    "unclosed.pdf": "terminator"
+  ]
+
+  const before = liveObjects()
+
+  for path in cases
+    const error = invalid(path)
+
+    expect(error.startsWith?("BLAST_FAILURE ")).toEqual(true)
+    expect(error.contains?(cases[path])).toEqual(true)
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end

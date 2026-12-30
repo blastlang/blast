@@ -1,61 +1,206 @@
 type Item
-  remaining: int;
+  remaining: int
 
   mut func use()
-    this.remaining -= 1;
+    this.remaining -= 1
   end
 end
 
 type Inventory
-  items: Item[];
-  coins: int = 1;
+  items: Item[]
+  coins: int = 1
 end
 
 type Gamer
-  name: string;
-  bag: Inventory;
+  name: text
+  bag: Inventory
 end
 
-type Point = { x: int; y: int; };
+type Point = { x: int; y: int; }
+
+type Note<T>
+  value: T
+  label: text? = "draft"
+  views: int = 0
+end
+
+type Custom
+  id: int
+
+  func with(extra: int): int
+    return this.id + extra
+  end
+end
+
+test "with changes named fields and keeps unspecified values including nil" do
+  const draft = Note(value: ["tea", "milk"], label: nil, views: 3)
+  const views = 4
+
+  let updated = draft.with(views)
+
+  updated.value[0] = "mint"
+
+  expect(draft.value).toEqual(["tea", "milk"])
+  expect(draft.views).toEqual(3)
+  expect(updated.value).toEqual(["mint", "milk"])
+  expect(updated.views).toEqual(4)
+  expect(updated.label).toEqual(nil)
+  expect(updated.with(label: "done").with(views: 6).label).toEqual("done")
+  expect(Custom(id: 5).with(3)).toEqual(8)
+end
+
+test "a temporary receiver and its referenced fields survive evaluation in source order" do
+  const point = Point(x: 5, y: 2)
+  const transposed = point.with(y: point.x, x: point.y)
+  const initial = Gamer(name: "Fae", bag: Inventory(items: [Item(remaining: 4)]))
+  const copy = initial.with(bag: initial.bag.with(coins: 9)).with(name: "Ash")
+  const optional: Gamer? = copy
+
+  expect(transposed).toEqual(Point(x: 2, y: 5))
+  expect(initial.bag.coins).toEqual(1)
+  expect(copy.bag.coins).toEqual(9)
+  expect(copy.bag.items[0].remaining).toEqual(4)
+  expect(optional?.with(name: "May")?.name).toEqual("May")
+end
 
 func swap(mut x: int, mut y: int)
-  const previous = x;
-  x = y;
-  y = previous;
+  const previous = x
+
+  x = y
+  y = previous
 end
 
 func restore(snapshot: Point, mut value: int)
-  value = 0;
-  value += snapshot.x;
+  value = 0
+  value += snapshot.x
 end
 
 func award(mut player: Gamer, coins: int)
-  player.bag.coins += coins;
-  for (mut item of player.bag.items)
-    mut item.use();
+  player.bag.coins += coins
+
+  for mut item of player.bag.items
+    mut item.use()
   end
 end
 
 test "a preview can spend an item without changing the saved inventory" do
-  const saved = Gamer(name: "Nova", bag: { items: [{ remaining: 4 }, { remaining: 9 }] });
-  let preview = saved;
-  award(mut preview, 3);
+  const saved = Gamer(name: "Nova", bag: { items: [{ remaining: 4 }, { remaining: 9 }] })
 
-  expect(preview.bag.coins).toEqual(4);
-  expect(preview.bag.items[0].remaining).toEqual(3);
-  expect(preview.bag.items[1].remaining).toEqual(8);
-  expect(saved.bag.coins).toEqual(1);
-  expect(saved.bag.items[0].remaining).toEqual(4);
-  expect(saved.bag.items[1].remaining).toEqual(9);
-  preview = saved;
-  expect(preview.bag.items[0].remaining).toEqual(4);
+  let preview = saved
+
+  award(mut preview, 3)
+
+  expect(preview.bag.coins).toEqual(4)
+  expect(preview.bag.items[0].remaining).toEqual(3)
+  expect(preview.bag.items[1].remaining).toEqual(8)
+  expect(saved.bag.coins).toEqual(1)
+  expect(saved.bag.items[0].remaining).toEqual(4)
+  expect(saved.bag.items[1].remaining).toEqual(9)
+
+  preview = saved
+
+  expect(preview.bag.items[0].remaining).toEqual(4)
 end
 
 test "two distinct fields are writable and a snapshot keeps its old value" do
-  let position = Point(x: 3, y: 7);
-  swap(mut position.x, mut position.y);
-  expect(position.x).toEqual(7);
-  expect(position.y).toEqual(3);
-  restore(position, mut position.x);
-  expect(position.x).toEqual(7);
+  let position = Point(x: 3, y: 7)
+
+  swap(mut position.x, mut position.y)
+  expect(position.x).toEqual(7)
+  expect(position.y).toEqual(3)
+
+  restore(position, mut position.x)
+  expect(position.x).toEqual(7)
+end
+
+type Cursor
+  items: text[]
+  at: int = 0
+
+  mut func take(): text?
+    const found = this.items.get(this.at)
+
+    if found !== nil
+      this.at += 1
+    end
+
+    return found
+  end
+
+  mut func reset(): int
+    const previous = this.at
+
+    this.at = 0
+
+    return previous
+  end
+
+  mut func replace(value: text): text
+    const previous = this.items[0]
+
+    this.items[0] = value
+
+    return previous
+  end
+end
+
+test "bind a result from a changing receiver with a saved snapshot" do
+  let cursors = [Cursor(items: ["one", "two"])]
+
+  const saved = cursors
+  const first = mut cursors[0].take()
+  const second = mut cursors[0].take()
+  const missing = mut cursors[0].take()
+  const consumed: int? = mut cursors[0].reset()
+  const original = mut cursors[0].replace(cursors[0].items[1])
+
+  expect(first).toEqual("one")
+  expect(second).toEqual("two")
+  expect(missing).toEqual(nil)
+  expect(consumed).toEqual(2)
+  expect(original).toEqual("one")
+  expect(saved[0].items).toEqual(["one", "two"])
+  expect(saved[0].at).toEqual(0)
+  expect(cursors[0].items).toEqual(["two", "two"])
+  expect(cursors[0].at).toEqual(0)
+end
+
+func resetCount(mut cursors: Cursor[], at: int): int?
+  return mut cursors[at].reset() * 2 + 1
+end
+
+test "returning a mutation reads its result once before calculating and boxing it" do
+  let cursors = [Cursor(items: [], at: 3), Cursor(items: [], at: 5)]
+
+  const saved = cursors
+  const count = resetCount(mut cursors, 1)
+
+  expect(count).toEqual(11)
+  expect(cursors[1].at).toEqual(0)
+  expect(cursors[0].at).toEqual(3)
+  expect(saved[1].at).toEqual(5)
+end
+
+test "shorthand reads fields by name and keeps defaults and snapshots" do
+  const x = 7
+  const y = 11
+  const point = Point(y, x)
+  const shifted: Point = {x, y: y + 2}
+
+  expect(point.x).toEqual(7)
+  expect(point.y).toEqual(11)
+  expect(shifted.x).toEqual(7)
+  expect(shifted.y).toEqual(13)
+
+  let items = [Item(remaining: 4)]
+
+  const bag = Inventory(items)
+  const name = "Nova"
+  const player = Gamer(bag, name,)
+
+  items[0].remaining = 0
+
+  expect(player.name).toEqual("Nova")
+  expect(player.bag.coins).toEqual(1)
+  expect(player.bag.items[0].remaining).toEqual(4)
 end

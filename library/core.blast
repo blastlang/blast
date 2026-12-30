@@ -1,258 +1,501 @@
-import { envOr } from "std:process";
-import { byteAt, byteLength, codePoint, sliceBytes, findText } from "std:text";
+import "std:math" { min, max, quotient }
+import "std:process" { envOr }
+import "std:text" { byteAt, byteLength, codePoint, sliceBytes, findText }
 
-export func rt_min(a: int, b: int): int
-  if (a < b)
-    return a;
+import "./binary" {
+  rt_u16LE, rt_u16BE, rt_u32LE, rt_u32BE, rt_i64LE, rt_i64BE,
+  rt_f32LE, rt_f32BE, rt_f64LE, rt_f64BE
+}
+import "./range" {
+  rt_range, rt_rangeEmpty, rt_rangeContains, rt_rangeFirst, rt_rangeLast, rt_rangeGet,
+  rt_rangeCount, rt_rangeLength, rt_rangeText
+}
+import "./text" {
+  rt_lowerASCII, rt_upperASCII,
+  rt_codePoints, rt_scalarAtByte, rt_blank, rt_trim, rt_contains, rt_textLength, rt_charAt, rt_lastChar, rt_chars, rt_words, rt_lines
+}
+
+export func rt_startsWith(s: text, prefix: text): bool
+  return findText(s, prefix, 0) === 0
+end
+
+export func rt_endsWith(s: text, suffix: text): bool
+  const start = byteLength(s) - byteLength(suffix)
+
+  if start < 0 || (start < byteLength(s) && byteAt(s, start) >= 128 && byteAt(s, start) < 192)
+    return false
   end
-  return b;
+
+  return findText(s, suffix, start) === start
 end
 
-export func rt_max(a: int, b: int): int
-  if (a > b)
-    return a;
-  end
-  return b;
-end
+export func bl_split(text: text, separator: text): text[]
+  const width = byteLength(separator)
 
-export func rt_startsWith(s: string, prefix: string): bool
-  return findText(s, prefix, 0) === 0;
-end
+  let pieces: text[] = []
+  let start = 0
 
-export func rt_endsWith(s: string, suffix: string): bool
-  const start = byteLength(s) - byteLength(suffix);
-  if (start < 0 || (start < byteLength(s) && byteAt(s, start) >= 128 && byteAt(s, start) < 192))
-    return false;
-  end
-  return findText(s, suffix, start) === start;
-end
+  while start <= byteLength(text)
+    const stop = findText(text, separator, start)
 
-func whitespace(c: int): bool
-  return c === 32 || (c >= 9 && c <= 13);
-end
+    if stop < 0
+      mut pieces.push(sliceBytes(text, start, byteLength(text)))
 
-export func rt_trim(s: string): string
-  let first = 0;
-  let last = byteLength(s);
-  while (first < last && whitespace(byteAt(s, first)))
-    first += 1;
-  end
-  while (first < last && whitespace(byteAt(s, last - 1)))
-    last -= 1;
-  end
-  return sliceBytes(s, first, last);
-end
-
-export func bl_split(text: string, separator: string): string[]
-  const width = byteLength(separator);
-  let pieces: string[] = [];
-  let start = 0;
-  while (start <= byteLength(text))
-    const stop = findText(text, separator, start);
-    if (stop < 0)
-      mut pieces.push(sliceBytes(text, start, byteLength(text)));
-      break;
+      break
     end
-    mut pieces.push(sliceBytes(text, start, stop));
-    start = stop + width;
+
+    mut pieces.push(sliceBytes(text, start, stop))
+
+    start = stop + width
   end
-  return pieces;
+
+  return pieces
 end
 
-export func rt_join(items: string[], separator: string): string
-  let result = "";
-  let i = 0;
-  while (i < items.length)
-    if (i > 0)
-      result += separator;
+export func rt_join(items: text[], separator: text): text
+  let result = ""
+  let i = 0
+
+  while i < items.length
+    if i > 0
+      result += separator
     end
-    result += items[i];
-    i += 1;
+
+    result += items[i]
+    i += 1
   end
-  return result;
+
+  return result
 end
 
-export func bl_replace(text: string, pattern: string, replacement: string): string
-  const width = byteLength(pattern);
-  let start = 0;
-  let result = "";
-  while (start <= byteLength(text))
-    const stop = findText(text, pattern, start);
-    if (stop < 0)
-      result += sliceBytes(text, start, byteLength(text));
-      break;
+export func rt_repeat(value: text, count: int): text
+  if count < 0
+    throw "A repeat count cannot be negative."
+  end
+
+  if value.empty? || count === 0
+    return ""
+  end
+
+  if count > quotient(9223372036854775807, byteLength(value))
+    throw "The repeated text is too long."
+  end
+
+  let result = ""
+  let part = value
+  let remaining = count
+
+  while remaining > 0
+    if remaining % 2 === 1
+      result += part
     end
-    result += sliceBytes(text, start, stop);
-    result += replacement;
-    start = stop + width;
+
+    remaining = quotient(remaining, 2)
+
+    if remaining > 0
+      part = part + part
+    end
   end
-  return result;
+
+  return result
 end
 
-export func bl_bool(v: bool): string
-  if (v)
-    return "true";
+export func bl_replace(text: text, pattern: text, replacement: text): text
+  const width = byteLength(pattern)
+
+  let start = 0
+  let result = ""
+
+  while start <= byteLength(text)
+    const stop = findText(text, pattern, start)
+
+    if stop < 0
+      result += sliceBytes(text, start, byteLength(text))
+
+      break
+    end
+
+    result += sliceBytes(text, start, stop)
+    result += replacement
+    start = stop + width
   end
-  return "false";
+
+  return result
 end
 
-export func bl_json(s: string): string
-  const digits = "0123456789abcdef";
-  let out = "\"";
-  let i = 0;
-  let first = 0;
-  while (i < byteLength(s))
-    const c = byteAt(s, i);
-    if (c < 32 || c === 34 || c === 92)
-      out += sliceBytes(s, first, i);
-      if (c < 32)
-        out += "\\u00";
-        if (c < 16)
-          out += "0";
+export func bl_bool(v: bool): text
+  if v
+    return "true"
+  end
+
+  return "false"
+end
+
+export func bl_json(s: text): text
+  const digits = "0123456789abcdef"
+
+  let out = "\""
+  let i = 0
+  let first = 0
+
+  while i < byteLength(s)
+    const c = byteAt(s, i)
+
+    if c < 32 || c === 34 || c === 92
+      out += sliceBytes(s, first, i)
+
+      if c < 32
+        out += "\\u00"
+
+        if c < 16
+          out += "0"
         else
-          out += "1";
+          out += "1"
         end
-        out += sliceBytes(digits, c % 16, c % 16 + 1);
+
+        out += sliceBytes(digits, c % 16, c % 16 + 1)
       else
-        out += "\\" + codePoint(c);
+        out += "\\" + codePoint(c)
       end
-      first = i + 1;
+
+      first = i + 1
     end
-    i += 1;
+
+    i += 1
   end
-  out += sliceBytes(s, first, i);
-  return out + "\"";
+
+  out += sliceBytes(s, first, i)
+
+  return out + "\""
 end
 
-export func bl_expected(got: string, wanted: string): string
-  return "Expected " + wanted + " but got " + got + ".";
+export func bl_expected(got: text, wanted: text): text
+  return "Expected " + wanted + " but got " + got + "."
 end
 
-func issue(kind: int, message: string): string[]
-  if (kind === 1)
-    return ["BLAST_INDEX", "The selected item is outside the list.", "Use an index from zero through length minus one."];
-  else if (kind === 2)
-    return ["BLAST_OVERFLOW", "The result is outside the supported numeric range.", "Check both operands, the scale and the intermediate values."];
-  else if (kind === 3)
-    return ["BLAST_ZERO", "Division or remainder by zero has no result.", "Check the divisor before dividing."];
-  else if (kind === 4)
-    return ["BLAST_INPUT", "The input is not a signed 64-bit whole number.", "Use digits and an optional leading minus sign."];
-  else if (kind === 5)
-    return ["BLAST_UNICODE", "The input contains invalid Unicode.", "Supply valid UTF-8 or a Unicode scalar outside the surrogate range."];
-  else if (kind === 6)
-    return ["BLAST_SLICE", "Invalid byte range or split UTF-8 character.", "Use an ordered, half-open range on character boundaries."];
-  else if (kind === 7)
-    return ["BLAST_IO", "Could not read the input.", "Check the path, permissions and available memory."];
-  else if (kind === 8)
-    return ["BLAST_IO", "Could not write the output.", "Use a fresh path and check permissions and available space."];
-  else if (kind === 9)
-    return ["BLAST_FAILURE", message, "Review the failing operation."];
-  else if (kind === 10)
-    return ["BLAST_COUNT", "A repetition count cannot be negative.", "Check the value before calling times."];
-  else if (kind === 11)
-    return ["BLAST_DEPTH", "More than 256 nested calls.", "Check the stopping condition for recursive calls."];
-  else if (kind === 12)
-    return ["BLAST_BOUNDS", "The lower bound exceeds the upper bound.", "Check the clamp limits."];
-  else if (kind === 13)
-    return ["BLAST_ASSERT", message, "Check the input and the independently expected result."];
-  else if (kind === 14)
-    return ["BLAST_EMPTY_TEST", "No assertion ran in this test.", "Add an expectation or check the condition that skipped it."];
-  else if (kind === 15)
-    return ["BLAST_SEPARATOR", "The separator is empty.", "Specify a nonempty separator."];
-  else if (kind === 16)
-    return ["BLAST_INEXACT", "The result has no exact decimal within 18 fractional places.", "Choose a rounding policy with decimal.divide(a, b, places: 2, rounding: \"halfEven\")."];
-  else if (kind === 17)
-    return ["BLAST_CLOCK", "The monotonic clock was unavailable.", "Check platform clock support before measuring time."];
-  else if (kind === 18)
-    return ["BLAST_FILE_KEY", "This file was not preloaded.", "Load the exact path before accessing the immutable snapshot."];
-  else if (kind === 19)
-    return ["BLAST_FILE_KEY", "A path appears twice in the same snapshot.", "Provide one entry per path."];
-  else if (kind === 20)
-    return ["BLAST_RANGE", "This file range is invalid.", "Use a nonnegative byte offset and count within the file."];
-  else if (kind === 21)
-    return ["BLAST_DIGEST", "The system digest provider rejected this input.", "Check the provider and its supported input length."];
-  else if (kind === 22)
-    return ["BLAST_ENV", "Invalid environment variable name.", "Use a nonempty name without NUL or =."];
-  else if (kind === 23)
-    return ["BLAST_EXIT", "Invalid process exit status.", "Use a status between 0 and 255."];
-  else if (kind === 24)
-    return ["BLAST_TEST_EXIT", "A test tried to end the process.", "Return to the test runner so it can check every assertion."];
-  else if (kind === 25)
-    return ["BLAST_THREAD", "A native thread operation failed.", "Check process limits and try a smaller BLAST_THREADS value."];
-  else if (kind === 26)
-    return ["BLAST_WORKERS", "Invalid worker count.", "Set BLAST_THREADS to a whole number from 1 to 64."];
-  else if (kind === 27)
-    return ["BLAST_CRYPTO_PROVIDER", "The provider could not perform this cryptographic operation.", "Run blast crypto check and verify the OpenSSL installation and provider policy."];
-  else if (kind === 28)
-    return ["BLAST_WORKER_EXIT", "A parallel operation tried to end the process.", "Return a status and call exit after the workers join."];
+export func bl_issue(kind: int, message: text): text[]
+  if kind === 1
+    return [
+      "BLAST_INDEX",
+      "The selected item is outside the list.",
+      "Use an index from zero through length minus one."
+    ]
+  else if kind === 2
+    return [
+      "BLAST_OVERFLOW",
+      "The result is outside the supported numeric range.",
+      "Check both operands, the scale and the intermediate values."
+    ]
+  else if kind === 3
+    return [
+      "BLAST_ZERO",
+      "Division or remainder by zero has no result.",
+      "Check the divisor before dividing."
+    ]
+  else if kind === 4
+    return [
+      "BLAST_INPUT",
+      "The input is not a signed 64-bit whole number.",
+      "Use digits and an optional leading minus sign."
+    ]
+  else if kind === 5
+    return [
+      "BLAST_UNICODE",
+      "The input contains invalid Unicode.",
+      "Supply valid UTF-8 or a Unicode scalar outside the surrogate range."
+    ]
+  else if kind === 6
+    return [
+      "BLAST_SLICE",
+      "Invalid byte range or split UTF-8 character.",
+      "Use an ordered, half-open range on character boundaries."
+    ]
+  else if kind === 7
+    return [
+      "BLAST_IO",
+      "Could not read the input.",
+      "Check the path, permissions and available memory."
+    ]
+  else if kind === 8
+    return [
+      "BLAST_IO",
+      "Could not write the output.",
+      "Use a fresh path and check permissions and available space."
+    ]
+  else if kind === 9
+    return ["BLAST_FAILURE", message, "Review the failing operation."]
+  else if kind === 10
+    return [
+      "BLAST_COUNT",
+      "A repetition count cannot be negative.",
+      "Check the value before calling times."
+    ]
+  else if kind === 11
+    return [
+      "BLAST_DEPTH",
+      "More than 256 nested calls.",
+      "Check the stopping condition for recursive calls."
+    ]
+  else if kind === 12
+    return ["BLAST_BOUNDS", "The lower bound exceeds the upper bound.", "Check the clamp limits."]
+  else if kind === 13
+    return ["BLAST_ASSERT", message, "Check the input and the independently expected result."]
+  else if kind === 14
+    return [
+      "BLAST_EMPTY_TEST",
+      "No assertion ran in this test.",
+      "Add an expectation or check the condition that skipped it."
+    ]
+  else if kind === 15
+    return ["BLAST_SEPARATOR", "The separator is empty.", "Specify a nonempty separator."]
+  else if kind === 16
+    return [
+      "BLAST_INEXACT",
+      "The result has no exact decimal within 18 fractional places.",
+      "Choose a rounding policy with decimal.divide(a, b, places: 2, rounding: \"halfEven\")."
+    ]
+  else if kind === 17
+    return [
+      "BLAST_CLOCK",
+      "The monotonic clock was unavailable.",
+      "Check platform clock support before measuring time."
+    ]
+  else if kind === 18
+    return [
+      "BLAST_FILE_KEY",
+      "This file was not preloaded.",
+      "Load the exact path before accessing the immutable snapshot."
+    ]
+  else if kind === 19
+    return [
+      "BLAST_FILE_KEY",
+      "A path appears twice in the same snapshot.",
+      "Provide one entry per path."
+    ]
+  else if kind === 20
+    return [
+      "BLAST_RANGE",
+      "This file range is invalid.",
+      "Use a nonnegative byte offset and count within the file."
+    ]
+  else if kind === 21
+    return [
+      "BLAST_DIGEST",
+      "The system digest provider rejected this input.",
+      "Check the provider and its supported input length."
+    ]
+  else if kind === 22
+    return [
+      "BLAST_ENV",
+      "Invalid environment variable name.",
+      "Use a nonempty name without NUL or =."
+    ]
+  else if kind === 23
+    return ["BLAST_EXIT", "Invalid process exit status.", "Use a status between 0 and 255."]
+  else if kind === 24
+    return [
+      "BLAST_TEST_EXIT",
+      "A test tried to end the process.",
+      "Return to the test runner so it can check every assertion."
+    ]
+  else if kind === 25
+    return [
+      "BLAST_THREAD",
+      "A native thread operation failed.",
+      "Check process limits and try a smaller BLAST_THREADS value."
+    ]
+  else if kind === 26
+    return [
+      "BLAST_WORKERS",
+      "Invalid worker count.",
+      "Set BLAST_THREADS to a whole number from 1 to 64."
+    ]
+  else if kind === 27
+    return [
+      "BLAST_CRYPTO_PROVIDER",
+      "The provider could not perform this cryptographic operation.",
+      "Run blast crypto check and verify the OpenSSL installation and provider policy."
+    ]
+  else if kind === 28
+    return [
+      "BLAST_WORKER_EXIT",
+      "A parallel operation tried to end the process.",
+      "Return a status and call exit after the workers join."
+    ]
+  else if kind === 29
+    return [
+      "BLAST_KEY",
+      "This key is missing from the table.",
+      "Check table.has(key) or choose a fallback with table.getOr(key, fallback)."
+    ]
+  else if kind === 30
+    return [
+      "BLAST_DUPLICATE_KEY",
+      "A key appears twice in the table literal.",
+      "Give each entry a distinct key. Use mut table.setAt(key, value) to replace a value."
+    ]
+  else if kind === 31
+    return [
+      "BLAST_FLOAT",
+      "Expected a finite floating-point number.",
+      "Use decimal digits with an optional sign, fractional part and exponent."
+    ]
+  else if kind === 32
+    return [
+      "BLAST_INEXACT",
+      "This conversion would change the number.",
+      "Use an exactly representable integer or choose an explicit rounding operation."
+    ]
+  else if kind === 33
+    return [
+      "BLAST_DOMAIN",
+      "This operation has no finite real result for these inputs.",
+      "Check the inputs to the math function."
+    ]
+  else if kind === 34
+    return [
+      "BLAST_DOCUMENT",
+      "The compressed document part is invalid.",
+      "Check the file contents, the compression method and the declared sizes."
+    ]
+  else if kind === 35
+    return [
+      "BLAST_DOCUMENT",
+      "Expected a regular document file of at most 128 MiB.",
+      "Use a smaller file or read a specific range of bytes."
+    ]
+  else if kind === 36
+    return [
+      "BLAST_PDF",
+      "Could not extract text from this PDF.",
+      "Use a valid, unlocked document with a text layer."
+    ]
+  else if kind === 37
+    return [
+      "BLAST_LIMIT",
+      "The concurrency limit must be positive.",
+      "Use limit: 1 for sequential work or a higher limit for concurrent jobs."
+    ]
+  else if kind === 38
+    return [
+      "BLAST_BATCH_SIZE",
+      "A batch needs room for at least one item.",
+      "Use a positive integer for the batch size."
+    ]
+  else if kind === 39
+    return [
+      "BLAST_SLEEP",
+      "Invalid or unsupported sleep duration.",
+      "Choose a nonnegative duration supported by the system clock."
+    ]
+  else if kind === 40
+    return [
+      "BLAST_CONNECTION",
+      "The local connection failed.",
+      "Check whether the port is available and the client is still connected."
+    ]
+  else if kind === 41
+    return [
+      "BLAST_TIMEOUT",
+      "The local connection timed out.",
+      "Try the request again or adjust the server timeout."
+    ]
+  else if kind === 42
+    return [
+      "BLAST_CHUNK",
+      "A read chunk needs a positive byte limit.",
+      "Choose at least one byte for readChunk."
+    ]
   end
-  return ["BLAST_RUNTIME", "The runtime stopped.", "Check the failing operation."];
+
+  return ["BLAST_RUNTIME", "The runtime stopped.", "Check the failing operation."]
 end
 
-export func bl_header_text(structured: bool, source: string, file: string, kind: int, detail: string, itemIndex: int): string
-  const info = issue(kind, detail);
-  let item = "";
-  if (itemIndex >= 0)
-    item = structured ? ",\"itemIndex\":" + string(itemIndex) : "  Parallel item at index " + string(itemIndex) + "\n";
-  end
-  if (structured)
-    return "{\"schema\":1,\"stage\":\"runtime\",\"code\":" + bl_json(info[0]) + ",\"message\":" + bl_json(info[1]) + ",\"hint\":" + bl_json(info[2]) + ",\"file\":" + bl_json(file) + item + ",\"source\":" + bl_json(source) + ",\"frames\":[";
-  end
-  return info[0] + " · " + info[1] + "\n" + info[2] + "\n" + item;
+type TraceFrame
+  function: text
+  file: text
+  line: int
+  column: int
 end
 
-export func bl_frame_text(structured: bool, first: bool, name: string, file: string, line: int, column: int): string
-  let prefix = "";
-  if (structured)
-    if (!first)
-      prefix = ",";
+export func bl_trace_frame(name: text, file: text, line: int, column: int): TraceFrame
+  return TraceFrame(function: name, file, line, column)
+end
+
+// A recovered error never needs to format its stack. Keep the original
+// frames through rethrows and choose the display only on an uncaught exit.
+export func bl_diagnostic(structured: bool, source: text, error: Error, frames: TraceFrame[]): text
+  const code = error.code
+  const message = error.message
+  const hint = error.hint
+  const file = error.file
+  const itemIndex = error.task
+
+  if structured
+    if itemIndex !== nil
+      return toJSON({
+        schema: 1, stage: "runtime", code, message, hint, file, itemIndex, source, frames
+      }) + "\n"
     end
-    return prefix + "{\"function\":" + bl_json(name) + ",\"file\":" + bl_json(file) + ",\"line\":" + string(line) + ",\"column\":" + string(column) + "}";
+
+    return toJSON({schema: 1, stage: "runtime", code, message, hint, file, source, frames}) + "\n"
   end
-  prefix = "  Called by ";
-  if (first)
-    prefix = "  In ";
+
+  let output = `${code} · ${message}\n${hint}\n`
+
+  if itemIndex !== nil
+    output += `  Parallel item at index ${itemIndex}\n`
   end
-  return prefix + name + " at " + file + ":" + string(line) + ":" + string(column) + "\n";
+
+  for i in frames
+    const frame = frames[i]
+    const prefix = i === 0 ? "In" : "Called by"
+
+    output += `  ${prefix} ${frame.function} at ${frame.file}:${frame.line}:${frame.column}\n`
+  end
+
+  return output + "  Source " + sliceBytes(source, 0, min(12, byteLength(source))) + "\n"
 end
 
-export func bl_footer_text(structured: bool, source: string): string
-  if (structured)
-    return "]}\n";
+export func bl_kind(bits: int): text
+  if bits === -1
+    return "missing"
+  else if bits === 32768
+    return "file"
+  else if bits === 16384
+    return "directory"
+  else if bits === 40960
+    return "link"
   end
-  return "  Source " + sliceBytes(source, 0, rt_min(12, byteLength(source))) + "\n";
-end
 
-export func bl_kind(bits: int): string
-  if (bits === -1)
-    return "missing";
-  else if (bits === 32768)
-    return "file";
-  else if (bits === 16384)
-    return "directory";
-  else if (bits === 40960)
-    return "link";
-  end
-  return "other";
+  return "other"
 end
 
 export func bl_worker_count(available: int, size: int): int
-  const configured = envOr("BLAST_THREADS", "auto");
-  if (configured === "auto")
-    return rt_min(size, rt_max(1, rt_min(available, 16)));
+  const configured = envOr("BLAST_THREADS", "auto")
+
+  if configured === "auto"
+    return min(size, max(1, min(available, 16)))
   end
-  let i = 0;
-  let count = 0;
-  while (i < byteLength(configured))
-    const c = byteAt(configured, i);
-    if (c < 48 || c > 57)
-      return 0;
+
+  let i = 0
+  let count = 0
+
+  while i < byteLength(configured)
+    const c = byteAt(configured, i)
+
+    if c < 48 || c > 57
+      return 0
     end
-    count = count * 10 + c - 48;
-    if (count > 64)
-      return 0;
+
+    count = count * 10 + c - 48
+
+    if count > 64
+      return 0
     end
-    i += 1;
+
+    i += 1
   end
-  return rt_min(size, count);
+
+  return min(size, count)
 end

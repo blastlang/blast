@@ -1,0 +1,89 @@
+import "std:io" { fail }
+import "std:text" { byteLength }
+
+import "./xml" { xmlLocal, xmlNext, xmlStart }
+import "./zip" { openPackage, readPart }
+
+// Read the main story in document order. A pending separator preserves
+// empty paragraphs and table cells without adding a final line break.
+export func docxText(data: bytes): text
+  const package = openPackage(data)
+
+  let cursor = xmlStart(readPart(package, "word/document.xml"))
+  let result = ""
+  let separator = ""
+  let body = false
+  let found = false
+  let capture = false
+  let skip = 0
+
+  while true
+    xmlNext(mut cursor)
+
+    if cursor.event === "done"
+      break
+    end
+
+    const tag = xmlLocal(cursor.name)
+
+    if skip > 0
+      if cursor.event === "open"
+        skip += 1
+      else if cursor.event === "close"
+        skip -= 1
+      end
+
+      continue
+    end
+
+    if cursor.event === "open"
+      if cursor.stack.length === 1 && tag !== "document"
+        fail("Expected a WordprocessingML document.")
+      end
+
+      if tag === "del" || tag === "moveFrom" || tag === "Fallback"
+        skip = 1
+      else if tag === "body" && cursor.stack.length === 2
+        body = true
+        found = true
+      else if body
+        if tag === "p"
+          result += separator
+          separator = ""
+        else if tag === "t"
+          capture = true
+        else if tag === "tab" || tag === "ptab"
+          result += "\t"
+        else if tag === "br" || tag === "cr"
+          result += "\n"
+        else if tag === "noBreakHyphen"
+          result += "\u2011"
+        else if tag === "softHyphen"
+          result += "\u00ad"
+        end
+      end
+    else if cursor.event === "text" && body && capture
+      result += cursor.value
+    else if cursor.event === "close"
+      if tag === "t"
+        capture = false
+      else if tag === "body"
+        body = false
+      else if body && (tag === "p" || tag === "tr")
+        separator = "\n"
+      else if body && tag === "tc"
+        separator = "\t"
+      end
+    end
+
+    if byteLength(result) > 64 * 1024 * 1024
+      fail("The expanded document text exceeds 64 MiB.")
+    end
+  end
+
+  if !found
+    fail("The Word document has no body.")
+  end
+
+  return result
+end

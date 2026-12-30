@@ -1,0 +1,143 @@
+import "std:io" { fail }
+import "std:perf" { blackBox }
+import "std:regex" { regex }
+import "std:time" { monotonicNanos, clockResolutionNanos }
+
+import "./stats" { Stats, describe, measurements, report }
+
+type Series
+  operation: text
+  inputBytes: int
+  ns: Stats
+  observations: int[]
+end
+
+func result(row: Series): JSON
+  return JSON({
+    operation: row.operation,
+    inputBytes: row.inputBytes,
+    ns: measurements(row.ns),
+    observations: row.observations
+  })
+end
+
+func repeat(block: text, copies: int): text
+  let input = ""
+
+  copies.times do
+    input += block
+  end
+
+  return input
+end
+
+func series(name: text, input: text, times: int[]): Series
+  const stats = describe(times, 4, 1)
+
+  return Series(
+    operation: name,
+    inputBytes: input.byteLength,
+    ns: stats,
+    observations: times
+  )
+end
+
+func count(name: text, pattern: text, expected: int): Series
+  const input = repeat(pattern, 65536)
+
+  let times: int[] = []
+
+  if input.byteLength !== 1048576
+    fail("A scalar-count fixture is not one MiB.")
+  end
+
+  55.times do
+    const start = monotonicNanos()
+    const observed = blackBox(input.length)
+    const elapsed = monotonicNanos() - start
+
+    if observed !== expected
+      fail(`${name} counted ${observed} instead of ${expected} scalars.`)
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return series(name, input, times)
+end
+
+func miss(name: text, input: text, pattern: text): Series
+  const re = regex(pattern)
+
+  let times: int[] = []
+
+  55.times do
+    const start = monotonicNanos()
+    const found = re.matches?(input)
+    const elapsed = monotonicNanos() - start
+
+    if found
+      fail(`${name} unexpectedly matched.`)
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return series(name, input, times)
+end
+
+func capture(input: text): Series
+  const re = regex("ITEM:(?<code>[A-Z]{2}[0-9]{2})")
+
+  let times: int[] = []
+
+  55.times do
+    const start = monotonicNanos()
+    const found = re.match(input)
+    const elapsed = monotonicNanos() - start
+
+    if (found?.start ?? -1) !== 40960 || (found?.capture("code") ?? "") !== "ED42"
+      fail("Wrong scalar offset or captured item code.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return series("capture near end", input, times)
+end
+
+if args.length !== 3
+  fail("Use blast bench text or blast bench text --json.")
+end
+
+const mixed = "é語🚀0123456"
+const input = repeat(mixed, 4096)
+
+const results = [
+  count("ASCII length", "abcdefghijklmnop", 1048576),
+  count("mixed length", mixed, 655360),
+  count("four-byte length", "🚀🚀🚀🚀", 262144),
+  miss("literal miss", input, "not here"),
+  miss("class miss", input, "[A-Z]+"),
+  miss("overlapping alternatives", repeat("a", 8192), "^(a|aa)+b$"),
+  capture(input + "ITEM:ED42")
+]
+
+const host = args[1]
+const compiler = args[2]
+const flags = "Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing"
+const resolution = clockResolutionNanos()
+
+if args[0] === "json"
+  printJSON({
+    schema: 1, host, compiler, flags, warmups: 4, samples: 51,
+    clockResolutionNs: resolution, results: results.map { |row| result(row) }
+  })
+else
+  print(`Blast · ${host} · ${compiler} · ${flags}`)
+  print(`51 samples after 4 warmups · clock resolution ${resolution} ns`)
+
+  for row of results
+    print(`${row.operation} · ${row.inputBytes} bytes · ${report(row.ns)}`)
+  end
+end

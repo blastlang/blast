@@ -1,0 +1,136 @@
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects }
+
+enum State
+  queued
+  sent
+end
+
+enum Result<T>
+  missing
+  found(value: T, note: text?)
+end
+
+type Row
+  id: int
+  name: text
+  active: bool = true
+  count: int = -3
+  price: decimal = 1.25
+  score: float = 0.5f
+  state: State = State.queued
+  label: text? = "untitled"
+  status: Result<int> = Result.missing
+end
+
+type Report
+  rows: Row[]
+  notes: text?[][by text]
+end
+
+type Box<T>
+  value: T
+end
+
+func read<T: JSONData>(source: text): T
+  return parseJSON<T>(source)
+end
+
+func issue<T: JSONData>(source: text): text
+  try
+    const item = read<T>(source)
+
+    printJSON(item)
+  catch error
+    return error.message
+  end
+
+  return "Accepted unexpected input"
+end
+
+test "the expected type selects the reader and defaults only apply to omissions" do
+  const raw = `{"id":4,"name":"Tea"}`
+  const row: Row = parseJSON(raw)
+  const data = parseJSON(raw)
+
+  expect(data.name.text()).toEqual("Tea")
+  expect(row).toEqual(Row(id: 4, name: "Tea"))
+  expect(row.active).toEqual(true)
+  expect(row.count).toEqual(-3)
+  expect(row.state).toEqual(State.queued)
+  expect(row.status).toEqual(Result<int>.missing)
+  expect(row.price).toEqual(1.25)
+  expect(row.score).toEqual(0.5f)
+  expect(row.label).toEqual("untitled")
+
+  const explicit = parseJSON<Row>(`{"id":0,"name":"","active":false,"state":"sent","label":null,"count":0}`)
+
+  expect(explicit.label).toEqual(nil)
+  expect(explicit.active).toEqual(false)
+  expect(explicit.count).toEqual(0)
+  expect(explicit.name).toEqual("")
+  expect(explicit.state).toEqual(State.sent)
+end
+
+test "nested records, lists, tables and tagged cases keep their types" do
+  const data = `{"rows":[{"id":1,"name":"🍵","status":{"found":{"value":42}}}],"notes":{"a":["x",null,""],"z":[]}}`
+  const report: Report = read(data)
+
+  expect(report.notes.keys()).toEqual(["a", "z"])
+  expect(report.notes["a"].compact).toEqual(["x", ""])
+  expect(report.rows[0].name).toEqual("🍵")
+  expect(report.rows[0].status).toEqual(Result<int>.found(value: 42))
+  expect(parseJSON<Report>(toJSON(report))).toEqual(report)
+  expect(parseJSON<Box<text[]>>(`{"value":["a","b"]}`).value).toEqual(["a", "b"])
+  expect(parseJSON<Box<JSON>>(`{"value":null}`).value.kind()).toEqual("null")
+end
+
+test "the caller can ask for a scalar or collection at the document root" do
+  const labels: text[by int] = parseJSON(`{"-1":"red","0":"green"}`)
+  const present: bool?[] = parseJSON("[false,null,true]")
+  const amounts: decimal[] = parseJSON("[1,0.02,3e-1]")
+
+  expect(labels.keys()).toEqual([-1, 0])
+  expect(labels[-1]).toEqual("red")
+  expect(present.compact).toEqual([false, true])
+  expect(amounts.sum).toEqual(1.32)
+  expect(parseJSON<text>("\"zero\"")).toEqual("zero")
+  expect(parseJSON<int?>("null")).toEqual(nil)
+  expect(parseJSON<int?>("0") ?? 1).toEqual(0)
+  expect(parseJSON<float>("12.5")).toEqual(12.5f)
+  expect(parseJSON<JSON>("null").kind()).toEqual("null")
+end
+
+test "a field error points to the exact input and never substitutes a fallback" do
+  expect(issue<Row>(`{"name":"tea"}`)).toEqual("Missing field at $.id.")
+  expect(issue<Row>(`{"id":2,"name":null}`)).toEqual("Expected text at $.name.")
+  expect(issue<Row>(`{"id":2,"name":"tea","active":0}`)).toEqual("Expected bool at $.active.")
+  expect(issue<Row>(`{"id":2,"name":"tea","extra":4}`)).toEqual("Unexpected field \"extra\" at $.")
+  expect(issue<int[]>("[1,2,1.1]")).toEqual("Expected int at $[2].")
+  expect(issue<int[]>("[9223372036854775808]")).toEqual("Expected int at $[0].")
+  expect(issue<int[by text]>(`{"X":false}`)).toEqual("Expected int at $[\"X\"].")
+  expect(issue<int[by int]>(`{"01":5}`)).toEqual("Expected an int key at $[\"01\"].")
+  expect(issue<int[by int]>(`{"key":5}`)).toEqual("Expected an int key at $[\"key\"].")
+  expect(issue<State>("\"unknown\"")).toEqual("Expected a declared enum case at $.")
+  expect(issue<Result<text>>(`{"found":{}}`)).toEqual("Missing field at $.found.value.")
+  expect(issue<Result<text>>(`{"missing":{}}`)).toEqual("Expected a declared enum case at $.")
+  expect(issue<Result<text>>("\"found\"")).toEqual("Expected a declared enum case at $.")
+  expect(issue<Result<text>>("\"found:\"")).toEqual("Expected a declared enum case at $.")
+end
+
+test "a nested failure releases all earlier fields, list items and table entries" do
+  const bad = `{"rows":[{"id":1,"name":"Café","status":{"found":{"value":3}}}],"notes":{"a":["ok"],"b":["x",null,3]}}`
+  const before = liveObjects()
+
+  40.times do |i|
+    expect(issue<Report>(bad)).toEqual("Expected text at $.notes[\"b\"][2].")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "malformed input fails before applying the schema" do
+  const messages = ["[", `{"a":1,"a":2}`].map { |raw| issue<Report>(raw) }
+
+  expect(messages.all? { |item| item.contains?("JSON") }).toEqual(true)
+end

@@ -1,0 +1,506 @@
+import "../check/collections" { checkContainer, element, keyType, tableType }
+import "../check/numbers" { exact }
+import "../check/optional" { maybe, optional, payload }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  take, watchSlot, forget, State, Value, value, produced, requireType, bind, site, slot, invoke, effect,
+  op, store, branchTo, jump, mark, keep, drop, restore
+}
+import "./optional" { present, unwrap }
+import "./ordering" { compareWords }
+import "./ranges" { Walk, prepareRange, rangeHead, rangePosition, rangeStep }
+import "./tables" { replaceValues }
+
+export type Query
+  name: text
+  tag: text
+  source: Value
+  walk: Walk
+  at: Token
+  result: text = ""
+  size: text = ""
+  score: text = ""
+  found: text = ""
+  index: text = ""
+  item: text = ""
+  key: text = ""
+  current: text = ""
+  depth: int = 0
+end
+
+export func queryState(name: text, tag: text, source: Value, at: Token): Query
+  return Query(name, tag, source, at, walk: Walk())
+end
+
+func itemKind(kind: text): text
+  return kind === "Range" ? "int" : element(kind)
+end
+
+// Each block sees the item and optionally its table key or list index.
+// The expression cannot mutate its receiver during traversal.
+export func openQuery(mut s: State, mut q: Query, item: Token, key: Token)
+  q.depth = s.locals.length
+
+  const base = q.source
+  const kind = itemKind(base.kind)
+  const keys = keyType(base.kind)
+
+  let items = base.code
+
+  if keys !== ""
+    invoke(mut s, "bl_get", [base.code, "1"])
+
+    items = s.reg
+  end
+
+  const range = base.kind === "Range"
+
+  if range
+    prepareRange(mut s, mut q.walk, base)
+  else
+    invoke(mut s, "bl_len", [items])
+
+    q.size = s.reg
+  end
+
+  slot(mut s)
+
+  q.result = s.reg
+
+  slot(mut s)
+
+  q.index = s.reg
+
+  if q.name === "min" || q.name === "max" || q.name === "minBy" || q.name === "maxBy"
+    slot(mut s)
+
+    q.score = s.reg
+
+    slot(mut s)
+
+    q.found = s.reg
+  end
+
+  if !range
+    store(mut s, q.index, "0")
+  end
+
+  jump(mut s, "beginQuery" + q.tag)
+  mark(mut s, "query" + q.tag)
+
+  if range
+    rangeHead(mut s, mut q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)
+    mark(mut s, "inspect" + q.tag)
+
+    q.item = q.walk.item
+
+    if key.raw !== ""
+      rangePosition(mut s, q.walk, q.at)
+      store(mut s, q.index, s.reg)
+    end
+  else
+    op(mut s, "load", [q.index])
+
+    q.current = s.reg
+
+    op(mut s, "ult", [q.current, q.size])
+    branchTo(mut s, s.reg, "inspect" + q.tag, "doneQuery" + q.tag)
+    mark(mut s, "inspect" + q.tag)
+    invoke(mut s, "bl_slot", [items, q.current])
+
+    q.item = s.reg
+  end
+
+  if item.raw !== ""
+    bind(mut s, item, item.raw, kind, false, false, q.item)
+  end
+
+  if keys !== "" && (key.raw !== "" || q.name === "select" || q.name === "compact")
+    invoke(mut s, "bl_get", [base.code, "0"])
+    invoke(mut s, "bl_slot", [s.reg, q.current])
+
+    q.key = s.reg
+  end
+
+  if key.raw !== ""
+    if keys === ""
+      bind(mut s, key, key.raw, "int", false, false, q.index)
+    else
+      bind(mut s, key, key.raw, keys, false, false, q.key)
+    end
+  end
+
+  op(mut s, "load", [q.item])
+
+  s.result = value(kind, s.reg)
+end
+
+func appendSelected(mut s: State, q: Query, item: text)
+  if q.key === "" || q.name === "filterMap"
+    effect(mut s, "push", ["frame", s.location, q.result, item])
+  else
+    op(mut s, "load", [q.key])
+    effect(mut s, "bl_table_set", ["frame", s.location, q.result, s.reg, item, "0"])
+  end
+end
+
+// An optional scalar is boxed. Test the address before unwrapping so
+// zero and false are as present as every other value.
+func appendPresent(mut s: State, q: Query, item: Value): text
+  if !optional(item.kind)
+    if q.name === "compact"
+      complain(q.at, "BLAST_QUERY Use compact on a list or table of optional values.")
+    end
+
+    complain(
+      q.at,
+      "BLAST_QUERY A filterMap block must return an optional value. Use map to keep every result."
+    )
+  end
+
+  const kind = payload(item.kind)
+
+  checkContainer(q.at, kind)
+  branchTo(mut s, item.code, "present" + q.tag, "advance" + q.tag)
+  mark(mut s, "present" + q.tag)
+  unwrap(mut s, item)
+  appendSelected(mut s, q, s.result.code)
+  jump(mut s, "advance" + q.tag)
+  mark(mut s, "advance" + q.tag)
+  drop(mut s, item)
+
+  if q.name === "compact" && q.key !== ""
+    return tableType(kind, keyType(q.source.kind))
+  end
+
+  return kind + "[]"
+end
+
+// The partial table and every group are private to this walk. A hit can
+// append through the existing slot. The first item establishes key order.
+func appendGroup(mut s: State, q: Query, key: Value): text
+  if key.kind !== "text" && key.kind !== "int"
+    complain(q.at, "BLAST_QUERY A groupBy block must return a text or int key.")
+  end
+
+  const kind = itemKind(q.source.kind)
+
+  checkContainer(q.at, kind + "[]")
+  op(mut s, "load", [q.item])
+
+  const item = s.reg
+
+  op(mut s, "load", [q.result])
+  invoke(mut s, "bl_table_find", [s.reg, key.code])
+
+  const row = s.reg
+
+  branchTo(mut s, row, "append" + q.tag, "create" + q.tag)
+  mark(mut s, "append" + q.tag)
+  effect(mut s, "push", ["frame", s.location, row, item])
+  jump(mut s, "advance" + q.tag)
+  mark(mut s, "create" + q.tag)
+  invoke(mut s, "bl_new", [managed(kind) ? "1" : "0", "1"])
+
+  const list = s.reg
+
+  keep(mut s, value(kind, item))
+  effect(mut s, "bl_put", [list, "0", item])
+  effect(mut s, "bl_table_set", ["frame", s.location, q.result, key.code, list, "0"])
+  effect(mut s, "bl_drop", [list])
+  jump(mut s, "advance" + q.tag)
+  mark(mut s, "advance" + q.tag)
+  drop(mut s, key)
+
+  return tableType(kind + "[]", key.kind)
+end
+
+// Consume each sublist before evaluating the next block. The result
+// retains its elements even when the sublist is temporary.
+func appendList(mut s: State, q: Query, list: Value)
+  if element(list.kind) === "" || keyType(list.kind) !== ""
+    complain(q.at, "BLAST_QUERY A flatMap block must return a list.")
+  end
+
+  invoke(mut s, "bl_len", [list.code])
+
+  const length = s.reg
+
+  slot(mut s)
+
+  const index = s.reg
+
+  store(mut s, index, "0")
+  jump(mut s, "sublist" + q.tag)
+  mark(mut s, "sublist" + q.tag)
+  op(mut s, "load", [index])
+
+  const i = s.reg
+
+  op(mut s, "ult", [i, length])
+  branchTo(mut s, s.reg, "append" + q.tag, "advance" + q.tag)
+  mark(mut s, "append" + q.tag)
+  invoke(mut s, "bl_get", [list.code, i])
+  effect(mut s, "push", ["frame", s.location, q.result, s.reg])
+  op(mut s, "add", [i, "1"])
+  store(mut s, index, s.reg)
+  jump(mut s, "sublist" + q.tag)
+  mark(mut s, "advance" + q.tag)
+  drop(mut s, list)
+end
+
+func sum(mut s: State, q: Query, item: Value)
+  op(mut s, "load", [q.result])
+
+  const prior = s.reg
+
+  if item.kind === "int"
+    invoke(mut s, "bl_add", ["frame", s.location, prior, item.code])
+  else if item.kind === "float"
+    invoke(mut s, "bl_float_op", ["frame", s.location, "43", prior, item.code])
+  else if exact(item.kind)
+    const plain = item.kind === "decimal" ? "1" : "0"
+
+    invoke(mut s, "bl_exact", ["frame", s.location, "43", prior, item.code, plain])
+    effect(mut s, "bl_drop", [prior])
+    drop(mut s, item)
+  else
+    complain(q.at, "BLAST_QUERY Sum expects numbers or quantities.")
+  end
+
+  store(mut s, q.result, s.reg)
+end
+
+func matched(mut s: State, q: Query)
+  if q.name === "count"
+    op(mut s, "load", [q.result])
+
+    if q.source.kind === "Range"
+      invoke(mut s, "bl_add", ["frame", s.location, s.reg, "1"])
+    else
+      op(mut s, "add", [s.reg, "1"])
+    end
+
+    store(mut s, q.result, s.reg)
+  else if q.name === "find"
+    op(mut s, "load", [q.item])
+    present(mut s, value(itemKind(q.source.kind), s.reg))
+    keep(mut s, s.result)
+    store(mut s, q.result, s.result.code)
+    jump(mut s, "doneQuery" + q.tag)
+
+    return
+  else if q.name === "select"
+    op(mut s, "load", [q.item])
+    appendSelected(mut s, q, s.reg)
+  else
+    store(mut s, q.result, q.name === "any?" ? "1" : "0")
+    jump(mut s, "doneQuery" + q.tag)
+
+    return
+  end
+
+  jump(mut s, "advance" + q.tag)
+end
+
+// Keep the winning item borrowed from the source until the walk ends.
+// Only a computed score needs independent ownership between iterations.
+func bestItem(mut s: State, q: Query, score: Value)
+  if score.kind !== "int" && score.kind !== "float" && !exact(score.kind)
+    complain(q.at, "BLAST_QUERY " + q.name + " needs a number or quantity to compare.")
+  end
+
+  const better = "better" + q.tag
+  const next = "advance" + q.tag
+  const test = q.name === "min" || q.name === "minBy" ? "slt" : "sgt"
+
+  op(mut s, "load", [q.score])
+
+  const prior = s.reg
+
+  op(mut s, "load", [q.found])
+  branchTo(mut s, s.reg, "compare" + q.tag, better)
+  mark(mut s, "compare" + q.tag)
+  compareWords(mut s, score.kind, test, score.code, prior)
+  branchTo(mut s, s.reg, better, next)
+  mark(mut s, better)
+
+  if managed(score.kind)
+    keep(mut s, value(score.kind, score.code))
+    effect(mut s, "bl_drop", [prior])
+  end
+
+  store(mut s, q.score, score.code)
+  store(mut s, q.found, "1")
+  op(mut s, "load", [q.item])
+  store(mut s, q.result, s.reg)
+  jump(mut s, next)
+  mark(mut s, next)
+  drop(mut s, score)
+end
+
+func finishBest(mut s: State, q: Query, score: text)
+  if managed(score)
+    forget(mut s, q.score)
+    op(mut s, "load", [q.score])
+    effect(mut s, "bl_drop", [s.reg])
+  end
+
+  op(mut s, "load", [q.found])
+  branchTo(mut s, s.reg, "saveBest" + q.tag, "selectedBest" + q.tag)
+  mark(mut s, "saveBest" + q.tag)
+  op(mut s, "load", [q.result])
+  present(mut s, value(itemKind(q.source.kind), s.reg))
+  keep(mut s, s.result)
+  store(mut s, q.result, s.result.code)
+  jump(mut s, "selectedBest" + q.tag)
+  mark(mut s, "selectedBest" + q.tag)
+end
+
+// The body determines the output type. Put initialization in a separate
+// block so an empty input still produces the correctly typed identity.
+func initialize(mut s: State, q: Query, kind: text)
+  if (q.name === "map" || q.name === "mapValues") && q.size !== ""
+    invoke(mut s, "bl_new", [managed(element(kind)) ? "1" : "0", q.size])
+    store(mut s, q.result, s.reg)
+  else if keyType(kind) !== ""
+    const keys = managed(keyType(kind)) ? "1" : "0"
+    const values = managed(element(kind)) ? "1" : "0"
+
+    invoke(mut s, "bl_table_new", [keys, values])
+    store(mut s, q.result, s.reg)
+  else if element(kind) !== ""
+    invoke(mut s, "bl_new", [managed(element(kind)) ? "1" : "0", "0"])
+    store(mut s, q.result, s.reg)
+  else if q.name === "sum" && exact(kind)
+    invoke(mut s, "bl_fraction", ["0", "1"])
+    store(mut s, q.result, s.reg)
+  else
+    store(mut s, q.result, q.name === "all?" || q.name === "none?" ? "1" : "0")
+  end
+end
+
+export func closeQuery(mut s: State, q: Query)
+  const item = s.result
+
+  let kind = "bool"
+
+  site(mut s, q.at)
+
+  if q.score !== ""
+    kind = maybe(itemKind(q.source.kind))
+
+    bestItem(mut s, q, item)
+  else if q.name === "sum"
+    kind = item.kind
+
+    sum(mut s, q, item)
+  else if q.name === "groupBy"
+    const groups = appendGroup(mut s, q, item)
+
+    kind = groups
+  else if q.name === "compact" || q.name === "filterMap"
+    const presentItems = appendPresent(mut s, q, item)
+
+    kind = presentItems
+  else if q.name === "flatMap"
+    kind = item.kind
+
+    appendList(mut s, q, item)
+  else if q.name === "map" || q.name === "mapValues"
+    if item.kind === "nil" || item.kind === "void"
+      complain(
+        q.at,
+        "BLAST_QUERY Map needs a typed value per item."
+      )
+    end
+
+    checkContainer(q.at, item.kind)
+
+    const keys = keyType(q.source.kind)
+
+    kind = q.name === "mapValues" ? tableType(item.kind, keys) : item.kind + "[]"
+
+    if q.size === ""
+      // A range might fail on an early item before its full count fits.
+      effect(mut s, "push", ["frame", s.location, q.result, item.code])
+      drop(mut s, item)
+    else
+      // Known lengths need one allocation. Managed slots start at zero,
+      // so unwinding a partial map drops only the completed elements.
+      keep(mut s, item)
+      op(mut s, "load", [q.result])
+      effect(mut s, "bl_put", [s.reg, q.current, item.code])
+    end
+  else
+    requireType(q.at, item.kind, "bool")
+
+    if q.name === "count"
+      kind = "int"
+    else if q.name === "find"
+      kind = maybe(itemKind(q.source.kind))
+    else if q.name === "select"
+      kind = q.source.kind === "Range" ? "int[]" : q.source.kind
+    end
+
+    const yes = "matched" + q.tag
+    const no = "advance" + q.tag
+
+    if q.name === "all?"
+      branchTo(mut s, item.code, no, yes)
+    else
+      branchTo(mut s, item.code, yes, no)
+    end
+
+    mark(mut s, yes)
+    matched(mut s, q)
+    mark(mut s, no)
+  end
+
+  restore(mut s, q.depth)
+
+  if q.source.kind === "Range"
+    rangeStep(mut s, q.walk, q.tag, "query" + q.tag, "doneQuery" + q.tag)
+  else
+    op(mut s, "add", [q.current, "1"])
+    store(mut s, q.index, s.reg)
+    jump(mut s, "query" + q.tag)
+  end
+
+  mark(mut s, "beginQuery" + q.tag)
+  initialize(mut s, q, kind)
+
+  if q.score !== ""
+    store(mut s, q.score, "0")
+    store(mut s, q.found, "0")
+
+    if managed(item.kind)
+      watchSlot(mut s, q.score)
+    end
+  else if managed(kind)
+    watchSlot(mut s, q.result)
+  end
+
+  jump(mut s, "query" + q.tag)
+  mark(mut s, "doneQuery" + q.tag)
+
+  if q.score !== ""
+    finishBest(mut s, q, item.kind)
+  else
+    forget(mut s, q.result)
+  end
+
+  if q.name === "mapValues"
+    op(mut s, "load", [q.result])
+    replaceValues(mut s, q.source, s.reg)
+    store(mut s, q.result, s.reg)
+  end
+
+  if q.source.kind !== "Range"
+    drop(mut s, q.source)
+  end
+
+  op(mut s, "load", [q.result])
+  take(mut s, kind, s.reg)
+end

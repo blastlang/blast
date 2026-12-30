@@ -1,0 +1,388 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, findText, sliceBytes, startsWith }
+
+import "./flow" { verifyFlow }
+import "./runtime" { runtimeSignatures }
+import "./program" { Unit, Routine, Instruction }
+
+func invalid(name: text, reason: text)
+  fail("BLAST_IR Invalid instruction stream in " + name + ". " + reason)
+end
+
+func identifier(name: text): bool
+  const size = byteLength(name)
+
+  for (let i = 0; i < size; i += 1)
+    const c = byteAt(name, i)
+
+    if (
+      c !== 95 &&
+      !(c >= 65 && c <= 90) &&
+      !(c >= 97 && c <= 122) &&
+      !(i > 0 && c >= 48 && c <= 57)
+    )
+      return false
+    end
+  end
+
+  return size > 0
+end
+
+export func immediate(name: text): bool
+  if name === ""
+    return false
+  end
+
+  const first = byteAt(name, 0)
+
+  return first === 45 || (first >= 48 && first <= 57)
+end
+
+// Check the spelling before converting. Invalid IR must produce a
+// compiler diagnostic even if an operand is too large for a host word.
+func canonical(input: text): bool
+  if input === "0"
+    return true
+  end
+
+  const negative = byteAt(input, 0) === 45
+  const first = negative ? 1 : 0
+  const digits = byteLength(input) - first
+
+  if digits < 1 || digits > 19 || byteAt(input, first) === 48
+    return false
+  end
+
+  const limit = negative ? "9223372036854775808" : "9223372036854775807"
+
+  let tight = digits === 19
+  let i = 0
+
+  while i < digits
+    const c = byteAt(input, first + i)
+
+    if c < 48 || c > 57
+      return false
+    end
+
+    if tight
+      const maximum = byteAt(limit, i)
+
+      if c > maximum
+        return false
+      end
+
+      tight = c === maximum
+    end
+
+    i += 1
+  end
+
+  return true
+end
+
+func bind(mut names: int[by text], name: text, value: int)
+  if !identifier(name) || names.has(name)
+    invalid(name, "Invalid or duplicate name.")
+  end
+
+  mut names.setAt(name, value)
+end
+
+func arguments(fn: Routine, step: Instruction, locals: int[by text], symbols: int[by text])
+  for i in step.args
+    const arg = step.args[i]
+
+    if arg === ""
+      invalid(fn.name, "Missing operand for " + step.op + ".")
+    else if startsWith(arg, "&")
+      if fn.bounded || !symbols.has(sliceBytes(arg, 1, byteLength(arg)))
+        invalid(fn.name, "Unknown reference " + arg + ".")
+      end
+    else if immediate(arg)
+      if !canonical(arg)
+        invalid(fn.name, "Noncanonical immediate " + arg + ".")
+      end
+    else if !locals.has(arg)
+      invalid(fn.name, "Undefined operand " + arg + ".")
+    else if fn.bounded &&
+      locals[arg] > 0 &&
+      !(i === 0 && (step.op === "load" || step.op === "store"))
+      invalid(fn.name, "A bounded slot address cannot be used as a value.")
+    end
+  end
+end
+
+func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: int[by text])
+  const op = step.op
+  const name = step.target
+  const count = step.args.length
+
+  if op === "call"
+    if fn.bounded
+      invalid(fn.name, "Bounded code cannot call " + name + ".")
+    end
+
+    const arity = symbols.getOr(name, runtime.getOr(name, -1))
+
+    if arity < 0
+      invalid(fn.name, "Unknown call target " + name + ".")
+    end
+
+    if arity !== count
+      invalid(fn.name, "Argument count mismatch for " + name + ".")
+    end
+
+    if name === "bl_function"
+      const entry = step.args[0]
+
+      if !startsWith(entry, "&") || symbols.getOr(sliceBytes(entry, 1, byteLength(entry)), -1) !== 4
+        invalid(fn.name, "A function value needs a four-argument entry point.")
+      end
+    end
+
+    return
+  end
+
+  if fn.bounded && (op === "add" || op === "offset")
+    invalid(fn.name, "Bounded arithmetic must be checked.")
+  end
+
+  let arity = 2
+  let result = false
+
+  if op === "label" || op === "jump" || op === "stop"
+    arity = 0
+  else if op === "branch" || op === "return"
+    arity = 1
+  else if op === "select"
+    arity = 3
+    result = true
+  else if op === "load"
+    arity = 1
+    result = true
+  else if op === "store" || op === "publish"
+    if op === "publish" && (!fn.bounded || count !== 2 || step.args[0] !== "out")
+      invalid(fn.name, "Only bounded results can be published.")
+    end
+  else if findText("|eq|ne|slt|sle|sgt|sge|ult|ugt|add|xor|offset|", "|" + op + "|", 0) >= 0
+    result = true
+  else if (
+    fn.bounded &&
+    (op === "checkedAdd" || op === "checkedSub" || op === "checkedMul" || op === "remainder")
+  )
+    result = true
+  else
+    invalid(fn.name, "Unknown operation " + op + ".")
+  end
+
+  if arity !== count || result !== (step.result !== "")
+    invalid(fn.name, "Invalid operands for " + op + ".")
+  end
+end
+
+func destination(fn: Routine, labels: int[by text], name: text, index: int)
+  if !labels.has(name) || (fn.bounded && labels[name] <= index)
+    invalid(fn.name, "Invalid branch to " + name + ".")
+  end
+end
+
+// The output pointer can be tested at entry and written exactly at a
+// success exit. Keeping it out of expressions prevents address escapes.
+func boundedExits(fn: Routine, labels: int[by text])
+  if fn.parameters.empty? || fn.parameters[fn.parameters.length - 1] !== "out" ||
+    fn.steps[0].op !== "branch" || fn.steps[0].args[0] !== "out"
+    invalid(fn.name, "Check the output address before the bounded calculation.")
+  end
+
+  const failure = labels[fn.steps[0].otherwise] + 1
+
+  if failure >= fn.steps.length ||
+    fn.steps[failure].op !== "return" ||
+    fn.steps[failure].args[0] !== "1"
+    invalid(fn.name, "A missing output address must return status 1.")
+  end
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if step.op === "publish"
+      if step.args[1] === "out"
+        invalid(fn.name, "The output address cannot be published as a value.")
+      end
+
+      if i + 1 >= fn.steps.length ||
+        fn.steps[i + 1].op !== "return" ||
+        fn.steps[i + 1].args[0] !== "0"
+        invalid(fn.name, "Publish must immediately precede a successful return.")
+      end
+    else if step.op === "return"
+      const status = step.args[0]
+
+      if status === "0"
+        if i === 0 || fn.steps[i - 1].op !== "publish"
+          invalid(fn.name, "A successful bounded return must publish a result.")
+        end
+      else if status !== "1" && status !== "4"
+        invalid(fn.name, "Unexpected explicit bounded status.")
+      end
+    else if i > 0 && step.args.contains?("out")
+      invalid(fn.name, "The bounded output address cannot be used as a value.")
+    end
+  end
+end
+
+func checkStorage(fn: Routine, step: Instruction, locals: int[by text], layouts: text[by text])
+  if step.op === "offset"
+    const words = locals.getOr(step.args[0], 0)
+    const index = step.args[1]
+
+    if words > 0 && immediate(index) && (int(index) < 0 || int(index) >= words)
+      invalid(fn.name, "Offset outside slot " + step.args[0] + ".")
+    end
+  else if step.op === "call" && step.target === "bl_new" && startsWith(step.args[0], "&")
+    const plan = layouts.getOr(step.args[0], "")
+    const size = step.args[1]
+
+    if plan === ""
+      invalid(fn.name, "Expected a record layout for " + step.args[0] + ".")
+    end
+
+    // Empty records have no fields but still carry one layout byte.
+    if size !== text(byteLength(plan)) && !(size === "0" && plan === "0")
+      invalid(fn.name, "Field count disagrees with the record layout.")
+    end
+  end
+end
+
+func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layouts: text[by text])
+  let locals: int[by text] = []
+  let labels: int[by text] = []
+
+  for name of fn.parameters
+    bind(mut locals, name, 0)
+  end
+
+  for slot of fn.slots
+    if slot.words <= 0 || (fn.bounded && slot.words !== 1)
+      invalid(fn.name, "Invalid slot size.")
+    end
+
+    bind(mut locals, slot.name, slot.words)
+  end
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if step.op === "label"
+      bind(mut labels, step.target, i)
+    end
+  end
+
+  let ended = false
+  let block = 0
+
+  for i in fn.steps
+    const step = fn.steps[i]
+    const op = step.op
+
+    if ended !== (op === "label")
+      invalid(fn.name, "Missing label or terminator before " + op + ".")
+    end
+
+    signature(fn, step, symbols, runtime)
+    arguments(fn, step, locals, symbols)
+
+    if op === "offset" || step.target === "bl_new"
+      checkStorage(fn, step, locals, layouts)
+    end
+
+    if op === "label"
+      block += 1
+    end
+
+    // Parameters are available on entry. Slots carry a positive width.
+    // A negative tag identifies the block defining an instruction result.
+    if step.result !== ""
+      bind(mut locals, step.result, -block - 1)
+    end
+
+    if op === "jump" || op === "branch"
+      destination(fn, labels, step.target, i)
+
+      if op === "branch"
+        destination(fn, labels, step.otherwise, i)
+      end
+    end
+
+    if fn.bounded && (op === "load" || op === "store") && locals.getOr(step.args[0], 0) !== 1
+      invalid(fn.name, "Bounded access must address a scalar local.")
+    end
+
+    ended = op === "return" || op === "jump" || op === "branch" || op === "stop"
+  end
+
+  if !ended
+    invalid(fn.name, "Missing final terminator.")
+  end
+
+  if fn.bounded
+    boundedExits(fn, labels)
+  end
+
+  verifyFlow(fn, locals)
+end
+
+export func verify(unit: Unit)
+  let symbols: int[by text] = []
+  let layouts: text[by text] = []
+
+  const runtime = runtimeSignatures()
+
+  for item of unit.data
+    bind(mut symbols, item.name, item.kind === "text" ? -1 : -2)
+
+    if item.kind === "site" || item.kind === "case"
+      const refersToText = startsWith(item.text, "&") && symbols.getOr(
+        sliceBytes(item.text, 1, byteLength(item.text)),
+        0
+      ) === -1
+
+      if item.kind === "case"
+        if !refersToText || item.line !== 0 || item.column !== 0
+          invalid(item.name, "Invalid enum tag.")
+        end
+      else if !refersToText || item.line < 1 || item.column < 1
+        invalid(item.name, "Invalid source location.")
+      end
+    else if item.kind === "layout"
+      if item.text === ""
+        invalid(item.name, "Invalid record layout.")
+      end
+
+      mut layouts.setAt("&" + item.name, item.text)
+
+      for (let i = 0; i < byteLength(item.text); i += 1)
+        const c = byteAt(item.text, i)
+
+        if c !== 48 && c !== 49
+          invalid(item.name, "Invalid record layout.")
+        end
+      end
+    else if item.kind !== "text"
+      invalid(item.name, "Unknown constant kind.")
+    end
+  end
+
+  for fn of unit.routines
+    if runtime.has?(fn.name) && runtime[fn.name] !== fn.parameters.length
+      invalid(fn.name, "Runtime definition has the wrong number of parameters.")
+    end
+
+    bind(mut symbols, fn.name, fn.parameters.length)
+  end
+
+  for fn of unit.routines
+    verifyBody(fn, symbols, runtime, layouts)
+  end
+end

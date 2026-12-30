@@ -1,0 +1,197 @@
+import "std:collections" { Queue, Stack, queue, stack }
+
+type Job
+  id: int
+  tags: text[]
+end
+
+test "the stack operates from the most recent value and preserves the old one" do
+  let items = stack([1, 2, 3])
+
+  const snapshot = items
+  const last = mut items.pop()
+
+  expect(last).toEqual(3)
+  expect(items.length()).toEqual(2)
+  expect(items.peek()).toEqual(2)
+  expect(items.contains?(3)).toEqual(false)
+
+  mut items.push(4)
+  expect(items.values()).toEqual([4, 2, 1])
+  expect(snapshot.values()).toEqual([3, 2, 1])
+  expect(snapshot.contains?(3)).toEqual(true)
+
+  mut items.clear()
+  expect(items.empty?).toEqual(true)
+  expect(items.peek()).toEqual(nil)
+
+  const absent = mut items.pop()
+
+  expect(absent).toEqual(nil)
+end
+
+test "oldest items stay first when batches overlap" do
+  let items = queue(["A", "B", "C"])
+
+  const first = mut items.dequeue()
+
+  mut items.enqueue("D")
+  mut items.enqueue("E")
+
+  const snapshot = items
+
+  expect(first).toEqual("A")
+  expect(items.length()).toEqual(4)
+  expect(items.peek()).toEqual("B")
+  expect(items.contains?("A")).toEqual(false)
+  expect(items.contains?("C")).toEqual(true)
+  expect(items.contains?("D")).toEqual(true)
+
+  for expected of ["B", "C", "D", "E"]
+    const current = mut items.dequeue()
+
+    expect(current).toEqual(expected)
+  end
+
+  expect(snapshot.values()).toEqual(["B", "C", "D", "E"])
+  expect(items.empty?).toEqual(true)
+  expect(items.peek()).toEqual(nil)
+
+  const absent = mut items.dequeue()
+
+  expect(absent).toEqual(nil)
+end
+
+test "record ownership survives a transfer and later nested edits" do
+  let work: Queue<Job> = queue([])
+  let done: Stack<Job> = stack([])
+
+  for i of 0..<8
+    mut work.enqueue(Job(id: i, tags: [text(i)]))
+  end
+
+  const initial = work
+
+  while !work.empty?
+    const job = mut work.dequeue()
+
+    if job !== nil
+      mut done.push(job)
+    end
+  end
+
+  let recent = done.values()
+
+  mut recent[0].tags.push("edited")
+  expect(recent[0].tags).toEqual(["7", "edited"])
+  expect(done.peek()?.tags).toEqual(["7"])
+  expect(initial.values().map { |job| job.id }).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+  expect(done.values().map { |job| job.id }).toEqual([7, 6, 5, 4, 3, 2, 1, 0])
+  expect(work.empty?).toEqual(true)
+end
+
+test "missing entries stay in the queue and an empty list has a known element type" do
+  let items = queue<int?>([nil, 0, 4])
+
+  expect(items.length()).toEqual(3)
+  expect(items.empty?).toEqual(false)
+
+  const first = mut items.dequeue()
+  const second = mut items.dequeue()
+
+  expect(first).toEqual(nil)
+  expect(second).toEqual(0)
+  expect(items.peek()).toEqual(4)
+
+  mut items.enqueue(nil)
+  expect(items.values()).toEqual([4, nil])
+
+  mut items.clear()
+  expect(items.length()).toEqual(0)
+  expect(items.peek()).toEqual(nil)
+end
+
+test "each value leaves exactly once across many refills" do
+  let items = queue<int>([])
+  let next = 0
+
+  for id of 0..<4096
+    mut items.enqueue(id)
+
+    if id % 5 === 4
+      for i of 0..<3
+        const value = mut items.dequeue()
+
+        expect(value).toEqual(next)
+
+        next += 1
+      end
+    end
+  end
+
+  while !items.empty?
+    const value = mut items.dequeue()
+
+    expect(value).toEqual(next)
+
+    next += 1
+  end
+
+  expect(next).toEqual(4096)
+end
+
+func takeOr<T>(mut work: Queue<T>, fallback: T): T
+  return mut work.dequeue() ?? fallback
+end
+
+func latest(mut jobs: Stack<Job>): text[]
+  try
+    return mut jobs.pop()?.tags ?? []
+  finally
+    mut jobs.clear()
+  end
+end
+
+func unavailable(): text
+  throw "unexpected fallback"
+end
+
+test "a leading mutable call provides one value and skips an unused fallback" do
+  let work = queue(["first", "second"])
+
+  const name = mut work.dequeue() ?? unavailable()
+  const size = takeOr(mut work, "missing").length
+  const fallback = takeOr(mut work, "done")
+
+  expect(name).toEqual("first")
+  expect(size).toEqual(6)
+  expect(fallback).toEqual("done")
+  expect(work.empty?).toEqual(true)
+
+  let values = queue([0, 4])
+
+  const zero = takeOr(mut values, -1)
+  const doubled = takeOr(mut values, -1) * 2
+
+  expect(zero).toEqual(0)
+  expect(doubled).toEqual(8)
+end
+
+test "the returned list outlives both its popped record and the cleanup" do
+  const jobs = [Job(id: 1, tags: ["x"]), Job(id: 2, tags: ["a", "b"])]
+
+  let work = stack(jobs)
+
+  const before = work
+
+  let tags = latest(mut work)
+
+  mut tags.push("c")
+  expect(tags).toEqual(["a", "b", "c"])
+  expect(before.peek()?.tags).toEqual(["a", "b"])
+  expect(work.empty?).toEqual(true)
+
+  const absent = latest(mut work)
+
+  expect(absent.length).toEqual(0)
+end

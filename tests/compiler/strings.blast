@@ -1,0 +1,201 @@
+import "std:text" { codePoint, countScalars, scalarAtByte, trim }
+
+type Cart
+  items: text[]
+
+  func empty?
+    return this.items.empty?
+  end
+end
+
+test "text length counts scalars and keeps byte length explicit" do
+  const value = "A🚀🛰東e\u0301\u0000"
+
+  expect(value.length).toEqual(7)
+  expect(value.byteLength).toEqual(16)
+  expect(value.first).toEqual("A")
+  expect(value.last).toEqual("\u0000")
+  expect(value.get(-1)).toEqual(nil)
+  expect(value.get(0)).toEqual("A")
+  expect(value.get(1)).toEqual("🚀")
+  expect(value.get(3)).toEqual("東")
+  expect(value[3]).toEqual("東")
+  expect(value.get(5)).toEqual("\u0301")
+  expect(value.get(6)).toEqual("\u0000")
+  expect(value.get(7)).toEqual(nil)
+  expect(value.chars()).toEqual(["A", "🚀", "🛰", "東", "e", "\u0301", "\u0000"])
+  expect(value.chars().join()).toEqual(value)
+  expect([value, "🚀"].join("")).toEqual(value + "🚀")
+  expect("".first).toEqual(nil)
+  expect("".last).toEqual(nil)
+  expect("".chars()).toEqual([])
+  expect(("東京" + "🚀").last).toEqual("🚀")
+end
+
+test "the whitespace predicate and trim agree across scalar widths" do
+  const spaces = [
+    9, 10, 11, 12, 13, 32, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002,
+    0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+    0x2028, 0x2029, 0x202f, 0x205f, 0x3000
+  ]
+
+  for point of spaces
+    const gap = codePoint(point)
+
+    expect(gap.blank?).toEqual(true)
+    expect(gap.empty?).toEqual(false)
+    expect((gap + "中" + gap).trim()).toEqual("中")
+    expect(trim(gap + "one" + gap)).toEqual("one")
+    expect(("x" + gap + gap + "y").split()).toEqual(["x", "y"])
+  end
+
+  for point of [0, 8, 14, 0x84, 0x86, 0x167f, 0x180e, 0x200b, 0x2060, 0xfeff, 0x10ffff]
+    const char = codePoint(point)
+
+    expect(char.blank?).toEqual(false)
+    expect(char.trim()).toEqual(char)
+  end
+
+  expect("".blank?).toEqual(true)
+  expect("  ".split()).toEqual([])
+end
+
+test "lines and literal separators preserve meaningful blank fields" do
+  expect("a\r\nb\n\nc\rd\n".lines()).toEqual(["a", "b", "", "c", "d"])
+  expect("\n".lines()).toEqual([""])
+  expect("".lines()).toEqual([])
+  expect("::a::::b::".split("::")).toEqual(["", "a", "", "b", ""])
+  expect("one two".replaceAll(" ", " / ")).toEqual("one / two")
+  expect(" a  b\n🚀".split().join(", ")).toEqual("a, b, 🚀")
+  expect("中文".startsWith?("中")).toEqual(true)
+  expect("中文".endsWith?("中")).toEqual(false)
+  expect("中文".endsWith?("文")).toEqual(true)
+  expect("  🚀 ".trim().contains?("🚀")).toEqual(true)
+  expect("".contains?("")).toEqual(true)
+end
+
+test "ASCII case changes preserve other scalars and punctuation" do
+  expect("@AZ[az{É🚀-09".lowerASCII()).toEqual("@az[az{É🚀-09")
+  expect("@AZ[az{é🚀-09".upperASCII()).toEqual("@AZ[AZ{é🚀-09")
+  expect("".upperASCII()).toEqual("")
+  expect("café".lowerASCII()).toEqual("café")
+end
+
+test "repeat preserves full text and handles count boundaries" do
+  expect("🌱".repeat(0)).toEqual("")
+  expect("🌱".repeat(1)).toEqual("🌱")
+  expect("🍵a".repeat(3)).toEqual("🍵a🍵a🍵a")
+  expect("".repeat(9223372036854775807)).toEqual("")
+  expect("ab".repeat(2049).byteLength).toEqual(4098)
+
+  let errors: text[] = []
+
+  for n of [-1, 9223372036854775807]
+    try
+      print("ab".repeat(n))
+    catch error
+      mut errors.push(error.message)
+    end
+  end
+
+  expect(errors).toEqual(["A repeat count cannot be negative.", "The repeated text is too long."])
+end
+
+test "a list answers membership in its element type" do
+  const names = ["Mars", "Venus"]
+  const scores: int?[] = [4, nil, 0]
+  const empty: text[] = []
+
+  expect(Cart(items: empty).empty?).toEqual(true)
+  expect(Cart(items: names).empty?).toEqual(false)
+  expect(names.contains?("Mar" + "s")).toEqual(true)
+  expect(names.contains?("Moon")).toEqual(false)
+  expect(empty.contains?("")).toEqual(false)
+  expect(scores.contains?(nil)).toEqual(true)
+  expect(scores.contains?(0)).toEqual(true)
+  expect(scores.contains?(5)).toEqual(false)
+  expect([1.ms, 1.s].contains?(1000.ms)).toEqual(true)
+  expect(["big", "small"].first?.startsWith?("b") ?? false).toEqual(true)
+end
+
+test "strict text indexing reports a missing scalar" do
+  let failures: text[] = []
+
+  for index of [-1, 2, 3, 4, 5]
+    try
+      print(("a" + "🚀")[index])
+    catch error
+      mut failures.push(error.code)
+    end
+  end
+
+  expect(failures).toEqual([
+    "BLAST_INDEX",
+    "BLAST_INDEX",
+    "BLAST_INDEX",
+    "BLAST_INDEX",
+    "BLAST_INDEX"
+  ])
+end
+
+test "scalar values round-trip through Unicode and keep byte boundaries explicit" do
+  const value = "A\u0000é東🚀e\u0301"
+  const points = [65, 0, 233, 26481, 128640, 101, 769]
+
+  expect(value.codePoints()).toEqual(points)
+  expect(points.map { |n| codePoint(n) }.join("")).toEqual(value)
+  expect("".codePoints().empty?).toEqual(true)
+  expect(scalarAtByte(value, 4)).toEqual(26481)
+  expect(scalarAtByte(value, 7)).toEqual(128640)
+  expect(codePoint(0x10ffff).codePoints()).toEqual([0x10ffff])
+
+  let issues: text[] = []
+
+  for index of [-1, 3, 5, 8, 9, 10, value.byteLength]
+    try
+      print(scalarAtByte(value, index))
+    catch error
+      mut issues.push(error.code)
+    end
+  end
+
+  expect(issues).toEqual([
+    "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE",
+    "BLAST_SLICE", "BLAST_INDEX"
+  ])
+end
+
+test "Unicode lengths on unaligned spans and both sides of a block boundary" do
+  let data = ""
+  let boundaries = [0]
+
+  25.times do
+    for s of ["x", "é", "日", "🚀", "\u0000"]
+      data += s
+
+      mut boundaries.push(data.byteLength)
+    end
+  end
+
+  expect(data.length).toEqual(125)
+
+  for start in boundaries
+    for stop of start..<boundaries.length
+      expect(countScalars(data, boundaries[start], boundaries[stop])).toEqual(stop - start)
+    end
+  end
+
+  let problems: text[] = []
+
+  for pair of [[-1, 0], [0, 2], [4, 9], [6, 1], [0, 276], [0, 9223372036854775807]]
+    try
+      print(countScalars(data, pair[0], pair[1]))
+    catch error
+      mut problems.push(error.code)
+    end
+  end
+
+  expect(problems).toEqual([
+    "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE", "BLAST_SLICE"
+  ])
+end

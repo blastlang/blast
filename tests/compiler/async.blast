@@ -1,36 +1,42 @@
-import { current as identify, increment, label, positive } from "./operations";
-import { fail } from "std:io";
-import { liveObjects } from "std:perf";
-import { threadId } from "std:thread";
+import "./operations" { current as identify, increment, label, positive }
+
+import "std:io" { fail }
+import "std:perf" { liveObjects }
+import "std:thread" { threadId }
 
 type Entry
-  name: string;
-  values: int[];
+  name: text
+  values: int[]
 end
 
 async func update(original: Entry, n: int): Entry
-  let copy = original;
-  copy.name += string(n);
-  mut copy.values.push(n);
-  return copy;
+  let copy = original
+
+  copy.name += text(n)
+
+  mut copy.values.push(n)
+
+  return copy
 end
 
 async func series(n: int): int[]
-  return await parallel(increment(n), increment(n + 1));
+  return await parallel(increment(n), increment(n + 1))
 end
 
 async func sameWorker(n: int): int
-  const owner = threadId();
-  const [first, second, next] = await parallel(identify(), identify(), increment(n));
-  if (first !== owner || second !== owner)
-    fail("Nested calls escaped their worker.");
+  const owner = threadId()
+  const [first, second, next] = await parallel(identify(), identify(), increment(n))
+
+  if first !== owner || second !== owner
+    fail("Nested calls escaped their worker.")
   end
-  return next;
+
+  return next
 end
 
 async func check(value: int)
-  if (value < 0)
-    fail("Unexpected negative input.");
+  if value < 0
+    fail("Unexpected negative input.")
   end
 end
 
@@ -40,34 +46,45 @@ async func integrate(item: int, original: Entry)
     label(original.name + "!", await increment(item)),
     series(item),
     positive(item),
-  );
-  mut points.push(item + 3);
-  copy.name += "?";
-  const counts = await parallel(sameWorker(item), increment(await series(item)[1]));
-  const roster = await parallel(update(copy, item + 1), update(copy, item + 2));
-  const tags = await parallel(label(copy.name, points[1]), label(title, item));
-  await parallel(check(item), check(points[2]));
-  print(`${item} ${active} ${original.name} ${original.values.length} ${copy.values[1]} ${roster[0].values[2]} ${roster[1].values[2]} ${counts[0]} ${counts[1]} ${tags[0]} ${tags[1]}`);
+  )
+
+  mut points.push(item + 3)
+
+  copy.name += "?"
+
+  const counts = await parallel(sameWorker(item), increment(await series(item)[1]))
+  const roster = await parallel(update(copy, item + 1), update(copy, item + 2))
+  const tags = await parallel(label(copy.name, points[1]), label(title, item))
+
+  await parallel(check(item), check(points[2]))
+  print(`${item} ${active} ${original.name} ${original.values.length} ${copy.values[1]} ${roster[0].values[2]} ${roster[1].values[2]} ${counts[0]} ${counts[1]} ${tags[0]} ${tags[1]}`)
 end
 
 test "the boundary is excluded" do
-  const [atZero, first] = await parallel(positive(0), positive(1));
-  expect(atZero).toEqual(false);
-  expect(first).toEqual(true);
+  const [atZero, first] = await parallel(positive(0), positive(1))
+
+  expect(atZero).toEqual(false)
+  expect(first).toEqual(true)
 end
 
-const origin = threadId();
-if (await identify() !== origin)
-  fail("A direct await created a worker.");
+const origin = threadId()
+
+if await identify() !== origin
+  fail("A direct await created a worker.")
 end
-const ids = await parallel(identify(), identify(), identify(), identify());
-print(`${origin} ${ids[0]} ${ids[1]} ${ids[2]} ${ids[3]}`);
-const input = Entry(name: args[0], values: [17]);
-const count = int(args[1]);
-const initial = liveObjects();
+
+const ids = await parallel(identify(), identify(), identify(), identify())
+
+print(`${origin} ${ids[0]} ${ids[1]} ${ids[2]} ${ids[3]}`)
+
+const input = Entry(name: args[0], values: [17])
+const count = int(args[1])
+const initial = liveObjects()
+
 count.times do |i|
-  await integrate(i, input);
-  if (liveObjects() !== initial)
-    fail("A joined group leaked temporary data.");
+  await integrate(i, input)
+
+  if liveObjects() !== initial
+    fail("A joined group leaked temporary data.")
   end
 end

@@ -1,247 +1,411 @@
-import { fail } from "std:io";
-import { envOr } from "std:process";
-import { join } from "std:text";
-import { eligible, suggestions } from "../check/hints";
-import { Decl, managed } from "../check/symbols";
-import { State, Options, state, frameSlots, target, bind, line, emit, slot, mark, releaseTo, stringConstant, site } from "../ir/builder";
-import { Source } from "../project/modules";
-import { token, peek, need } from "../syntax/cursor";
-import { Token, complain, report } from "../syntax/diagnostics";
-import { block } from "./statements";
+import "std:io" { fail }
+import "std:process" { envOr }
 
-func layout(decl: Decl, idx: int): string
-  let fields: string[] = [];
-  for (const kind of decl.types)
-    if (managed(kind))
-      mut fields.push("i8 1");
-    else
-      mut fields.push("i8 0");
-    end
+import "../check/parameters" { bindParameters }
+import "../check/instances" { template, validateLayouts }
+import "../check/hints" { eligible, suggestions }
+import "../check/references" { Reference, annotations }
+import "../check/symbols" { Decl, managed }
+import "../ir/builder" {
+  State, Options, state, finish, target, recordLayout, bind, stack, store, slot,
+  op, invoke, effect, branchTo, mark, exitCode, unreachable, releaseTo, stringConstant, site
+}
+import "../ir/enums" { emitCases }
+import "../ir/program" { Data, Unit, emptyUnit, routine, merge }
+import "../project/modules" { Source, standardFile }
+import "../syntax/cursor" { token, peek, need }
+import "../syntax/diagnostics" { Token, complain, report }
+import "./statements" { block }
+
+func layout(decl: Decl, idx: int, core: bool): Data
+  let fields = ""
+
+  for kind of decl.types
+    fields += managed(kind) ? "1" : "0"
   end
-  if (fields.length === 0)
-    mut fields.push("i8 0");
-  end
-  return "@layout" + string(idx) + " = private constant [" + string(fields.length) + " x i8] [" + join(fields, ", ") + "]\n";
+
+  return Data(name: recordLayout(core, idx), kind: "layout", text: fields === "" ? "0" : fields)
 end
 
-func begin(mut s: State, name: string, parent: string)
-  s.here = "entry";
-  s.locals = [];
-  s.taskWords = 0;
-  s.slots = "  %frame = alloca %Frame\n";
-  s.output = "";
-  stringConstant(mut s, name);
-  line(mut s, "call void @bl_enter(ptr %frame, " + parent + ", i64 " + s.reg + ")");
+func begin(mut s: State, name: text, parent: text, from: text)
+  s.locals = []
+  s.known = []
+  s.taskWords = 0
+  s.roots = []
+
+  stack(mut s, "frame", 6)
+  stringConstant(mut s, name)
+  effect(mut s, "bl_enter", ["frame", parent, from, s.reg])
 end
 
-func functionBody(mut s: State, idx: int, mut out: string)
-  const decl = s.decls[idx];
-  begin(mut s, decl.name, "ptr %caller, ptr %from");
-  s.src.cursor.pos = decl.start;
-  s.returns = decl.result;
-  s.canAwait = decl.asynchronous;
-  out += "define internal i64 " + target(s, idx) + "(ptr %caller, ptr %from";
-  let i = 0;
-  while (i < decl.names.length)
-    const arg = "%arg" + string(i);
-    if (decl.modes[i])
-      out += ", ptr " + arg;
-      bind(mut s, decl.token, decl.names[i], decl.types[i], true, false, arg);
+func mutation(mut s: State, idx: int)
+  invoke(mut s, "bl_variant", [])
+
+  const variant = s.reg
+
+  op(mut s, "eq", [variant, text(idx * 2 + 1)])
+  branchTo(mut s, s.reg, "always", "checkNever")
+  mark(mut s, "always")
+  exitCode(mut s, "1")
+  mark(mut s, "checkNever")
+  op(mut s, "eq", [variant, text(idx * 2 + 2)])
+  branchTo(mut s, s.reg, "never", "normal")
+  mark(mut s, "never")
+  exitCode(mut s, "0")
+  mark(mut s, "normal")
+end
+
+func functionBody(mut s: State, idx: int)
+  const decl = s.decls[idx]
+  const params = decl.params
+
+  if params !== nil
+    bindParameters(mut s.src, params, decl.token)
+  end
+
+  s.body = routine(target(s, idx), ["caller", "from"])
+
+  begin(mut s, decl.name, "caller", "from")
+
+  s.src.cursor.pos = decl.start
+  s.returns = decl.result
+  s.canAwait = decl.asynchronous
+
+  for i in decl.names
+    const arg = "arg" + text(i)
+
+    mut s.body.parameters.push(arg)
+
+    if decl.modes[i]
+      bind(mut s, decl.sites[i], decl.names[i], decl.types[i], true, false, arg)
     else
-      out += ", i64 " + arg;
-      slot(mut s);
-      bind(mut s, decl.token, decl.names[i], decl.types[i], false, false, s.reg);
-      line(mut s, "store i64 " + arg + ", ptr " + s.reg);
+      slot(mut s)
+      bind(mut s, decl.sites[i], decl.names[i], decl.types[i], false, false, s.reg)
+      store(mut s, s.reg, arg)
     end
-    i += 1;
   end
-  out += ") {\nentry:\n";
-  if (s.options.challenge && decl.result === "bool")
-    emit(mut s, "load i64, ptr @blast.variant");
-    line(mut s, "switch i64 " + s.reg + ", label %normal [i64 " + string(idx * 2 + 1) + ", label %always i64 " + string(idx * 2 + 2) + ", label %never]");
-    mark(mut s, "always");
-    line(mut s, "ret i64 1");
-    mark(mut s, "never");
-    line(mut s, "ret i64 0");
-    mark(mut s, "normal");
+
+  if s.options.challenge && decl.result === "bool"
+    mutation(mut s, decl.params?.origin ?? idx)
   end
-  if (s.options.suggest && eligible(decl, s.src.cursor.tokens))
-    s.analyze = idx;
+
+  if s.options.suggest && eligible(decl, s.src.cursor.tokens)
+    s.analyze = idx
   end
-  block(mut s);
-  s.analyze = -1;
-  if (decl.result !== "void" && !s.exits)
-    complain(decl.token, "BLAST_RETURN Every path through " + decl.name + " must return a value.");
+
+  block(mut s)
+
+  s.analyze = -1
+
+  if decl.result !== "void" && !s.exits
+    complain(decl.token, "BLAST_RETURN Every path through " + decl.name + " must return a value.")
   end
-  need(mut s.src.cursor, "end");
-  if (s.src.cursor.pos !== decl.finish)
-    complain(decl.token, "Inconsistent body boundary.");
+
+  need(mut s.src.cursor, "end")
+
+  if s.src.cursor.pos !== decl.finish
+    complain(decl.token, "Inconsistent body boundary.")
   end
-  if (decl.result === "void")
-    line(mut s, "ret i64 0");
+
+  if decl.result === "void"
+    exitCode(mut s, "0")
   else
-    line(mut s, "unreachable");
+    unreachable(mut s)
   end
-  out += frameSlots(s);
-  out += s.output;
-  out += "}\n";
+
+  finish(mut s)
 end
 
-func testBody(mut s: State, idx: int, mut out: string, testing: bool)
-  const decl = s.decls[idx];
-  begin(mut s, decl.name, "ptr null, ptr null");
-  s.src.cursor.pos = decl.start;
-  s.returns = "";
-  const measured = s.measured;
-  const crypto = s.crypto;
-  const threaded = s.threaded;
-  s.inTest = true;
-  s.canAwait = true;
-  s.slots += "  %asserted = alloca i1\n";
-  line(mut s, "store i1 false, ptr %asserted");
-  block(mut s);
-  s.inTest = false;
-  if (!testing)
-    s.measured = measured;
-    s.crypto = crypto;
-    s.threaded = threaded;
+func testBody(mut s: State, idx: int)
+  const decl = s.decls[idx]
+  const measured = s.measured
+  const crypto = s.crypto
+  const readers = s.readers
+  const threaded = s.threaded
+
+  s.body = routine("blast_test" + text(idx), [])
+
+  begin(mut s, decl.name, "0", "0")
+
+  s.src.cursor.pos = decl.start
+  s.returns = ""
+  s.inTest = true
+  s.canAwait = true
+
+  stack(mut s, "asserted", 1)
+  store(mut s, "asserted", "0")
+  block(mut s)
+
+  s.inTest = false
+
+  need(mut s.src.cursor, "end")
+
+  if s.src.cursor.pos !== decl.finish
+    complain(decl.token, "Inconsistent test boundary.")
   end
-  need(mut s.src.cursor, "end");
-  if (s.src.cursor.pos !== decl.finish)
-    complain(decl.token, "Inconsistent test boundary.");
+
+  if !s.options.testing
+    s.measured = measured
+    s.crypto = crypto
+    s.readers = readers
+    s.threaded = threaded
+
+    return
   end
-  emit(mut s, "load i1, ptr %asserted");
-  line(mut s, "br i1 " + s.reg + ", label %pass, label %empty");
-  s.output += "empty:\n";
-  site(mut s, decl.token);
-  line(mut s, "call void @bl_error(" + s.location + ", i64 14, i64 0)");
-  line(mut s, "unreachable");
-  s.output += "pass:\n";
-  line(mut s, "ret void");
-  if (testing)
-    out += "define internal void @blast.test" + string(idx) + "() {\nentry:\n";
-    out += frameSlots(s);
-    out += s.output;
-    out += "}\n";
-  end
+
+  op(mut s, "load", ["asserted"])
+  branchTo(mut s, s.reg, "pass", "empty")
+  mark(mut s, "empty")
+  site(mut s, decl.token)
+  effect(mut s, "bl_error", ["frame", s.location, "14", "0"])
+  unreachable(mut s)
+  mark(mut s, "pass")
+  exitCode(mut s, "0")
+  finish(mut s)
 end
 
-func testRunner(decls: Decl[], challenge: bool, first: Token): string
-  let calls = "";
-  for (const index in decls)
-    if (decls[index].role === "test")
-      calls += "  call void @blast.test" + string(index) + "()\n";
+func tests(mut s: State, first: Token)
+  let found = false
+
+  for index in s.decls
+    if s.decls[index].role === "test"
+      effect(mut s, "blast_test" + text(index), [])
+
+      found = true
     end
   end
-  if (calls === "")
-    report(first, "test", "BLAST_NO_TESTS", "No test blocks found.", "", 2);
+
+  if !found
+    report(first, "test", "BLAST_NO_TESTS", "No test blocks found.", 2)
   end
-  let program = "declare i32 @alarm(i32)\n";
-  if (challenge)
-    program += "declare i32 @atoi(ptr)\n@blast.variant = private global i64 0\n";
-  end
-  program += "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n  call i32 @alarm(i32 10)\n  store i1 true, ptr @bl_testing\n";
-  if (challenge)
-    program += "  %select = icmp eq i32 %argc, 2\n  br i1 %select, label %changed, label %run\nchanged:\n";
-    program += "  %slot = getelementptr ptr, ptr %argv, i64 1\n  %arg = load ptr, ptr %slot\n";
-    program += "  %index = call i32 @atoi(ptr %arg)\n  %wide = zext i32 %index to i64\n";
-    program += "  store i64 %wide, ptr @blast.variant\n  br label %run\nrun:\n";
-  end
-  return program + calls + "  %status = call i32 @bl_finish()\n  ret i32 %status\n}\n";
 end
 
-func mainBody(mut s: State, mut out: string, testing: bool)
-  begin(mut s, "<script>", "ptr null, ptr null");
-  s.canAwait = true;
-  s.returns = "";
-  const start = token(s.src.cursor);
-  site(mut s, start);
-  emit(mut s, "call i64 @bl_args(" + s.location + ", i32 %argc, ptr %argv)");
-  const argsCode = s.reg;
-  slot(mut s);
-  bind(mut s, start, "args", "string[]", false, true, s.reg);
-  line(mut s, "store i64 " + argsCode + ", ptr " + s.reg);
-  block(mut s);
-  if (peek(s.src.cursor) !== "")
-    complain(token(s.src.cursor), "Unexpected block delimiter.");
+func mainBody(mut s: State)
+  const start = token(s.src.cursor)
+
+  s.body = routine("blast_script", ["argc", "argv"])
+
+  begin(mut s, "<script>", "0", "0")
+
+  s.canAwait = true
+  s.returns = ""
+
+  site(mut s, start)
+  invoke(mut s, "bl_args", ["frame", s.location, "argc", "argv"])
+
+  const argsCode = s.reg
+
+  slot(mut s)
+  bind(mut s, start, "args", "text[]", false, true, s.reg)
+  store(mut s, s.reg, argsCode)
+  block(mut s)
+
+  if peek(s.src.cursor) !== ""
+    const delimiter = peek(s.src.cursor)
+
+    if delimiter === "catch" || delimiter === "finally"
+      complain(token(s.src.cursor), "BLAST_TRY " + delimiter + " needs a preceding try block.")
+    end
+
+    complain(token(s.src.cursor), "Unexpected block delimiter.")
   end
-  releaseTo(mut s, 0);
-  emit(mut s, "call i32 @bl_finish()");
-  line(mut s, "ret i32 " + s.reg);
-  if (testing)
-    out += testRunner(s.decls, s.options.challenge, start);
-    return;
+
+  if !s.options.testing
+    releaseTo(mut s, 0)
+    exitCode(mut s, "0")
+    finish(mut s)
   end
-  out += "define i32 @main(i32 %argc, ptr %argv) {\nentry:\n";
-  out += frameSlots(s);
-  out += s.output;
-  out += "}\n";
 end
 
 export type Output
-  code: string;
-  advice: string[];
-  threaded: bool;
-  measured: bool;
-  crypto: bool;
+  unit: Unit
+  references: Reference[]
+  advice: text[]
+  threaded: bool
+  measured: bool
+  crypto: bool
+  readers: int
 end
 
-func moduleCode(src: Source, decls: Decl[], prefix: string, main: bool, options: Options): Output
-  let s = state(src, decls, prefix, options);
-  let code = "";
-  let i = 0;
-  while (i < decls.length)
-    if (decls[i].role === "func" && decls[i].token.file === src.file)
-      functionBody(mut s, i, mut code);
-    else if (decls[i].role === "test" && decls[i].token.file === src.file)
-      testBody(mut s, i, mut code, options.testing);
+func entry(mut output: Output, src: Source, decls: Decl[], options: Options)
+  let s = state(src, decls, "entry_", options)
+
+  const flags = (output.measured ? 1 : 0) + (output.threaded ? 2 : 0) +
+    (options.testing ? 4 : 0) + (options.challenge ? 8 : 0)
+
+  s.body = routine("blast_main", ["argc", "argv"])
+
+  stringConstant(mut s, options.source)
+  effect(mut s, "bl_start", ["argc", "argv", s.reg, text(flags)])
+
+  if options.testing
+    tests(mut s, token(src.cursor))
+  else
+    effect(mut s, "blast_script", ["argc", "argv"])
+  end
+
+  invoke(mut s, "bl_finish", [])
+  exitCode(mut s, s.reg)
+  finish(mut s)
+  merge(mut output.unit, s.unit)
+end
+
+func moduleCode(
+  mut output: Output,
+  src: Source,
+  mut registered: Decl[],
+  first: int,
+  stop: int,
+  prefix: text,
+  main: bool,
+  options: Options
+)
+  const config = options.with(indexed: main && options.indexed)
+
+  let s = state(src, registered, prefix, config)
+
+  if standardFile(src.file) !== ""
+    s.options.suggest = false
+    s.options.challenge = false
+  end
+
+  for i of first..<stop
+    const decl = registered[i]
+
+    if decl.token.file === src.file
+      if decl.role === "func" && template(decl)
+        // Type-check even unused templates with opaque parameters. Their
+        // temporary instructions and specializations never reach a program.
+        let check = state(src, registered, prefix, config)
+
+        check.src.annotations = []
+        check.options.challenge = false
+        check.options.suggest = false
+
+        functionBody(mut check, i)
+        annotations(check.src, registered, mut s.references)
+
+        for item of check.references
+          mut s.references.push(item)
+        end
+      else if decl.role === "func"
+        functionBody(mut s, i)
+      else if decl.role === "test"
+        testBody(mut s, i)
+      end
     end
-    i += 1;
   end
-  if (main)
-    s.src.cursor.pos = src.cursor.pos;
-    mainBody(mut s, mut code, options.testing);
-    stringConstant(mut s, options.source);
-    s.globals += "@bl_source = private constant i64 " + s.reg + "\n";
+
+  if main
+    s.src.cursor.pos = src.cursor.pos
+
+    mainBody(mut s)
+    annotations(s.src, registered, mut s.references)
+
+    output.references = s.references
   end
-  return Output(code: s.globals + code, advice: suggestions(s.calculations, options.json), threaded: s.threaded, measured: s.measured, crypto: s.crypto);
+
+  registered = s.decls
+
+  merge(mut output.unit, s.unit)
+
+  output.measured = output.measured || s.measured
+  output.threaded = output.threaded || s.threaded
+  output.crypto = output.crypto || s.crypto
+
+  if output.readers < s.readers
+    output.readers = s.readers
+  end
+
+  for item of suggestions(s.calculations, options.json)
+    mut output.advice.push(item)
+  end
 end
 
 export func generate(files: Source[], decls: Decl[], options: Options): Output
-  if (files.length === 0)
-    fail("No input modules.");
+  if files.length === 0
+    fail("No input modules.")
   end
-  let code = "";
-  let i = 0;
-  while (i < decls.length)
-    if (decls[i].role === "type")
-      code += layout(decls[i], i);
+
+  let output = Output(
+    unit: emptyUnit(),
+    references: [],
+    advice: [],
+    measured: options.testing || envOr("BLAST_MEMORY_AUDIT", "0") === "1",
+    threaded: false,
+    crypto: false,
+    readers: 0
+  )
+
+  let registered = decls
+
+  for i in decls
+    if decls[i].role === "enum" && !template(decls[i])
+      emitCases(mut output.unit, decls[i], options.core, i)
     end
-    i += 1;
   end
-  let measured = options.testing || envOr("BLAST_MEMORY_AUDIT", "0") === "1";
-  let threaded = false;
-  let crypto = false;
-  let advice: string[] = [];
-  let name = "@user.";
-  if (options.core)
-    name = "@core.";
+
+  const prefix = options.core ? "core_" : "user_"
+
+  for i in files
+    const main = !options.core && i === files.length - 1
+
+    moduleCode(
+      mut output,
+      files[i],
+      mut registered,
+      0,
+      decls.length,
+      prefix + text(i) + "_",
+      main,
+      options
+    )
   end
-  i = 0;
-  while (i < files.length)
-    const output = moduleCode(files[i], decls, name + string(i) + ".", !options.core && i === files.length - 1, options);
-    measured = measured || output.measured;
-    threaded = threaded || output.threaded;
-    crypto = crypto || output.crypto;
-    code += output.code;
-    for (const item of output.advice)
-      mut advice.push(item);
+
+  // A call can request another body from an earlier module. The queue
+  // grows only when a new combination of declaration and types is used.
+  let next = decls.length
+
+  while next < registered.length
+    const item = registered[next]
+
+    if item.role === "func"
+      for src of files
+        if src.file === item.token.file
+          moduleCode(
+            mut output,
+            src,
+            mut registered,
+            next,
+            next + 1,
+            prefix + "instance" + text(next) + "_",
+            false,
+            options
+          )
+
+          break
+        end
+      end
     end
-    i += 1;
+
+    next += 1
   end
-  if (!options.core)
-    code += "@bl_audit = private constant i1 " + string(measured) + "\n";
-    code += "@bl_threaded = private constant i1 " + string(threaded) + "\n";
+
+  if registered.length > decls.length
+    validateLayouts(registered)
   end
-  return Output(code: code, advice: advice, threaded: threaded, measured: measured, crypto: crypto);
+
+  for i in registered
+    if registered[i].role === "type" && !template(registered[i])
+      mut output.unit.data.push(layout(registered[i], i, options.core))
+    else if i >= decls.length && registered[i].role === "enum"
+      emitCases(mut output.unit, registered[i], options.core, i)
+    end
+  end
+
+  if !options.core
+    entry(mut output, files[files.length - 1], registered, options)
+  end
+
+  return output
 end

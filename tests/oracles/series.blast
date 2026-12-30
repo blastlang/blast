@@ -1,0 +1,74 @@
+import "std:io" { fail }
+import "std:math" { abs }
+
+// A correct order statistic has fewer than rank observations below it
+// and at least rank observations at or below it, including ties.
+func ranked(values: int[], value: int, rank: int): bool
+  let lower = 0
+  let equal = 0
+
+  for item of values
+    if item < value
+      lower += 1
+    else if item === value
+      equal += 1
+    end
+  end
+
+  return lower < rank && lower + equal >= rank
+end
+
+func check(row: JSON)
+  const raw = row.observations.values()
+  const stats = row.ns
+
+  if raw.length !== 55
+    fail("Each benchmark must keep four warmups and 51 samples.")
+  end
+
+  let values: int[] = []
+  let total = 0
+
+  for i in raw
+    const reading = raw[i].int()
+
+    if reading < 0
+      fail("Negative timer reading.")
+    end
+
+    if i >= 4
+      total += reading
+
+      mut values.push(reading)
+    end
+  end
+
+  // A mean rounded to the nearest hundredth can differ by at most
+  // 0.005 ns per observation. There are exactly 51 observations.
+  if abs(stats.mean.decimal() * 51 - total) > 0.255
+    fail("The reported mean disagrees with the observations.")
+  end
+
+  if !ranked(values, stats.median.int(), 26) ||
+    !ranked(values, stats.p95.int(), 49) ||
+    !ranked(values, stats.max.int(), 51)
+    fail("The reported rank disagrees with the observations.")
+  end
+end
+
+export func observations(summary: JSON, workloads: int): JSON[]
+  const results = summary.results.values()
+
+  if summary.schema.int() !== 1 || summary.samples.int() !== 51 ||
+    summary.warmups.int() !== 4 || summary.clockResolutionNs.int() < 1 ||
+    results.length !== workloads || summary.host.text().empty? ||
+    summary.compiler.text().empty? || summary.flags.text().empty?
+    fail("Incomplete benchmark report.")
+  end
+
+  for row of results
+    check(row)
+  end
+
+  return results
+end

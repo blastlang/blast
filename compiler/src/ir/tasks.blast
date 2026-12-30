@@ -1,111 +1,325 @@
-import { endsWith } from "std:text";
-import { managed } from "../check/symbols";
-import { Token, complain } from "../syntax/diagnostics";
-import { State, Value, value, produced, target, site, siteIn, line, emit, drop } from "./builder";
+import "../check/collections" { checkContainer }
+import "../check/instances" { outcome }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  take, watch, forget, stringConstant, State,
+  Value,
+  value,
+  produced,
+  target,
+  site,
+  op,
+  invoke,
+  effect as perform,
+  store,
+  stack,
+  mark,
+  branchTo,
+  exitCode,
+  unreachable,
+  drop
+}
+import "./enums" { newCase }
+import "./program" { routine }
 
 export type Task
-  token: Token;
-  index: int;
-  inputs: Value[];
+  token: Token
+  index: int
+  inputs: Value[]
 end
 
-func groupKind(s: State, tasks: Task[], separate: bool): string
-  const kind = s.decls[tasks[0].index].result;
-  for (const task of tasks)
-    const result = s.decls[task.index].result;
-    if (separate && result === "void")
-      complain(task.token, "BLAST_ASYNC This task has no result to bind.");
+func groupKind(s: State, tasks: Task[], separate: bool, settled: bool): text
+  const kind = s.decls[tasks[0].index].result
+
+  for task of tasks
+    const result = s.decls[task.index].result
+
+    if separate && result === "void" && !settled
+      complain(task.token, "BLAST_ASYNC This task has no result to bind.")
     end
-    if (!separate && (kind !== result || endsWith(result, "[]")))
-      complain(task.token, "BLAST_ASYNC Use const [a, b] = await parallel(...) for different result types or lists.");
+
+    if !separate && kind !== result
+      const group = settled ? "parallel.settled" : "parallel"
+
+      complain(
+        task.token,
+        "BLAST_ASYNC Use const [a, b] = await " + group + "(...) for different result types."
+      )
     end
   end
-  return kind;
+
+  if !separate && !settled
+    checkContainer(tasks[0].token, kind)
+  end
+
+  return kind
 end
 
-func childCases(mut s: State, tasks: Task[], captures: string, mut body: string)
-  let offset = 0;
-  for (const i in tasks)
-    const task = tasks[i];
-    const n = string(i);
-    siteIn(mut s, task.token, "%parent");
-    let call = "  %result" + n + " = call i64 " + target(s, task.index) + "(" + s.location;
-    body += "task" + n + ":\n";
-    for (const input of task.inputs)
-      const pos = string(offset);
-      emit(mut s, "getelementptr i64, ptr " + captures + ", i64 " + pos);
-      line(mut s, "store i64 " + input.code + ", ptr " + s.reg);
-      body += "  %pos" + pos + " = getelementptr i64, ptr %captures, i64 " + pos + "\n";
-      body += "  %arg" + pos + " = load i64, ptr %pos" + pos + "\n";
-      call += ", i64 %arg" + pos;
-      offset += 1;
+func childCases(mut s: State, tasks: Task[], name: text)
+  const parent = s.body
+
+  let offset = 0
+
+  s.body = routine(name, ["parent", "from", "captures", "out", "index"])
+
+  for i in tasks
+    const task = tasks[i]
+    const label = "task" + text(i)
+    const next = "next" + text(i)
+
+    op(mut s, "eq", ["index", text(i)])
+    branchTo(mut s, s.reg, label, next)
+    mark(mut s, label)
+    site(mut s, task.token)
+
+    let args = ["parent", s.location]
+
+    for input of task.inputs
+      op(mut s, "offset", ["captures", text(offset)])
+      op(mut s, "load", [s.reg])
+      mut args.push(s.reg)
+
+      offset += 1
     end
-    body += call + ")\n  store i64 %result" + n + ", ptr %out\n  ret void\n";
+
+    invoke(mut s, target(s, task.index), args)
+    store(mut s, "out", s.reg)
+    exitCode(mut s, "0")
+    mark(mut s, next)
   end
+
+  unreachable(mut s)
+  mut s.unit.routines.push(s.body)
+
+  s.body = parent
 end
 
-export func dispatch(mut s: State, at: Token, tasks: Task[], separate: bool, mut outputs: Value[])
-  const kind = groupKind(s, tasks, separate);
-  const tag = string(s.serial);
-  s.serial += 1;
-  const count = string(tasks.length);
-  const fn = s.prefix + "group" + tag;
-  let worker = "define internal void " + fn + "(ptr %parent, ptr %from, ptr %captures, ptr %out, i64 %index) {\nentry:\n  switch i64 %index, label %bad [";
-  let words = 0;
-  for (const i in tasks)
-    words += tasks[i].inputs.length;
-    worker += " i64 " + string(i) + ", label %task" + string(i);
+func writeOutcome(mut s: State, index: int, error: text, tag: text)
+  branchTo(mut s, error, "failure" + tag, "success" + tag)
+  mark(mut s, "failure" + tag)
+  newCase(mut s, index, 1)
+  perform(mut s, "bl_put", [s.result.code, "1", error])
+  store(mut s, "out", s.result.code)
+  exitCode(mut s, "0")
+  mark(mut s, "success" + tag)
+  newCase(mut s, index, 0)
+
+  if !s.decls[index].variants[0].names.empty?
+    op(mut s, "offset", ["escape", "1"])
+    op(mut s, "load", [s.reg])
+    perform(mut s, "bl_put", [s.result.code, "1", s.reg])
   end
-  worker += " ]\nbad:\n  unreachable\n";
-  const buffered = separate || kind === "void";
-  const size = words + (buffered ? tasks.length : 0);
-  let scratch = "null";
-  let temporary = "";
-  if (size > 64)
-    emit(mut s, "call i64 @bl_new(i64 0, i64 " + string(size) + ")");
-    temporary = s.reg;
-    emit(mut s, "call ptr @bl_data(i64 " + temporary + ")");
-    scratch = s.reg;
-  else if (size > 0)
-    scratch = "%taskScratch";
-    if (size > s.taskWords)
-      s.taskWords = size;
+
+  store(mut s, "out", s.result.code)
+  exitCode(mut s, "0")
+end
+
+// Catch around one task on its own worker. Its result or error already
+// has an owner to transfer. A failure before dispatch stays in the caller.
+export func settledCases(mut s: State, outcomes: int[], name: text, separate: bool)
+  const parent = s.body
+
+  s.body = routine(name, ["parent", "from", "captures", "out", "index"])
+
+  stack(mut s, "escape", 2)
+
+  invoke(
+    mut s,
+    "bl_attempt",
+    ["parent", "from", "&" + name + "_call", "captures", "escape", "index"]
+  )
+
+  const error = s.reg
+
+  if separate
+    for i in outcomes
+      const label = text(i)
+
+      op(mut s, "eq", ["index", label])
+      branchTo(mut s, s.reg, "write" + label, "next" + label)
+      mark(mut s, "write" + label)
+      writeOutcome(mut s, outcomes[i], error, label)
+      mark(mut s, "next" + label)
     end
-  end
-  childCases(mut s, tasks, scratch, mut worker);
-  s.globals += worker + "}\n";
-  let results = "";
-  let list = "";
-  if (buffered)
-    emit(mut s, "getelementptr i64, ptr " + scratch + ", i64 " + string(words));
-    results = s.reg;
+
+    unreachable(mut s)
   else
-    const layout = managed(kind) ? "1" : "0";
-    emit(mut s, "call i64 @bl_new(i64 " + layout + ", i64 " + count + ")");
-    list = s.reg;
-    emit(mut s, "call ptr @bl_data(i64 " + list + ")");
-    results = s.reg;
+    writeOutcome(mut s, outcomes[0], error, "")
   end
-  site(mut s, at);
-  line(mut s, "call void @bl_dispatch(" + s.location + ", ptr " + fn + ", ptr " + scratch + ", ptr " + results + ", i64 " + count + ")");
-  for (const i in tasks)
-    for (const input of tasks[i].inputs)
-      drop(mut s, input);
-    end
-    if (separate)
-      emit(mut s, "getelementptr i64, ptr " + results + ", i64 " + string(i));
-      emit(mut s, "load i64, ptr " + s.reg);
-      mut outputs.push(produced(s.decls[tasks[i].index].result, s.reg));
-    end
-  end
-  if (temporary !== "")
-    line(mut s, "call void @bl_drop(i64 " + temporary + ")");
-  end
-  if (buffered)
-    s.result = value("void", "0");
+
+  mut s.unit.routines.push(s.body)
+
+  s.body = parent
+end
+
+export func submit(
+  mut s: State,
+  at: Token,
+  fn: text,
+  captures: text,
+  results: text,
+  count: text,
+  mask: text,
+  limit: text
+)
+  site(mut s, at)
+
+  let args = ["frame", s.location, "&" + fn, captures, results, count, mask]
+
+  if limit === ""
+    perform(mut s, "bl_dispatch", args)
   else
-    s.result = produced(kind + "[]", list);
+    mut args.push(limit)
+    perform(mut s, "bl_dispatch_limited", args)
   end
-  s.effects += 1;
-  s.threaded = true;
+
+  s.effects += 1
+  s.threaded = true
+end
+
+export func dispatch(
+  mut s: State,
+  at: Token,
+  tasks: Task[],
+  separate: bool,
+  settled: bool,
+  limit: text,
+  mut outputs: Value[]
+)
+  let kind = groupKind(s, tasks, separate, settled)
+  let outcomes: int[] = []
+
+  if settled
+    for task of tasks
+      const result = s.decls[task.index].result
+      const index = outcome(mut s.decls, result, task.token)
+
+      mut outcomes.push(index)
+
+      if !separate
+        kind = s.decls[index].key
+
+        checkContainer(task.token, kind)
+
+        break
+      end
+    end
+  end
+
+  const tag = text(s.serial)
+
+  s.serial += 1
+
+  const count = text(tasks.length)
+  const fn = s.prefix + "group" + tag
+
+  let words = 0
+
+  for task of tasks
+    words += task.inputs.length
+  end
+
+  const buffered = separate || kind === "void"
+  const size = words + (buffered ? tasks.length : 0)
+
+  let scratch = "0"
+  let temporary = ""
+
+  if size > 64
+    invoke(mut s, "bl_new", ["0", text(size)])
+
+    temporary = s.reg
+
+    watch(mut s, temporary)
+    invoke(mut s, "bl_data", [temporary])
+
+    scratch = s.reg
+  else if size > 0
+    scratch = "taskScratch"
+
+    if size > s.taskWords
+      s.taskWords = size
+    end
+  end
+
+  let offset = 0
+
+  for task of tasks
+    for input of task.inputs
+      op(mut s, "offset", [scratch, text(offset)])
+      store(mut s, s.reg, input.code)
+
+      offset += 1
+    end
+  end
+
+  if settled
+    childCases(mut s, tasks, fn + "_call")
+    settledCases(mut s, outcomes, fn, separate)
+  else
+    childCases(mut s, tasks, fn)
+  end
+
+  let results = ""
+  let list = ""
+
+  if buffered
+    op(mut s, "offset", [scratch, text(words)])
+
+    results = s.reg
+  else
+    const layout = managed(kind) ? "1" : "0"
+
+    invoke(mut s, "bl_new", [layout, count])
+
+    list = s.reg
+
+    watch(mut s, list)
+    invoke(mut s, "bl_data", [list])
+
+    results = s.reg
+  end
+
+  let mask = "0"
+
+  if buffered && s.options.unwind
+    let fields = ""
+
+    for task of tasks
+      fields += settled || managed(s.decls[task.index].result) ? "1" : "0"
+    end
+
+    stringConstant(mut s, fields)
+
+    mask = s.reg
+  end
+
+  submit(mut s, at, fn, scratch, results, count, mask, limit)
+
+  for i in tasks
+    for input of tasks[i].inputs
+      drop(mut s, input)
+    end
+
+    if separate
+      op(mut s, "offset", [results, text(i)])
+      op(mut s, "load", [s.reg])
+
+      const result = settled ? s.decls[outcomes[i]].key : s.decls[tasks[i].index].result
+
+      mut outputs.push(produced(result, s.reg))
+    end
+  end
+
+  if temporary !== ""
+    forget(mut s, temporary)
+    perform(mut s, "bl_drop", [temporary])
+  end
+
+  if buffered
+    s.result = value("void", "0")
+  else
+    take(mut s, kind + "[]", list)
+  end
 end

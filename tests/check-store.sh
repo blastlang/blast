@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/blast-store.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
+
+if [ "$#" = 0 ]; then
+  ./blast build tests/runtime/store.blast -o "$work/store" > /dev/null
+  program=$work/store
+else
+  program=$1
+fi
+cd "$work"
+
+expect_output() {
+  printf '%s\n' "$1" > expected
+  shift
+  "$program" "$@" > actual
+  cmp expected actual
+}
+
+reject() {
+  message=$1
+  shift
+  result=0
+  "$program" "$@" > actual 2> error || result=$?
+  test "$result" = 1 && test ! -s actual && grep -Fq "$message" error || {
+    cat actual error >&2
+    exit 1
+  }
+}
+
+expect_output '{"count":0,"label":"☕"}' read counter
+test ! -e counter
+expect_output 'Stopped at 0.' fail counter
+test ! -e counter
+"$program" increment counter 1
+test "$(LC_ALL=C ls -ld counter | cut -c1-10)" = '-rw-------'
+chmod 640 counter
+expect_output 'true
+false' compare counter
+test "$(LC_ALL=C ls -ld counter | cut -c1-10)" = '-rw-r-----'
+expect_output 'Stopped at 2.' fail counter
+printf '%s\n' '{"count":2,"label":"☕"}' | cmp - counter
+expect_output '7
+null
+null
+0' optional maybe
+expect_output 'null
+true
+""
+false
+true
+false
+true
+"abc"' text words
+expect_output 'true
+false
+true
+"ok"' big large
+
+mkdir invalid
+reject BLAST_IO read invalid
+reject BLAST_IO increment missing/file 1
+ln -s counter link
+reject BLAST_IO increment link 1
+test -L link
+printf '%s\n' '{"count":2,"label":"☕"}' | cmp - counter
+printf '\377' > invalid/text
+reject BLAST_UNICODE increment invalid/text 1
+printf '\377' | cmp - invalid/text
+printf '%s' '{"count":1,"notes":"keep"}' > invalid/data
+reject 'Unexpected field "notes" at $.' increment invalid/data 1
+printf '%s' '{"count":1,"notes":"keep"}' | cmp - invalid/data
+printf '%s' '{"count":' > invalid/data
+reject JSON increment invalid/data 1
+printf '%s' '{"count":' | cmp - invalid/data
+
+# Simultaneous first writers and replacements use exactly the same contract.
+mkdir shared
+pids=""
+for worker in 1 2 3 4 5 6 7 8; do
+  "$program" increment shared/count 40 > "worker-$worker" &
+  pids="$pids $!"
+done
+failed=0
+for pid in $pids; do
+  wait "$pid" || failed=1
+done
+test "$failed" = 0
+printf '%s\n' '{"count":320,"label":"☕"}' | cmp - shared/count
+test "$(ls -A shared)" = count
+printf '%s\n' 'File stores preserved failed edits and serialized 320 concurrent changes.'

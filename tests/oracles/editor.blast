@@ -1,0 +1,684 @@
+import "std:io" { fail, readChunk, readStdin, write }
+import "std:json" { parseJSON }
+import "std:text" { findText, sliceBytes }
+import "std:url" { encodeComponent }
+
+func require(condition: bool, message: text)
+  if !condition
+    fail(message)
+  end
+end
+
+func packet(body: text)
+  write(`Content-Length: ${body.byteLength}\r\n\r\n${body}`)
+end
+
+func request(id: int, method: text, params: JSON)
+  packet(toJSON({jsonrpc: "2.0", id, method, params}))
+end
+
+func notify(method: text, params: JSON)
+  packet(toJSON({jsonrpc: "2.0", method, params}))
+end
+
+func start(versioned: bool)
+  const workspaceEdit: JSON = {documentChanges: versioned}
+
+  request(1, "initialize", {capabilities: {workspace: {workspaceEdit}}})
+  notify("initialized", {})
+end
+
+func done()
+  packet(`{"jsonrpc":"2.0","id":"bye","method":"shutdown"}`)
+  notify("exit", {})
+end
+
+func open(uri: text, source: text)
+  const textDocument: JSON = {uri, languageId: "blast", text: source, version: 1}
+
+  notify("textDocument/didOpen", {textDocument})
+end
+
+func change(uri: text, version: int, contentChanges: JSON[])
+  notify("textDocument/didChange", {textDocument: {uri, version}, contentChanges})
+end
+
+func close(uri: text)
+  notify("textDocument/didClose", {textDocument: {uri}})
+end
+
+func point(line: int, character: int): JSON
+  return {line, character}
+end
+
+func span(line: int, first: int, last: int): JSON
+  return {start: point(line, first), end: point(line, last)}
+end
+
+func edits(versioned: bool)
+  const uri = "untitled:🪐"
+  const textDocument: JSON = {uri}
+  const source = `print("🌎"); printJSON([3, 2].filter(n => n > 2))`
+  const context: JSON = {diagnostics: []}
+  const query: JSON = {textDocument, range: span(0, 31, 31), context}
+
+  packet("{")
+  packet("[]")
+  packet(`{"jsonrpc":"2.0","method":false}`)
+  request(0, "shutdown", {})
+  start(versioned)
+  request(2, "initialize", {})
+  request(3, "unknown", {})
+  open(uri, source)
+  request(4, "textDocument/codeAction", query)
+  request(5, "textDocument/codeAction", {textDocument, range: span(0, 0, 1), context})
+
+  const other: JSON = {diagnostics: [], only: ["refactor"]}
+
+  request(6, "textDocument/codeAction", {textDocument, range: span(0, 31, 31), context: other})
+  change(uri, 2, [{text: source + "\nprint(absent)"}])
+  request(7, "textDocument/codeAction", query)
+  change(uri, 1, [{text: "stale"}])
+
+  const first: JSON = {range: span(0, 30, 48), text: "select { |n| n > 2 }"}
+  const second: JSON = {range: span(1, 6, 12), text: "42"}
+
+  change(uri, 3, [first, second])
+  change(uri, 4, [{text: "const n = 42\nprint(n)"}])
+  request(8, "textDocument/formatting", {textDocument, options: {tabSize: 2, insertSpaces: true}})
+  change(uri, 5, [{text: "// " + "🌎".repeat(19_000) + "\nprint(42)\n"}])
+  notify("textDocument/didSave", {textDocument})
+  close(uri)
+  request(9, "textDocument/formatting", {textDocument})
+  done()
+end
+
+func locate(id: int, uri: text, line: int, character: int)
+  request(id, "textDocument/definition", {textDocument: {uri}, position: point(line, character)})
+end
+
+func hover(id: int, uri: text, line: int, character: int)
+  request(id, "textDocument/hover", {textDocument: {uri}, position: point(line, character)})
+end
+
+func project(main: text, people: text)
+  const source = `import "./people" { User, greet as hello }
+
+func name(user: User?): text
+  if user.nil?
+    return "guest"
+  end
+
+  return hello(user)
+end
+
+const current = User(name: "🌍")
+print(name(current))`
+
+  const changed = `export type User
+  name: text
+end
+
+export func greet(who: User): int
+  return 42
+end`
+
+  start(true)
+  open(main, source)
+  request(2, "textDocument/documentSymbol", {textDocument: {uri: main}})
+  locate(3, main, 0, 36)
+  locate(4, main, 2, 17)
+  locate(5, main, 7, 10)
+  locate(6, main, 7, 16)
+  locate(7, main, 10, 21)
+  hover(8, main, 3, 6)
+  hover(9, main, 7, 16)
+  hover(10, main, 7, 10)
+  hover(11, main, 1, 0)
+  open(people, changed)
+  locate(12, main, 7, 10)
+  close(people)
+  locate(13, main, 7, 10)
+
+  const shorthand = `import "./people" greet /*🌍*/ as hello
+import "./people" { User }
+
+print(hello(User(name: "Ada")))`
+
+  change(main, 2, [{text: shorthand}])
+
+  const query: JSON = {
+    textDocument: {uri: main},
+    range: span(0, 35, 35),
+    context: {diagnostics: []}
+  }
+
+  request(14, "textDocument/codeAction", query)
+
+  const edit: JSON = {range: span(0, 18, 39), text: "{ greet /*🌍*/ as hello }"}
+
+  change(main, 3, [edit])
+  locate(15, main, 0, 21)
+  locate(16, main, 0, 37)
+  locate(17, main, 3, 7)
+  close(main)
+  done()
+end
+
+// Split on the header terminator and consume exactly the announced
+// number of bytes. The server uses a separate streaming implementation.
+func replies(): JSON[]
+  const source = readStdin()
+  const prefix = "Content-Length: "
+
+  let result: JSON[] = []
+  let offset = 0
+
+  while offset < source.byteLength
+    const stop = findText(source, "\r\n\r\n", offset)
+
+    require(stop > offset + prefix.byteLength, "Missing reply header.")
+    require(sliceBytes(source, offset, offset + prefix.byteLength) === prefix, "Stray stdout.")
+
+    const size = int(sliceBytes(source, offset + prefix.byteLength, stop))
+    const last = stop + 4 + size
+    const value = parseJSON(sliceBytes(source, stop + 4, last))
+
+    require(value.jsonrpc.text() === "2.0", "Wrong JSON-RPC version.")
+    mut result.push(value)
+
+    offset = last
+  end
+
+  return result
+end
+
+func initialized(row: JSON)
+  const caps = row.result.capabilities
+
+  require(row.id.int() === 1 && caps.positionEncoding.text() === "utf-16", "Expected UTF-16.")
+  require(caps.textDocumentSync.change.int() === 2, "Expected incremental changes.")
+  require(caps.documentFormattingProvider.bool() && caps.codeActionProvider.bool(), "No edits.")
+  require(caps.definitionProvider.bool() && caps.hoverProvider.bool(), "No navigation.")
+  require(caps.documentSymbolProvider.bool(), "No outline.")
+end
+
+func errorCode(row: JSON, id: JSON, code: int)
+  require(row.id === id && row.error.code.int() === code, `Expected error ${code}.`)
+end
+
+func result(row: JSON, id: int): JSON
+  require(row.id.int() === id && row.get("error").nil?, `Expected response ${id}.`)
+
+  return row.result
+end
+
+func diagnostics(row: JSON, uri: text, version: int, count: int)
+  require(row.method.text() === "textDocument/publishDiagnostics", "Expected diagnostics.")
+
+  const params = row.params
+
+  require(params.uri.text() === uri && params.version.int() === version, "Wrong document.")
+  require(params.diagnostics.length === count, `Expected ${count} diagnostics at v${version}.`)
+end
+
+func finished(row: JSON)
+  require(row.id.text() === "bye" && row.result.null?, "Expected a clean shutdown.")
+end
+
+func checkEdits(rows: JSON[], versioned: bool)
+  const uri = "untitled:🪐"
+
+  require(rows.length === 21, `Unexpected reply count ${rows.length}.`)
+  errorCode(rows[0], null, -32700)
+  errorCode(rows[1], null, -32600)
+  errorCode(rows[2], null, -32600)
+  errorCode(rows[3], JSON(0), -32002)
+  initialized(rows[4])
+  errorCode(rows[5], JSON(2), -32600)
+  errorCode(rows[6], JSON(3), -32601)
+  diagnostics(rows[7], uri, 1, 1)
+
+  const issue = rows[7].params.diagnostics[0]
+  const fixes = result(rows[8], 4)
+
+  require(issue.code.text() === "BLAST_QUERY" && issue.range === span(0, 30, 48), "Bad range.")
+  require(fixes.length === 1 && fixes[0].kind.text() === "quickfix", "Missing verified action.")
+
+  const edit = fixes[0].edit
+
+  if versioned
+    const change = edit.documentChanges[0]
+
+    require(change.textDocument.uri.text() === uri, "Wrong edit target.")
+    require(change.textDocument.version.int() === 1, "Wrong edit version.")
+  end
+
+  const changes = versioned ? edit.documentChanges[0].edits : edit.changes[uri]
+
+  require(changes.length === 1 && changes[0].range === issue.range, "Wrong edit range.")
+  require(changes[0].newText.text() === "select { |n| n > 2 }", "Wrong correction.")
+  require(result(rows[9], 5).length === 0, "Action outside the requested range.")
+  require(result(rows[10], 6).length === 0, "Action outside the requested kind.")
+  diagnostics(rows[11], uri, 2, 1)
+  require(result(rows[12], 7).length === 0, "Correction offered with another error.")
+  diagnostics(rows[13], uri, 3, 0)
+  diagnostics(rows[14], uri, 4, 0)
+
+  const formatted = result(rows[15], 8)[0]
+  const range: JSON = {start: point(0, 0), end: point(1, 8)}
+
+  require(formatted.range === range, "Format range misses part of the document.")
+  require(formatted.newText.text() === "const n = 42\n\nprint(n)\n", "Unexpected formatting.")
+  diagnostics(rows[16], uri, 5, 0)
+  diagnostics(rows[17], uri, 5, 0)
+  diagnostics(rows[18], uri, 5, 0)
+  errorCode(rows[19], JSON(9), -32602)
+  finished(rows[20])
+end
+
+func definition(item: JSON, uri: text, range: JSON)
+  require(item.uri.text() === uri && item.range === range, "Incorrect definition.")
+end
+
+func checkProject(rows: JSON[], main: text, people: text)
+  require(rows.length === 26, `Unexpected project reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], main, 1, 0)
+
+  const symbols = result(rows[2], 2)
+  const greeting = span(4, 12, 17)
+
+  require(symbols.length === 1 && symbols[0].name.text() === "name", "Unexpected symbols.")
+  definition(symbols[0].location, main, span(2, 5, 9))
+  definition(result(rows[3], 3), people, greeting)
+  definition(result(rows[4], 4), people, span(0, 12, 16))
+  definition(result(rows[5], 5), people, greeting)
+  definition(result(rows[6], 6), main, span(2, 10, 14))
+  definition(result(rows[7], 7), people, span(1, 2, 6))
+  require(result(rows[8], 8).contents.value.text() === "user: User?", "Lost optionality.")
+  require(result(rows[9], 9).contents.value.text() === "user: User", "Missing type refinement.")
+
+  const signature = "export func greet(who: User): text"
+
+  require(result(rows[10], 10).contents.value.text() === signature, "Wrong resolved function.")
+  require(result(rows[11], 11).null?, "Found a symbol on a blank line.")
+  diagnostics(rows[12], main, 1, 1)
+  require(rows[12].params.diagnostics[0].message.text().contains?("Expected text"), "Wrong error.")
+  diagnostics(rows[13], people, 1, 0)
+  require(result(rows[14], 12).null?, "Stale target after a failed check.")
+  diagnostics(rows[15], people, 1, 0)
+  diagnostics(rows[16], main, 1, 0)
+  definition(result(rows[17], 13), people, greeting)
+  diagnostics(rows[18], main, 2, 1)
+
+  const issue = rows[18].params.diagnostics[0]
+  const change = result(rows[19], 14)[0].edit.documentChanges[0]
+  const edit = change.edits[0]
+
+  require(issue.code.text() === "BLAST_SYNTAX", "Expected an ambiguous import.")
+  require(issue.range === span(0, 18, 39) && edit.range === issue.range, "Wrong alias range.")
+  require(change.textDocument.version.int() === 2, "Stale import fix.")
+  require(edit.newText.text() === "{ greet /*🌍*/ as hello }", "Lost a comment in an import.")
+  diagnostics(rows[20], main, 3, 0)
+  definition(result(rows[21], 15), people, greeting)
+  definition(result(rows[22], 16), people, greeting)
+  definition(result(rows[23], 17), people, greeting)
+  diagnostics(rows[24], main, 3, 0)
+  finished(rows[25])
+end
+
+func newFiles(main: text, helper: text)
+  const source = `import "./parts/draft" sayHello
+
+print(sayHello())`
+
+  const unsaved = `import "../people" { User, greet }
+
+export default func greeting(): text
+  return greet(User(name: "Ada"))
+end`
+
+  start(false)
+  open(main, source)
+  open(helper, unsaved)
+  locate(2, main, 2, 8)
+  locate(3, main, 0, 25)
+  hover(4, main, 0, 24)
+  change(helper, 2, [{text: `import "../../other" { greet }`}])
+  close(helper)
+  close(main)
+  done()
+end
+
+func checkFiles(rows: JSON[], main: text, helper: text)
+  require(rows.length === 13, `Unexpected unsaved file reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], main, 1, 1)
+  require(rows[1].params.diagnostics[0].code.text() === "BLAST_MODULE", "Missing import accepted.")
+  diagnostics(rows[2], main, 1, 0)
+  diagnostics(rows[3], helper, 1, 0)
+  definition(result(rows[4], 2), helper, span(2, 20, 28))
+  definition(result(rows[5], 3), helper, span(2, 20, 28))
+
+  require(
+    result(rows[6], 4).contents.value.text() === "export default func greeting(): text",
+    "Missing default."
+  )
+
+  diagnostics(rows[7], main, 1, 1)
+  diagnostics(rows[8], helper, 2, 1)
+  require(rows[8].params.diagnostics[0].code.text() === "BLAST_BOUNDARY", "Left the package.")
+  diagnostics(rows[9], helper, 2, 0)
+  diagnostics(rows[10], main, 1, 1)
+  require(rows[10].params.diagnostics[0].code.text() === "BLAST_MODULE", "Closed source retained.")
+  diagnostics(rows[11], main, 1, 0)
+  finished(rows[12])
+end
+
+func completeAt(uri: text, version: int, source: text, line: int, column: int)
+  if version === 1
+    open(uri, source)
+  else
+    change(uri, version, [{text: source}])
+  end
+
+  const position = point(line, column)
+
+  request(version + 1, "textDocument/completion", {textDocument: {uri}, position})
+end
+
+func completions()
+  const uri = "untitled:Members"
+  const packet = "const packet = JSON({})\n"
+  const jobs = "import \"std:collections\" { queue }\nlet jobs = queue([1])\n"
+
+  start(true)
+  completeAt(uri, 1, packet + `print("🌐"); print(packet.object?)`, 1, 28)
+  completeAt(uri, 2, packet + `print(packet.get("k").)`, 1, 22)
+  completeAt(uri, 3, packet + `print(packet.get("k")?.te)`, 1, 25)
+  completeAt(uri, 4, packet + "print(packet.text())", 1, 15)
+  completeAt(uri, 5, jobs + "print(jobs.)", 2, 11)
+  completeAt(uri, 6, jobs + "mut jobs.", 2, 9)
+  completeAt(uri, 7, "const ages = [1, 2]\nmut ages.", 1, 9)
+  completeAt(uri, 8, "const nums: int?[] = [nil, 4]\nprint(nums.com)", 1, 14)
+  completeAt(uri, 9, `print("text.members")`, 0, 14)
+
+  const narrowed = `func show(input: text?): text
+  if input.nil?
+    return "none"
+  end
+
+  return input.tr
+end`
+
+  completeAt(uri, 10, narrowed, 5, 17)
+  completeAt(uri, 11, "print([1, 2].map { |n| text(n).bl })", 0, 33)
+  completeAt(uri, 12, "const title = lazy { \"book\" }\nprint(title.)", 1, 12)
+  completeAt(uri, 13, "const title = lazy { \"book\" }\nprint(title.value.tr)", 1, 20)
+  close(uri)
+  done()
+end
+
+func labels(reply: JSON): text[]
+  return reply.values().map { |item| item.label.text() }
+end
+
+func edit(reply: JSON, name: text): JSON
+  const item = reply.values().find { |choice| choice.label.text() === name }
+
+  return item ?? throw `Missing choice ${name}.`
+end
+
+func checkCompletions(rows: JSON[])
+  require(rows.length === 29, `Unexpected completion reply count ${rows.length}.`)
+  initialized(rows[0])
+
+  const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
+
+  require(triggers === JSON([".", "{"]), "Expected member and import completion.")
+
+  let choices: JSON[] = []
+
+  for i of 1..13
+    const notification = rows[2 * i - 1]
+
+    require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
+    require(notification.params.version.int() === i, "Stale completion.")
+    mut choices.push(result(rows[2 * i], i + 1))
+  end
+
+  const first = edit(choices[0], "object?").textEdit
+  const questions = labels(choices[1])
+
+  require(first.range === span(1, 26, 33) && first.newText.text() === "object?", "Bad edit.")
+  require(questions.length === 8, "Expected six kinds and two presence checks on JSON?.")
+  require(questions.contains?("nil?") && questions.contains?("array?"), "Incomplete questions.")
+  require(!questions.contains?("text"), "Unguarded read offered on an optional.")
+  require(edit(choices[2], "text?").textEdit.newText.text() === "text?", "Unexpected parentheses.")
+  require(edit(choices[2], "text").textEdit.newText.text() === "text()", "Expected a reader.")
+  require(edit(choices[3], "text").textEdit.newText.text() === "text", "Duplicated parentheses.")
+
+  const reads = labels(choices[4])
+  const writes = labels(choices[5])
+
+  require(!reads.contains?("incoming") && !reads.contains?("enqueue"), "Invalid read offered.")
+
+  require(
+    edit(choices[4], "peek").detail.text() === "func Queue.peek(): int?",
+    "Generic type lost."
+  )
+
+  require(writes.length === 3 && writes.contains?("dequeue"), "Missing queue updates.")
+  require(!writes.contains?("refill") && !writes.contains?("peek"), "Invalid mutation offered.")
+  require(choices[6].length === 0, "Offered mutation on a constant.")
+  require(labels(choices[7]) === ["compact"], "Missing optional list query.")
+  require(choices[8].length === 0, "Found members inside a string.")
+  require(labels(choices[9]) === ["trim"], "Lost narrowed receiver.")
+  require(labels(choices[10]) === ["blank?"], "Lost block receiver.")
+
+  const delayed = choices[11]
+
+  require(delayed.length === 3, "Missing lazy members.")
+  require(edit(delayed, "value").detail.text() === "value: text", "Lost lazy type.")
+  require(edit(delayed, "loaded?").textEdit.newText.text() === "loaded?", "Missing loaded?.")
+  require(edit(delayed, "failed?").textEdit.newText.text() === "failed?", "Missing failed?.")
+  require(labels(choices[12]) === ["trim"], "Lost lazy result type.")
+  diagnostics(rows[27], "untitled:Members", 13, 0)
+  finished(rows[28])
+end
+
+type ImportCase
+  source: text
+  names: text[]
+  insertion: text?
+end
+
+// Each | marks the cursor before the edit. The file being imported is
+// open in the editor and has different exports on disk.
+func importCases(): ImportCase[]
+  const allNames = ["Card", "Badge", "shown?"]
+  const named = ["Badge", "shown?"]
+  const readers = ["readJSON", "readJSONLines"]
+
+  return [
+    ImportCase(source: `import "./people" |`, names: allNames, insertion: "Card"),
+    ImportCase(source: `import "./people" B|`, names: ["Badge"], insertion: "{ Badge }"),
+    ImportCase(source: `import "./people" { | }`, names: named, insertion: "Badge"),
+    ImportCase(source: `import "./people" {B|}`, names: ["Badge"], insertion: " Badge "),
+    ImportCase(source: `import "./people" {
+  Badge,
+  |`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { Badge as C| }`, names: []),
+    ImportCase(source: `import "std:files" { readJ| }`, names: readers),
+    ImportCase(source: `import "std:files" readJS|ON`, names: readers, insertion: "{ readJSON }"),
+    ImportCase(source: `import "std:collections" { que| }`, names: ["queue"]),
+    ImportCase(source: `import "std:internal" { | }`, names: []),
+    ImportCase(source: `import "./people" { /* 🌍 */ Ba|dge }`, names: ["Badge"]),
+    ImportCase(source: `import "./people" { /* Ba| */ }`, names: []),
+    ImportCase(source: `import "./people" { // Ba|
+}`, names: []),
+    ImportCase(source: `// import "./people" { |`, names: []),
+    ImportCase(source: `import "./people" Badge
+printJSON({ | })`, names: []),
+    ImportCase(source: `import "../people" { | }`, names: []),
+    ImportCase(source: `import "./missing" { | }`, names: []),
+    ImportCase(source: `import "./people" { Badge }
+import "./people" { | }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { shown? }
+import "./people" |`, names: ["Card", "Badge"]),
+    ImportCase(source: `import "./people" Badge, { | }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { shown?| }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" Ca|rd, { Badge }`, names: ["Card"]),
+    ImportCase(source: `import "./people" |, { Badge }`, names: ["Card"], insertion: "Card"),
+    ImportCase(source: `import "./people" |{ Badge }`, names: ["Card"], insertion: "Card, "),
+    ImportCase(source: `import "./people" Card, |`, names: named, insertion: "{ Badge }"),
+    ImportCase(source: `import "./people" { |, Badge }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { | }
+import "./people" { Badge }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { Badge, | }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { shown? as Badge, | }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" { | as Widget }`, names: named),
+    ImportCase(source: `import "./people" { sh|own? as Badge }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" | as Something`, names: []),
+    ImportCase(source: `import "./people" Profile, { sh|own? }`, names: ["shown?"]),
+    ImportCase(source: `import "./people" | /* local */ , { Badge }`, names: ["Card"]),
+    ImportCase(source: `import "./people" | /* keep */ { Badge }`, names: ["Card"], insertion: "Card,"),
+    ImportCase(source: `import "./people" | /* local */ as Name`, names: []),
+    ImportCase(source: `import "./people" | as\tName`, names: []),
+    ImportCase(source: `import "./people" | as
+Name`, names: []),
+    ImportCase(source: `import "./people" { Badge as Foo, | }
+print("incomplete`, names: named),
+    ImportCase(source: `import "./people" { |`, names: named),
+    ImportCase(source: `import "./people" { /* unfinished |`, names: []),
+    ImportCase(source: `import "std:regex/compile" { | }`, names: []),
+    ImportCase(source: `import "./people" { | as C }
+printJSON({})`, names: named)
+  ]
+end
+
+func imports(main: text, people: text)
+  const library = `export default type Card
+  title: text
+end
+
+export type Badge
+  price: int
+end
+
+export func shown?(n: int): bool
+  return n > 0
+end
+
+func helper(): text
+  return "private"
+end`
+
+  start(true)
+  open(people, library)
+
+  const cases = importCases()
+
+  for i in cases
+    const parts = cases[i].source.split("|")
+    const lines = parts[0].split("\n")
+    const column = (lines.last ?? "").codePoints().sum { |c| c > 65535 ? 2 : 1 }
+
+    completeAt(main, i + 1, parts.join(""), lines.length - 1, column)
+  end
+
+  close(main)
+  close(people)
+  done()
+end
+
+func checkImports(rows: JSON[], main: text, people: text)
+  const cases = importCases()
+  const last = 2 + cases.length * 2
+
+  require(rows.length === last + 3, `Unexpected import reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], people, 1, 0)
+
+  for i in cases
+    const row = 2 + i * 2
+    const notification = rows[row]
+    const reply = result(rows[row + 1], i + 2)
+    const expected = cases[i]
+
+    require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
+    require(notification.params.version.int() === i + 1, "Stale import completion.")
+    require(labels(reply) === expected.names, `Wrong exports for ${expected.source}.`)
+
+    if const insertion = expected.insertion
+      require(reply[0].textEdit.newText.text() === insertion, `Wrong edit for ${expected.source}.`)
+    end
+  end
+
+  const direct = result(rows[3], 2)[0]
+  const mark = result(rows[23], 12)[0]
+
+  require(direct.detail.text() === "export default type Card", "Expected the default declaration.")
+  require(mark.textEdit.range === span(0, 29, 34), "Partial identifier or wrong UTF-16 range.")
+  diagnostics(rows[last], main, cases.length, 0)
+  diagnostics(rows[last + 1], people, 1, 0)
+  finished(rows[last + 2])
+end
+
+func checkChunks()
+  let failures = 0
+
+  for size of [0, -1]
+    try
+      print(readChunk(size).length)
+    catch error
+      require(error.code === "BLAST_CHUNK", "Unexpected stream error.")
+
+      failures += 1
+    end
+  end
+
+  require(failures === 2, "Accepted a nonpositive chunk size.")
+  require(readChunk(1).text() === "a", "Expected a one-byte chunk.")
+  require(readChunk(2).text() === "bc", "Expected two more bytes.")
+  require(readChunk(9).length === 0, "Expected EOF.")
+end
+
+if args[0] === "chunks"
+  checkChunks()
+else if args[1] === "completion"
+  if args[0] === "send"
+    completions()
+  else
+    checkCompletions(replies())
+  end
+else if args[1] === "project" || args[1] === "files" || args[1] === "imports"
+  const root = "file://" + args[2].split("/").map(encodeComponent).join("/")
+  const main = root + "/app.blast"
+  const people = root + "/people.blast"
+
+  if args[1] === "imports"
+    if args[0] === "send"
+      imports(main, people)
+    else
+      checkImports(replies(), main, people)
+    end
+  else if args[1] === "files"
+    const helper = root + "/parts/draft.blast"
+
+    if args[0] === "send"
+      newFiles(main, helper)
+    else
+      checkFiles(replies(), main, helper)
+    end
+  else if args[0] === "send"
+    project(main, people)
+  else
+    checkProject(replies(), main, people)
+  end
+else if args[0] === "send"
+  edits(args[1] === "versioned")
+else
+  checkEdits(replies(), args[1] === "versioned")
+end

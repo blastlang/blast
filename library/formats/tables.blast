@@ -1,0 +1,136 @@
+import "std:io" { fail }
+
+// Use stable node numbers while a TOML file reopens tables in different
+// sections. Dotted keys never collide with quoted keys containing dots.
+type TableNode
+  key: text
+  role: text
+  value: JSON
+  first: int = -1
+  last: int = -1
+  next: int = -1
+end
+
+export type TableTree
+  nodes: TableNode[]
+  lookup: int[by text]
+  context: int = 0
+end
+
+export func emptyTree(): TableTree
+  const root = TableNode(key: "", role: "table", value: null)
+
+  return TableTree(nodes: [root], lookup: [])
+end
+
+func appendNode(parent: int, key: text, role: text, value: JSON, mut tree: TableTree)
+  const slot = tree.nodes.length
+
+  let node = tree.nodes[parent]
+
+  if node.last < 0
+    node.first = slot
+  else
+    let previous = tree.nodes[node.last]
+
+    previous.next = slot
+
+    mut tree.nodes.setAt(node.last, previous)
+  end
+
+  node.last = slot
+
+  mut tree.nodes.setAt(parent, node)
+  mut tree.nodes.push(TableNode(key: key, role: role, value: value))
+end
+
+export func bindPath(keys: text[], mode: text, value: JSON, mut tree: TableTree)
+  let parent = mode === "value" ? tree.context : 0
+
+  for i in keys
+    const key = keys[i]
+    const link = text(parent) + "/" + key
+    const final = i + 1 === keys.length
+
+    let child = tree.lookup.getOr(link, -1)
+
+    if child < 0
+      const role = final ? mode : (mode === "value" ? "dotted" : "implicit")
+
+      child = tree.nodes.length
+
+      mut tree.lookup.setAt(link, child)
+      appendNode(parent, key, role, value, mut tree)
+    else
+      let existing = tree.nodes[child]
+
+      if existing.role === "value" || (final && mode === "value")
+        fail("Duplicate or conflicting TOML key.")
+      end
+
+      if final && mode === "table"
+        if existing.role !== "implicit"
+          fail("Duplicate TOML table.")
+        end
+
+        existing.role = "table"
+
+        mut tree.nodes.setAt(child, existing)
+      else if final && mode === "sequence" && existing.role !== "sequence"
+        fail("Expected an array of TOML tables.")
+      else if mode === "value" && existing.role !== "implicit" && existing.role !== "dotted"
+        fail("Cannot redefine a TOML table with a dotted key.")
+      end
+    end
+
+    if tree.nodes[child].role === "sequence"
+      if final
+        appendNode(child, "", "table", JSON(null), mut tree)
+      end
+
+      child = tree.nodes[child].last
+    end
+
+    parent = child
+  end
+
+  if mode !== "value"
+    tree.context = parent
+  end
+end
+
+func renderNode(tree: TableTree, index: int, depth: int): JSON
+  if depth > 96
+    fail("TOML table nesting limit exceeded.")
+  end
+
+  const node = tree.nodes[index]
+
+  if node.role === "value"
+    return node.value
+  end
+
+  const sequence = node.role === "sequence"
+
+  let fields: JSON[by text] = []
+  let items: JSON[] = []
+  let child = node.first
+
+  while child >= 0
+    const value = renderNode(tree, child, depth + 1)
+
+    if sequence
+      mut items.push(value)
+    else
+      mut fields.setAt(tree.nodes[child].key, value)
+    end
+
+    child = tree.nodes[child].next
+  end
+
+  return sequence ? JSON(items) : JSON(fields)
+end
+
+export func renderTree(tree: TableTree): JSON
+  return renderNode(tree, 0, 0)
+end

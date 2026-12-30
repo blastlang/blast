@@ -55,7 +55,7 @@ test ! -s "$work/result"
 grep -qF '"code":"BLAST_LEX"' "$work/error"
 grep -qF '"message":"Close this comment with */."' "$work/error"
 grep -qF '"start":{"offset":16,"line":2,"column":3}' "$work/error"
-reject_test '"code":"BLAST_TEST_EXIT"' 'import { exit } from "std:process"; func stop() exit(0); end test "fake" do stop(); end'
+reject_test '"code":"BLAST_TEST_EXIT"' 'import "std:process" { exit }; func stop() exit(0); end test "fake" do stop(); end'
 expect_lines 'Hello, Ada!
 Hello, 東京!' examples/greeting.blast Ada 東京
 expect_lines '🚆 東京 stop #7
@@ -73,6 +73,10 @@ expect_lines 'One frame covers 0.25 m
 0.3' examples/motion.blast
 ./blast self test examples/motion.blast
 ./blast self test examples/player.blast
+expect_lines '{"revenue":20.25,"firstUnpaid":"B"}' examples/orders.blast
+expect_lines '{"model":{"slope":1.8,"intercept":2},"prediction":11}' examples/fit.blast
+./blast self test examples/fit.blast
+expect_lines '{"package":{"name":"blastc","entry":"src/main.blast","private":true}}' examples/read.blast compiler/dependencies.toml
 ./blast self run tests/compiler/rounding.blast > "$work/rounding"
 cmp tests/oracles/rounding.txt "$work/rounding"
 reject_test '"code":"BLAST_EMPTY_TEST"' 'test "none" do if(false) expect(3+4).toEqual(7); end end'
@@ -87,7 +91,13 @@ grep -qF '"message":"Expected true but got false."' "$work/report"
 grep -qF '"function":"never promise more than we have"' "$work/report"
 grep -qF '"function":"the last item can ship"' "$work/report"
 cat >"$work/events.blast" <<'BLAST'
-log.debug("disabled event");
+const action = "published"
+const quantity = 2
+const credit = 1.25
+const next: text? = nil
+
+log.debug("disabled event", action, extra: secret("also concealed"))
+log.info("ready", action, quantity, credit, next)
 log.warn("entry", password: secret("unpublishable"), who: "👋 \"ok\"");
 print("script");
 test "different execution mode" do
@@ -101,19 +111,30 @@ test "$(cat "$work/result")" = '1 test block(s) passed.'
 "$work/events" >"$work/result" 2>"$work/events.log"
 test "$(cat "$work/result")" = script
 grep -qF '"password":"[redacted]","who":"👋 \"ok\""' "$work/events.log"
-if grep -aEq 'disabled event|unpublishable' "$work/events"; then exit 1; fi
+grep -qF '"action":"published","quantity":2,"credit":1.25,"next":null' "$work/events.log"
+test "$(wc -l < "$work/events.log" | tr -d ' ')" = 2
+if grep -aEq 'disabled event|unpublishable|also concealed' "$work/events"; then exit 1; fi
 if command -v shasum >/dev/null 2>&1; then
   signature=$(shasum -a 256 < "$work/events.blast")
   grep -qF '"source":"'"${signature%% *}"'"' "$work/events.log"
 fi
 /bin/sh tests/check-ui.sh
+/bin/sh tests/check-format.sh
 /bin/sh tests/check-language.sh
+/bin/sh tests/check-editor.sh
+/bin/sh tests/check-core.sh
+/bin/sh tests/check-codegen.sh
 /bin/sh tests/check-laps.sh
 /bin/sh tests/check-bounded.sh
 /bin/sh tests/check-telemetry.sh
 /bin/sh tests/check-parallel.sh
 /bin/sh tests/check-async.sh
+/bin/sh tests/check-lazy.sh
 /bin/sh tests/check-cache.sh
 /bin/sh tests/check-workspace.sh
 /bin/sh tests/check-files.sh self
+/bin/sh tests/check-store.sh
+/bin/sh tests/check-http.sh
+/bin/sh tests/check-board.sh
+/bin/sh tests/check-documents.sh
 printf '%s\n' 'Native program, log, file and mutation contracts passed.'

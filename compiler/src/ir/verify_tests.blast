@@ -1,0 +1,397 @@
+import "./program" { Data, Instruction, Slot, Routine, Unit, routine, emptyUnit }
+import "./verify" { verify }
+
+func problem(fn: Routine): text
+  let unit = emptyUnit()
+
+  mut unit.routines.push(fn)
+
+  try
+    verify(unit)
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+func label(name: text): Instruction
+  return Instruction(op: "label", args: [], target: name)
+end
+
+func edge(names: text[]): Instruction
+  if names.empty?
+    return Instruction(op: "return", args: ["0"])
+  end
+
+  if names.length === 1
+    return Instruction(op: "jump", args: [], target: names[0])
+  end
+
+  return Instruction(op: "branch", args: ["flag"], target: names[0], otherwise: names[1])
+end
+
+func define(): Instruction
+  return Instruction(op: "add", args: ["1", "2"], result: "partial")
+end
+
+func write(value: text): Instruction
+  return Instruction(op: "store", args: ["slot", value])
+end
+
+func read(): Instruction
+  return Instruction(op: "load", args: ["slot"], result: "partial")
+end
+
+func finish(): Instruction
+  return Instruction(op: "return", args: ["partial"])
+end
+
+func badValue(): text
+  return "BLAST_IR Invalid instruction stream in example. partial is unavailable on an incoming path."
+end
+
+func badRead(): text
+  return "BLAST_IR Invalid instruction stream in example. slot may be read before initialization."
+end
+
+func calculation(operation: Instruction, answer: text): Routine
+  let fn = routine("calc", ["x", "out"])
+
+  fn.bounded = true
+  fn.slots = [Slot(name: "slot", words: 1)]
+
+  fn.steps = [
+    Instruction(op: "branch", args: ["out"], target: "start", otherwise: "missing"),
+    label("start"), write("7"), operation,
+    Instruction(op: "publish", args: ["out", answer]),
+    Instruction(op: "return", args: ["0"]),
+    label("missing"),
+    Instruction(op: "return", args: ["1"])
+  ]
+
+  return fn
+end
+
+func malformed(name: text, args: text[]): text
+  let fn = routine("example", [])
+
+  fn.steps = [Instruction(op: "call", target: name, args: args, result: "partial"), finish()]
+
+  return problem(fn)
+end
+
+test "every path to a use must pass through the definition" do
+  // In this graph a path avoiding 'write' reaches 'use' directly or
+  // through 'skip'. Self edges and outgoing edges of 'write' cannot
+  // change the answer. Exercise all 7 x 7 x 7 combinations twice.
+  const edges: text[][] = [
+    [],
+    ["write"],
+    ["skip"],
+    ["use"],
+    ["write", "skip"],
+    ["write", "use"],
+    ["skip", "use"]
+  ]
+
+  let count = 0
+  let bad = 0
+
+  for start of edges
+    for assigned of edges
+      for other of edges
+        const direct = start.contains?("use")
+        const indirect = start.contains?("skip") && other.contains?("use")
+        const missing = direct || indirect
+
+        let fn = routine("example", ["flag"])
+
+        fn.steps = [
+          edge(start), label("write"), define(), edge(assigned),
+          label("skip"), edge(other), label("use"), finish()
+        ]
+
+        expect(problem(fn)).toEqual(missing ? badValue() : "")
+
+        fn.slots = [Slot(name: "slot", words: 1)]
+        fn.steps[2] = write("12")
+        fn.steps[7] = read()
+
+        mut fn.steps.push(finish())
+        expect(problem(fn)).toEqual(missing ? badRead() : "")
+
+        count += 1
+
+        if missing
+          bad += 1
+        end
+      end
+    end
+  end
+
+  expect(count).toEqual(343)
+  expect(bad).toEqual(189)
+end
+
+test "both branches can initialize a slot at different instructions" do
+  let fn = routine("example", ["flag"])
+
+  fn.slots = [Slot(name: "slot", words: 1)]
+
+  fn.steps = [
+    edge(["one", "two"]),
+    label("one"), write("1"), edge(["join"]),
+    label("two"), write("2"), edge(["join"]),
+    label("join"), read(), finish()
+  ]
+
+  expect(problem(fn)).toEqual("")
+end
+
+test "a store after the first read cannot initialize the first loop iteration" do
+  let fn = routine("example", ["flag"])
+
+  fn.slots = [Slot(name: "slot", words: 1)]
+
+  fn.steps = [
+    edge(["loop"]), label("loop"), read(), write("7"), edge(["loop", "done"]), label("done"), finish()
+  ]
+
+  expect(problem(fn)).toEqual(badRead())
+
+  fn.steps = [
+    write("1"), edge(["loop"]), label("loop"), read(), write("7"),
+    edge(["loop", "done"]), label("done"), finish()
+  ]
+
+  expect(problem(fn)).toEqual("")
+end
+
+test "unreachable definitions cannot initialize reachable reads" do
+  let fn = routine("example", [])
+
+  fn.steps = [edge(["use"]), label("dead"), define(), edge(["use"]), label("use"), finish()]
+
+  expect(problem(fn)).toEqual(badValue())
+end
+
+test "long control flow uses an explicit traversal stack" do
+  let fn = routine("example", [])
+
+  mut fn.steps.push(define())
+
+  1000.times do |i|
+    const next = "block" + text(i)
+
+    mut fn.steps.push(edge([next]))
+    mut fn.steps.push(label(next))
+  end
+
+  mut fn.steps.push(finish())
+  expect(problem(fn)).toEqual("")
+end
+
+test "invalid names cannot become backend symbols" do
+  let fn = routine("example", ["a-b"])
+
+  fn.steps = [Instruction(op: "return", args: ["0"])]
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in a-b. Invalid or duplicate name.")
+
+  fn.parameters = ["a", "a"]
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in a. Invalid or duplicate name.")
+end
+
+test "a bounded output stays untouched until the success exit" do
+  let fn = routine("blast_answer", ["out"])
+
+  fn.bounded = true
+
+  fn.steps = [
+    Instruction(op: "branch", args: ["out"], target: "start", otherwise: "missing"),
+    label("start"),
+    Instruction(op: "publish", args: ["out", "42"]),
+    Instruction(op: "return", args: ["0"]),
+    label("missing"),
+    Instruction(op: "return", args: ["1"])
+  ]
+
+  expect(problem(fn)).toEqual("")
+
+  fn.steps[3].args[0] = "1"
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in blast_answer. Publish must immediately precede a successful return.")
+
+  fn.steps[3].args[0] = "0"
+  fn.steps[0].args[0] = "1"
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in blast_answer. Check the output address before the bounded calculation.")
+end
+
+test "bounded local addresses stay in direct loads and stores" do
+  const reason = "BLAST_IR Invalid instruction stream in calc. A bounded slot address cannot be used as a value."
+  const plus = Instruction(op: "checkedAdd", args: ["x", "1"], result: "partial")
+  const leak = Instruction(op: "eq", args: ["x", "slot"], result: "partial")
+
+  expect(problem(calculation(read(), "partial"))).toEqual("")
+  expect(problem(calculation(plus, "partial"))).toEqual("")
+  expect(problem(calculation(read(), "slot"))).toEqual(reason)
+  expect(problem(calculation(write("slot"), "1"))).toEqual(reason)
+  expect(problem(calculation(leak, "partial"))).toEqual(reason)
+end
+
+test "unchecked addition and pointer arithmetic are outside the bounded profile" do
+  const reason = "BLAST_IR Invalid instruction stream in calc. Bounded arithmetic must be checked."
+  const offset = Instruction(op: "offset", args: ["x", "0"], result: "partial")
+
+  expect(problem(calculation(define(), "partial"))).toEqual(reason)
+  expect(problem(calculation(offset, "partial"))).toEqual(reason)
+end
+
+test "the first external call must already have a known signature" do
+  const prefix = "BLAST_IR Invalid instruction stream in example. "
+
+  expect(malformed("bl_len", ["0"])).toEqual("")
+
+  expect(malformed("bl_function", ["7", "0"])).toEqual(
+    prefix + "A function value needs a four-argument entry point."
+  )
+
+  expect(malformed("bl_function", ["&example", "0"])).toEqual(
+    prefix + "A function value needs a four-argument entry point."
+  )
+
+  expect(malformed("rt_byteAt", ["0", "0", "0", "0"])).toEqual("")
+  expect(malformed("bl_len", [])).toEqual(prefix + "Argument count mismatch for bl_len.")
+  expect(malformed("rt_byteAt", ["0", "0"])).toEqual(prefix + "Argument count mismatch for rt_byteAt.")
+  expect(malformed("bl_typo", ["1"])).toEqual(prefix + "Unknown call target bl_typo.")
+  expect(malformed("rt_typo", [])).toEqual(prefix + "Unknown call target rt_typo.")
+end
+
+test "integer operands must spell a complete signed word" do
+  let fn = routine("example", [])
+
+  for input of [
+    "0",
+    "1",
+    "-1",
+    "9223372036854775807",
+    "-9223372036854775808",
+    "1999999999999999999"
+  ]
+    fn.steps = [Instruction(op: "return", args: [input])]
+
+    expect(problem(fn)).toEqual("")
+  end
+
+  const prefix = "BLAST_IR Invalid instruction stream in example. Noncanonical immediate "
+
+  for input of [
+    "-0",
+    "-",
+    "01",
+    "-01",
+    "1.5",
+    "9n",
+    "9223372036854775808",
+    "-9223372036854775809",
+    "10000000000000000000"
+  ]
+    fn.steps = [Instruction(op: "return", args: [input])]
+
+    expect(problem(fn)).toEqual(prefix + input + ".")
+  end
+end
+
+func layoutIssue(data: Data, length: text): text
+  let fn = routine("example", [])
+
+  fn.steps = [
+    Instruction(op: "call", target: "bl_new", args: ["&plan", length], result: "partial"),
+    finish()
+  ]
+
+  try
+    verify(Unit(data: [data], routines: [fn]))
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+test "a record layout describes one slot per field" do
+  const plan = Data(name: "plan", kind: "layout", text: "01")
+  const empty = Data(name: "plan", kind: "layout", text: "0")
+  const bad = "BLAST_IR Invalid instruction stream in plan. Invalid record layout."
+  const prefix = "BLAST_IR Invalid instruction stream in example. "
+
+  expect(layoutIssue(plan, "2")).toEqual("")
+  expect(layoutIssue(empty, "0")).toEqual("")
+  expect(layoutIssue(empty, "1")).toEqual("")
+  expect(layoutIssue(plan, "1")).toEqual(prefix + "Field count disagrees with the record layout.")
+  expect(layoutIssue(plan, "3")).toEqual(prefix + "Field count disagrees with the record layout.")
+  expect(layoutIssue(Data(name: "plan", kind: "layout", text: ""), "0")).toEqual(bad)
+  expect(layoutIssue(Data(name: "plan", kind: "layout", text: "2"), "1")).toEqual(bad)
+
+  expect(layoutIssue(
+    Data(name: "plan", kind: "text", text: "01"),
+    "2"
+  )).toEqual(prefix + "Expected a record layout for &plan.")
+end
+
+test "constant offsets stay inside a multiword slot" do
+  let fn = routine("example", [])
+
+  fn.slots = [Slot(name: "pair", words: 2)]
+
+  for offset of ["0", "1", "-1", "2"]
+    fn.steps = [
+      Instruction(op: "offset", args: ["pair", offset], result: "partial"),
+      finish()
+    ]
+
+    const message = "BLAST_IR Invalid instruction stream in example. Offset outside slot pair."
+
+    expect(problem(fn)).toEqual(offset === "0" || offset === "1" ? "" : message)
+  end
+end
+
+func tagIssue(data: Data[]): text
+  try
+    verify(Unit(data, routines: []))
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+test "a static enum case must refer to an earlier text constant" do
+  const name = Data(name: "label", kind: "text", text: "waiting")
+  const layout = Data(name: "label", kind: "layout", text: "0")
+  const bad = "BLAST_IR Invalid instruction stream in waiting. Invalid enum tag."
+
+  let tag = Data(name: "waiting", kind: "case", text: "&label")
+
+  expect(tagIssue([name, tag])).toEqual("")
+  expect(tagIssue([tag])).toEqual(bad)
+  expect(tagIssue([tag, name])).toEqual(bad)
+  expect(tagIssue([layout, tag])).toEqual(bad)
+
+  tag.line = 1
+
+  expect(tagIssue([name, tag])).toEqual(bad)
+
+  tag.line = 0
+  tag.column = 1
+
+  expect(tagIssue([name, tag])).toEqual(bad)
+
+  tag.column = 0
+  tag.text = "label"
+
+  expect(tagIssue([name, tag])).toEqual(bad)
+end

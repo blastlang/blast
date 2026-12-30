@@ -1,0 +1,187 @@
+// ELF64 relocatable objects for the two little-endian System V targets.
+// A section number is its position in the section table including entry 0.
+import "std:bytes" { pack }
+import "std:io" { fail }
+
+import "./encoding" { appendBytes, chars, half, pad, patchWord, wide, word }
+import "./image" { Image, Reference }
+
+type Section
+  name: text
+  data: int[]
+  kind: int = 1
+  flags: int = 0
+  alignment: int = 8
+  link: int = 0
+  info: int = 0
+  stride: int = 0
+end
+
+func relocationCode(arm: bool, kind: text): int
+  if kind === "pointer"
+    return arm ? 257 : 1
+  else if kind === "call"
+    return arm ? 283 : 4
+  else if kind === "page" && arm
+    return 275
+  else if kind === "pageOff" && arm
+    return 277
+  else if kind === "rip" && !arm
+    return 2
+  end
+
+  fail("BLAST_ELF Invalid relocation " + kind + ".")
+
+  return 0
+end
+
+func relocations(image: Image, refs: Reference[], first: int): int[]
+  let data: int[] = []
+
+  for ref of refs
+    wide(mut data, ref.offset)
+    word(mut data, relocationCode(image.target.arm, ref.kind))
+    word(mut data, image.indices[ref.name] + first)
+    wide(mut data, image.target.arm || ref.kind === "pointer" ? 0 : -4)
+  end
+
+  return data
+end
+
+func symbols(image: Image, mut names: int[]): int[]
+  let data: int[] = []
+
+  // Undefined index 0. On AArch64, mark the start of instructions with $x.
+  wide(mut data, 0)
+  wide(mut data, 0)
+  wide(mut data, 0)
+
+  if image.target.arm && image.code.length !== 0
+    word(mut data, names.length)
+    chars(mut names, "$x")
+    mut names.push(0)
+    word(mut data, 65536)
+    wide(mut data, 0)
+    wide(mut data, 0)
+  end
+
+  for item of image.symbols
+    word(mut data, names.length)
+    chars(mut names, item.name)
+    mut names.push(0)
+
+    const kind = item.section === 0 ? 0 : (item.section === 1 ? 2 : 1)
+
+    mut data.push(kind + (item.global ? 16 : 0))
+    mut data.push(0)
+    half(mut data, item.section)
+    wide(mut data, item.offset)
+    wide(mut data, item.size)
+  end
+
+  return data
+end
+
+func header(arm: bool, count: int, strings: int): int[]
+  let out = [0x7f, 69, 76, 70, 2, 1, 1, 0]
+
+  wide(mut out, 0)
+  half(mut out, 1)
+  half(mut out, arm ? 183 : 62)
+  word(mut out, 1)
+  wide(mut out, 0)
+  wide(mut out, 0)
+  wide(mut out, 0)
+  word(mut out, 0)
+  half(mut out, 64)
+  half(mut out, 0)
+  half(mut out, 0)
+  half(mut out, 64)
+  half(mut out, count)
+  half(mut out, strings)
+
+  return out
+end
+
+export func elf(image: Image): bytes
+  const first = image.target.arm && image.code.length !== 0 ? 2 : 1
+
+  let names = [0]
+
+  const entries = symbols(image, mut names)
+
+  let sections = [Section(name: ".text", data: image.code, flags: 6, alignment: 16)]
+
+  if image.data.length > 0
+    mut sections.push(Section(name: ".data.rel.ro", data: image.data, flags: 3))
+  end
+
+  const table = sections.length + 1 + (image.calls.length > 0 ? 1 : 0) + (image.pointers.length > 0 ? 1 : 0)
+
+  if image.calls.length > 0
+    mut sections.push(Section(
+      name: ".rela.text", data: relocations(image, image.calls, first),
+      kind: 4, flags: 64, info: 1, link: table, stride: 24
+    ))
+  end
+
+  if image.pointers.length > 0
+    mut sections.push(Section(
+      name: ".rela.data.rel.ro", data: relocations(image, image.pointers, first),
+      kind: 4, flags: 64, info: 2, link: table, stride: 24
+    ))
+  end
+
+  const strings = table + 1
+
+  mut sections.push(Section(
+    name: ".symtab", data: entries, kind: 2, link: strings, info: image.locals + first, stride: 24
+  ))
+
+  mut sections.push(Section(name: ".strtab", data: [], kind: 3, alignment: 1))
+  mut sections.push(Section(name: ".note.GNU-stack", data: [], alignment: 1))
+
+  let indices: int[] = []
+
+  for section of sections
+    mut indices.push(names.length)
+    chars(mut names, section.name)
+    mut names.push(0)
+  end
+
+  let out = header(image.target.arm, sections.length + 1, strings)
+  let headers: int[] = []
+
+  for (let k = 0; k < 8; k += 1)
+    wide(mut headers, 0)
+  end
+
+  for i in sections
+    const section = sections[i]
+    const payload = i + 1 === strings ? names : section.data
+
+    pad(mut out, section.alignment)
+    word(mut headers, indices[i])
+    word(mut headers, section.kind)
+    wide(mut headers, section.flags)
+    wide(mut headers, 0)
+    wide(mut headers, out.length)
+    wide(mut headers, payload.length)
+    word(mut headers, section.link)
+    word(mut headers, section.info)
+    wide(mut headers, section.alignment)
+    wide(mut headers, section.stride)
+    appendBytes(mut out, payload)
+  end
+
+  pad(mut out, 8)
+
+  if out.length > 0xffffffff
+    fail("BLAST_ELF Object exceeds the supported file size.")
+  end
+
+  patchWord(mut out, 40, out.length)
+  appendBytes(mut out, headers)
+
+  return pack(out)
+end

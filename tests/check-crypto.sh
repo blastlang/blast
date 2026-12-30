@@ -36,10 +36,14 @@ reject() {
     exit 1
   fi
 }
+# A minimal Linux root may have procfs without the /dev/stdin link.
+# Keep disposable signing keys in the pipeline in either environment.
+key_input=/dev/stdin
+if [ ! -e "$key_input" ] && [ -d /proc/self/fd ]; then key_input=/proc/self/fd/0; fi
 sign_and_verify() {
   private=$("$crypto_tool" genpkey -algorithm "$1")
   printf '%s\n' "$private" | "$crypto_tool" pkey -pubout -outform DER -out "$work/key"
-  printf '%s\n' "$private" | "$crypto_tool" pkeyutl -sign -rawin -inkey /dev/stdin -in "$work/data" -out "$work/signature"
+  printf '%s\n' "$private" | "$crypto_tool" pkeyutl -sign -rawin -inkey "$key_input" -in "$work/data" -out "$work/signature"
   unset private
   "$crypto_tool" pkeyutl -verify -pubin -keyform DER -inkey "$work/key" -sigfile "$work/signature" -in "$work/data" -rawin > /dev/null
   "$work/verify" "$2" "$work/key" "$work/signature" "$work/data" json > "$work/out"

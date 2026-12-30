@@ -1,0 +1,730 @@
+// AArch64. Keep x18 available for the platform. The allocator leaves x0-x8
+// and x16-x17 free for argument setup, addresses and multi-instruction ops.
+import "std:bits" { bitAnd, bitXor, shiftRight }
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:text" { byteLength, sliceBytes, startsWith }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./allocation" { intrinsic, fuses }
+import "./encoding" { word }
+import "./image" { Machine, symbol, label, line, reference, mark, branch }
+
+func reg(n: int): text
+  return n === 31 ? "sp" : "x" + text(n)
+end
+
+func emit(mut m: Machine, bits: int)
+  word(mut m.image.code, bits)
+end
+
+func move(mut m: Machine, dst: int, src: int)
+  if dst !== src
+    emit(mut m, 0xaa0003e0 + src * 65536 + dst)
+
+    if m.listing
+      line(mut m, `mov ${reg(dst)}, ${reg(src)}`)
+    end
+  end
+end
+
+func literal(mut m: Machine, dst: int, value: int)
+  const fill = value < 0 ? 65535 : 0
+
+  let first = true
+
+  for (let shift = 0; shift < 64; shift += 16)
+    const part = bitAnd(shiftRight(value, shift), 65535)
+
+    if part === fill && (!first || (shift < 48 && value !== 0 && value !== -1))
+      continue
+    end
+
+    const invert = first && value < 0
+    const bits = invert ? 65535 - part : part
+    const opcode = first ? (invert ? 0x92800000 : 0xd2800000) : 0xf2800000
+
+    emit(mut m, opcode + shift * 131072 + bits * 32 + dst)
+
+    if m.listing
+      const mnemonic = first ? (invert ? "movn" : "movz") : "movk"
+
+      line(mut m, `${mnemonic} ${reg(dst)}, #${bits}, lsl #${shift}`)
+    end
+
+    first = false
+  end
+end
+
+func plus(mut m: Machine, dst: int, base: int, amount: int, subtract: bool)
+  if amount === 0 && dst === base
+    return
+  end
+
+  const high = quotient(amount, 4096)
+  const low = amount % 4096
+  const opcode = subtract ? 0xd1000000 : 0x91000000
+
+  let source = base
+
+  if high > 0
+    emit(mut m, opcode + 0x400000 + high * 1024 + base * 32 + dst)
+
+    if m.listing
+      line(mut m, `${subtract ? "sub" : "add"} ${reg(dst)}, ${reg(base)}, #${high}, lsl #12`)
+    end
+
+    source = dst
+  end
+
+  if low !== 0 || high === 0
+    emit(mut m, opcode + low * 1024 + source * 32 + dst)
+
+    if m.listing
+      line(mut m, `${subtract ? "sub" : "add"} ${reg(dst)}, ${reg(source)}, #${low}`)
+    end
+  end
+end
+
+func memory(mut m: Machine, load: bool, data: int, base: int, offset: int)
+  let address = base
+  let at = offset
+
+  if offset > 32760
+    plus(mut m, 17, base, offset - offset % 4096, false)
+
+    address = 17
+    at = offset % 4096
+  end
+
+  emit(mut m, (load ? 0xf9400000 : 0xf9000000) + at * 128 + address * 32 + data)
+
+  if m.listing
+    const op = load ? "ldr" : "str"
+    const value = data === 31 ? "xzr" : reg(data)
+
+    line(mut m, `${op} ${value}, [${reg(address)}, #${at}]`)
+  end
+end
+
+func address(mut m: Machine, dst: int, name: text)
+  reference(mut m, "page", name)
+  emit(mut m, 0x90000000 + dst)
+  reference(mut m, "pageOff", name)
+  emit(mut m, 0x91000000 + dst * 33)
+
+  if m.listing
+    const target = m.image.target
+    const entry = symbol(target, name)
+    const upper = target.darwin ? entry + "@PAGE" : entry
+    const lower = target.darwin ? entry + "@PAGEOFF" : ":lo12:" + entry
+
+    line(mut m, `adrp ${reg(dst)}, ${upper}`)
+    line(mut m, `add ${reg(dst)}, ${reg(dst)}, ${lower}`)
+  end
+end
+
+func read(mut m: Machine, name: text, scratch: int): int
+  const tmp = m.frame.bounded && scratch < 2 ? 12 + scratch : scratch
+
+  if immediate(name)
+    literal(mut m, tmp, int(name))
+  else if startsWith(name, "&")
+    address(mut m, tmp, sliceBytes(name, 1, byteLength(name)))
+  else if m.frame.slots.has?(name)
+    plus(mut m, tmp, 31, m.frame.slots[name], false)
+  else
+    const loc = m.frame.locations[name]
+
+    if loc >= 0
+      return loc
+    end
+
+    memory(mut m, true, tmp, 31, -loc - 8)
+  end
+
+  return tmp
+end
+
+func loadInto(mut m: Machine, name: text, dst: int)
+  if immediate(name)
+    literal(mut m, dst, int(name))
+
+    return
+  end
+
+  const src = read(mut m, name, dst)
+
+  move(mut m, dst, src)
+end
+
+func result(m: Machine, name: text): int
+  const loc = m.frame.locations.getOr(name, -1)
+
+  return loc < 0 ? 8 : loc
+end
+
+func save(mut m: Machine, name: text, src: int)
+  if m.frame.locations.has?(name)
+    const loc = m.frame.locations[name]
+
+    if loc < 0
+      memory(mut m, false, src, 31, -loc - 8)
+    else
+      move(mut m, loc, src)
+    end
+  end
+end
+
+func framed(m: Machine): bool
+  return m.frame.calls || m.frame.size !== 0
+end
+
+func prologue(mut m: Machine, fn: Routine)
+  if framed(m)
+    emit(mut m, 0xa9bf7bfd)
+    emit(mut m, 0x910003fd)
+
+    if m.listing
+      line(mut m, "stp x29, x30, [sp, #-16]!")
+      line(mut m, "mov x29, sp")
+    end
+
+    let left = m.frame.size
+
+    while left >= 4096
+      plus(mut m, 31, 31, 4096, true)
+      memory(mut m, false, 31, 31, 0)
+
+      left -= 4096
+    end
+
+    plus(mut m, 31, 31, left, true)
+
+    for i in m.frame.saved
+      memory(mut m, false, m.frame.saved[i], 31, m.frame.saveOffset + i * 8)
+    end
+  end
+
+  for i in fn.parameters
+    const name = fn.parameters[i]
+
+    if m.frame.locations.has?(name)
+      if i < 8
+        save(mut m, name, i)
+      else
+        const dst = result(m, name)
+
+        memory(mut m, true, dst, framed(m) ? 29 : 31, (i - 8) * 8 + (framed(m) ? 16 : 0))
+        save(mut m, name, dst)
+      end
+    end
+  end
+end
+
+func ret(mut m: Machine)
+  emit(mut m, 0xd65f03c0)
+
+  if m.listing
+    line(mut m, "ret")
+  end
+end
+
+func epilogue(mut m: Machine)
+  mark(mut m, "__return")
+
+  for i in m.frame.saved
+    memory(mut m, true, m.frame.saved[i], 31, m.frame.saveOffset + i * 8)
+  end
+
+  plus(mut m, 31, 31, m.frame.size, false)
+  emit(mut m, 0xa8c17bfd)
+
+  if m.listing
+    line(mut m, "ldp x29, x30, [sp], #16")
+  end
+
+  ret(mut m)
+end
+
+func jump(mut m: Machine, name: text)
+  branch(mut m, name, 26, 0x14000000)
+
+  if m.listing
+    line(mut m, "b " + label(m, name))
+  end
+end
+
+func leave(mut m: Machine)
+  if framed(m)
+    jump(mut m, "__return")
+  else
+    ret(mut m)
+  end
+end
+
+func testZero(mut m: Machine, src: int, zero: bool, name: text)
+  branch(mut m, name, 19, (zero ? 0xb4000000 : 0xb5000000) + src)
+
+  if m.listing
+    line(mut m, `${zero ? "cbz" : "cbnz"} ${reg(src)}, ${label(m, name)}`)
+  end
+end
+
+func condition(mut m: Machine, code: int, name: text)
+  branch(mut m, name, 19, 0x54000000 + code)
+
+  if m.listing
+    const codes = [
+      "eq",
+      "ne",
+      "hs",
+      "lo",
+      "mi",
+      "pl",
+      "vs",
+      "vc",
+      "hi",
+      "ls",
+      "ge",
+      "lt",
+      "gt",
+      "le"
+    ]
+
+    line(mut m, "b." + codes[code] + " " + label(m, name))
+  end
+end
+
+func three(mut m: Machine, opcode: int, op: text, dst: int, a: int, b: int)
+  emit(mut m, opcode + b * 65536 + a * 32 + dst)
+
+  if m.listing
+    line(mut m, `${op} ${reg(dst)}, ${reg(a)}, ${reg(b)}`)
+  end
+end
+
+func offset(mut m: Machine, dst: int, a: int, b: int)
+  emit(mut m, 0x8b000c00 + b * 65536 + a * 32 + dst)
+
+  if m.listing
+    line(mut m, `add ${reg(dst)}, ${reg(a)}, ${reg(b)}, lsl #3`)
+  end
+end
+
+func inlineCall(mut m: Machine, step: Instruction, dst: int)
+  const name = step.target
+  const args = step.args
+
+  if name === "bl_len" || name === "rt_byteLength"
+    const src = read(mut m, args[name === "bl_len" ? 0 : 2], 0)
+
+    memory(mut m, true, dst, src, 8)
+  else if name === "rt_floatBits"
+    loadInto(mut m, args[2], dst)
+  else if startsWith(name, "rt_bit")
+    const a = read(mut m, args[2], 0)
+    const b = read(mut m, args[3], 1)
+
+    if name === "rt_bitAnd"
+      three(mut m, 0x8a000000, "and", dst, a, b)
+    else if name === "rt_bitOr"
+      three(mut m, 0xaa000000, "orr", dst, a, b)
+    else
+      three(mut m, 0xca000000, "eor", dst, a, b)
+    end
+  else
+    let base = read(mut m, args[0], 0)
+    let bytes = 32
+
+    if immediate(args[1]) && int(args[1]) >= 0 && int(args[1]) < 4092
+      bytes += int(args[1]) * 8
+    else
+      const index = read(mut m, args[1], 1)
+
+      offset(mut m, 16, base, index)
+
+      base = 16
+    end
+
+    if name === "bl_get"
+      memory(mut m, true, dst, base, bytes)
+    else if name === "bl_slot"
+      plus(mut m, dst, base, bytes, false)
+    else
+      const src = read(mut m, args[2], 2)
+
+      memory(mut m, false, src, base, bytes)
+
+      if step.result !== ""
+        literal(mut m, dst, 0)
+      end
+    end
+  end
+end
+
+func call(mut m: Machine, step: Instruction)
+  for (let i = 8; i < step.args.length; i += 1)
+    const src = read(mut m, step.args[i], 8)
+
+    memory(mut m, false, src, 31, (i - 8) * 8)
+  end
+
+  for (let i = 0; i < 8 && i < step.args.length; i += 1)
+    loadInto(mut m, step.args[i], i)
+  end
+
+  reference(mut m, "call", step.target)
+  emit(mut m, 0x94000000)
+
+  if m.listing
+    line(mut m, "bl " + symbol(m.image.target, step.target))
+  end
+
+  save(mut m, step.result, 0)
+end
+
+func comparison(op: text): int
+  if op === "eq"
+    return 0
+  else if op === "ne"
+    return 1
+  else if op === "ult"
+    return 3
+  else if op === "ugt"
+    return 8
+  else if op === "sge"
+    return 10
+  else if op === "slt"
+    return 11
+  else if op === "sgt"
+    return 12
+  else if op === "sle"
+    return 13
+  end
+
+  fail("BLAST_CODEGEN Unknown Arm64 operation " + op + ".")
+
+  return -1
+end
+
+// D0 and D1 are transient. A canonical zero keeps word equality valid
+// for an underflowed product or a zero divided by a negative number.
+func floating(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
+  const op = step.op
+
+  if op === "floatDiv"
+    testZero(mut m, b, true, step.otherwise)
+  end
+
+  emit(mut m, 0x9e670000 + a * 32)
+  emit(mut m, 0x9e670001 + b * 32)
+
+  if m.listing
+    line(mut m, `fmov d0, ${reg(a)}`)
+    line(mut m, `fmov d1, ${reg(b)}`)
+  end
+
+  if op === "floatOrder"
+    emit(mut m, 0x1e612000)
+    emit(mut m, 0x9a9fd7e0 + dst)
+    emit(mut m, 0xda9fa000 + dst * 33)
+
+    if m.listing
+      line(mut m, "fcmp d0, d1")
+      line(mut m, `cset ${reg(dst)}, gt`)
+      line(mut m, `csinv ${reg(dst)}, ${reg(dst)}, xzr, ge`)
+    end
+
+    return
+  end
+
+  if op === "floatAdd"
+    emit(mut m, 0x1e612800)
+  else if op === "floatSub"
+    emit(mut m, 0x1e613800)
+  else if op === "floatMul"
+    emit(mut m, 0x1e610800)
+  else if op === "floatDiv"
+    emit(mut m, 0x1e611800)
+  else
+    fail("BLAST_CODEGEN Unknown Arm64 float instruction.")
+  end
+
+  emit(mut m, 0x9e660000 + dst)
+  emit(mut m, 0xab000010 + dst * 65568)
+  emit(mut m, 0x9a8003e0 + dst * 65537)
+  emit(mut m, 0xd375fe10)
+  emit(mut m, 0xf11ffe1f)
+
+  if m.listing
+    const name = op === "floatAdd" ? "fadd" : op === "floatSub" ? "fsub" :
+      op === "floatMul" ? "fmul" : "fdiv"
+
+    line(mut m, name + " d0, d0, d1")
+    line(mut m, `fmov ${reg(dst)}, d0`)
+    line(mut m, `adds x16, ${reg(dst)}, ${reg(dst)}`)
+    line(mut m, `csel ${reg(dst)}, xzr, ${reg(dst)}, eq`)
+    line(mut m, "lsr x16, x16, #53")
+    line(mut m, "cmp x16, #2047")
+  end
+
+  condition(mut m, 0, step.target)
+end
+
+func binary(mut m: Machine, op: text, dst: int, a: int, b: int, failure: text)
+  if op === "add"
+    three(mut m, 0x8b000000, "add", dst, a, b)
+  else if op === "xor"
+    three(mut m, 0xca000000, "eor", dst, a, b)
+  else if op === "offset"
+    offset(mut m, dst, a, b)
+  else if op === "checkedItem" || op === "checkedByte"
+    memory(mut m, true, 16, a, 8)
+    emit(mut m, 0xeb10001f + b * 32)
+
+    if m.listing
+      line(mut m, `cmp ${reg(b)}, x16`)
+    end
+
+    condition(mut m, 2, failure)
+
+    if op === "checkedByte"
+      three(mut m, 0x8b000000, "add", 16, a, b)
+      emit(mut m, 0x39408200 + dst)
+
+      if m.listing
+        line(mut m, `ldrb w${dst}, [x16, #32]`)
+      end
+    else
+      offset(mut m, 16, a, b)
+      memory(mut m, true, dst, 16, 32)
+    end
+  else if op === "checkedAdd" || op === "checkedSub"
+    m.overflow = m.overflow || failure === ""
+
+    if op === "checkedAdd"
+      three(mut m, 0xab000000, "adds", dst, a, b)
+    else
+      three(mut m, 0xeb000000, "subs", dst, a, b)
+    end
+
+    condition(mut m, 6, failure === "" ? "__overflow" : failure)
+  else if op === "checkedMul"
+    m.overflow = m.overflow || failure === ""
+
+    three(mut m, 0x9b407c00, "smulh", 16, a, b)
+    three(mut m, 0x9b007c00, "mul", dst, a, b)
+    emit(mut m, 0xeb80fe1f + dst * 65536)
+
+    if m.listing
+      line(mut m, `cmp x16, ${reg(dst)}, asr #63`)
+    end
+
+    condition(mut m, 1, failure === "" ? "__overflow" : failure)
+  else if op === "remainder"
+    m.zero = m.zero || failure === ""
+
+    testZero(mut m, b, true, failure === "" ? "__zero" : failure)
+    three(mut m, 0x9ac00c00, "sdiv", 16, a, b)
+    emit(mut m, 0x9b008200 + a * 1024 + b * 65536 + dst)
+
+    if m.listing
+      line(mut m, `msub ${reg(dst)}, x16, ${reg(b)}, ${reg(a)}`)
+    end
+  else
+    const code = comparison(op)
+
+    emit(mut m, 0xeb00001f + b * 65536 + a * 32)
+    emit(mut m, 0x9a9f07e0 + bitXor(code, 1) * 4096 + dst)
+
+    if m.listing
+      const codes = [
+        "eq",
+        "ne",
+        "hs",
+        "lo",
+        "mi",
+        "pl",
+        "vs",
+        "vc",
+        "hi",
+        "ls",
+        "ge",
+        "lt",
+        "gt",
+        "le"
+      ]
+
+      line(mut m, `cmp ${reg(a)}, ${reg(b)}`)
+      line(mut m, `cset ${reg(dst)}, ${codes[code]}`)
+    end
+  end
+end
+
+func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
+  const a = read(mut m, step.args[0], 0)
+  const right = step.args[1]
+
+  if immediate(right) && int(right) >= -4095 && int(right) <= 4095
+    const n = int(right)
+    const amount = n < 0 ? -n : n
+
+    emit(mut m, (n < 0 ? 0xb100001f : 0xf100001f) + amount * 1024 + a * 32)
+
+    if m.listing
+      line(mut m, `${n < 0 ? "cmn" : "cmp"} ${reg(a)}, #${amount}`)
+    end
+  else
+    const b = read(mut m, right, 1)
+
+    emit(mut m, 0xeb00001f + b * 65536 + a * 32)
+
+    if m.listing
+      line(mut m, `cmp ${reg(a)}, ${reg(b)}`)
+    end
+  end
+
+  const code = comparison(step.op)
+
+  if next === edge.target
+    condition(mut m, bitXor(code, 1), edge.otherwise)
+  else
+    condition(mut m, code, edge.target)
+
+    if next !== edge.otherwise
+      jump(mut m, edge.otherwise)
+    end
+  end
+end
+
+func instruction(mut m: Machine, step: Instruction, next: text)
+  const op = step.op
+  const args = step.args
+  const dst = result(m, step.result)
+
+  if op === "call"
+    if !intrinsic(step.target)
+      call(mut m, step)
+
+      return
+    end
+
+    inlineCall(mut m, step, dst)
+  else if op === "label"
+    mark(mut m, step.target)
+  else if op === "stop"
+    emit(mut m, 0xd4200000)
+
+    if m.listing
+      line(mut m, "brk #0")
+    end
+  else if op === "return"
+    loadInto(mut m, args[0], 0)
+    leave(mut m)
+  else if op === "jump"
+    if step.target !== next
+      jump(mut m, step.target)
+    end
+  else if op === "branch"
+    const cond = read(mut m, args[0], 0)
+
+    if next === step.target
+      testZero(mut m, cond, true, step.otherwise)
+    else
+      testZero(mut m, cond, false, step.target)
+
+      if next !== step.otherwise
+        jump(mut m, step.otherwise)
+      end
+    end
+  else if op === "select"
+    const test = read(mut m, args[0], 0)
+    const yes = read(mut m, args[1], 1)
+    const no = read(mut m, args[2], 2)
+
+    emit(mut m, 0xf100001f + test * 32)
+    emit(mut m, 0x9a801000 + no * 65536 + yes * 32 + dst)
+
+    if m.listing
+      line(mut m, `cmp ${reg(test)}, #0`)
+      line(mut m, `csel ${reg(dst)}, ${reg(yes)}, ${reg(no)}, ne`)
+    end
+  else if op === "load" || op === "store" || op === "publish"
+    let base = 31
+    let at = 0
+
+    if m.frame.slots.has?(args[0])
+      at = m.frame.slots[args[0]]
+    else
+      const address = read(mut m, args[0], 0)
+
+      base = address
+    end
+
+    if op === "load"
+      memory(mut m, true, dst, base, at)
+    else if args[1] === "0"
+      memory(mut m, false, 31, base, at)
+    else
+      const src = read(mut m, args[1], 1)
+
+      memory(mut m, false, src, base, at)
+    end
+  else
+    const a = read(mut m, args[0], 0)
+    const b = read(mut m, args[1], 1)
+
+    if startsWith(op, "float")
+      floating(mut m, step, dst, a, b)
+    else
+      binary(mut m, op, dst, a, b, step.target)
+    end
+  end
+
+  if step.result !== ""
+    save(mut m, step.result, dst)
+  end
+end
+
+export func arm64(mut m: Machine, fn: Routine)
+  prologue(mut m, fn)
+
+  let i = 0
+
+  while i < fn.steps.length
+    const fused = fuses(m.frame, fn.steps, i)
+    const after = i + (fused ? 2 : 1)
+
+    let next = ""
+
+    if after < fn.steps.length && fn.steps[after].op === "label"
+      next = fn.steps[after].target
+    end
+
+    if fused
+      decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+    else
+      instruction(mut m, fn.steps[i], next)
+    end
+
+    i = after
+  end
+
+  if m.overflow
+    mark(mut m, "__overflow")
+    literal(mut m, 0, 2)
+    leave(mut m)
+  end
+
+  if m.zero
+    mark(mut m, "__zero")
+    literal(mut m, 0, 3)
+    leave(mut m)
+  end
+
+  if framed(m)
+    epilogue(mut m)
+  end
+end

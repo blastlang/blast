@@ -5,8 +5,12 @@
 | Goal | Guide |
 |---|---|
 | Run a script or build an executable | [Native builds](NATIVE.md) |
+| Get completion, diagnostics and navigation while you type | [Editor setup](EDITOR.md) |
+| Build a task tracker with a CLI, local store and browser view | [Local applications](APPS.md) |
+| Translate familiar collection queries and async calls | [Writing Blast after TypeScript](TYPESCRIPT.md) |
 | Use records, exact decimals, units and parallel loops | [Language syntax](SYNTAX.md) |
-| Work with strings, files and other built-in operations | [Standard library](../library/README.md) |
+| Extract structured data, documents and spreadsheets | [Files](FILES.md) |
+| Work with text, numbers and other built-in operations | [Standard library](../library/README.md) |
 | Create a project or share a package | [Projects and workspaces](WORKSPACES.md) |
 | Write tests and see which mistakes they catch | [Testing](TESTING.md) and [scoring lab](LAB.md) |
 | Export a calculation for another host | [Bounded functions](BOUNDED.md) |
@@ -16,4 +20,4 @@
 
 ## Work on the toolchain
 
-Trace [one expression](ARCHITECTURE.md) from source to LLVM, then find its implementation in the [compiler map](../compiler/README.md). The [bootstrap guide](BOOTSTRAP.md) explains how the compiler builds itself. Use the [test guide](../tests/README.md) to choose a regression check and the [contributor guide](../CONTRIBUTING.md) to verify the checkout.
+Trace [one expression](ARCHITECTURE.md) from source to machine code, then find its implementation in the [compiler map](../compiler/README.md). The [bootstrap guide](BOOTSTRAP.md) explains how the compiler builds itself. Use the [test guide](../tests/README.md) to choose a regression check and the [contributor guide](../CONTRIBUTING.md) to verify the checkout.

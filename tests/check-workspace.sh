@@ -56,6 +56,9 @@ done
 app="$work/first"
 ./blast new "$app"
 reject BLAST_EXISTS new "$app"
+./blast run --frozen "$app" > "$work/out"
+printf 'Hello, Blast!\n' > "$work/want"
+cmp "$work/out" "$work/want"
 ./blast run --frozen "$app" Ada > "$work/out"
 printf 'Hello, Ada!\n' > "$work/want"
 cmp "$work/out" "$work/want"
@@ -63,13 +66,201 @@ cmp "$work/out" "$work/want"
 mkdir "$work/scripts"
 entry="$work/scripts/main.blast"
 lib="$work/scripts/math.blast"
-printf '%s\n' 'import { double } from "./math"; print(double(13));' > "$entry"
-printf '%s\n' 'import {cycle} from "./main";' > "$lib"
+printf '%s\n' 'import "./math" { double }; print(double(13));' > "$entry"
+printf '%s\n' 'import "./main" { cycle };' > "$lib"
 reject BLAST_CYCLE check "$entry"
 printf '%s\n' 'print("side effect"); export func double(n:int):int return n*2; end' > "$lib"
 reject BLAST_INITIALIZER run "$entry"
 printf '%s\n' 'func double(n:int):int return n*2; end' > "$lib"
 reject BLAST_EXPORT check "$entry"
+
+# A file without exports stays private, even with a single declaration.
+printf '%s\n' 'import "./math" Foo' 'print(Foo(13))' > "$entry"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'type Widget end' > "$lib"
+reject BLAST_EXPORT check "$entry"
+grep -qF 'This file exports nothing.' "$work/error"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+
+# An explicit default can be imported under any available local name.
+cat > "$lib" <<'BLAST'
+func prefix(): text
+  return "Result"
+end
+
+export default type Widget<T>
+  value: T
+
+  func label(): text
+    return prefix()
+  end
+end
+
+test "a module keeps its original name" do
+  expect(Widget(value: 99).value).toEqual(99)
+end
+BLAST
+cat > "$entry" <<'BLAST'
+import "./math" Foo
+
+func result(value: Foo<int>): text
+  return value.label() + " " + text(value.value)
+end
+
+print(result(Foo(value: 42)))
+BLAST
+test "$(./blast "$entry")" = 'Result 42'
+./blast test "$entry"
+./blast graph --json "$entry" > "$work/graph"
+grep -qF '"exports":[],"default":"Widget"' "$work/graph"
+grep -qF '"name":"Widget","as":"Foo","key":"math.blast::Widget"' "$work/graph"
+printf '%s\n' 'func helper() end' >> "$lib"
+test "$(./blast "$entry")" = 'Result 42'
+printf '%s\n' 'import "./math" { Widget as Foo }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+grep -qF 'This is the default export.' "$work/error"
+grep -qF '"text":"Foo","verified":"types"' "$work/error"
+printf '%s\n' 'import "./math" { Widget /* keep */ as Foo }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'import "./math" { Widget, Unknown }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'type Widget end' > "$lib"
+printf '%s\n' 'import "./math" Foo' > "$entry"
+reject BLAST_EXPORT check "$entry"
+printf '%s\n' 'export type Widget end' > "$lib"
+reject BLAST_EXPORT check "$entry"
+grep -qF '"text":"{ Widget as Foo }","verified":"types"' "$work/error"
+printf '%s\n' 'export type Other end' >> "$lib"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'import "./math" { Widgte as Foo }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+grep -qF '"text":"Widget","verified":"types"' "$work/error"
+printf '%s\n' 'export type Widgets end' >> "$lib"
+printf '%s\n' 'import "./math" { Widgetz }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'import "./math" Foo' > "$entry"
+printf '%s\n' 'export type Foo end' > "$lib"
+reject BLAST_EXPORT check "$entry"
+grep -qF '"text":"{ Foo }","verified":"types"' "$work/error"
+printf '%s\n' 'print(unknown)' >> "$entry"
+reject BLAST_EXPORT check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+printf '%s\n' 'export default type Foo end' > "$lib"
+printf '%s\n' 'import "./math" int' 'print(int("33"))' > "$entry"
+reject BLAST_NAME check "$entry"
+printf '%s\n' 'import "./math" real?' > "$entry"
+reject BLAST_PREDICATE check "$entry"
+printf '%s\n' 'import "./math" Foo' > "$entry"
+printf '%s\n' 'test "empty module" do expect(true).toEqual(true) end' > "$lib"
+reject BLAST_EXPORT check "$entry"
+
+# Multiple bindings share the original type, even under different names.
+cat > "$lib" <<'BLAST'
+export enum Choice
+  yes
+  no
+end
+
+export default Choice
+
+export func accepted?(answer: Choice)
+  return answer === Choice.yes
+end
+
+func helper() end
+BLAST
+cat > "$entry" <<'BLAST'
+import "./math" Vote, { Choice as Answer, accepted? as allowed? }
+import "./math" { accepted? as ok? }
+
+const answer: Vote = Answer.yes
+const declined: Answer = Vote.no
+
+print(`${allowed?(answer)} ${ok?(declined)}`)
+BLAST
+test "$(./blast "$entry")" = 'true false'
+./blast graph --json "$entry" > "$work/graph"
+grep -qF '"exports":["Choice","accepted?"],"default":"Choice"' "$work/graph"
+grep -qF '"name":"Choice","as":"Vote","key":"math.blast::Choice"' "$work/graph"
+printf '%s\n' 'import "./math" { helper as wrong }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+printf '%s\n' 'import "./math" Vote' 'import "./math" { Choice as Vote }' > "$entry"
+reject BLAST_NAME check "$entry"
+printf '%s\n' 'import "./math" Vote, { Choice as Vote }' > "$entry"
+reject BLAST_NAME check "$entry"
+printf '%s\n' 'export default accepted?' 'func accepted?(n: int)' '  return n > 0' 'end' > "$lib"
+printf '%s\n' 'import "./math" valid?' 'print(valid?(7))' > "$entry"
+test "$(./blast "$entry")" = true
+printf '%s\n' 'import "./math" { accepted? }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+
+# Renaming the local default cannot switch to a named function.
+cat > "$lib" <<'BLAST'
+export default func start(): text
+  return "default"
+end
+
+export func Widget(): text
+  return "named"
+end
+BLAST
+printf '%s\n' 'import "./math" Widget' 'print(Widget())' > "$entry"
+test "$(./blast "$entry")" = default
+printf '%s\n' 'import "./math" Foo' 'print(Foo())' > "$entry"
+test "$(./blast "$entry")" = default
+printf '%s\n' 'import "./math" Widget as Foo' 'print(Foo())' > "$entry"
+reject BLAST_SYNTAX check "$entry"
+grep -qF '"text":"{ Widget as Foo }","verified":"types"' "$work/error"
+./blast fmt "$entry" > /dev/null
+grep -qFx 'import "./math" { Widget as Foo }' "$entry"
+./blast fmt --check "$entry"
+test "$(./blast "$entry")" = named
+printf '%s\n' 'import "./math" Missing as Foo' 'print(Foo())' > "$entry"
+reject BLAST_SYNTAX check "$entry"
+if grep -qF '"fix":' "$work/error"; then exit 1; fi
+
+printf '%s\n' 'export default async func twice(n: int): int' '  return n * 2' 'end' > "$lib"
+printf '%s\n' 'import "./math" double' 'print(await double(13))' > "$entry"
+test "$(./blast "$entry")" = 26
+
+# Aliases keep the defining module even when two files have identical
+# names, fields and type parameters.
+cat > "$work/scripts/left.blast" <<'BLAST'
+export type Widget<T>
+  value: T
+end
+
+export default Widget
+BLAST
+cp "$work/scripts/left.blast" "$work/scripts/right.blast"
+cat > "$entry" <<'BLAST'
+import "./left" Item, { Widget as Source }
+import "./right" Alternate
+
+func number(row: Item<int>?): int
+  if row.nil?
+    return -1
+  end
+
+  return row.value
+end
+
+const inferred = Source(value: 42)
+const direct: Item<int> = inferred
+
+printJSON([number(direct), number(nil), number(Item(value: 0)), Alternate(value: 7).value])
+BLAST
+test "$(./blast "$entry")" = '[42,-1,0,7]'
+printf '%s\n' 'const wrong: Item<int> = Alternate(value: 42)' >> "$entry"
+reject BLAST_TYPE check "$entry"
+grep -qF 'Expected left.blast::Widget<int>. Got right.blast::Widget<int>.' "$work/error"
+
+printf '%s\n' 'import "./math" { double }; print(double(13));' > "$entry"
 printf '%s\n' 'export func double(n:int):int return n*2 end' > "$lib"
 reject BLAST_SEMICOLON check "$entry"
 grep -qF '"file":"math.blast"' "$work/error"
@@ -79,10 +270,10 @@ printf '%s\n' 'export func double(n:int):int return n*2; end' > "$lib"
 printf '26\n' > "$work/want"
 cmp "$work/out" "$work/want"
 ln -s "$app/src/greet.blast" "$work/scripts/link.blast"
-printf '%s\n' 'import {greet} from "./link";' > "$entry"
+printf '%s\n' 'import "./link" { greet };' > "$entry"
 reject BLAST_BOUNDARY check "$entry"
-printf '%s\n' 'import {greet} from "../first/src/greet";' > "$entry"
+printf '%s\n' 'import "../first/src/greet" { greet };' > "$entry"
 reject BLAST_BOUNDARY check "$entry"
-printf '%s\n' 'import {greet} from "npm:sample";' > "$entry"
+printf '%s\n' 'import "npm:sample" { greet };' > "$entry"
 reject BLAST_PROVIDER check "$entry"
 printf '%s\n' 'Workspace contracts passed.'

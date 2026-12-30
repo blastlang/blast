@@ -1,0 +1,134 @@
+import "std:collections" { Queue, queue, stack }
+
+type Task
+  label: text
+  notes: text[]
+end
+
+func firstValue(left: bool?, right: bool?): text
+  if const value = left
+    return value ? "left true" : "left false"
+  else if const value = right
+    return value ? "right true" : "right false"
+  end
+
+  return "none"
+end
+
+test "each arm has its own binding and false still enters it" do
+  expect(firstValue(false, true)).toEqual("left false")
+  expect(firstValue(true, false)).toEqual("left true")
+  expect(firstValue(nil, false)).toEqual("right false")
+  expect(firstValue(nil, true)).toEqual("right true")
+  expect(firstValue(nil, nil)).toEqual("none")
+end
+
+test "a writable binding edits a separate copy and a constant keeps its source" do
+  let task: Task? = Task(label: "A", notes: ["one"])
+
+  if let copy = task
+    mut copy.notes.push("two")
+    expect(copy.notes).toEqual(["one", "two"])
+    expect(task?.notes).toEqual(["one"])
+  end
+
+  if const old = task
+    task = nil
+
+    expect(old.notes).toEqual(["one"])
+  end
+
+  expect(task).toEqual(nil)
+end
+
+test "a loop reads once per iteration, including the terminal check" do
+  let work = queue([0, 1, 2, 3, 4])
+  let seen: int[] = []
+
+  while let id = mut work.dequeue()
+    if id === 1
+      continue
+    end
+
+    if id === 3
+      break
+    end
+
+    mut seen.push(id)
+  end
+
+  expect(seen).toEqual([0, 2])
+  expect(work.peek()).toEqual(4)
+
+  while const last = mut work.dequeue()
+    mut seen.push(last)
+  end
+
+  expect(seen).toEqual([0, 2, 4])
+  expect(work.empty?).toEqual(true)
+end
+
+func takeFirst(mut work: Queue<Task>): Task?
+  while let task = mut work.dequeue()
+    if task.label === "skip"
+      continue
+    end
+
+    mut task.notes.push("accepted")
+
+    return task
+  end
+
+  return nil
+end
+
+test "a returned record outlives its slot and the source queue" do
+  let tasks = queue([
+    Task(label: "skip", notes: []),
+    Task(label: "keep", notes: ["start"])
+  ])
+
+  const old = tasks
+  const first = takeFirst(mut tasks)
+  const second = takeFirst(mut tasks)
+
+  expect(first?.notes).toEqual(["start", "accepted"])
+  expect(second).toEqual(nil)
+  expect(old.values()[1].notes).toEqual(["start"])
+  expect(tasks.empty?).toEqual(true)
+end
+
+test "a throw releases the active iteration without consuming the next one" do
+  let inbox = stack(["last", "error", "first"])
+  let log: text[] = []
+
+  try
+    while const event = mut inbox.pop()
+      if event === "error"
+        throw `problem with ${event}`
+      end
+
+      mut log.push(event)
+    end
+  catch error
+    mut log.push(error.message)
+  finally
+    mut log.push("closed")
+  end
+
+  expect(log).toEqual(["first", "problem with error", "closed"])
+  expect(inbox.values()).toEqual(["last"])
+end
+
+test "a stored nil ends a drain without discarding the remaining entries" do
+  let inbox = queue<text?>(["", nil, "last"])
+  let log: text[] = []
+
+  while const line = mut inbox.dequeue()
+    mut log.push(line)
+  end
+
+  expect(log).toEqual([""])
+  expect(inbox.length()).toEqual(1)
+  expect(inbox.peek()).toEqual("last")
+end

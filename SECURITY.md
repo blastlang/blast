@@ -10,7 +10,7 @@ Include the smallest example that reproduces the problem, what you expected and 
 
 ## Run code safely
 
-The compiler produces native programs. Builds, test commands and examples can execute code with your account’s permissions. Review changes to the launcher, scripts, runtime and [bootstrapper](bootstrap/native.sh) and its [compiler seed](bootstrap/seed/compiler.ll.gz) before running them. A matching digest can detect damage. Someone who can change both the seed and its digest can make them agree.
+The compiler produces native programs. Builds, test commands and examples can execute code with your account’s permissions. Review changes to the launcher, scripts, runtime and [bootstrapper](bootstrap/native.sh) and its [compiler seed](bootstrap/seed/compiler.c.gz) before running them. A matching digest can detect damage. Someone who can change both the seed and its digest can make them agree.
 
 Run unfamiliar contributions in a disposable environment without access to signing keys, personal files, cloud credentials or deployment services. Start with a fresh checkout and clean build outputs. Treat logs, binaries and patches from contributors as untrusted input.
 

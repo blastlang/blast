@@ -1,0 +1,169 @@
+import "../check/parameters" { signature }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token }
+import "./builder" {
+  State, Value, bind, drop, effect, exitCode, finish, invoke, keep, op, site,
+  stack, store, stringConstant, take, target
+}
+import "./handlers" { joinWorker }
+import "./program" { Data, Instruction, routine }
+
+// Arguments live in the caller until the function returns. All adapters
+// use the same four words, regardless of the source function's arity.
+export func namedFunction(mut s: State, index: int)
+  const decl = s.decls[index]
+  const name = s.prefix + "adapter" + text(s.serial)
+
+  s.serial += 1
+
+  let adapter = routine(name, ["parent", "from", "environment", "inputs"])
+  let args = ["parent", "from"]
+
+  for i in decl.types
+    const slot = "slot" + text(i)
+    const arg = "arg" + text(i)
+
+    mut adapter.steps.push(Instruction(op: "offset", result: slot, args: ["inputs", text(i)]))
+    mut adapter.steps.push(Instruction(op: "load", result: arg, args: [slot]))
+    mut args.push(arg)
+  end
+
+  mut adapter.steps.push(Instruction(op: "call", result: "answer", target: target(s, index), args))
+  mut adapter.steps.push(Instruction(op: "return", args: ["answer"]))
+  mut s.unit.routines.push(adapter)
+  invoke(mut s, "bl_function", ["&" + name, "0"])
+  take(mut s, signature(decl.types, decl.result), s.reg)
+end
+
+export func beginClosure(
+  outer: State,
+  mut body: State,
+  at: Token,
+  name: text,
+  names: Token[],
+  types: text[]
+)
+  body.body = routine(name, ["parent", "from", "environment", "inputs"])
+  body.known = outer.known
+  body.depth = outer.depth
+
+  stack(mut body, "frame", 6)
+  stringConstant(mut body, "<block>")
+  effect(mut body, "bl_enter", ["frame", "parent", "from", body.reg])
+
+  for i in outer.locals
+    const item = outer.locals[i]
+
+    const blocked = item.slot === "#borrowed" ||
+      outer.loops.any? { |loop| loop.exclusive === item.slot }
+
+    const slot = blocked ? "#borrowed" : "closed" + text(i)
+
+    bind(mut body, item.declaration ?? at, item.name, item.kind, false, false, slot)
+  end
+
+  for i in names
+    op(mut body, "offset", ["inputs", text(i)])
+    bind(mut body, names[i], names[i].raw, types[i], false, false, body.reg)
+  end
+end
+
+// Discover captures from actual reads, including reads needed by a nested
+// closure. A field or label with the same spelling never retains a local.
+func capture(mut outer: State, mut body: State): text
+  let used: bool[by text] = []
+
+  for step of body.body.steps
+    for arg of step.args
+      if arg.startsWith?("closed")
+        mut used.setAt(arg, true)
+      end
+    end
+  end
+
+  if used.empty?
+    return "0"
+  end
+
+  const plan = body.prefix + "layout"
+
+  invoke(mut outer, "bl_new", ["&" + plan, text(used.length)])
+
+  const environment = outer.reg
+
+  let fields = ""
+  let steps = [body.body.steps[0]]
+
+  for i in outer.locals
+    const name = "closed" + text(i)
+
+    if !used.has?(name)
+      continue
+    end
+
+    const item = outer.locals[i]
+    const position = text(fields.length)
+
+    op(mut outer, "load", [item.slot])
+
+    if managed(item.kind)
+      effect(mut outer, "bl_keep", [outer.reg])
+    end
+
+    effect(mut outer, "bl_put", [environment, position, outer.reg])
+
+    mut steps.push(Instruction(
+      op: "call",
+      target: "bl_slot",
+      result: name,
+      args: ["environment", position]
+    ))
+
+    fields += managed(item.kind) ? "1" : "0"
+  end
+
+  mut outer.unit.data.push(Data(name: plan, kind: "layout", text: fields))
+
+  for i of 1..<body.body.steps.length
+    mut steps.push(body.body.steps[i])
+  end
+
+  body.body.steps = steps
+
+  return environment
+end
+
+export func endClosure(mut s: State, mut body: State, kind: text)
+  const name = body.body.name
+  const environment = capture(mut s, mut body)
+
+  keep(mut body, body.result)
+  exitCode(mut body, body.result.kind === "void" ? "0" : body.result.code)
+  finish(mut body)
+  joinWorker(mut s, body)
+  invoke(mut s, "bl_function", ["&" + name, environment])
+  take(mut s, kind, s.reg)
+end
+
+export func invokeFunction(mut s: State, at: Token, fn: Value, args: Value[], result: text)
+  // Nested argument calls have finished before the scratch space is used.
+  if args.length > s.taskWords
+    s.taskWords = args.length
+  end
+
+  for i in args
+    op(mut s, "offset", ["taskScratch", text(i)])
+    store(mut s, s.reg, args[i].code)
+  end
+
+  site(mut s, at)
+  invoke(mut s, "bl_invoke", ["frame", s.location, fn.code, args.empty? ? "0" : "taskScratch"])
+  take(mut s, result, s.reg)
+  drop(mut s, fn)
+
+  for arg of args
+    drop(mut s, arg)
+  end
+
+  s.effects += 1
+end

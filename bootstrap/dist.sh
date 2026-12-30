@@ -13,20 +13,22 @@ fi
 cd "$(dirname "$0")/.."
 set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   bootstrap/*.sh compiler/dependencies.toml compiler/dependencies.lock \
-  bootstrap/seed/compiler.ll.gz bootstrap/seed/sha256 \
+  bootstrap/seed/compiler.c.gz bootstrap/seed/sha256 \
   compiler/src/main.blast compiler/src/syntax/*.blast compiler/src/project/*.blast \
-  compiler/src/check/*.blast compiler/src/ir/*.blast compiler/src/lower/*.blast compiler/src/driver/*.blast \
-  library/core.blast library/llvm/*.ll library/llvm/platform/*.ll tools/crypto.blast \
+  compiler/src/check/*.blast compiler/src/ir/*.blast compiler/src/codegen/*.blast compiler/src/lower/*.blast compiler/src/driver/*.blast \
+  library/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h tools/crypto.blast \
   tests/compiler/*.blast tests/runtime/*.blast tests/ui/*/*.blast tests/ui/*/*.stderr \
   examples/*.blast examples/workspace/dependencies.toml examples/workspace/dependencies.lock \
+  examples/board/dependencies.toml examples/board/dependencies.lock examples/board/src/*.blast \
   examples/workspace/apps/*/dependencies.toml examples/workspace/apps/*/src/*.blast \
   examples/workspace/packages/*/dependencies.toml examples/workspace/packages/*/src/*.blast \
   bench/run.sh bench/*.blast \
-  tests/check-native.sh tests/check-ui.sh tests/check-language.sh tests/check-laps.sh tests/check-cross.sh \
+  tests/check-native.sh tests/check-ui.sh tests/check-format.sh tests/check-language.sh tests/check-core.sh tests/check-codegen.sh tests/check-laps.sh tests/check-cross.sh \
   tests/check-crypto.sh tests/check-bounded.sh tests/check-telemetry.sh tests/check-sanitizers.sh \
-  tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh \
-  tests/check-workspace.sh tests/check-bootstrap.sh \
-  tests/async-results.sh tests/path-inputs.sh tests/oracles/laps.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
+  tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh tests/check-documents.sh \
+  tests/check-workspace.sh tests/check-bootstrap.sh tests/check-store.sh tests/check-lazy.sh \
+  tests/check-http.sh tests/check-board.sh tests/local-server.sh tests/check-editor.sh tests/oracles/editor.blast \
+  tests/async-results.sh tests/path-inputs.sh tests/thread-start.sh tests/oracles/laps.blast tests/oracles/series.blast tests/oracles/text.blast tests/oracles/replay.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
 
 # Check every component before copying a nested source or diagnostic fixture.
 for file in "$@"; do

@@ -1,0 +1,355 @@
+import "../check/collections" { element, keyType }
+import "../check/instances" { requireData }
+import "../check/optional" { optional, payload }
+import "../check/parameters" { label }
+import "../check/symbols" { Decl, Variant, findDecl, indexOf, managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  State, Value, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
+  store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable
+}
+import "./enums" { caseAddress, newCase }
+import "./optional" { present }
+import "./program" { routine }
+import "./records" { defaultField, required }
+import "./tables" { newTable, setEntry }
+
+// The compact JSON input and path are borrowed. The caller owns the
+// decoded value, including partially built lists while decoding a row.
+func read(mut s: State, at: Token, kind: text, input: text, path: text)
+  if kind === "JSON"
+    invoke(mut s, "bl_keep", [input])
+  else if kind === "text" || kind === "int" || kind === "bool" ||
+    kind === "float" || kind === "decimal"
+    invoke(mut s, "bl_decode_" + kind, ["frame", "from", input, path])
+  else
+    const name = decoder(mut s, at, kind, false)
+
+    invoke(mut s, name, ["frame", "from", input, path])
+  end
+
+  take(mut s, kind, s.reg)
+end
+
+func returnResult(mut s: State, result: Value)
+  keep(mut s, result)
+  exitCode(mut s, result.code)
+end
+
+func optionalBody(mut s: State, at: Token, kind: text)
+  stringConstant(mut s, "null")
+  invoke(mut s, "bl_equal", ["input", s.reg])
+  branchTo(mut s, s.reg, "missing", "present")
+  mark(mut s, "missing")
+  exitCode(mut s, "0")
+  mark(mut s, "present")
+  read(mut s, at, payload(kind), "input", "path")
+  present(mut s, s.result)
+  returnResult(mut s, s.result)
+end
+
+func fields(
+  mut s: State,
+  at: Token,
+  decl: Decl,
+  member: int,
+  target: text,
+  input: text,
+  path: text
+)
+  const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
+  const offset = member < 0 ? 0 : 1
+
+  stringConstant(mut s, shape.names.join(","))
+  invoke(mut s, "bl_decode_fields", ["frame", "from", input, path, s.reg])
+  take(mut s, "JSON[by text]", s.reg)
+
+  const data = s.result
+
+  for i in shape.names
+    const name = shape.names[i]
+    const kind = decl.types[shape.start + i]
+    const initial = member < 0 ? decl.defaults[i] : at
+    const needed = required(kind, name, initial, member)
+    const dest = text(offset + i)
+    const tag = text(s.serial)
+
+    stringConstant(mut s, "." + name)
+    invoke(mut s, "bl_concat", [path, s.reg])
+    take(mut s, "text", s.reg)
+
+    const child = s.result
+
+    stringConstant(mut s, name)
+
+    invoke(
+      mut s,
+      "bl_decode_field",
+      ["frame", "from", data.code, s.reg, child.code, needed ? "1" : "0"]
+    )
+
+    take(mut s, "JSON?", s.reg)
+
+    const field = s.result
+
+    if !needed
+      branchTo(mut s, field.code, "present" + tag, "default" + tag)
+      mark(mut s, "default" + tag)
+      defaultField(mut s, kind, name, initial, member)
+      keep(mut s, s.result)
+      effect(mut s, "bl_put", [target, dest, s.result.code])
+      jump(mut s, "stored" + tag)
+      mark(mut s, "present" + tag)
+    end
+
+    read(mut s, at, kind, field.code, child.code)
+    keep(mut s, s.result)
+    effect(mut s, "bl_put", [target, dest, s.result.code])
+
+    if !needed
+      jump(mut s, "stored" + tag)
+      mark(mut s, "stored" + tag)
+    end
+
+    drop(mut s, field)
+    drop(mut s, child)
+  end
+
+  drop(mut s, data)
+end
+
+func recordBody(mut s: State, at: Token, index: int)
+  const decl = s.decls[index]
+
+  if !decl.privateFields.empty?
+    complain(at, "BLAST_PRIVATE Cannot decode " + decl.name + " with private fields.")
+  end
+
+  invoke(mut s, "bl_new", ["&" + recordLayout(s.options.core, index), text(decl.types.length)])
+  take(mut s, decl.key, s.reg)
+
+  const record = s.result
+
+  fields(mut s, at, decl, -1, record.code, "input", "path")
+  returnResult(mut s, record)
+end
+
+func enumBody(mut s: State, at: Token, index: int)
+  const decl = s.decls[index]
+  const names = decl.names.map { |name, i| (decl.variants[i].names.empty? ? "." : ":") + name }
+
+  stringConstant(mut s, names.join(","))
+  invoke(mut s, "bl_decode_case", ["frame", "from", "input", "path", s.reg])
+
+  const choice = s.reg
+
+  for i in decl.names
+    op(mut s, "eq", [choice, text(i)])
+    branchTo(mut s, s.reg, "case" + text(i), "next" + text(i))
+    mark(mut s, "case" + text(i))
+    newCase(mut s, index, i)
+
+    const item = s.result
+
+    if !decl.variants[i].names.empty?
+      invoke(mut s, "rt_json_field", ["frame", "from", "input", caseAddress(s, index, i)])
+      take(mut s, "JSON", s.reg)
+
+      const body = s.result
+
+      stringConstant(mut s, "." + decl.names[i])
+      invoke(mut s, "bl_concat", ["path", s.reg])
+      take(mut s, "text", s.reg)
+
+      const path = s.result
+
+      fields(mut s, at, decl, i, item.code, body.code, path.code)
+      drop(mut s, body)
+      drop(mut s, path)
+    end
+
+    returnResult(mut s, item)
+    mark(mut s, "next" + text(i))
+  end
+
+  unreachable(mut s)
+end
+
+func collectionBody(mut s: State, at: Token, kind: text, rows: bool)
+  const item = element(kind)
+  const key = keyType(kind)
+  const table = key !== ""
+
+  let keys = ""
+  let values = ""
+  let output = ""
+
+  if table
+    stringConstant(mut s, "*")
+    invoke(mut s, "bl_decode_fields", ["frame", "from", "input", "path", s.reg])
+    take(mut s, "JSON[by text]", s.reg)
+    invoke(mut s, "bl_get", [s.result.code, "0"])
+
+    keys = s.reg
+
+    invoke(mut s, "bl_get", [s.result.code, "1"])
+  else if rows
+    // JSON Lines has already isolated and checked each row. Read that
+    // list directly, without writing and parsing a second document.
+    invoke(mut s, "bl_keep", ["input"])
+    take(mut s, "JSON[]", s.reg)
+  else
+    invoke(mut s, "bl_decode_array", ["frame", "from", "input", "path"])
+    take(mut s, "JSON[]", s.reg)
+  end
+
+  values = s.reg
+
+  const data = s.result
+
+  invoke(mut s, "bl_len", [values])
+
+  const size = s.reg
+
+  if table
+    newTable(mut s, key, item)
+  else
+    invoke(mut s, "bl_new", [managed(item) ? "1" : "0", size])
+    take(mut s, kind, s.reg)
+  end
+
+  output = s.reg
+
+  stack(mut s, "index", 1)
+  store(mut s, "index", "0")
+  jump(mut s, "loop")
+  mark(mut s, "loop")
+  op(mut s, "load", ["index"])
+
+  const i = s.reg
+
+  op(mut s, "eq", [i, size])
+  branchTo(mut s, s.reg, "finish", "entry")
+  mark(mut s, "entry")
+
+  let name = value("text", "")
+
+  if table
+    invoke(mut s, "bl_get", [keys, i])
+
+    name.code = s.reg
+
+    invoke(mut s, "bl_key_path", ["frame", "from", "path", name.code])
+  else
+    invoke(mut s, "bl_index_path", ["frame", "from", "path", i])
+  end
+
+  take(mut s, "text", s.reg)
+
+  const path = s.result
+
+  if key === "int"
+    invoke(mut s, "bl_decode_key", ["frame", "from", name.code, path.code])
+
+    name = value("int", s.reg)
+  end
+
+  invoke(mut s, "bl_get", [values, i])
+  read(mut s, at, item, s.reg, path.code)
+
+  if table
+    setEntry(mut s, at, output, name, s.result, true)
+  else
+    keep(mut s, s.result)
+    effect(mut s, "bl_put", [output, i, s.result.code])
+  end
+
+  drop(mut s, path)
+  op(mut s, "add", [i, "1"])
+  store(mut s, "index", s.reg)
+  jump(mut s, "loop")
+  mark(mut s, "finish")
+  drop(mut s, data)
+  forget(mut s, output)
+
+  if table
+    op(mut s, "load", [output])
+
+    output = s.reg
+  end
+
+  exitCode(mut s, output)
+end
+
+// Emit one routine per concrete type. Each has its own unwind roots so
+// an invalid nested field releases the completed prefix at every level.
+func decoder(mut s: State, at: Token, kind: text, rows: bool): text
+  const key = rows ? "#rows:" + kind : kind
+  const prior = indexOf(s.decoders, key)
+
+  if prior >= 0
+    return s.prefix + "read" + text(prior)
+  end
+
+  const name = s.prefix + "read" + text(s.decoders.length)
+  const caller = s.body
+  const roots = s.roots
+  const words = s.taskWords
+
+  mut s.decoders.push(key)
+
+  s.body = routine(name, ["parent", "from", "input", "path"])
+  s.roots = []
+  s.taskWords = 0
+
+  stack(mut s, "frame", 6)
+  stringConstant(mut s, "decode " + label(kind))
+  effect(mut s, "bl_enter", ["frame", "parent", "from", s.reg])
+
+  if optional(kind)
+    optionalBody(mut s, at, kind)
+  else if element(kind) !== ""
+    collectionBody(mut s, at, kind, rows)
+  else if kind === "text" || kind === "int" || kind === "bool" ||
+    kind === "float" || kind === "decimal" || kind === "JSON"
+    read(mut s, at, kind, "input", "path")
+    returnResult(mut s, s.result)
+  else
+    const index = findDecl(s.decls, kind)
+
+    if index >= 0 && s.decls[index].role === "type"
+      recordBody(mut s, at, index)
+    else if index >= 0 && s.decls[index].role === "enum"
+      enumBody(mut s, at, index)
+    else
+      complain(at, "BLAST_JSON Cannot decode JSON into " + label(kind) + ".")
+    end
+  end
+
+  finish(mut s)
+
+  s.body = caller
+  s.roots = roots
+  s.taskWords = words
+
+  return name
+end
+
+export func decode(mut s: State, at: Token, kind: text, input: Value)
+  if kind.contains?("~")
+    requireData(s.decls, kind, at)
+    drop(mut s, input)
+
+    s.result = value(kind, "0")
+
+    return
+  end
+
+  const name = decoder(mut s, at, kind, input.kind === "JSON[]")
+
+  site(mut s, at)
+  stringConstant(mut s, "$")
+  invoke(mut s, name, ["frame", s.location, input.code, s.reg])
+  take(mut s, kind, s.reg)
+  drop(mut s, input)
+end

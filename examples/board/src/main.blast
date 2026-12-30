@@ -1,0 +1,108 @@
+import "std:io" { readText, warn }
+import "std:json" { parseJSON }
+import "std:process" { envOr, exit }
+import "std:store" { Store, store }
+
+import "./board" { Board, emptyBoard, sampleBoard }
+import "./commands" { command }
+import "./web" startServer
+
+func usage()
+  print(`Blast Board
+
+  blast-board list [search]
+  blast-board serve [port]
+  blast-board add "Task title" [high|normal|low]
+  blast-board move ID planned|active|done
+  blast-board edit ID "New title" [high|normal|low]
+  blast-board archive ID
+  blast-board archived [search]
+  blast-board restore ID
+  blast-board json
+  blast-board import FILE
+  blast-board demo
+
+Set BLAST_BOARD_FILE to use a different file. The default is ~/.blast-board.json.`)
+end
+
+func boardPath(): text
+  const path = envOr("BLAST_BOARD_FILE", "")
+
+  if !path.empty?
+    return path
+  end
+
+  const home = envOr("HOME", "")
+
+  if home.empty?
+    throw "Set BLAST_BOARD_FILE before using the board."
+  end
+
+  return home + "/.blast-board.json"
+end
+
+func list(board: Board, query: text, archived: bool)
+  const tasks = board.visible(query, archived)
+
+  if tasks.empty?
+    if !query.empty?
+      print("No matching tasks.")
+    else if archived
+      print("The archive is empty.")
+    else
+      print("No tasks yet. Try blast-board add \"My first task\"")
+    end
+
+    return
+  end
+
+  for task of tasks
+    print(`#${task.id}  ${task.stage}  ${task.priority}  ${task.title}`)
+  end
+end
+
+func initialize(storage: Store<Board>, source: Board)
+  const board = source.checked().with(revision: source.revision + 1)
+
+  if !storage.compareAndSet(emptyBoard(), board)
+    throw "Import needs an empty board. Set BLAST_BOARD_FILE to a new location."
+  end
+
+  list(board, "", false)
+end
+
+func main(words: text[])
+  const action = words.first ?? "list"
+
+  if action === "help" || action === "--help"
+    usage()
+
+    return
+  end
+
+  const storage = store(boardPath(), emptyBoard())
+
+  if (action === "list" || action === "archived") && words.length <= 2
+    list(storage.read().checked(), words.get(1) ?? "", action === "archived")
+  else if action === "serve" && words.length <= 2
+    startServer(int(words.get(1) ?? "7331"), storage)
+  else if action === "json" && words.length === 1
+    printJSON(storage.read().checked())
+  else if action === "demo" && words.length === 1
+    initialize(storage, sampleBoard())
+  else if action === "import" && words.length === 2
+    initialize(storage, parseJSON<Board>(readText(words[1])))
+  else
+    const change = command(words)
+    const saved = storage.update { |board| board.checked().apply(change) }
+
+    print(`Saved revision ${saved.revision}.`)
+  end
+end
+
+try
+  main(args)
+catch error
+  warn(error.message)
+  exit(1)
+end

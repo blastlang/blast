@@ -1,0 +1,199 @@
+import "std:fs" { canonicalPath, pathKind }
+import "std:text" { byteAt, sliceBytes }
+import "std:url" { decodeComponent, encodeComponent }
+
+import "../project/manifest" { child }
+import "../project/workspace" { Project, bufferedProject, parent }
+import "../syntax/diagnostics" { Token, character, endpoint }
+
+func clientPath(uri: text): text
+  if uri.startsWith?("untitled:")
+    return ""
+  end
+
+  if !uri.startsWith?("file:///") && !uri.startsWith?("file://localhost/")
+    throw "Expected a local file URI."
+  end
+
+  const start = uri.startsWith?("file:///") ? 7 : 16
+  const path = decodeComponent(sliceBytes(uri, start, uri.byteLength))
+
+  if !path.endsWith?(".blast") || path.contains?("\u0000")
+    throw "Expected a Blast source file."
+  end
+
+  return path
+end
+
+func filePath(uri: text): text
+  const path = clientPath(uri)
+
+  if path.empty?
+    return ""
+  end
+
+  if pathKind(path) === "missing"
+    const folder = parent(path)
+    const name = path.split("/").last ?? ""
+
+    if pathKind(folder) === "missing"
+      throw "Choose an existing directory for a new file."
+    end
+
+    const base = canonicalPath(folder)
+
+    if pathKind(base) !== "directory"
+      throw "Expected a directory for a new file."
+    end
+
+    return child(base, name)
+  end
+
+  const result = canonicalPath(path)
+
+  if pathKind(result) !== "file"
+    throw "Expected a regular file."
+  end
+
+  return result
+end
+
+export func fileURI(path: text): text
+  return "file://" + path.split("/").map(encodeComponent).join("/")
+end
+
+// Preserve the editor's workspace spelling across a directory alias.
+// All resolution and package checks use the canonical paths.
+export func relatedURI(uri: text, root: text, entry: text, file: text): text
+  const path = clientPath(uri)
+
+  if path.endsWith?("/" + entry)
+    const stop = path.byteLength - entry.byteLength - 1
+    const folder = stop === 0 ? "/" : sliceBytes(path, 0, stop)
+
+    if pathKind(folder) !== "missing" && canonicalPath(folder) === root
+      return fileURI(child(folder, file))
+    end
+  end
+
+  return fileURI(child(root, file))
+end
+
+// Line and character are zero based, and characters count UTF-16 code
+// units. A non-BMP scalar advances by two, but it cannot be split.
+export func byteOffset(source: text, point: JSON): int
+  const line = point.line.int()
+  const column = point.character.int()
+
+  if line < 0 || column < 0
+    throw "Negative document position."
+  end
+
+  let row = 0
+  let unitsInLine = 0
+  let i = 0
+
+  while i < source.byteLength
+    const c = byteAt(source, i)
+
+    if c >= 128 && c < 192
+      i += 1
+
+      continue
+    end
+
+    if row === line && (unitsInLine === column || c === 10 || c === 13)
+      return i
+    end
+
+    if c === 13 || c === 10
+      row += 1
+      unitsInLine = 0
+
+      if c === 13 && i + 1 < source.byteLength && byteAt(source, i + 1) === 10
+        i += 1
+      end
+    else if row === line
+      unitsInLine += c >= 240 ? 2 : 1
+
+      if unitsInLine > column
+        throw "An edit cannot split a Unicode scalar."
+      end
+    end
+
+    i += 1
+  end
+
+  if line !== row
+    throw "Line outside the document."
+  end
+
+  return i
+end
+
+export func tokenSpan(t: Token): JSON
+  const line = t.line - 1
+  const column = character(t)
+
+  return {start: {line, character: column}, end: endpoint(t.raw, line, column)}
+end
+
+export func replace(source: text, range: JSON, replacement: text): text
+  const first = byteOffset(source, range.start)
+  const stop = byteOffset(source, range.end)
+
+  if stop < first
+    throw "Reversed editor range."
+  end
+
+  return sliceBytes(source, 0, first) + replacement + sliceBytes(source, stop, source.byteLength)
+end
+
+export type Document
+  uri: text
+  path: text
+  version: int
+  source: text
+
+  func changed(version: int, changes: JSON[]): Document
+    let source = this.source
+
+    for change of changes
+      const value = change.text.text()
+
+      if const range = change.get("range")
+        source = replace(source, range, value)
+      else
+        source = value
+      end
+    end
+
+    return this.with(version, source)
+  end
+end
+
+export func document(item: JSON): Document
+  const uri = item.uri.text()
+
+  return Document(uri, path: filePath(uri), version: item.version.int(), source: item.text.text())
+end
+
+export func projectFor(doc: Document, open: Document[by text]): Project
+  let buffers: text[by text] = []
+
+  for other of open.values()
+    if !other.path.empty?
+      mut buffers.setAt(other.path, other.source)
+    end
+  end
+
+  const entry = doc.path.empty? ? "/.blast-unsaved/untitled.blast" : doc.path
+
+  mut buffers.setAt(entry, doc.source)
+
+  if !doc.path.empty?
+    return bufferedProject(entry, buffers)
+  end
+
+  return Project(root: parent(entry), entry, manifests: [], owner: -1, hash: "", buffers)
+end

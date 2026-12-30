@@ -1,0 +1,59 @@
+import "std:fs" { readTextIfPresent, commitText }
+import "std:json" { parseJSON }
+import "std:time" { monotonicNanos, sleep }
+
+export type Store<T: JSONData>
+  private path: text
+  private initial: T
+
+  private func decode(source: text?): T
+    if const contents = source
+      return parseJSON<T>(contents)
+    end
+
+    return this.initial
+  end
+
+  func read(): T
+    return this.decode(readTextIfPresent(this.path))
+  end
+
+  func compareAndSet(expected: T, replacement: T): bool
+    const source = readTextIfPresent(this.path)
+
+    if this.decode(source) !== expected
+      return false
+    end
+
+    return commitText(this.path, source, toJSON(replacement) + "\n")
+  end
+
+  // A concurrent writer can win between reading and committing.
+  // Reapply the caller's transformation to the new value in that case.
+  func update(change: (T) => T): T
+    let delay = 50
+
+    for attempt of 0..<64
+      const source = readTextIfPresent(this.path)
+      const replacement = change(this.decode(source))
+
+      if commitText(this.path, source, toJSON(replacement) + "\n")
+        return replacement
+      end
+
+      if attempt < 63
+        sleep((delay + monotonicNanos() % delay).us)
+
+        if delay < 5_000
+          delay *= 2
+        end
+      end
+    end
+
+    throw "The file kept changing. Try the update again."
+  end
+end
+
+export func store<T: JSONData>(path: text, initial: T): Store<T>
+  return {path, initial}
+end

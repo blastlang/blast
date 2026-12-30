@@ -1,0 +1,201 @@
+type Order
+  sku: text
+  amount: int
+end
+
+func cost(order: Order?): int
+  if order === nil
+    return -1
+  end
+
+  return order.amount
+end
+
+func canShip?(order: Order?, stock: int?)
+  return order !== nil && stock !== nil && order.amount > 0 && stock > 0
+end
+
+func decision(order: Order?, stock: int?): text
+  if nil === order || stock === nil
+    return "incomplete"
+  else if stock === 0
+    return "empty"
+  end
+
+  return `${order.sku} × ${stock}`
+end
+
+test "a nil check works on either side and protects later operands" do
+  const order = Order(sku: "M", amount: 8)
+
+  expect(cost(nil)).toEqual(-1)
+  expect(cost(order)).toEqual(8)
+  expect(canShip?(order, 1)).toEqual(true)
+  expect(canShip?(nil, 1)).toEqual(false)
+  expect(canShip?(order, 0)).toEqual(false)
+  expect(canShip?(order, nil)).toEqual(false)
+  expect(decision(nil, 2)).toEqual("incomplete")
+  expect(decision(order, nil)).toEqual("incomplete")
+  expect(decision(order, 0)).toEqual("empty")
+  expect(decision(order, 3)).toEqual("M × 3")
+end
+
+func price(quantity: int?, cost: int?): int
+  if quantity !== nil && cost !== nil
+    return quantity * cost
+  end
+
+  return -1
+end
+
+func score(value: int?): int
+  return value === nil ? -1 : value * 2
+end
+
+func describe(enabled: bool?, name: text?): text
+  if !(enabled === nil) && nil !== name
+    return enabled ? name : "disabled"
+  end
+
+  return "unknown"
+end
+
+test "false, zero and empty text are present values" do
+  expect(price(2, 9)).toEqual(18)
+  expect(price(nil, 9)).toEqual(-1)
+  expect(price(0, 9)).toEqual(0)
+  expect(score(nil)).toEqual(-1)
+  expect(score(0)).toEqual(0)
+  expect(score(23)).toEqual(46)
+  expect(describe(false, "ok")).toEqual("disabled")
+  expect(describe(true, "")).toEqual("")
+  expect(describe(true, nil)).toEqual("unknown")
+  expect(describe(nil, "ok")).toEqual("unknown")
+end
+
+func requireOrder(order: Order?): text
+  if order === nil
+    throw "missing order"
+  end
+
+  try
+    const list = [order]
+
+    return list.map { |item| item.sku + order.sku }.join(" ")
+  catch
+    return order.sku
+  end
+end
+
+test "a checked value survives a capture and typed recovery" do
+  expect(requireOrder(Order(sku: "X", amount: 1))).toEqual("XX")
+
+  let issue = "unexpected"
+
+  try
+    issue = requireOrder(nil)
+  catch error
+    issue = error.message
+  end
+
+  expect(issue).toEqual("missing order")
+end
+
+func subtotal(values: int?[]): int
+  let total = 0
+
+  for value of values
+    if value === nil
+      continue
+    end
+
+    total += value
+  end
+
+  return total
+end
+
+func viaLoop(value: int?): int
+  while value !== nil
+    return value + 1
+  end
+
+  return 0
+end
+
+test "loop bindings are checked anew on every iteration" do
+  expect(subtotal([1, nil, 2, nil, 3])).toEqual(6)
+  expect(subtotal([])).toEqual(0)
+  expect(viaLoop(nil)).toEqual(0)
+  expect(viaLoop(0)).toEqual(1)
+end
+
+func bothPaths(order: Order?, useAmount: bool): text
+  if useAmount
+    if order === nil
+      return "amount unavailable"
+    end
+  else
+    if order === nil
+      return "sku unavailable"
+    end
+  end
+
+  return useAmount ? text(order.amount) : order.sku
+end
+
+test "a join retains only facts true along every incoming path" do
+  const item = Order(sku: "T", amount: 50)
+
+  expect(bothPaths(item, false)).toEqual("T")
+  expect(bothPaths(item, true)).toEqual("50")
+  expect(bothPaths(nil, false)).toEqual("sku unavailable")
+  expect(bothPaths(nil, true)).toEqual("amount unavailable")
+end
+
+test "a checked snapshot stays valid when its original binding changes" do
+  let current: Order? = Order(sku: "A", amount: 4)
+
+  const saved = current
+
+  if saved !== nil
+    current = nil
+
+    expect(saved.amount).toEqual(4)
+    expect(current).toEqual(nil)
+  end
+end
+
+func summary(order: Order?, paid: bool?): text
+  if order.nil? || paid.nil?
+    return "unknown"
+  end
+
+  return paid ? order.sku : "unpaid"
+end
+
+func available?(count: int?)
+  return count.present? && count > 0
+end
+
+test "optional questions narrow immutable values and preserve zero, false and empty text" do
+  const empty = Order(sku: "", amount: 0)
+  const sample: int?[] = [0, nil, 4]
+  const saved = sample.first
+
+  expect(summary(nil, true)).toEqual("unknown")
+  expect(summary(empty, nil)).toEqual("unknown")
+  expect(summary(empty, true)).toEqual("")
+  expect(summary(empty, false)).toEqual("unpaid")
+  expect(available?(nil)).toEqual(false)
+  expect(available?(0)).toEqual(false)
+  expect(available?(1)).toEqual(true)
+  expect(sample.select { |v| v.present? }).toEqual([0, 4])
+  expect(saved.present? && saved.present? && saved === 0).toEqual(true)
+  expect(saved.nil? ? -1 : saved * 2).toEqual(0)
+  expect(!sample.get(1).present?).toEqual(true)
+  expect(sample.get(1).nil?()).toEqual(true)
+  expect(sample.get(9).nil?).toEqual(true)
+  expect("".get(0).nil?).toEqual(true)
+  expect(["": false].get("").present?).toEqual(true)
+end

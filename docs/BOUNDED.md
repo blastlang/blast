@@ -6,7 +6,7 @@ Compile a small integer calculation into an object that an existing application 
 
 ```blast
 export func inRange(value: int, minimum: int, maximum: int): bool
-  return minimum <= value && value <= maximum;
+  return minimum <= value && value <= maximum
 end
 ```
 
@@ -21,13 +21,13 @@ work="$(mktemp -d)"
 ./blast build --profile bounded --target x86_64-none-elf bench/sensor.blast -o "$work/x64.o"
 ```
 
-By default the compiler targets the host and emits an object. `--emit llvm` and `--emit asm` expose the intermediate representation and target assembly. The JSON build report contains the source and artifact SHA-256, selected target, exported symbols and parameter order. The caller supplies the entry point and links the object. Use ordinary `./blast build` for an executable.
+By default the compiler targets the host and emits an object. `--emit ir` and `--emit asm` expose the intermediate representation and target assembly. The JSON build report contains the source and artifact SHA-256, selected target, exported symbols and parameter order. The caller supplies the entry point and links the object. Use ordinary `./blast build` for an executable.
 
 ## Accepted programs
 
 One self-contained file can define multiple exported functions. Each accepts at most 16 read-only `int` or `bool` arguments and returns an explicit `int` or `bool`. Use up to 64 local bindings, 12 nested conditional blocks and 512 body tokens per function. The profile supports assignments, checked addition, subtraction, multiplication, signed remainder, comparisons, short-circuit logic and conditional expressions.
 
-Imports, calls, recursion, loops, heap values, decimal arithmetic, global scripts and test blocks belong in hosted files. The [telemetry harness](../bench/telemetry.blast) imports the same calculation for higher-level testing. The [native caller](../tests/check-bounded.sh) also executes the actual exported object against [separate vectors](../tests/oracles/bounded.txt).
+Generic functions, imports, calls, recursion, loops, heap values, decimal arithmetic, global scripts and test blocks belong in hosted files. The compiler rejects type parameters even when the function body leaves them unused. The [telemetry harness](../bench/telemetry.blast) imports the same calculation for higher-level testing. The [native caller](../tests/check-bounded.sh) also executes the actual exported object against [separate vectors](../tests/oracles/bounded.txt).
 
 ## Calling convention
 
@@ -45,6 +45,6 @@ A non-null pointer still needs valid storage for the entire call. The caller own
 
 ## Evidence and limits
 
-`/bin/sh tests/check-bounded.sh` checks the host ABI, including an unaligned output address, short-circuit behavior, invalid input, boundary arithmetic and untouched error destinations. `/bin/sh tests/check-cross.sh` checks the ARM64 and x86-64 ELF headers and compares object bytes from separate builds. These checks have run on macOS arm64. The ELF objects still need execution on the intended targets.
+`/bin/sh tests/check-bounded.sh` checks the host ABI, including an unaligned output address, 16 input arguments, short-circuit behavior, invalid input, boundary arithmetic and untouched error destinations. It runs the same vectors through direct machine code, assembled output and portable C. On Linux it also links the matching freestanding ELF objects into the caller. `/bin/sh tests/check-cross.sh` checks the ARM64 and x86-64 ELF headers and compares object bytes from separate builds. Virtualized and emulated Linux runs exercise the calling convention. A deployment on bare hardware still needs its own integration tests.
 
-The object depends on the target ABI and LLVM code generator. Applications with hard deadlines need separate analysis of their complete call path, memory layout, interrupts and scheduling on the actual hardware. Safety-critical work also needs independent assurance and traceability. See [NASA software assurance and safety](https://standards.nasa.gov/standard/NASA/NASA-STD-87398) and the [software engineering requirements](https://nodis3.gsfc.nasa.gov/displayDir.cfm?c=7150&s=2D&t=NPR). Blast has no flight or safety certification.
+The object depends on the target ABI and the [Blast code generator](../compiler/src/codegen). Applications with hard deadlines need separate analysis of their complete call path, memory layout, interrupts and scheduling on the actual hardware. Safety-critical work also needs independent assurance and traceability. See [NASA software assurance and safety](https://standards.nasa.gov/standard/NASA/NASA-STD-87398) and the [software engineering requirements](https://nodis3.gsfc.nasa.gov/displayDir.cfm?c=7150&s=2D&t=NPR). Blast has no flight or safety certification.

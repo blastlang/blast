@@ -1,0 +1,163 @@
+# Reading data and documents
+
+[Runnable reader](../examples/read.blast) · [Standard library](../library/README.md) · [Format tests](../tests/compiler/documents.blast)
+
+Start with a file from this checkout.
+
+```blast
+import "std:files" { readData }
+
+const manifest = readData("compiler/dependencies.toml")
+const name = manifest.package.name.text()
+const entry = manifest.package.entry.text()
+
+printJSON({name, entry})
+```
+
+The output is `{"name":"blastc","entry":"src/main.blast"}`. Try a different input with `./blast examples/read.blast path`. This command prints the extracted data, so choose a file whose contents you want on stdout.
+
+`readData(path)` selects a reader by the case-insensitive file extension. Without a result annotation it returns a `JSON` value. Use a specific reader when you know the type or the path has no extension. Text formats use UTF-8. The structured readers remove a leading byte order mark. Use `readText` for the original UTF-8 text or `readBytes` for the exact bytes.
+
+| Extensions | Function in `std:files` | Result |
+|---|---|---|
+| `.json` | `readJSON` | A validated JSON value. Duplicate keys are rejected. |
+| `.jsonl`, `.ndjson` | `readJSONLines` | A `JSON[]` with one value per line. A blank line is an error. `readData` wraps the list as a JSON array. |
+| `.yaml`, `.yml` | `readYAML` | One document with mappings, sequences and typed scalars. |
+| `.toml` | `readTOML` | Tables, nested keys, arrays and arrays of tables. Dates and times are text. |
+| `.xml` | `readXML` | An element with `name`, `attributes` and ordered `children`. Children can be strings or elements. |
+| `.csv`, `.tsv` | `readCSV`, `readTSV` | Rows of text cells, including the first row. `readRecords` uses the first row as field names. |
+| `.txt`, `.md`, `.log` | `readDocument` | UTF-8 text. |
+| `.pdf` | `readPDF` | Extracted page text in page order. |
+| `.doc`, `.docx` | `readDOC`, `readDOCX` | Text from the main document. |
+| `.xls`, `.xlsx` | `readXLS`, `readXLSX` | An object keyed by worksheet name. Each sheet contains rows of cells. |
+
+`readDocument` also accepts PDF, DOC and DOCX files and returns `text` directly. With `readData` the same text is a JSON string. Extract it with `.text()`. An unknown extension raises a catchable error.
+
+## Read a typed value
+
+To read a file only when needed, use `const catalog = lazy { readJSON<Catalog>(path) }`. The first `catalog.value` reads the file. Copies share that result or the original error. See the [catalog walkthrough](SYNTAX.md#lazy-values).
+
+Give the result a type to check the document while reading it. The same rule applies to `parseJSON` and the structured file readers.
+
+```blast
+import "std:json" { parseJSON }
+
+type Task
+  title: text
+  done: bool = false
+  note: text?
+end
+
+type Agenda
+  tasks: Task[]
+end
+
+const raw = `{"tasks":[{"title":"Write tests"},{"title":"Ship","done":true}]}`
+const agenda: Agenda = parseJSON(raw)
+
+printJSON(agenda.tasks.select { |task| !task.done })
+```
+
+This prints `[{"title":"Write tests","done":false,"note":null}]`. The explicit spelling is `parseJSON<Agenda>(raw)`. An omitted field gets its declared default, or `nil` if optional. A supplied `null` needs an optional field or a dynamic `JSON` field. A missing required field, extra field or mismatched value fails the read. For example, a number in the second title gives `Expected text at $.tasks[1].title.` Catch this error with [try and catch](SYNTAX.md#async-calls-and-errors).
+
+The supported types are `text`, `bool`, `int`, `decimal`, `float`, `JSON`, optional values, lists, tables, records with public fields and enums. A plain case is a string. A case with data uses a single key with its field object as the value. Integer table keys must use canonical decimal spelling. In a generic reader or store, declare `T: JSONData` to require a type with both an encoder and a decoder.
+
+Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. CSV and TSV cells remain text, so a column holding digits needs a text field and an explicit conversion. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
+
+## Query a value
+
+```blast
+import "std:json" { parseJSON }
+
+const event = parseJSON(`{"items":[{"cost":1.25},{"cost":3.5}],"ok":true}`)
+const total = event.items.values().sum { |item| item.cost.decimal() }
+
+printJSON({ok: event.ok.bool(), total})
+```
+
+`printJSON` writes `{"ok":true,"total":4.75}` with a newline. `toJSON(value)` gives the serialized text. `JSON(value)` keeps a structured value inside another object. Pass serialized input to `parseJSON`.
+
+- Use `event.items` or `event["items"]` for fields. Brackets also handle keys such as `"length"` that have another meaning in dot syntax. Arrays start at index zero.
+- Use `.get("field")` or `.get(index)` for a `JSON?`. Missing entries return `nil`. The wrong container type still raises an error. `.has?("field")` checks membership without reading a value.
+- Use `.keys()`, `.values()` and `.length` for collections. `.values()` returns a list you can query. For large arrays, walk that list once to avoid scanning the JSON for every index.
+- Read a typed scalar with `.text()`, `.bool()`, `.int()`, `.decimal()` or `.float()`. A wrong kind or an out-of-range value fails. `.numberText()` keeps the original JSON digits and exponent.
+
+Ask `.object?`, `.array?`, `.text?`, `.number?`, `.bool?` or `.null?` to check a value. All six answer `false` for a missing lookup. A successful check on a `const` binding lets you read it directly. Use `.kind()` when you need the name itself, such as `"string"` for a text value.
+
+```blast
+const message = JSON({name: "Ada", note: null})
+const name = message.get("name")
+
+if name.text?
+  print(name.text())
+end
+
+print(message.get("note").null?)
+print(message.get("note").present?)
+print(message.get("missing").nil?)
+```
+
+This prints `Ada` and three lines of `true`. JSON `null` is a value. A missing field has no value. When you decode into a record, both become `nil` for an optional field unless it declares a default. Only omission selects the default.
+
+Use `.fields()` on an object to get a separate ordered table of type `JSON[by text]`. An update leaves the original object unchanged.
+
+```blast
+const order = JSON({id: 17, lines: [{quantity: 0}]})
+const quantity = order.get("lines")?.get(0)?.get("quantity")?.int() ?? 1
+
+let fields = order.fields()
+
+mut fields.setAt("quantity", JSON(quantity))
+printJSON(fields)
+```
+
+This prints `{"id":17,"lines":[{"quantity":0}],"quantity":0}`. Zero counts as a value, so the fallback of one only applies to a missing entry.
+
+## Rows and worksheets
+
+```blast
+import "std:files" { readRecords }
+
+const rows = readRecords(args[0]).values()
+const units = rows.sum { |row| int(row.qty.text()) }
+
+printJSON({rows: rows.length, units})
+```
+
+Use a CSV or TSV with a `qty` header. Headers must be nonempty and unique, and every data row must have the same number of fields. The [delimited reader](../library/formats/delimited.blast) preserves empty cells, doubled quotes, delimiters and newlines inside quoted fields. Values like postal codes retain their leading zeroes.
+
+For spreadsheets use `readData("book.xlsx")["Sales"][2][1]` to read cell B3. Missing rows between values become `[]`. Missing cells before the final cell become `null`. Numbers and Booleans retain their types. Rich text runs are joined. Formatting is ignored, including date formatting on numeric serials. The readers use stored formula results and do not evaluate formulas. An uncached numeric XLSX formula yields `null`. Include hidden sheets and rows when deciding whether to share the output.
+
+## Binary data
+
+```blast
+import "std:bytes" { pack }
+
+const packet = pack([0x05, 0x00, 0x42, 0x6c, 0x61, 0x73, 0x74])
+const count = packet.u16LE(0)
+
+print(packet.slice(2, 2 + count).text())
+```
+
+Use `readBytes(path)` for any binary format. `packet[i]` returns a byte. `slice(start, stop)` excludes the end. `validUtf8?` checks whether `text()` can decode the bytes. `findByte(value, start)` searches from a byte offset.
+
+| Width | Little-endian | Big-endian |
+|---|---|---|
+| 16-bit unsigned integer | `u16LE(offset)` | `u16BE(offset)` |
+| 32-bit unsigned integer | `u32LE(offset)` | `u32BE(offset)` |
+| 64-bit signed integer | `i64LE(offset)` | `i64BE(offset)` |
+| Binary32 converted to `float` | `f32LE(offset)` | `f32BE(offset)` |
+| Binary64 | `f64LE(offset)` | `f64BE(offset)` |
+
+Reads check bounds, including unaligned offsets. Non-finite bit patterns fail. `std:fs` provides `readRange(path, offset, count)` when you need a small section of a large file.
+
+## Extraction limits
+
+These are in-memory readers for common inputs. The current APIs extract values and text. They do not edit documents, reproduce page layout or perform OCR.
+
+- The [YAML reader](../library/formats/yaml.blast) uses a subset of the [YAML 1.2 core schema](https://yaml.org/spec/1.2.2/#1032-tag-resolution). It supports block and flow collections, comments, quoted strings, literal and folded text. It rejects multiple documents, explicit tags, anchors, aliases and merge keys. Use text keys. Keep quoted strings on one physical line.
+- The [TOML reader](../library/formats/toml.blast) accepts finite numeric values. The [XML reader](../library/formats/xml.blast) handles built-in and numeric references, comments and CDATA. It rejects document types and external entities. These readers do not perform schema validation.
+- The [PDF reader](../library/formats/pdf.blast) follows classic cross-reference tables and page content streams. It handles plain, Flate, ASCII85 and ASCIIHex streams, common single-byte fonts and fixed-width Unicode maps. Text positioning is approximate. An image-only document can yield empty text. Incremental updates, cross-reference streams, inline images, custom encodings without a Unicode map and text inside form objects are outside this reader's scope. Unmapped glyphs can cause an error or appear as `�`.
+- [DOC](../library/formats/doc.blast) and [XLS](../library/formats/xls.blast) target Word 97–2003 and Excel BIFF8 compound files. [DOCX](../library/formats/docx.blast) and [XLSX](../library/formats/xlsx.blast) use conventional Office package paths. A [ZIP index](../library/formats/zip.blast) reads stored or DEFLATE parts in memory. The readers do not open external relationships, run macros or extract attachments. Encrypted inputs are unsupported.
+- Binary documents must be regular files of at most 128 MiB. Office ZIP packages allow up to 16,384 parts, 64 MiB per expanded part and 256 MiB in total. Workbooks limit output to 1,024 sheets, 1,048,576 rows, 1,048,576 cells including gaps and 64 MiB of cell values. PDFs limit individual streams to 16 MiB and account for compressed and expanded streams within 64 MiB.
+- Document readers use the system zlib library. Ordinary text, JSON, YAML, TOML, XML, CSV and TSV reads through their specific imports do not link it. Inspect the [implementation](../library/files.blast) and run `/bin/sh tests/check-documents.sh` to exercise synthetic input files and malformed cases.

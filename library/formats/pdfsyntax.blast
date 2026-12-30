@@ -1,0 +1,380 @@
+import "std:bytes" { pack }
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength }
+
+import "./text" { digitValue, isDigit }
+
+export type PDFScan
+  data: bytes
+  pos: int = 0
+end
+
+export type PDFValue
+  data: bytes
+  kind: text = ""
+  word: text = ""
+  start: int = 0
+  stop: int = 0
+  id: int = 0
+  generation: int = 0
+end
+
+export func pdfSpace(c: int): bool
+  return c === 0 || c === 9 || c === 10 || c === 12 || c === 13 || c === 32
+end
+
+func delimiter(c: int): bool
+  return pdfSpace(c) || c === 40 || c === 41 || c === 60 || c === 62 ||
+    c === 91 || c === 93 || c === 123 || c === 125 || c === 47 || c === 37
+end
+
+func skip(data: bytes, start: int): int
+  let pos = start
+
+  while pos < data.length
+    if pdfSpace(data[pos])
+      pos += 1
+    else if data[pos] === 37
+      while pos < data.length && data[pos] !== 13 && data[pos] !== 10
+        pos += 1
+      end
+    else
+      break
+    end
+  end
+
+  return pos
+end
+
+func name(data: bytes, start: int, stop: int): text
+  let bytes: int[] = []
+  let i = start
+
+  while i < stop
+    if data[i] === 35
+      if i + 3 > stop
+        fail("Incomplete PDF name escape.")
+      end
+
+      const a = digitValue(data[i + 1])
+      const b = digitValue(data[i + 2])
+
+      if a < 0 || b < 0 || a + b === 0
+        fail("Invalid PDF name escape.")
+      end
+
+      mut bytes.push(a * 16 + b)
+
+      i += 3
+    else
+      mut bytes.push(data[i])
+
+      i += 1
+    end
+  end
+
+  return pack(bytes).text()
+end
+
+func stringEnd(data: bytes, start: int): int
+  let depth = 1
+  let pos = start + 1
+
+  while pos < data.length
+    const c = data[pos]
+
+    pos += 1
+
+    if c === 92
+      pos += 1
+    else if c === 40
+      depth += 1
+    else if c === 41
+      depth -= 1
+
+      if depth === 0
+        return pos
+      end
+    end
+  end
+
+  fail("Unterminated PDF text string.")
+
+  return 0
+end
+
+export func pdfToken(mut s: PDFScan): PDFValue
+  const data = s.data
+  const start = skip(data, s.pos)
+
+  if start >= data.length
+    s.pos = start
+
+    return PDFValue(data: data, kind: "end", start: start, stop: start)
+  end
+
+  const c = data[start]
+
+  let stop = start + 1
+  let kind = "word"
+  let word = ""
+
+  if c === 40
+    kind = "string"
+    stop = stringEnd(data, start)
+  else if c === 60 && (stop >= data.length || data[stop] !== 60)
+    kind = "hex"
+
+    while stop < data.length && data[stop] !== 62
+      if !pdfSpace(data[stop]) && digitValue(data[stop]) < 0
+        fail("Invalid PDF hexadecimal string.")
+      end
+
+      stop += 1
+    end
+
+    if stop >= data.length
+      fail("Unterminated PDF hexadecimal string.")
+    end
+
+    stop += 1
+  else if delimiter(c) && c !== 47
+    kind = "mark"
+
+    if (c === 60 || c === 62) && stop < data.length && data[stop] === c
+      stop += 1
+    end
+
+    word = data.slice(start, stop).text()
+  else
+    while stop < data.length && !delimiter(data[stop])
+      stop += 1
+    end
+
+    if stop - start > 1024
+      fail("Oversized PDF name or operator.")
+    end
+
+    if c === 47
+      kind = "name"
+      word = name(data, start + 1, stop)
+    else
+      word = data.slice(start, stop).text()
+    end
+  end
+
+  s.pos = stop
+
+  return PDFValue(data: data, kind: kind, word: word, start: start, stop: stop)
+end
+
+func unsigned(t: PDFValue): bool
+  if t.kind !== "word" || byteLength(t.word) > 18 || t.word === ""
+    return false
+  end
+
+  for i of 0..<byteLength(t.word)
+    if !isDigit(byteAt(t.word, i))
+      return false
+    end
+  end
+
+  return true
+end
+
+export func pdfInt(t: PDFValue): int
+  if !unsigned(t)
+    fail("Expected a nonnegative PDF integer.")
+  end
+
+  return int(t.word)
+end
+
+export func pdfNumber(mut s: PDFScan): int
+  const t = pdfToken(mut s)
+
+  return pdfInt(t)
+end
+
+export func pdfNeed(mut s: PDFScan, word: text)
+  const token = pdfToken(mut s)
+
+  if token.kind !== "word" || token.word !== word
+    fail("Expected PDF keyword " + word + ".")
+  end
+end
+
+// Index a compound value by its exact byte extent. Its children are
+// decoded only when the reader needs them, without following references.
+export func pdfValue(mut s: PDFScan): PDFValue
+  let token = pdfToken(mut s)
+
+  if token.kind === "mark" && (token.word === "[" || token.word === "<<")
+    let stack = [token.word === "[" ? "]" : ">>"]
+
+    while !stack.empty?
+      const part = pdfToken(mut s)
+
+      if part.kind === "end"
+        fail("Unclosed PDF array or dictionary.")
+      else if part.kind === "mark"
+        if part.word === "[" || part.word === "<<"
+          if stack.length >= 48
+            fail("PDF object nesting limit exceeded.")
+          end
+
+          mut stack.push(part.word === "[" ? "]" : ">>")
+        else if part.word === stack[stack.length - 1]
+          mut stack.dropLast()
+        else
+          fail("Mismatched PDF delimiters.")
+        end
+      end
+    end
+
+    token.kind = token.word === "[" ? "array" : "dict"
+    token.stop = s.pos
+  else if unsigned(token)
+    let probe = s
+
+    const next = skip(s.data, s.pos)
+
+    if next < s.data.length && isDigit(s.data[next])
+      const second = pdfToken(mut probe)
+
+      if unsigned(second)
+        const ref = pdfToken(mut probe)
+
+        if ref.kind === "word" && ref.word === "R"
+          token.id = pdfInt(token)
+          token.generation = pdfInt(second)
+          token.kind = "ref"
+          token.stop = probe.pos
+          s.pos = probe.pos
+        end
+      end
+    end
+  end
+
+  return token
+end
+
+export func pdfList(t: PDFValue): PDFValue[]
+  if t.kind !== "array"
+    fail("Expected a PDF array.")
+  end
+
+  let input = PDFScan(data: t.data, pos: t.start + 1)
+  let items: PDFValue[] = []
+
+  while skip(input.data, input.pos) < t.stop - 1
+    if items.length >= 65536
+      fail("PDF array limit exceeded.")
+    end
+
+    const item = pdfValue(mut input)
+
+    mut items.push(item)
+  end
+
+  return items
+end
+
+export func pdfDict(t: PDFValue): PDFValue[by text]
+  if t.kind !== "dict"
+    fail("Expected a PDF dictionary.")
+  end
+
+  let input = PDFScan(data: t.data, pos: t.start + 2)
+  let fields: PDFValue[by text] = []
+
+  while skip(input.data, input.pos) < t.stop - 2
+    const key = pdfToken(mut input)
+    const child = pdfValue(mut input)
+
+    if key.kind !== "name" || child.stop > t.stop - 2 || fields.has?(key.word) ||
+      fields.length >= 16384
+      fail("Invalid, repeated or excessive PDF dictionary key.")
+    end
+
+    mut fields.setAt(key.word, child)
+  end
+
+  return fields
+end
+
+export func pdfBytes(t: PDFValue): bytes
+  if t.kind !== "string" && t.kind !== "hex"
+    fail("Expected a PDF string.")
+  end
+
+  if t.stop - t.start > 2 * 1024 * 1024
+    fail("PDF string exceeds 2 MiB.")
+  end
+
+  let out: int[] = []
+  let high = -1
+  let i = t.start + 1
+
+  const stop = t.stop - 1
+
+  while i < stop
+    const c = t.data[i]
+
+    i += 1
+
+    if t.kind === "hex"
+      if !pdfSpace(c)
+        const digit = digitValue(c)
+
+        if high < 0
+          high = digit
+        else
+          mut out.push(high * 16 + digit)
+
+          high = -1
+        end
+      end
+    else if c === 92
+      const escaped = t.data[i]
+
+      i += 1
+
+      if escaped >= 48 && escaped <= 55
+        let number = escaped - 48
+
+        const limit = i + 2
+
+        while i < limit && i < stop && t.data[i] >= 48 && t.data[i] <= 55
+          number = 8 * number + t.data[i] - 48
+          i += 1
+        end
+
+        mut out.push(number % 256)
+      else if escaped === 13 || escaped === 10
+        if escaped === 13 && i < stop && t.data[i] === 10
+          i += 1
+        end
+      else
+        const value = escaped === 110 ? 10 : escaped === 114 ? 13 :
+          escaped === 116 ? 9 : escaped === 98 ? 8 : escaped === 102 ? 12 : escaped
+
+        mut out.push(value)
+      end
+    else if c === 13
+      mut out.push(10)
+
+      if i < stop && t.data[i] === 10
+        i += 1
+      end
+    else
+      mut out.push(c)
+    end
+  end
+
+  if high >= 0
+    mut out.push(high * 16)
+  end
+
+  return pack(out)
+end

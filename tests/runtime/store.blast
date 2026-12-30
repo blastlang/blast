@@ -1,0 +1,73 @@
+import "std:fs" { commitText, readTextIfPresent }
+import "std:store" { store, Store }
+
+type Counter
+  count: int
+  label: text = "☕"
+end
+
+func advance(value: Counter): Counter
+  return Counter(count: value.count + 1, label: value.label)
+end
+
+func failUpdate(value: Counter): Counter
+  throw `Stopped at ${value.count}.`
+end
+
+func failed(counter: Store<Counter>): text
+  try
+    const unexpected = counter.update(failUpdate)
+
+    printJSON(unexpected)
+  catch error
+    return error.message
+  end
+
+  return "Accepted an invalid update"
+end
+
+const action = args[0]
+const path = args[1]
+const counter = store(path, Counter(count: 0))
+
+if action === "read"
+  printJSON(counter.read())
+else if action === "increment"
+  for i of 0..<int(args[2])
+    const updated = counter.update(advance)
+
+    if updated.count < 1
+      throw "A count was lost."
+    end
+  end
+else if action === "fail"
+  print(failed(counter))
+else if action === "compare"
+  print(counter.compareAndSet(Counter(count: 1), Counter(count: 2)))
+  print(counter.compareAndSet(Counter(count: 1), Counter(count: 3)))
+else if action === "optional"
+  const value = store<int?>(path, 7)
+
+  printJSON(value.read())
+  printJSON(value.update { |n| nil })
+  printJSON(value.read())
+  printJSON(value.update { |n| n ?? 0 })
+else if action === "text"
+  printJSON(readTextIfPresent(path))
+  print(commitText(path, nil, ""))
+  printJSON(readTextIfPresent(path))
+  print(commitText(path, nil, "wrong"))
+  print(commitText(path, "", "abc"))
+  print(commitText(path, "axc", "wrong"))
+  print(commitText(path, "abc", "abc"))
+  printJSON(readTextIfPresent(path))
+else if action === "big"
+  const prefix = "a".repeat(16384)
+
+  print(commitText(path, nil, prefix + "z"))
+  print(commitText(path, prefix + "y", "wrong"))
+  print(commitText(path, prefix + "z", "ok"))
+  printJSON(readTextIfPresent(path))
+else
+  throw "Expected a store test case."
+end

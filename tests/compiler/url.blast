@@ -1,0 +1,38 @@
+import "std:url" { encodeComponent, decodeComponent, encodeForm, decodeForm }
+
+test "URL components distinguish plus signs, spaces and escaped delimiters" do
+  expect(encodeComponent("A+B C/#?🌱")).toEqual("A%2BB%20C%2F%23%3F%F0%9F%8C%B1")
+  expect(decodeComponent("%41+B%20C%2f%23%3F%f0%9f%8c%b1")).toEqual("A+B C/#?🌱")
+  expect(encodeComponent("~.*-_")).toEqual("~.%2A-_")
+  expect(decodeComponent("%2520")).toEqual("%20")
+end
+
+test "form fields use plus for spaces and split before decoding" do
+  const values = ["a b": "x=y & ☕", "q": "~*+", "empty": ""]
+  const encoded = "a+b=x%3Dy+%26+%E2%98%95&q=%7E*%2B&empty="
+
+  expect(encodeForm(values)).toEqual(encoded)
+  expect(decodeForm(encoded)).toEqual(values)
+  expect(decodeForm("a=x=y&&flag&")).toEqual(["a": "x=y", "flag": ""])
+  expect(decodeForm("").length).toEqual(0)
+end
+
+test "malformed escapes, invalid UTF-8 and duplicate decoded names are errors" do
+  let issues: text[] = []
+
+  for source of ["x=%", "x=%f", "x=%zx", "x=%ff", "a=1&%61=2"]
+    try
+      printJSON(decodeForm(source))
+    catch error
+      mut issues.push(error.code)
+    end
+  end
+
+  expect(issues).toEqual([
+    "BLAST_FAILURE",
+    "BLAST_FAILURE",
+    "BLAST_FAILURE",
+    "BLAST_UNICODE",
+    "BLAST_FAILURE"
+  ])
+end

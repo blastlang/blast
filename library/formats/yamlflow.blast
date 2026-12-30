@@ -1,0 +1,266 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, sliceBytes }
+
+import "./scalars" { configScalar, configString }
+import "./text" { dataByte, isSpace, skipSpace }
+
+export func yamlError(line: int, message: text)
+  fail(`Invalid YAML on line ${line + 1}. ${message}`)
+end
+
+export func yamlTail(s: text, start: int, stop: int): text
+  let last = stop
+
+  while last > start && isSpace(byteAt(s, last - 1))
+    last -= 1
+  end
+
+  return sliceBytes(s, start, last)
+end
+
+export func yamlDivider(s: text, pos: int): bool
+  const next = dataByte(s, pos + 1)
+
+  return next < 0 || isSpace(next)
+end
+
+func flowPunctuation(c: int): bool
+  return c === 44 || c === 91 || c === 93 || c === 123 || c === 125
+end
+
+func quote(c: int): bool
+  return c === 34 || c === 39
+end
+
+// Track quotes while scanning syntax so a colon or # in quoted data is
+// never confused with a separator. A plain apostrophe in "it's" is data.
+export type YAMLScan
+  stop: int
+  colon: int = -1
+  open: int = 0
+end
+
+export func yamlScan(s: text, start: int, line: int, prior: int): YAMLScan
+  let view = YAMLScan(stop: byteLength(s), open: prior)
+  let quoted = 0
+  let atStart = true
+  let i = start
+
+  while i < byteLength(s)
+    const c = byteAt(s, i)
+
+    if quoted !== 0
+      if c === 92 && quoted === 34
+        i += 1
+      else if c === 39 && quoted === 39 && dataByte(s, i + 1) === 39
+        i += 1
+      else if c === quoted
+        quoted = 0
+      end
+    else if c === 35 && (i === start || isSpace(byteAt(s, i - 1)))
+      view.stop = i
+
+      break
+    else if quote(c) && atStart
+      quoted = c
+      atStart = false
+    else if c === 58 && (yamlDivider(s, i) || view.open > 0)
+      if view.open === 0 && view.colon < 0
+        view.colon = i
+      end
+
+      atStart = true
+    else if (c === 91 || c === 123) && (view.open > 0 || atStart)
+      view.open += 1
+      atStart = true
+    else if (c === 93 || c === 125) && view.open > 0
+      view.open -= 1
+      atStart = false
+    else if c === 44 && view.open > 0
+      atStart = true
+    else if !isSpace(c)
+      atStart = atStart && c === 45 && yamlDivider(s, i)
+    end
+
+    i += 1
+  end
+
+  if quoted !== 0
+    yamlError(line, "Close the quoted string on this line.")
+  end
+
+  return view
+end
+
+func plain(s: text, line: int)
+  const first = dataByte(s, 0)
+
+  if first === 33 || first === 38 || first === 42 || first === 37
+    yamlError(line, "Tags, anchors, aliases and directives are unsupported.")
+  end
+
+  if first < 0 || first === 64 || first === 96 || first === 124 || first === 62 ||
+    first === 35 || flowPunctuation(first) ||
+    ((first === 45 || first === 63 || first === 58) && yamlDivider(s, 0))
+    yamlError(line, "Quote this scalar.")
+  end
+
+  for i of 0..<byteLength(s)
+    if byteAt(s, i) === 58 && yamlDivider(s, i)
+      yamlError(line, "Quote a value containing a colon followed by whitespace.")
+    end
+  end
+end
+
+func quotedValue(s: text, mut pos: int): text
+  let value = ""
+
+  configString(s, true, false, mut pos, mut value)
+
+  return value
+end
+
+export func yamlKey(s: text, line: int): text
+  if quote(dataByte(s, 0))
+    let pos = 0
+
+    const key = quotedValue(s, mut pos)
+
+    if pos !== byteLength(s)
+      yamlError(line, "Unexpected content after the quoted key.")
+    end
+
+    return key
+  end
+
+  plain(s, line)
+
+  if s === "<<"
+    yamlError(line, "Merge keys are unsupported.")
+  end
+
+  return s
+end
+
+func flowValue(s: text, mut pos: int, depth: int, line: int): JSON
+  if depth > 96
+    yamlError(line, "Nesting limit exceeded.")
+  end
+
+  pos = skipSpace(s, pos)
+
+  const c = dataByte(s, pos)
+
+  if quote(c)
+    const value = quotedValue(s, mut pos)
+
+    return JSON(value)
+  end
+
+  if c !== 91 && c !== 123
+    const start = pos
+
+    while pos < byteLength(s) && !flowPunctuation(byteAt(s, pos))
+      pos += 1
+    end
+
+    const raw = yamlTail(s, start, pos)
+
+    plain(raw, line)
+
+    return configScalar(raw, true)
+  end
+
+  const mapping = c === 123
+  const close = mapping ? 125 : 93
+
+  let fields: JSON[by text] = []
+  let items: JSON[] = []
+
+  pos = skipSpace(s, pos + 1)
+
+  while dataByte(s, pos) !== close
+    let key = ""
+
+    if mapping
+      const start = pos
+
+      if quote(dataByte(s, pos))
+        const name = quotedValue(s, mut pos)
+
+        key = name
+      else
+        while pos < byteLength(s) && !flowPunctuation(byteAt(s, pos))
+          if byteAt(s, pos) === 58 &&
+            (yamlDivider(s, pos) || flowPunctuation(dataByte(s, pos + 1)))
+            break
+          end
+
+          pos += 1
+        end
+
+        key = yamlKey(yamlTail(s, start, pos), line)
+      end
+
+      pos = skipSpace(s, pos)
+
+      if dataByte(s, pos) !== 58
+        yamlError(line, "Expected a colon after a mapping key.")
+      end
+
+      if fields.has?(key)
+        yamlError(line, "Duplicate key.")
+      end
+
+      pos = skipSpace(s, pos + 1)
+    end
+
+    if mapping && (dataByte(s, pos) === close || dataByte(s, pos) === 44)
+      mut fields.setAt(key, JSON(null))
+    else
+      const child = flowValue(s, mut pos, depth + 1, line)
+
+      if mapping
+        mut fields.setAt(key, child)
+      else
+        mut items.push(child)
+      end
+    end
+
+    pos = skipSpace(s, pos)
+
+    if dataByte(s, pos) === close
+      break
+    end
+
+    if dataByte(s, pos) !== 44
+      yamlError(line, "Expected a comma or the closing bracket.")
+    end
+
+    pos = skipSpace(s, pos + 1)
+  end
+
+  pos += 1
+
+  return mapping ? JSON(fields) : JSON(items)
+end
+
+export func yamlInline(s: text, line: int, depth: int): JSON
+  const c = dataByte(s, 0)
+
+  if c !== 91 && c !== 123 && !quote(c)
+    plain(s, line)
+
+    return configScalar(s, true)
+  end
+
+  let pos = 0
+
+  const value = flowValue(s, mut pos, depth, line)
+
+  if skipSpace(s, pos) !== byteLength(s)
+    yamlError(line, "Unexpected content after a value.")
+  end
+
+  return value
+end

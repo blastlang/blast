@@ -1,0 +1,148 @@
+import "std:perf" { heapAllocs }
+import "std:thread" { threadId }
+
+func total(n: int): int
+  let sum = 0
+
+  for i of 1..n
+    sum += i
+  end
+
+  return sum
+end
+
+test "integer ranges use the written endpoints" do
+  const days: Range = 1..7
+  const offsets = 1 - 3..<1 + 2
+
+  expect(days.start).toEqual(1)
+  expect(days.stop).toEqual(7)
+  expect(days.inclusive?).toEqual(true)
+  expect(days.length).toEqual(7)
+  expect(days.first).toEqual(1)
+  expect(days.last).toEqual(7)
+  expect(days.get(-1)).toEqual(nil)
+  expect(days.get(6)).toEqual(7)
+  expect(days.get(7)).toEqual(nil)
+  expect(days[1]).toEqual(2)
+  expect(days.contains?(7)).toEqual(true)
+  expect(offsets.inclusive?).toEqual(false)
+  expect(offsets.length).toEqual(5)
+  expect(offsets.contains?(3)).toEqual(false)
+  expect(offsets.first).toEqual(-2)
+  expect(offsets.last).toEqual(2)
+  expect(text(offsets)).toEqual("-2..<3")
+  expect(toJSON(days)).toEqual(`{"start":1,"stop":7,"inclusive":true}`)
+end
+
+test "empty spans and single values have distinct results" do
+  const single = -8..-8
+  const empty = 0..<0
+
+  expect(single.length).toEqual(1)
+  expect(single.empty?).toEqual(false)
+  expect(single[0]).toEqual(-8)
+  expect(empty.empty?).toEqual(true)
+  expect(empty.first).toEqual(nil)
+  expect(empty.last).toEqual(nil)
+  expect(empty.sum).toEqual(0)
+  expect((8..3).length).toEqual(0)
+  expect((8..3).map { |i| i }).toEqual([])
+  expect((8..3).all? { |i| i > 0 }).toEqual(true)
+end
+
+test "range queries keep the element and its zero based position separate" do
+  const span = -2..3
+
+  expect(span.map { |i, k| i * k }).toEqual([0, -1, 0, 3, 8, 15])
+  expect(span.select { |i| i % 2 === 0 }).toEqual([-2, 0, 2])
+  expect(span.count { |i| i > 0 }).toEqual(3)
+  expect(span.sum { |i| i * i }).toEqual(19)
+  expect(span.any? { |i| i === 0 }).toEqual(true)
+  expect(span.none? { |i| i > 3 }).toEqual(true)
+  expect((1..4).sum).toEqual(10)
+end
+
+test "iteration takes a snapshot and preserves loop control" do
+  let span = 5..<8
+  let result: int[] = []
+
+  for n of span
+    span = 10..20
+
+    if n === 6
+      continue
+    end
+
+    mut result.push(n)
+  end
+
+  for i in 15..<18
+    mut result.push(i)
+  end
+
+  (4..6).each do |n, i|
+    mut result.push(n + i)
+  end
+
+  expect(result).toEqual([5, 7, 0, 1, 2, 4, 6, 8])
+  expect(span.length).toEqual(11)
+end
+
+test "the full signed range is lazy and the maximum endpoint never wraps" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const all = low..high
+
+  expect(all.find { |i| i < 0 }).toEqual(low)
+  expect(all.get(high)).toEqual(-1)
+  expect(all.contains?(high)).toEqual(true)
+  expect((high..high).get(1)).toEqual(nil)
+  expect((low..<low).last).toEqual(nil)
+  expect((high - 1..high).map { |n| n }).toEqual([9223372036854775806, 9223372036854775807])
+
+  let steps = 0
+
+  for n of all
+    steps += 1
+
+    if steps === 3
+      break
+    end
+  end
+
+  expect(steps).toEqual(3)
+end
+
+test "a direct loop and a sum allocate no collection" do
+  const before = heapAllocs()
+  const answer = total(1000)
+  const folded = (1..1000).sum
+  const allocated = heapAllocs() - before
+
+  expect(answer).toEqual(500500)
+  expect(folded).toEqual(500500)
+  expect(allocated).toEqual(0)
+end
+
+func visit(start: int, stop: int)
+  parallel for n of start..<stop
+    const owner = threadId()
+
+    parallel for m of n..n
+      if m !== n || threadId() !== owner
+        throw "A nested parallel range lost its value or worker"
+      end
+    end
+  end
+end
+
+test "a direct parallel range needs no list or per-item allocation" do
+  visit(0, 2)
+
+  const before = heapAllocs()
+
+  visit(-100, 157)
+
+  expect(heapAllocs() - before).toEqual(0)
+end

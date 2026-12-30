@@ -1,0 +1,346 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, findText, replaceAll, sliceBytes }
+
+import "./scalars" { configError, configScalar, configString }
+import "./tables" { bindPath, emptyTree, renderTree, TableTree }
+import "./text" { dataByte, isDigit, skipSpace }
+
+func tomlSpace(s: text, pos: int): int
+  let p = pos
+
+  while dataByte(s, p) === 32 || dataByte(s, p) === 9
+    p += 1
+  end
+
+  return p
+end
+
+func tomlBlank(s: text, pos: int): int
+  let p = skipSpace(s, pos)
+
+  while dataByte(s, p) === 35
+    const next = findText(s, "\n", p)
+
+    if next < 0
+      return byteLength(s)
+    end
+
+    p = skipSpace(s, next)
+  end
+
+  return p
+end
+
+func tomlBareKey(c: int): bool
+  return isDigit(c) || c === 45 || c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+end
+
+func tomlKey(s: text, mut pos: int, mut keys: text[])
+  while true
+    pos = tomlSpace(s, pos)
+
+    const c = dataByte(s, pos)
+    const start = pos
+
+    let key = ""
+
+    if c === 34 || c === 39
+      configString(s, false, false, mut pos, mut key)
+    else
+      while tomlBareKey(dataByte(s, pos))
+        pos += 1
+      end
+
+      if start === pos
+        configError(false, pos, "Expected a key.")
+      end
+
+      key = sliceBytes(s, start, pos)
+    end
+
+    mut keys.push(key)
+
+    pos = tomlSpace(s, pos)
+
+    if dataByte(s, pos) !== 46
+      return
+    end
+
+    pos += 1
+  end
+end
+
+func tomlDigits(s: text, pos: int, count: int): int
+  let value = 0
+  let i = 0
+
+  while i < count
+    const c = dataByte(s, pos + i)
+
+    if !isDigit(c)
+      fail("Invalid TOML date or time.")
+    end
+
+    value = value * 10 + c - 48
+    i += 1
+  end
+
+  return value
+end
+
+func tomlDate(s: text): bool
+  const date = dataByte(s, 4) === 45
+
+  let pos = 0
+
+  if date
+    const y = tomlDigits(s, 0, 4)
+    const m = tomlDigits(s, 5, 2)
+    const d = tomlDigits(s, 8, 2)
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0)
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+    if dataByte(s, 7) !== 45 || m < 1 || m > 12 || d < 1 || d > days[m - 1]
+      return false
+    end
+
+    if byteLength(s) === 10
+      return true
+    end
+
+    const separator = dataByte(s, 10)
+
+    if separator !== 84 && separator !== 116 && separator !== 32
+      return false
+    end
+
+    pos = 11
+  end
+
+  if dataByte(s, pos + 2) !== 58 || dataByte(s, pos + 5) !== 58
+    return false
+  end
+
+  if (
+    tomlDigits(s, pos, 2) > 23 ||
+    tomlDigits(s, pos + 3, 2) > 59 ||
+    tomlDigits(s, pos + 6, 2) > 60
+  )
+    return false
+  end
+
+  pos += 8
+
+  if dataByte(s, pos) === 46
+    pos += 1
+
+    if !isDigit(dataByte(s, pos))
+      return false
+    end
+
+    while isDigit(dataByte(s, pos))
+      pos += 1
+    end
+  end
+
+  if pos === byteLength(s)
+    return true
+  end
+
+  if !date
+    return false
+  end
+
+  const zone = dataByte(s, pos)
+
+  if zone === 90 || zone === 122
+    return pos + 1 === byteLength(s)
+  end
+
+  return (zone === 43 || zone === 45) &&
+    byteLength(s) === pos + 6 &&
+    dataByte(s, pos + 3) === 58 &&
+    tomlDigits(s, pos + 1, 2) <= 23 &&
+    tomlDigits(s, pos + 4, 2) <= 59
+end
+
+func tomlPair(s: text, mut pos: int, depth: int, mut tree: TableTree)
+  let keys: text[] = []
+
+  tomlKey(s, mut pos, mut keys)
+
+  if dataByte(s, pos) !== 61
+    configError(false, pos, "Expected = after the key.")
+  end
+
+  pos = tomlSpace(s, pos + 1)
+
+  let value = JSON(null)
+
+  tomlValue(s, mut pos, depth, mut value)
+  bindPath(keys, "value", value, mut tree)
+end
+
+func tomlValue(s: text, mut pos: int, depth: int, mut out: JSON)
+  if depth > 64
+    configError(false, pos, "Nesting limit exceeded.")
+  end
+
+  const c = dataByte(s, pos)
+
+  if c === 34 || c === 39
+    let value = ""
+
+    configString(s, false, true, mut pos, mut value)
+
+    out = JSON(value)
+
+    return
+  end
+
+  if c === 91
+    let items: JSON[] = []
+
+    pos = tomlBlank(s, pos + 1)
+
+    while dataByte(s, pos) !== 93
+      let item = JSON(null)
+
+      tomlValue(s, mut pos, depth + 1, mut item)
+      mut items.push(item)
+
+      pos = tomlBlank(s, pos)
+
+      if dataByte(s, pos) === 93
+        break
+      end
+
+      if dataByte(s, pos) !== 44
+        configError(false, pos, "Expected a comma or ] in the array.")
+      end
+
+      pos = tomlBlank(s, pos + 1)
+    end
+
+    pos += 1
+    out = JSON(items)
+
+    return
+  end
+
+  if c === 123
+    let tree = emptyTree()
+
+    pos = tomlSpace(s, pos + 1)
+
+    while dataByte(s, pos) !== 125
+      tomlPair(s, mut pos, depth + 1, mut tree)
+
+      pos = tomlSpace(s, pos)
+
+      if dataByte(s, pos) === 125
+        break
+      end
+
+      if dataByte(s, pos) !== 44
+        configError(false, pos, "Expected a comma or } in the inline table.")
+      end
+
+      pos = tomlSpace(s, pos + 1)
+
+      if dataByte(s, pos) === 125
+        configError(false, pos, "Trailing comma in an inline table.")
+      end
+    end
+
+    pos += 1
+    out = renderTree(tree)
+
+    return
+  end
+
+  const start = pos
+
+  while pos < byteLength(s)
+    const byte = byteAt(s, pos)
+
+    if byte === 10 || byte === 35 || byte === 44 || byte === 93 || byte === 125
+      break
+    end
+
+    pos += 1
+  end
+
+  let stop = pos
+
+  while stop > start && (byteAt(s, stop - 1) === 32 || byteAt(s, stop - 1) === 9)
+    stop -= 1
+  end
+
+  const bare = sliceBytes(s, start, stop)
+
+  if bare === ""
+    configError(false, start, "Missing value.")
+  end
+
+  if dataByte(bare, 4) === 45 && isDigit(dataByte(bare, 3)) || dataByte(bare, 2) === 58
+    if !tomlDate(bare)
+      configError(false, start, "Invalid date or time.")
+    end
+
+    out = JSON(bare)
+  else
+    out = configScalar(bare, false)
+  end
+end
+
+export func tomlDocument(text: text): JSON
+  const s = replaceAll(text, "\r\n", "\n")
+
+  let i = 0
+
+  while i < byteLength(s)
+    const c = byteAt(s, i)
+
+    if (c < 32 && c !== 9 && c !== 10) || c === 127
+      configError(false, i, "Unexpected control character.")
+    end
+
+    i += 1
+  end
+
+  let pos = tomlBlank(s, 0)
+  let tree = emptyTree()
+
+  while pos < byteLength(s)
+    if byteAt(s, pos) === 91
+      const array = dataByte(s, pos + 1) === 91
+
+      let keys: text[] = []
+
+      pos += array ? 2 : 1
+
+      tomlKey(s, mut pos, mut keys)
+
+      if dataByte(s, pos) !== 93 || (array && dataByte(s, pos + 1) !== 93)
+        configError(false, pos, "Unclosed table header.")
+      end
+
+      bindPath(keys, array ? "sequence" : "table", JSON(null), mut tree)
+
+      pos += array ? 2 : 1
+    else
+      tomlPair(s, mut pos, 0, mut tree)
+    end
+
+    pos = tomlSpace(s, pos)
+
+    if pos < byteLength(s) && byteAt(s, pos) !== 35 && byteAt(s, pos) !== 10
+      configError(false, pos, "Expected a newline after this value.")
+    end
+
+    pos = tomlBlank(s, pos)
+  end
+
+  return renderTree(tree)
+end

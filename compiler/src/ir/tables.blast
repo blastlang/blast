@@ -1,0 +1,140 @@
+import "../check/collections" { element, keyType }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  take, watchSlot, State,
+  Value,
+  value,
+  produced,
+  invoke,
+  effect as perform,
+  store,
+  site,
+  slot,
+  keep,
+  drop,
+  writable
+}
+
+// Keys and values are ordinary lists, each with its own ownership layout.
+export func newTable(mut s: State, key: text, item: text)
+  const keys = managed(key) ? "1" : "0"
+  const values = managed(item) ? "1" : "0"
+
+  invoke(mut s, "bl_table_new", [keys, values])
+
+  const table = s.reg
+
+  slot(mut s)
+  store(mut s, s.reg, table)
+  watchSlot(mut s, s.reg)
+end
+
+export func setEntry(
+  mut s: State,
+  at: Token,
+  address: text,
+  key: Value,
+  item: Value,
+  literal: bool
+)
+  site(mut s, at)
+
+  perform(
+    mut s,
+    "bl_table_set",
+    ["frame", s.location, address, key.code, item.code, literal ? "1" : "0"]
+  )
+
+  drop(mut s, key)
+  drop(mut s, item)
+end
+
+export func readEntry(mut s: State, at: Token, table: Value, key: Value, fallback: Value)
+  const missing = fallback.kind === "" ? "29" : "0"
+
+  site(mut s, at)
+
+  if table.place !== "" && fallback.kind === ""
+    invoke(mut s, "bl_table_row", ["frame", s.location, table.code, key.code])
+
+    const row = s.reg
+
+    drop(mut s, key)
+    invoke(mut s, "bl_get", [table.code, "1"])
+    invoke(mut s, "bl_get", [s.reg, row])
+
+    s.result = value(element(table.kind), s.reg)
+    s.result.place = table.place + ".1." + row
+
+    return
+  end
+
+  invoke(
+    mut s,
+    "bl_table_read",
+    ["frame", s.location, table.code, key.code, missing, fallback.code]
+  )
+
+  const kind = element(table.kind)
+
+  // A temporary table or a temporary fallback may own the selected value.
+  keep(mut s, value(kind, s.reg))
+  take(mut s, kind, s.reg)
+  drop(mut s, table)
+  drop(mut s, key)
+  drop(mut s, fallback)
+end
+
+// Expose a column as a list snapshot without copying its contents.
+export func column(mut s: State, table: Value, keys: bool)
+  const kind = keys ? keyType(table.kind) : element(table.kind)
+  const index = keys ? "0" : "1"
+
+  invoke(mut s, "bl_get", [table.code, index])
+  keep(mut s, value(kind + "[]", s.reg))
+  take(mut s, kind + "[]", s.reg)
+  drop(mut s, table)
+end
+
+// A projection keeps all rows in place. Transfer its new values and
+// share the two unchanged columns. Inserting or removing a key later
+// detaches the key list and index through the usual table write path.
+export func replaceValues(mut s: State, source: Value, values: text)
+  invoke(mut s, "bl_new", ["1", "3"])
+
+  const table = s.reg
+
+  for column of ["0", "2"]
+    invoke(mut s, "bl_get", [source.code, column])
+    perform(mut s, "bl_keep", [s.reg])
+    perform(mut s, "bl_put", [table, column, s.reg])
+  end
+
+  perform(mut s, "bl_put", [table, "1", values])
+
+  s.reg = table
+end
+
+// A mutable loop needs exclusive ownership of the values. Keys and
+// buckets can stay shared with other snapshots of the same table.
+export func writableItems(mut s: State, at: Token, collection: Value)
+  const table = keyType(collection.kind) !== ""
+
+  if collection.place === ""
+    if table
+      complain(at, "BLAST_IMMUTABLE A mut loop needs a writable table or field.")
+    end
+
+    complain(at, "BLAST_IMMUTABLE A mut loop needs a writable list or field.")
+  end
+
+  site(mut s, at)
+  writable(mut s, collection.place)
+
+  if table
+    invoke(mut s, "bl_writable_at", ["frame", s.location, s.reg, "1"])
+  end
+
+  invoke(mut s, "bl_reserve", [s.reg, "0"])
+end

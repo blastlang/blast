@@ -1,0 +1,90 @@
+import "std:io" { fail, write, writeBytes }
+
+import "../ir/program" { Unit }
+import "./arm" { arm64 }
+import "./elf" { elf }
+import "./image" { Target, Image, begin, complete, declare, finish, newImage }
+import "./listing" { listing }
+import "./macho" { macho }
+import "./portable" { portable }
+import "./select" { selectInstructions }
+import "./x64" { x64 }
+
+export type Emission
+  format: text = "c"
+  target: text = ""
+end
+
+func machine(output: Emission): Target
+  const name = output.target
+  const darwin = name === "darwin-arm64" || name === "darwin-x86_64"
+  const arm = name === "darwin-arm64" || name === "aarch64-none-elf" || name === "linux-aarch64"
+
+  if !arm && name !== "darwin-x86_64" && name !== "x86_64-none-elf" && name !== "linux-x86_64"
+    fail("BLAST_TARGET Choose a supported native target.")
+  end
+
+  return Target(arm: arm, darwin: darwin, listing: output.format === "asm")
+end
+
+func generate(unit: Unit, target: Target): Image
+  let image = newImage(target)
+
+  for input of unit.routines
+    const fn = selectInstructions(input)
+
+    let m = begin(image, fn)
+
+    image = newImage(target)
+
+    declare(mut m, fn)
+
+    if target.arm
+      arm64(mut m, fn)
+    else
+      x64(mut m, fn)
+    end
+
+    finish(mut m, fn)
+
+    image = m.image
+  end
+
+  complete(mut image, unit.data)
+
+  return image
+end
+
+export func emit(unit: Unit, output: Emission, destination: text)
+  if output.format === "c"
+    write(portable(unit))
+
+    return
+  end
+
+  if output.format === "ir"
+    write(listing(unit, output.target))
+
+    return
+  end
+
+  if output.format === "check"
+    return
+  end
+
+  const target = machine(output)
+  const image = generate(unit, target)
+
+  if (output.target === "aarch64-none-elf" || output.target === "x86_64-none-elf") &&
+    image.symbols.length !== image.defined
+    fail("BLAST_BOUNDED A freestanding object cannot require external symbols.")
+  end
+
+  if output.format === "asm"
+    write(image.listing)
+  else if output.format === "obj" && destination !== ""
+    writeBytes(destination + ".o", target.darwin ? macho(image) : elf(image))
+  else
+    fail("BLAST_TARGET Invalid output format.")
+  end
+end

@@ -1,0 +1,144 @@
+import "./program" { Instruction, Slot }
+
+// A short-circuit expression can either produce a Boolean value or decide
+// which block runs next. In the latter case, redirect both incoming edges
+// to the consumer. Leave every instruction in the right operand conditional.
+type Usage
+  reads: int[by text]
+  firstStore: int[by text]
+  incoming: int[by text]
+end
+
+func count(mut counts: int[by text], name: text)
+  mut counts.setAt(name, counts.getOr(name, 0) + 1)
+end
+
+func usage(steps: Instruction[]): Usage
+  let info = Usage(reads: [], firstStore: [], incoming: [])
+
+  for i in steps
+    const step = steps[i]
+
+    if step.op === "store" && !info.firstStore.has?(step.args[0])
+      mut info.firstStore.setAt(step.args[0], i)
+    else if step.op === "jump" || step.op === "branch"
+      count(mut info.incoming, step.target)
+
+      if step.op === "branch"
+        count(mut info.incoming, step.otherwise)
+      end
+    end
+
+    for arg of step.args
+      count(mut info.reads, arg)
+    end
+  end
+
+  return info
+end
+
+func candidate(steps: Instruction[], at: int): bool
+  return at >= 4 && at + 2 < steps.length &&
+    steps[at].op === "label" && steps[at + 1].op === "load" &&
+    steps[at + 2].op === "branch" && steps[at + 2].args[0] === steps[at + 1].result &&
+    steps[at - 1].op === "jump" && steps[at - 1].target === steps[at].target &&
+    steps[at - 2].op === "store" && steps[at - 2].args[0] === steps[at + 1].args[0]
+end
+
+func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
+  let sites: int[] = []
+
+  for i in steps
+    if candidate(steps, i)
+      mut sites.push(i)
+    end
+  end
+
+  if sites.empty?
+    return steps
+  end
+
+  let privateSlots: bool[by text] = []
+
+  for item of storage
+    if item.words === 1
+      mut privateSlots.setAt(item.name, true)
+    end
+  end
+
+  const info = usage(steps)
+
+  let remove: bool[by int] = []
+  let edits: Instruction[by int] = []
+
+  for i of sites
+    const done = steps[i].target
+    const load = steps[i + 1]
+    const slot = load.args[0]
+    const start = info.firstStore[slot]
+
+    // Both stores and the load must be the only references to the slot.
+    // An escaped address or an additional predecessor makes it observable.
+    if !privateSlots.has?(slot) || info.reads[slot] !== 3 || info.reads[load.result] !== 1 ||
+      info.incoming[done] !== 2 || start + 1 >= i - 2
+      continue
+    end
+
+    let early = steps[start + 1]
+    let final = steps[i + 2]
+
+    if early.op !== "branch" || early.args[0] !== steps[start].args[1]
+      continue
+    end
+
+    if early.target === done
+      early.target = final.target
+    else if early.otherwise === done
+      early.otherwise = final.otherwise
+    else
+      continue
+    end
+
+    final.args = [steps[i - 2].args[1]]
+
+    mut remove.setAt(start, true)
+    mut edits.setAt(start + 1, early)
+    mut remove.setAt(i - 2, true)
+    mut edits.setAt(i - 1, final)
+    mut remove.setAt(i, true)
+    mut remove.setAt(i + 1, true)
+    mut remove.setAt(i + 2, true)
+  end
+
+  if edits.empty?
+    return steps
+  end
+
+  let out: Instruction[] = []
+
+  for i in steps
+    if !remove.has?(i)
+      mut out.push(edits.getOr(i, steps[i]))
+    end
+  end
+
+  return out
+end
+
+export func directBranches(input: Instruction[], storage: Slot[]): Instruction[]
+  let steps = input
+
+  // One pass can expose another condition in a chain. Bound the cost of
+  // simplifying an unusually long expression. Remaining slots work as usual.
+  for (let i = 0; i < 16; i += 1)
+    const next = redirect(steps, storage)
+
+    if next.length === steps.length
+      break
+    end
+
+    steps = next
+  end
+
+  return steps
+end

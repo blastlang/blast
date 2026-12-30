@@ -11,6 +11,7 @@ trap 'exit 1' INT TERM HUP
 awk '
   function number(key, value) {
     value=header
+    if (key=="max") sub(/,"batchNsPerOp":.*/, "", value)
     if (index(value, "\"" key "\":")==0) exit 2
     sub(".*\"" key "\":", "", value)
     sub("[^0-9].*", "", value)
@@ -24,12 +25,14 @@ awk '
     sub(/^.*"sampleAndControlNs":\[\[/, "")
     sub(/\]\]\}$/, "")
     n=split($0,pairs,/\],\[/)
+    if (number("schema")!=3 || number("clockResolutionNs")<1) exit 13
     if (n!=8192 || n!=number("rows") || number("checkedResults")!=892928 || number("seed")!=2147483646) exit 5
     for (i=1;i<=n;i++) {
       if (pairs[i]!~/^[0-9]+,[0-9]+$/) exit 6
       split(pairs[i],t,",")
       dt=t[1]+0
       clock=t[2]+0
+      sum+=dt
       if (dt>max) { max=dt; row=i-1; paired=clock }
       if (clock>controlMax) controlMax=clock
       if (dt==0) unresolved++
@@ -38,6 +41,11 @@ awk '
       if (clock>500) controlSlow++
       if (clock>1500) controlSlower++
     }
+    mean=header
+    sub(/^.*"singleCallNs":\{"mean":/, "", mean)
+    sub(/,.*/, "", mean)
+    diff=mean-sum/n
+    if (diff< -0.00501 || diff>0.00501) exit 14
     if (max<=0 || controlMax<=0 || max!=number("max") || controlMax!=number("timerControlMaxNs")) exit 7
     if (row!=number("worstRow") || paired!=number("pairedTimerNs") || unresolved!=number("belowClockResolution")) exit 8
     if (slow!=number("over500") || slower!=number("over1500")) exit 9
@@ -65,7 +73,7 @@ for options in 'telemetry --sweep' 'telemetry --sweep --json' 'files --sweep dem
     'telemetry --sweep demo --raw' 'telemetry --sweep demo --seed 3' \
     'telemetry --row -1' 'telemetry --row 8192' 'files --row 1' 'telemetry --repeat 0' \
     'telemetry --repeat 1025' 'files --repeat 2' 'telemetry --seed 0' 'telemetry --seed 2147483647' \
-    'telemetry --max-ns 0' 'telemetry --max-ns -5' 'files --seed 76329' 'files --max-ns 500' 'telemetry --raw'
+    'telemetry --max-ns 0' 'telemetry --max-ns -5' 'files --seed 76329' 'files --max-ns 500' 'text --seed 1' 'text --sweep out' 'text --json --raw' 'telemetry --raw'
 do
   result=0
   (cd "$work" && "$base/blast" bench $options) > "$work/out" 2> "$work/error" || result=$?
@@ -79,7 +87,11 @@ grep -qF 'fresh directory' "$work/error"
 sweep="$work/all samples"
 result=0
 ./blast bench telemetry --sweep "$sweep" --max-ns 1 --json > "$work/out" 2> "$work/error" || result=$?
-test "$result" = 1
+if [ "$result" != 1 ]; then
+  printf 'Expected the strict telemetry budget to fail with exit 1, got %s.\n' "$result" >&2
+  cat "$work/error" >&2
+  exit 1
+fi
 cmp "$work/out" "$sweep/summary.json"
 grep -qF '"calls":1048576' "$work/out"
 grep -qF '"runsWithinLimit":0' "$work/out"
@@ -127,6 +139,19 @@ sed '1s/"worstRow":[0-9]*/"worstRow":8192/' "$work/original" > "$sweep/17.jsonl"
 if "$work/review" "$sweep" 1 > "$work/out" 2> "$work/error"; then exit 1; fi
 test ! -s "$work/out"
 grep -qF 'seed 17, run 1' "$work/error"
+# Reject a valid-looking but contradictory report as well as invalid JSON.
+reject_report() {
+  sed "$1" "$work/original" > "$sweep/17.jsonl"
+  if "$work/review" "$sweep" 1 > "$work/out" 2> "$work/error"; then exit 1; fi
+  test ! -s "$work/out"
+  grep -qF 'seed 17, run 1' "$work/error"
+  grep -qF "$2" "$work/error"
+}
+reject_report '1s/"batchNsPerOp":{"mean":[0-9.]*/"batchNsPerOp":{"mean":-1/' 'batch mean'
+reject_report '1s/"passed":false/"passed":true/' 'budget verdict'
+reject_report '1s/"singleCallNs":{"mean":[0-9.]*/"singleCallNs":{"mean":-1/' 'single-call mean'
+reject_report '1s/"run":1,/"run":1,"run":1,/' 'Duplicate object key'
+reject_report '1s/"sampleAndControlNs":\[\[/"sampleAndControlNs":[[1,/' 'timing pair'
 sed '16d' "$work/original" > "$sweep/17.jsonl"
 if "$work/review" "$sweep" 1 > "$work/out" 2> "$work/error"; then exit 1; fi
 test ! -s "$work/out"
@@ -142,6 +167,6 @@ reject_mutant() {
 }
 sed 's/delta > limit/delta >= limit/' bench/sensor.blast > "$work/sensor.blast"
 reject_mutant edge 'expected status 0 but got 4'
-sed -E 's/return [1-4];/return 0;/' bench/sensor.blast > "$work/sensor.blast"
+sed -E 's/return [1-4]$/return 0/' bench/sensor.blast > "$work/sensor.blast"
 reject_mutant constant 'but got 0'
 printf '%s\n' 'Telemetry sweep, raw observations, strict maximum, damaged reports and two classifier mutations passed.'

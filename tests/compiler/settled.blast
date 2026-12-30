@@ -1,0 +1,239 @@
+import "std:async" { Outcome, Completion }
+import "std:perf" { heapAllocs, liveObjects }
+
+import "./generic-data" { deliver }
+import "./operations" { increment, label, positive }
+
+async func parse(input: text): int?
+  if input === ""
+    return nil
+  end
+
+  return int(input)
+end
+
+async func save(n: int)
+  if n < 0
+    throw "write " + text(n)
+  end
+end
+
+async func read(name: text, ok: bool): text[]
+  const labels = ["prefix-" + name, "suffix-" + name]
+
+  if !ok
+    throw labels[1]
+  end
+
+  return labels
+end
+
+func describe(result: Outcome<int?>): text
+  return match result
+    success(value) => value === nil ? "absent" : text(value)
+    failure(error) => error.code + "@" + text(error.task ?? -1)
+  end
+end
+
+func saved?(result: Completion)
+  return match result
+    success => true
+    failure => false
+  end
+end
+
+func reason(result: Completion): text
+  return match result
+    success => "done"
+    failure(error) => error.message + "@" + text(error.task ?? -1)
+  end
+end
+
+func unwrap<T>(result: Outcome<T>): T
+  return match result
+    success(value) => value
+    failure(error) => throw error
+  end
+end
+
+async func nested(): Outcome<int?>[]
+  return await parallel.settled(parse(""), parse("oops"), parse("3"))
+end
+
+async func together(): int[]
+  return await parallel(increment(6), increment(8))
+end
+
+test "every outcome keeps its position, including nil and scalar zero" do
+  const rows = await parallel.settled(parse("7"), parse("x"), parse(""), parse("0"), parse("-"))
+
+  expect(rows.map { |row| describe(row) }).toEqual([
+    "7", "BLAST_INPUT@1", "absent", "0", "BLAST_INPUT@4"
+  ])
+
+  expect(rows[2]).toEqual(Outcome.success(value: nil))
+  expect(rows[3]).toEqual(Outcome.success(value: 0))
+  expect(toJSON(rows[2])).toEqual("{\"success\":{\"value\":null}}")
+end
+
+test "typed result bindings can mix records, text, numbers and void calls" do
+  const [count, job, title, a, b] = await parallel.settled(
+    increment(6),
+    deliver(["h", "i"]),
+    label("title", 5),
+    save(-1),
+    save(9)
+  )
+
+  expect(unwrap(count)).toEqual(7)
+  expect(unwrap(job).value).toEqual(["h", "i"])
+  expect(unwrap(job).contains?(["h", "i"])).toEqual(true)
+  expect(unwrap(job).contains?(["i", "h"])).toEqual(false)
+  expect(unwrap(title)).toEqual("title#5")
+  expect(saved?(a)).toEqual(false)
+  expect(saved?(b)).toEqual(true)
+  expect(reason(a)).toEqual("write -1@3")
+  expect(b).toEqual(Completion.success)
+
+  const flags = await parallel.settled(positive(0), positive(1))
+
+  expect(unwrap(flags[0])).toEqual(false)
+  expect(unwrap(flags[1])).toEqual(true)
+end
+
+test "a group of void calls preserves every failure" do
+  const results: Completion[] = await parallel.settled(save(-1), save(0), save(-3))
+
+  expect(results.map { |result| reason(result) }).toEqual(["write -1@0", "done", "write -3@2"])
+end
+
+test "nested groups retain source order and distinguish inner failures" do
+  const [outer, inner] = await parallel.settled(together(), nested())
+  const rows = unwrap(inner)
+
+  expect(unwrap(outer)).toEqual([7, 9])
+  expect(rows.map { |row| describe(row) }).toEqual(["absent", "BLAST_INPUT@1", "3"])
+end
+
+test "a failure while evaluating a fixed argument still reaches the caller" do
+  let code = ""
+  let position: int? = 9
+
+  try
+    const rows = await parallel.settled(save(4), save(int("bad")))
+
+    expect(rows.length).toEqual(-1)
+  catch error
+    code = error.code
+    position = error.task
+  end
+
+  expect(code).toEqual("BLAST_INPUT")
+  expect(position).toEqual(nil)
+end
+
+test "rethrow preserves the worker's error and the group releases every owner" do
+  const before = liveObjects()
+
+  for i of 0..<128
+    try
+      const [data, missing, other] = await parallel.settled(
+        read(text(i), true),
+        read("missing-" + text(i), false),
+        read("other-" + text(i), false)
+      )
+
+      expect(unwrap(data)[0]).toEqual("prefix-" + text(i))
+      expect(text(other)).toEqual("failure")
+      expect(unwrap(missing).length).toEqual(-1)
+    catch error
+      expect(error.task).toEqual(1)
+      expect(error.code).toEqual("BLAST_FAILURE")
+      expect(error.message).toEqual("suffix-missing-" + text(i))
+      expect(error.file).toEqual("settled.blast")
+      expect(error.line).toEqual(25)
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "predicates and fallbacks distinguish nil successes and failures" do
+  const rows = await parallel.settled(parse("21"), parse(""), parse("bad"), parse("0"))
+
+  expect(rows.select { |item| item.success? }.map { |item| item.value() }).toEqual([21, nil, 0])
+  expect(rows.select { |item| item.failure? }.length).toEqual(1)
+  expect(rows.map { |item| item.valueOr(-1) }).toEqual([21, nil, -1, 0])
+  expect(rows[1].error()).toEqual(nil)
+  expect(rows[2].error()?.task).toEqual(2)
+  expect(rows[2].error()?.code).toEqual("BLAST_INPUT")
+
+  let code = ""
+
+  try
+    const bad = rows[2].value()
+
+    expect(bad).toEqual(27)
+  catch error
+    code = error.code
+  end
+
+  expect(code).toEqual("BLAST_INPUT")
+end
+
+test "checking completion rethrows only a failed job" do
+  const [good, bad] = await parallel.settled(save(1), save(-2))
+
+  good.check()
+
+  expect(good.success?).toEqual(true)
+  expect(good.failure?).toEqual(false)
+  expect(good.error()).toEqual(nil)
+  expect(bad.success?).toEqual(false)
+  expect(bad.failure?).toEqual(true)
+  expect(bad.error()?.task).toEqual(1)
+
+  let message = ""
+
+  try
+    bad.check()
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("write -2")
+end
+
+test "a throwing fallback only runs on the missing branch" do
+  const first: text? = ["te", "xt"].join("")
+  const second: text? = nil
+
+  expect(first ?? throw "unexpected").toEqual("text")
+
+  let message = ""
+
+  try
+    const value = second ?? throw "missing " + (first ?? "")
+
+    expect(value).toEqual("unreachable")
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("missing text")
+end
+
+test "successful void calls allocate only their result list" do
+  const input = 0..<257
+  const warmup = await parallel.settled(save(1), limit: 1)
+
+  expect(warmup[0].success?).toEqual(true)
+
+  const before = heapAllocs()
+  const jobs = await parallel.settled(input, limit: 1) { |n| save(n) }
+  const allocations = heapAllocs() - before
+
+  expect(jobs.length).toEqual(257)
+  expect(jobs[256]).toEqual(Completion.success)
+  expect(allocations).toEqual(1)
+end

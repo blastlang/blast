@@ -6,17 +6,25 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-source.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 ./blast check --frozen compiler
+./blast fmt --check compiler/src library examples tools bench tests/compiler tests/runtime tests/oracles
 ./blast test --mutate tools/layers.blast
 ./blast graph --frozen compiler > "$work/modules"
 ./blast tools/layers.blast < "$work/modules"
+grep -qFx 'std:collections' "$work/modules"
+printf '%s\n' 'std:collections -> src/syntax/lexer.blast' 'src/main.blast' > "$work/upward.graph"
+result=0
+./blast tools/layers.blast < "$work/upward.graph" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+test ! -s "$work/out"
+grep -Fq 'Invalid compiler import: std:collections -> src/syntax/lexer.blast' "$work/error"
 
 # This package is valid Blast. Only the compiler's dependency rule rejects it.
 bad="$work/reversed"
 mkdir -p "$bad/src/syntax" "$bad/src/lower"
 cp compiler/dependencies.toml compiler/dependencies.lock "$bad/"
 printf '%s\n' 'export func value(): int return 7; end' > "$bad/src/lower/expressions.blast"
-printf '%s\n' 'import { value } from "../lower/expressions";' 'export func read(): int return value(); end' > "$bad/src/syntax/lexer.blast"
-printf '%s\n' 'import { read } from "./syntax/lexer";' 'print(read());' > "$bad/src/main.blast"
+printf '%s\n' 'import "../lower/expressions" { value };' 'export func read(): int return value(); end' > "$bad/src/syntax/lexer.blast"
+printf '%s\n' 'import "./syntax/lexer" { read };' 'print(read());' > "$bad/src/main.blast"
 ./blast graph --frozen "$bad" > "$work/reversed.graph"
 result=0
 ./blast tools/layers.blast < "$work/reversed.graph" > "$work/out" 2> "$work/error" || result=$?
@@ -29,7 +37,31 @@ for file in examples/*.blast; do
 done
 ./blast test tools/guides.blast
 ./blast build tools/guides.blast -o "$work/guides"
-"$work/guides"
+mkdir "$work/snippets"
+"$work/guides" --examples "$work/snippets"
+for example in "$work"/snippets/*.blast; do
+  ./blast check "$example" >/dev/null
+done
+./blast fmt --check "$work/snippets"
+
+# Each guide row needs a separate program so one diagnostic can't hide the next.
+cases="$work/translations"
+mkdir "$cases"
+./blast build tests/oracles/typescript.blast -o "$work/translate"
+"$work/translate" "$cases" prepare
+for input in "$cases"/query-*.blast; do
+  result=0
+  report=${input%.blast}.json
+  ./blast check --json "$input" > "$work/out" 2> "$report" || result=$?
+  if [ "$result" != 1 ] || [ -s "$work/out" ]; then
+    printf 'Expected a collection diagnostic for %s (exit %s)\n' "$input" "$result" >&2
+    cat "$work/out" "$report" >&2
+    exit 1
+  fi
+done
+"$work/translate" "$cases" apply
+./blast test "$cases/checked.blast"
+
 cd "$work"
 mkdir pages
 printf '# Index\n\n[Go](next.md#first-step)\n' > pages/index.md

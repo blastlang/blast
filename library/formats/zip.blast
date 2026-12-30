@@ -1,0 +1,170 @@
+import "std:bits" { bitAnd }
+import "std:internal" { crc32, inflateZIP }
+import "std:io" { fail }
+import "std:text" { byteLength }
+
+// An office package is only an in-memory index. No archive path is
+// interpreted by the host filesystem, including when an entry is stored.
+type Part
+  offset: int
+  compressed: int
+  size: int
+  check: int
+  deflated: bool
+end
+
+export type Package
+  data: bytes
+  parts: Part[by text]
+end
+
+func directoryEnd(data: bytes): int
+  let at = data.length - 22
+
+  while at >= 0 && at >= data.length - 65557
+    if data[at] === 0x50 && data.u32LE(at) === 0x06054b50 &&
+      at + 22 + data.u16LE(at + 20) === data.length
+      return at
+    end
+
+    at -= 1
+  end
+
+  fail("Expected a complete ZIP directory.")
+
+  return 0
+end
+
+func validPart(name: text): bool
+  if name === "" || name.startsWith?("/") || name.contains?("\\") ||
+    name.contains?("\u0000") || name.contains?(":") || name.contains?("//")
+    return false
+  end
+
+  for part of name.split("/")
+    if part === "." || part === ".."
+      return false
+    end
+  end
+
+  return true
+end
+
+func partIndex(data: bytes, at: int, start: int, name: text): Part
+  const flags = data.u16LE(at + 8)
+  const method = data.u16LE(at + 10)
+  const check = data.u32LE(at + 16)
+  const compressed = data.u32LE(at + 20)
+  const size = data.u32LE(at + 24)
+  const local = data.u32LE(at + 42)
+
+  if bitAnd(flags, 0xf7f1) !== 0 || (method !== 0 && method !== 8)
+    fail("Use an unencrypted ZIP with stored or DEFLATE parts.")
+  end
+
+  if size > 64 * 1024 * 1024 || (method === 0 && compressed !== size)
+    fail("Invalid ZIP part size or a part larger than 64 MiB.")
+  end
+
+  if local + 30 > start || data.u32LE(local) !== 0x04034b50 ||
+    data.u16LE(local + 6) !== flags || data.u16LE(local + 8) !== method
+    fail("ZIP directory and local header disagree.")
+  end
+
+  const length = data.u16LE(local + 26)
+  const offset = local + 30 + length + data.u16LE(local + 28)
+
+  if offset + compressed > start || length !== byteLength(name) ||
+    data.slice(local + 30, local + 30 + length).text() !== name
+    fail("Invalid ZIP part bounds or name.")
+  end
+
+  if bitAnd(flags, 8) === 0 &&
+    (data.u32LE(local + 14) !== check || data.u32LE(local + 18) !== compressed ||
+      data.u32LE(local + 22) !== size)
+    fail("ZIP part size or checksum disagrees with its directory.")
+  end
+
+  return Part(
+    offset: offset,
+    compressed: compressed,
+    size: size,
+    check: check,
+    deflated: method === 8
+  )
+end
+
+export func openPackage(data: bytes): Package
+  const stop = directoryEnd(data)
+  const count = data.u16LE(stop + 10)
+  const size = data.u32LE(stop + 12)
+  const start = data.u32LE(stop + 16)
+
+  if data.u32LE(stop + 4) !== 0 || data.u16LE(stop + 8) !== count ||
+    count > 16384 || start + size !== stop
+    fail("Expected a single-volume ZIP with at most 16,384 entries.")
+  end
+
+  let pos = start
+  let total = 0
+  let parts: Part[by text] = []
+
+  for i of 0..<count
+    if pos + 46 > stop || data.u32LE(pos) !== 0x02014b50 || data.u16LE(pos + 34) !== 0
+      fail("Invalid ZIP directory record.")
+    end
+
+    const endName = pos + 46 + data.u16LE(pos + 28)
+    const next = endName + data.u16LE(pos + 30) + data.u16LE(pos + 32)
+
+    if next > stop || endName > pos + 46 + 4096
+      fail("Invalid ZIP directory lengths.")
+    end
+
+    const name = data.slice(pos + 46, endName).text()
+
+    if !validPart(name) || parts.has?(name)
+      fail("Duplicate or invalid ZIP part name.")
+    end
+
+    const part = partIndex(data, pos, start, name)
+
+    total += part.size
+
+    if total > 256 * 1024 * 1024
+      fail("The package exceeds the 256 MiB expanded limit.")
+    end
+
+    mut parts.setAt(name, part)
+
+    pos = next
+  end
+
+  if pos !== stop
+    fail("The ZIP directory has unaccounted records.")
+  end
+
+  return Package(data: data, parts: parts)
+end
+
+export func hasPart(package: Package, name: text): bool
+  return package.parts.has?(name)
+end
+
+export func readPart(package: Package, name: text): text
+  if !hasPart(package, name)
+    fail("A required office document part is missing.")
+  end
+
+  const part = package.parts[name]
+
+  const raw = part.deflated ?
+    inflateZIP(package.data, part.offset, part.compressed, part.size) :
+    package.data.slice(part.offset, part.offset + part.size)
+
+  if crc32(raw) !== part.check
+    fail("The ZIP part did not match its checksum.")
+  end
+
+  return raw.text()
+end

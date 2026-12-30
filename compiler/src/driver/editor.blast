@@ -1,0 +1,215 @@
+import "std:bytes" { fromText }
+import "std:json" { parseJSON }
+import "std:process" { exit }
+
+import "./completion" { suggestions }
+import "./documents" { Document, document }
+import "./navigation" { navigate }
+import "./protocol" { Stream, answer, reject, send }
+import "./review" { Review, actions, formatting, review }
+
+func publish(doc: Document, diagnostics: JSON[])
+  const params: JSON = {uri: doc.uri, version: doc.version, diagnostics}
+
+  send({jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params})
+end
+
+func request?(message: JSON)
+  if !message.object?
+    return false
+  end
+
+  const version = message.get("jsonrpc")
+  const method = message.get("method")
+
+  if !version.text? || version.text() !== "2.0" || !method.text?
+    return false
+  end
+
+  if const id = message.get("id")
+    return id.text? || id.number? || id.null?
+  end
+
+  return true
+end
+
+type Editor
+  open: Document[by text]
+  results: Review[by text]
+  initialized: bool = false
+  shutdown: bool = false
+  versioned: bool = false
+
+  mut func refresh(changed: Document)
+    for uri in this.open
+      const doc = this.open[uri]
+      const prior = this.results.get(uri)
+
+      if uri !== changed.uri && prior.present? && !prior.dependencies.empty? &&
+        !prior.dependencies.contains?(changed.path)
+        continue
+      end
+
+      const result = review(doc, this.open)
+
+      mut this.results.setAt(uri, result)
+      publish(doc, result.diagnostics)
+    end
+  end
+
+  mut func accept(doc: Document)
+    mut this.open.setAt(doc.uri, doc)
+    mut this.refresh(doc)
+  end
+
+  mut func notify(method: text, params: JSON)
+    if method === "textDocument/didOpen"
+      const doc = document(params.textDocument)
+
+      mut this.accept(doc)
+    else if method === "textDocument/didChange"
+      const item = params.textDocument
+      const doc = this.open[item.uri.text()]
+      const version = item.version.int()
+
+      if version > doc.version
+        if !params.contentChanges.array? || params.contentChanges.length === 0
+          throw "Expected a list of changes."
+        end
+
+        const edited = doc.changed(version, params.contentChanges.values())
+
+        mut this.accept(edited)
+      end
+    else if method === "textDocument/didSave"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      mut this.refresh(doc)
+    else if method === "textDocument/didClose"
+      const uri = params.textDocument.uri.text()
+      const doc = this.open[uri]
+
+      mut this.open.remove(uri)
+      mut this.results.remove(uri)
+      publish(doc, [])
+      mut this.refresh(doc)
+    end
+  end
+
+  mut func initialize(id: JSON, params: JSON)
+    const caps = params.get("capabilities") ?? JSON({})
+    const edits = caps.get("workspace")?.get("workspaceEdit")
+    const serverInfo: JSON = {name: "Blast"}
+    const sync: JSON = {openClose: true, change: 2, save: true}
+
+    const capabilities: JSON = {
+      positionEncoding: "utf-16",
+      textDocumentSync: sync,
+      completionProvider: {triggerCharacters: [".", "{"]},
+      documentSymbolProvider: true,
+      hoverProvider: true,
+      definitionProvider: true,
+      documentFormattingProvider: true,
+      codeActionProvider: true
+    }
+
+    this.versioned = edits?.get("documentChanges")?.bool() ?? false
+    this.initialized = true
+
+    answer(id, {serverInfo, capabilities})
+  end
+
+  mut func request(id: JSON, method: text, params: JSON)
+    if method === "initialize" && !this.initialized
+      mut this.initialize(id, params)
+    else if !this.initialized
+      reject(id, -32002, "Server not initialized.")
+    else if method === "initialize" || this.shutdown
+      reject(id, -32600, "Invalid request for the current server state.")
+    else if method === "shutdown"
+      this.shutdown = true
+
+      answer(id, null)
+    else if method === "textDocument/completion"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      answer(id, JSON(suggestions(doc, this.open, params.position)))
+    else if method === "textDocument/formatting"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      answer(id, JSON(formatting(doc)))
+    else if method === "textDocument/documentSymbol" || method === "textDocument/hover" ||
+      method === "textDocument/definition"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      answer(id, navigate(doc, this.results[doc.uri].index, this.open, method, params))
+    else if method === "textDocument/codeAction"
+      const doc = this.open[params.textDocument.uri.text()]
+      const result = this.results[doc.uri]
+
+      answer(id, JSON(actions(doc, result, params, this.versioned)))
+    else
+      reject(id, -32601, "Method not found.")
+    end
+  end
+
+  mut func handle(message: JSON): bool
+    if !request?(message)
+      reject(null, -32600, "Invalid JSON-RPC request.")
+
+      return true
+    end
+
+    const method = message.method.text()
+    const params = message.get("params") ?? JSON({})
+
+    if const id = message.get("id")
+      try
+        mut this.request(id, method, params)
+      catch error
+        reject(id, -32602, "Could not apply the request to the current document.")
+      end
+    else if method === "exit"
+      if !this.shutdown
+        exit(1)
+      end
+
+      return false
+    else if this.initialized && !this.shutdown
+      mut this.notify(method, params)
+    end
+
+    return true
+  end
+end
+
+func parse(data: bytes): JSON?
+  try
+    return parseJSON(data.text())
+  catch
+    reject(null, -32700, "Invalid JSON.")
+
+    return nil
+  end
+end
+
+export func runEditor()
+  let stream = Stream(pending: fromText(""))
+  let editor = Editor(open: [], results: [])
+
+  while const packet = mut stream.receive()
+    if const message = parse(packet)
+      try
+        const active = mut editor.handle(message)
+
+        if !active
+          break
+        end
+      catch error
+        const params: JSON = {type: 1, message: "Blast could not process an editor notification."}
+
+        send({jsonrpc: "2.0", method: "window/logMessage", params})
+      end
+    end
+  end
+end

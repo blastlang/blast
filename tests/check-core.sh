@@ -1,0 +1,119 @@
+#!/bin/sh
+set -eu
+umask 077
+export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
+cd "$(dirname "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/blast-core.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+
+./blast test tests/compiler/collections.blast
+./blast test tests/compiler/stacks.blast
+./blast test --mutate --json tests/compiler/functions.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"positive?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast test --mutate --json examples/invoices.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"Invoice.paid?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast examples/invoices.blast > "$work/actual"
+printf '%s\n' '{"Oak":19.95,"Elm":0}' > "$work/expected"
+cmp "$work/expected" "$work/actual"
+./blast test --mutate --json examples/history.blast > "$work/report"
+for name in History.undo History.redo restore; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+./blast test tests/compiler/conditional.blast
+./blast test --mutate --json tests/compiler/generics.blast > "$work/report"
+for name in 'Box.contains?' 'same?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+./blast test tests/compiler/json.blast
+./blast test tests/compiler/decoding.blast
+./blast test tests/compiler/url.blast
+./blast test tests/compiler/ranges.blast
+./blast test tests/compiler/floats.blast
+./blast test tests/compiler/ordering.blast
+./blast test tests/compiler/quantities.blast
+./blast test tests/compiler/binary.blast
+./blast test tests/compiler/utf8.blast
+./blast test --mutate --json tests/compiler/presence.blast > "$work/report"
+for name in 'canShip?' 'available?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+./blast test --mutate --json tests/compiler/enums.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"reversible?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast test --mutate --json tests/compiler/variants.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"moved?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast examples/lookup.blast > "$work/actual"
+cat > "$work/expected" <<'RESULT'
+{"name":"tea","status":"4.5"}
+{"name":"coffee","status":"price pending"}
+{"name":"water","status":"0"}
+{"name":"cocoa","status":"unknown item"}
+RESULT
+cmp "$work/expected" "$work/actual"
+./blast test --mutate --json tests/compiler/strings.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"Cart.empty?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast test --mutate --json tests/compiler/regex.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"validCode?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+test "$(grep -o '"verdict":' "$work/report" | wc -l | tr -d ' ')" = 2
+
+# The source module belongs to the installation, regardless of the
+# project's current directory, file names or inherited environment.
+root=$PWD
+mkdir "$work/library"
+printf '%s\n' 'not a standard library' > "$work/library/regex.blast"
+printf '%s\n' 'import "std:regex" { regex as pattern }' 'print(pattern("hi").matches?("high"))' > "$work/client.blast"
+(
+  cd "$work"
+  export BLAST_LIBRARY="$work/library"
+  test "$("$root/blast" client.blast)" = true
+  "$root/blast" graph --json client.blast > graph
+  grep -Fq '"path":"std:regex","package":null' graph
+  grep -Fq '"path":"std:regex/compile","package":null' graph
+  if grep -Fq "$root" graph; then exit 1; fi
+)
+./blast test --mutate --json tests/compiler/queries.blast > "$work/report"
+for name in Order.free? Order.costsMoreThan? decision?; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+
+for workers in 1 2 3 8 64; do
+  BLAST_THREADS=$workers ./blast test tests/compiler/errors.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/nested.blast
+done
+
+# Even a successful recovery block cannot turn a test failure into a pass.
+cat > "$work/assertion.blast" <<'BLAST'
+test "failed expectation" do
+  try
+    expect(1).toEqual(2)
+  catch
+    expect(1 + 1).toEqual(2)
+  end
+end
+BLAST
+result=0
+./blast test --json "$work/assertion.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq '"code":"BLAST_ASSERT"' "$work/report"
+grep -Fq '"line":3' "$work/report"
+printf '%s\n' 'Core value, query and recovery contracts passed.'

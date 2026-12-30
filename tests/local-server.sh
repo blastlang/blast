@@ -1,0 +1,56 @@
+# A running server prints its bound loopback URL. Use an OS-assigned port
+# so multiple local checkouts can run the suite at the same time.
+server_pid=
+
+stop_server() {
+  if [ -n "$server_pid" ]; then
+    kill "$server_pid" 2>/dev/null || :
+    wait "$server_pid" 2>/dev/null || :
+    server_pid=
+  fi
+}
+
+start_server() {
+  "$@" > server.url 2> server.err &
+  server_pid=$!
+  attempt=0
+  while [ ! -s server.url ]; do
+    if ! kill -0 "$server_pid" 2>/dev/null || [ "$attempt" -gt 200 ]; then
+      cat server.err >&2
+      printf '%s\n' 'The local server did not announce a port.' >&2
+      exit 1
+    fi
+    sleep 0.02
+    attempt=$((attempt + 1))
+  done
+  grep -Eq '^http://127\.0\.0\.1:[0-9]+/$' server.url
+  address=$(head -n 1 server.url)
+  origin=${address%/}
+}
+
+request() {
+  expected_status=$1
+  path=$2
+  shift 2
+  status=$(curl -q -sS --noproxy '*' --max-time 8 --http1.1 -o reply -D headers \
+    -w '%{http_code}' "$@" "$origin$path") || { cat server.err >&2; exit 1; }
+  if [ "$status" != "$expected_status" ]; then
+    printf 'Expected %s for %s but got %s.\n' "$expected_status" "$path" "$status" >&2
+    cat headers reply server.err >&2
+    exit 1
+  fi
+}
+
+finish_server() {
+  attempt=0
+  while kill -0 "$server_pid" 2>/dev/null; do
+    if [ "$attempt" -gt 200 ]; then
+      printf '%s\n' 'The local server did not close after its last request.' >&2
+      exit 1
+    fi
+    sleep 0.02
+    attempt=$((attempt + 1))
+  done
+  wait "$server_pid" || { cat server.err >&2; exit 1; }
+  server_pid=
+}

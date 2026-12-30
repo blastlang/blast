@@ -1,0 +1,284 @@
+import "std:bits" { bitAnd }
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:text" { byteAt, byteLength, sliceBytes, startsWith }
+
+import "../ir/program" { Data, Routine }
+import "./allocation" { Frame, allocate }
+import "./encoding" { chars, pad, patchWord, wide, word }
+
+export type Target
+  arm: bool
+  darwin: bool
+  listing: bool
+end
+
+export type Symbol
+  name: text
+  section: int
+  offset: int
+  size: int
+  global: bool
+end
+
+export type Reference
+  name: text
+  kind: text
+  offset: int
+end
+
+type Branch
+  name: text
+  offset: int
+  bits: int
+  opcode: int
+end
+
+export type Image
+  target: Target
+  code: int[]
+  data: int[]
+  symbols: Symbol[]
+  calls: Reference[]
+  pointers: Reference[]
+  locals: int
+  defined: int
+  indices: int[by text]
+  listing: text
+end
+
+export type Machine
+  image: Image
+  frame: Frame
+  listing: bool
+  name: text
+  start: int
+  labels: int[by text]
+  branches: Branch[]
+  overflow: bool = false
+  zero: bool = false
+end
+
+export func newImage(target: Target): Image
+  return Image(
+    target: target, code: [], data: [], symbols: [], calls: [], pointers: [],
+    locals: 0, defined: 0, indices: [], listing: target.listing ? ".text\n" : ""
+  )
+end
+
+export func symbol(target: Target, name: text): text
+  return target.darwin ? "_" + name : name
+end
+
+export func label(m: Machine, name: text): text
+  return (m.image.target.darwin ? "L_" : ".L_") + m.name + "_" + name
+end
+
+export func line(mut m: Machine, instruction: text)
+  m.image.listing += "  " + instruction + "\n"
+end
+
+export func begin(image: Image, fn: Routine): Machine
+  return Machine(
+    image: image, frame: allocate(fn, image.target.arm), listing: image.target.listing,
+    name: fn.name, start: image.code.length, labels: [], branches: []
+  )
+end
+
+func exported(fn: Routine): bool
+  return fn.bounded ||
+    fn.name === "blast_main" ||
+    startsWith(fn.name, "rt_") ||
+    startsWith(fn.name, "bl_")
+end
+
+export func declare(mut m: Machine, fn: Routine)
+  if m.listing
+    const name = symbol(m.image.target, fn.name)
+
+    if exported(fn)
+      m.image.listing += ".globl " + name + "\n"
+    end
+
+    if !m.image.target.darwin
+      m.image.listing += ".type " + name + ", %function\n"
+    end
+
+    m.image.listing += name + ":\n"
+  end
+end
+
+export func mark(mut m: Machine, name: text)
+  if m.labels.has?(name)
+    fail("BLAST_CODEGEN Duplicate label " + name + " in " + m.name + ".")
+  end
+
+  mut m.labels.setAt(name, m.image.code.length)
+
+  if m.listing
+    m.image.listing += label(m, name) + ":\n"
+  end
+end
+
+export func branch(mut m: Machine, name: text, bits: int, opcode: int)
+  mut m.branches.push(Branch(name: name, bits: bits, opcode: opcode, offset: m.image.code.length))
+  word(mut m.image.code, 0)
+end
+
+export func reference(mut m: Machine, kind: text, name: text)
+  mut m.image.calls.push(Reference(name: name, kind: kind, offset: m.image.code.length))
+end
+
+export func finish(mut m: Machine, fn: Routine)
+  for fix of m.branches
+    const distance = m.labels[fix.name] - fix.offset
+
+    let value = distance - 4
+
+    if fix.bits !== 32
+      const delta = quotient(distance, 4)
+      const limit = fix.bits === 19 ? 0x40000 : 0x2000000
+
+      if distance % 4 !== 0 || delta < -limit || delta >= limit
+        fail("BLAST_CODEGEN Branch out of range in " + fn.name + ".")
+      end
+
+      value = fix.opcode + bitAnd(delta, 2 * limit - 1) * (fix.bits === 19 ? 32 : 1)
+    else if value < -2147483648 || value > 2147483647
+      fail("BLAST_CODEGEN Branch out of range in " + fn.name + ".")
+    end
+
+    patchWord(mut m.image.code, fix.offset, value)
+  end
+
+  mut m.image.symbols.push(Symbol(
+    name: fn.name, section: 1, global: exported(fn), offset: m.start, size: m.image.code.length - m.start
+  ))
+
+  if m.listing && !m.image.target.darwin
+    m.image.listing += ".size " + fn.name + ", .-" + fn.name + "\n"
+  end
+end
+
+func constant(mut image: Image, item: Data)
+  pad(mut image.data, 8)
+
+  const offset = image.data.length
+  const n = byteLength(item.text)
+
+  if image.target.listing
+    image.listing += ".p2align 3\n" + symbol(image.target, item.name) + ":\n"
+  end
+
+  if item.kind === "case"
+    // An immortal one-word buffer holds the case name. Its layout is
+    // scalar, so two different tags stop equality at the first word.
+    const address = sliceBytes(item.text, 1, n)
+
+    wide(mut image.data, -1)
+    wide(mut image.data, 1)
+    wide(mut image.data, 1)
+    wide(mut image.data, 0)
+
+    mut image.pointers.push(Reference(name: address, kind: "pointer", offset: image.data.length))
+    wide(mut image.data, 0)
+
+    if image.target.listing
+      image.listing += "  .quad -1, 1, 1, 0, " + symbol(image.target, address) + "\n"
+    end
+  else if item.kind === "site"
+    const address = sliceBytes(item.text, 1, n)
+
+    mut image.pointers.push(Reference(name: address, kind: "pointer", offset: offset))
+    wide(mut image.data, 0)
+    wide(mut image.data, item.line)
+    wide(mut image.data, item.column)
+
+    if image.target.listing
+      image.listing += `  .quad ${symbol(image.target, address)}, ${item.line}, ${item.column}\n`
+    end
+  else
+    if item.kind === "layout"
+      for (let i = 0; i < n; i += 1)
+        mut image.data.push(byteAt(item.text, i) - 48)
+      end
+
+      if n === 0
+        mut image.data.push(0)
+      end
+    else
+      wide(mut image.data, -1)
+      wide(mut image.data, n)
+      wide(mut image.data, n)
+      wide(mut image.data, -1)
+      chars(mut image.data, item.text)
+      mut image.data.push(0)
+    end
+
+    if image.target.listing
+      for (let k = offset; k < image.data.length; k += 1)
+        if (k - offset) % 16 === 0
+          image.listing += "  .byte "
+        end
+
+        image.listing += text(image.data[k])
+        image.listing += (k - offset) % 16 === 15 || k + 1 === image.data.length ? "\n" : ", "
+      end
+    end
+  end
+
+  mut image.symbols.push(Symbol(
+    name: item.name, section: 2, offset: offset, size: image.data.length - offset, global: false
+  ))
+end
+
+func add(mut image: Image, item: Symbol)
+  mut image.indices.setAt(item.name, image.symbols.length)
+  mut image.symbols.push(item)
+end
+
+export func complete(mut image: Image, data: Data[])
+  if image.target.listing && data.length > 0
+    image.listing += image.target.darwin ? ".section __DATA_CONST,__const\n" :
+      ".section .data.rel.ro,\"aw\",%progbits\n"
+  end
+
+  for item of data
+    constant(mut image, item)
+  end
+
+  if image.target.listing && !image.target.darwin
+    image.listing += ".section .note.GNU-stack,\"\",%progbits\n"
+  end
+
+  // Both object formats store local entries before exported symbols.
+  const symbols = image.symbols
+
+  image.symbols = []
+
+  for item of symbols
+    if !item.global
+      add(mut image, item)
+    end
+  end
+
+  image.locals = image.symbols.length
+
+  for item of symbols
+    if item.global
+      add(mut image, item)
+    end
+  end
+
+  image.defined = image.symbols.length
+
+  for ref of image.calls
+    if !image.indices.has?(ref.name)
+      if ref.kind !== "call"
+        fail("BLAST_CODEGEN Undefined data address " + ref.name + ".")
+      end
+
+      add(mut image, Symbol(name: ref.name, section: 0, offset: 0, size: 0, global: true))
+    end
+  end
+end

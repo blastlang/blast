@@ -1,0 +1,186 @@
+import "std:bits" { bitAnd }
+import "std:io" { fail }
+
+import "./unicode" { Units, appendUnit, finishUnits }
+
+export type BIFF
+  tag: int
+  start: int
+  stop: int
+end
+
+export func biffRecord(data: bytes, at: int): BIFF
+  if at < 0 || at + 4 > data.length
+    fail("Truncated Excel record header.")
+  end
+
+  const length = data.u16LE(at + 2)
+  const stop = at + 4 + length
+
+  if length > 8224 || stop > data.length
+    fail("Invalid Excel record size.")
+  end
+
+  return BIFF(tag: data.u16LE(at), start: at + 4, stop: stop)
+end
+
+export func substream(data: bytes, start: int, kind: int): int
+  const header = biffRecord(data, start)
+
+  if header.tag !== 0x0809 || header.stop - header.start < 4 ||
+    data.u16LE(header.start) !== 0x0600 || data.u16LE(header.start + 2) !== kind
+    fail("Expected an Excel 97–2003 BIFF8 workbook or worksheet.")
+  end
+
+  return header.stop
+end
+
+export type BIFFStrings
+  data: bytes
+  pos: int
+  stop: int
+end
+
+func continueString(mut input: BIFFStrings)
+  const next = biffRecord(input.data, input.stop)
+
+  if next.tag !== 0x003c || next.stop === next.start
+    fail("Missing Excel string continuation.")
+  end
+
+  input.pos = next.start
+  input.stop = next.stop
+end
+
+func requireBytes(input: BIFFStrings, count: int)
+  if input.pos + count > input.stop
+    fail("Truncated Excel string record.")
+  end
+end
+
+func skipMetadata(mut input: BIFFStrings, count: int)
+  let left = count
+
+  while left > 0
+    if input.pos === input.stop
+      continueString(mut input)
+    end
+
+    const room = input.stop - input.pos
+    const skip = left < room ? left : room
+
+    input.pos += skip
+    left -= skip
+  end
+end
+
+// A continuation inside a string carries a fresh character width flag.
+// Continuations between strings or in formatting runs have no such byte.
+func characters(mut input: BIFFStrings, length: int, encoding: int): text
+  let width = encoding + 1
+  let out = Units()
+
+  for i of 0..<length
+    if input.pos === input.stop
+      continueString(mut input)
+
+      width = input.data[input.pos] + 1
+      input.pos += 1
+
+      if width > 2
+        fail("Invalid Excel continuation encoding.")
+      end
+    end
+
+    requireBytes(input, width)
+
+    const c = width === 1 ? input.data[input.pos] : input.data.u16LE(input.pos)
+
+    appendUnit(mut out, c)
+
+    input.pos += width
+  end
+
+  return finishUnits(out)
+end
+
+export func biffString(mut input: BIFFStrings): text
+  if input.pos === input.stop
+    continueString(mut input)
+  end
+
+  requireBytes(input, 3)
+
+  const length = input.data.u16LE(input.pos)
+  const flags = input.data[input.pos + 2]
+
+  if bitAnd(flags, 0xf2) !== 0 || length > 32767
+    fail("Invalid Excel string flags or length.")
+  end
+
+  input.pos += 3
+
+  let metadata = 0
+
+  if bitAnd(flags, 8) !== 0
+    requireBytes(input, 2)
+
+    metadata += 4 * input.data.u16LE(input.pos)
+    input.pos += 2
+  end
+
+  if bitAnd(flags, 4) !== 0
+    requireBytes(input, 4)
+
+    metadata += input.data.u32LE(input.pos)
+    input.pos += 4
+  end
+
+  const value = characters(mut input, length, bitAnd(flags, 1))
+
+  skipMetadata(mut input, metadata)
+
+  return value
+end
+
+export func sheetName(data: bytes, record: BIFF): text
+  const pos = record.start + 6
+
+  if pos + 2 > record.stop
+    fail("Truncated Excel sheet name.")
+  end
+
+  const count = data[pos]
+  const encoding = data[pos + 1]
+
+  if count === 0 || count > 31 || encoding > 1 || pos + 2 + count * (encoding + 1) !== record.stop
+    fail("Invalid Excel sheet name or encoding.")
+  end
+
+  let input = BIFFStrings(data: data, pos: pos + 2, stop: record.stop)
+
+  return characters(mut input, count, encoding)
+end
+
+export func stringTable(data: bytes, record: BIFF, mut strings: text[]): int
+  if record.start + 8 > record.stop
+    fail("Truncated Excel string table.")
+  end
+
+  const total = data.u32LE(record.start)
+  const count = data.u32LE(record.start + 4)
+
+  if count > total || count > 1048576
+    fail("Invalid or oversized Excel string table.")
+  end
+
+  let input = BIFFStrings(data: data, pos: record.start + 8, stop: record.stop)
+
+  for i of 0..<count
+    const value = biffString(mut input)
+
+    mut strings.push(value)
+  end
+
+  return input.stop
+end

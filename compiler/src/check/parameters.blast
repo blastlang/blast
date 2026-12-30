@@ -1,0 +1,193 @@
+import "std:text" { byteAt, byteLength, findText, join, sliceBytes, startsWith, endsWith }
+
+import "../project/modules" { Binding, Source }
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType, tableType }
+import "./optional" { maybe, optional, payload }
+
+// An unspecialized declaration binds each parameter to a distinct opaque
+// type. Calls bind the same names to concrete types in the defining file.
+export type Parameters
+  names: text[]
+  kinds: text[]
+  origin: int = -1
+end
+
+export func opaque(kind: text): bool
+  return startsWith(kind, "~") && endsWith(kind, "~")
+end
+
+export func parameter(id: int, name: text, constraint: text): text
+  return "~" + constraint + text(id) + ":" + name + "~"
+end
+
+export func jsonParameter(kind: text): bool
+  return opaque(kind) && startsWith(kind, "~JSONData")
+end
+
+export func bindParameters(mut src: Source, params: Parameters, t: Token)
+  for i in params.names
+    mut src.bindings.push(Binding(
+      module: "",
+      name: params.names[i],
+      key: params.kinds[i],
+      token: t
+    ))
+  end
+end
+
+export func applied(base: text, args: text[]): text
+  return base + "<" + join(args, ",") + ">"
+end
+
+// Function types keep their result last. The generic type walker can
+// substitute and infer inputs and results in the same pass.
+export func signature(inputs: text[], result: text): text
+  let parts = inputs
+
+  mut parts.push(result)
+
+  return applied("#fn", parts)
+end
+
+export func callable(kind: text): bool
+  return startsWith(kind, "#fn<") && endsWith(kind, ">")
+end
+
+export func baseName(kind: text): text
+  if !endsWith(kind, ">")
+    return kind
+  end
+
+  const i = findText(kind, "<", 0)
+
+  return i < 0 ? kind : sliceBytes(kind, 0, i)
+end
+
+export func typeInputs(kind: text): text[]
+  const start = findText(kind, "<", 0)
+
+  let result: text[] = []
+
+  if start < 0 || !endsWith(kind, ">")
+    return result
+  end
+
+  let depth = 0
+  let first = start + 1
+  let i = first
+
+  const last = byteLength(kind) - 1
+
+  while i < last
+    const c = byteAt(kind, i)
+
+    if c === 60
+      depth += 1
+    else if c === 62
+      depth -= 1
+    else if c === 44 && depth === 0
+      mut result.push(sliceBytes(kind, first, i))
+
+      first = i + 1
+    end
+
+    i += 1
+  end
+
+  mut result.push(sliceBytes(kind, first, last))
+
+  return result
+end
+
+func collection(item: text, key: text): text
+  return key === "" ? item + "[]" : tableType(item, key)
+end
+
+// Substitute a complete type leaf exactly once. Replacing substrings can
+// conflate two parameters when a call swaps their order.
+export func substitute(kind: text, variables: text[], args: text[]): text
+  if findText(kind, "~", 0) < 0
+    return kind
+  end
+
+  if optional(kind)
+    return maybe(substitute(payload(kind), variables, args))
+  end
+
+  const item = element(kind)
+
+  if item !== ""
+    return collection(substitute(item, variables, args), keyType(kind))
+  end
+
+  if opaque(kind)
+    for i in variables
+      if kind === variables[i]
+        return args[i] === "" ? kind : args[i]
+      end
+    end
+
+    return kind
+  end
+
+  if endsWith(kind, ">")
+    const parts = typeInputs(kind).map { |part| substitute(part, variables, args) }
+
+    return applied(baseName(kind), parts)
+  end
+
+  return kind
+end
+
+func grouped(kind: text): text
+  return callable(kind) ? "(" + label(kind) + ")" : label(kind)
+end
+
+export func label(kind: text): text
+  if optional(kind)
+    return maybe(grouped(payload(kind)))
+  end
+
+  const item = element(kind)
+
+  if item !== ""
+    return collection(grouped(item), keyType(kind))
+  end
+
+  if opaque(kind)
+    return sliceBytes(kind, findText(kind, ":", 0) + 1, byteLength(kind) - 1)
+  end
+
+  if callable(kind)
+    let parts = typeInputs(kind).map { |part| label(part) }
+
+    const result = parts[parts.length - 1]
+
+    mut parts.dropLast()
+
+    return "(" + join(parts, ", ") + ") => " + result
+  end
+
+  if endsWith(kind, ">")
+    return label(baseName(kind)) + "<" + join(
+      typeInputs(kind).map { |part| label(part) },
+      ", "
+    ) + ">"
+  end
+
+  const parts = kind.split("::")
+
+  return parts[parts.length - 1]
+end
+
+export func arity(t: Token, name: text, count: int, actual: int)
+  if actual !== count
+    const noun = count === 1 ? "type argument" : "type arguments"
+
+    complain(
+      t,
+      "BLAST_GENERIC " + name + " expects " + text(count) + " " + noun + ". Got " + text(actual) + "."
+    )
+  end
+end

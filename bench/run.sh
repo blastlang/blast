@@ -12,12 +12,12 @@ selected=
 maximum=0
 raw=no
 usage() {
-  printf '%s\n' 'Use blast bench files [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
+  printf '%s\n' 'Use blast bench files [--json], blast bench text [--json], blast bench replay [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
   exit 2
 }
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    files|telemetry) [ -z "$suite" ] || usage; suite=$1 ;;
+    files|text|replay|telemetry) [ -z "$suite" ] || usage; suite=$1 ;;
     --json) style=json ;;
     --enforce) policy=enforce ;;
     --raw) raw=yes ;;
@@ -55,7 +55,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 [ -n "$suite" ] || usage
-if [ "$suite" = files ] && { [ "$policy" = enforce ] || [ -n "$seed" ] || [ -n "$repeat" ] || [ -n "$selected" ] || [ "$maximum" != 0 ] || [ "$raw" = yes ]; }; then usage; fi
+if [ "$suite" != telemetry ] && { [ "$policy" = enforce ] || [ -n "$seed" ] || [ -n "$repeat" ] || [ -n "$selected" ] || [ "$maximum" != 0 ] || [ "$raw" = yes ]; }; then usage; fi
 if [ "$raw" = yes ] && [ "$style" != json ]; then usage; fi
 if [ -n "$sweep" ]; then
   if [ "$suite" != telemetry ] || [ -n "$seed" ] || [ -n "$repeat" ] || [ -n "$selected" ] || [ "$raw" = yes ]; then usage; fi
@@ -85,6 +85,10 @@ measure() {
 if [ "$suite" = files ]; then
   mkdir "$work/corpus"
   (cd "$work" && ./measure --private-fixtures "$style" "$(uname -sm)")
+elif [ "$suite" = text ] || [ "$suite" = replay ]; then
+  host=$(uname -smr)
+  if [ "$(uname -s)" = Darwin ]; then host="$host $(/usr/sbin/sysctl -n machdep.cpu.brand_string)"; fi
+  "$work/measure" "$style" "$host" "$(cc --version | head -1)"
 elif [ -n "$sweep" ]; then
   . "$base/bootstrap/platform.sh"
   "$base/blast" build "$base/bench/sweep.blast" -o "$work/review" > /dev/null
@@ -94,9 +98,10 @@ elif [ -n "$sweep" ]; then
   compiler_digest=$(blast_digest < "${BLASTC:-$base/out/blastc}")
   benchmark_digest=$(blast_digest < "$work/measure")
   {
-    uname -sm
-    clang --version
-    printf 'options -O2\nmax-ns %s\npolicy %s\n' "$maximum" "$policy"
+    uname -smr
+    if [ "$(uname -s)" = Darwin ]; then /usr/sbin/sysctl -n machdep.cpu.brand_string; fi
+    cc --version | head -1
+    printf 'options Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing\nmax-ns %s\npolicy %s\n' "$maximum" "$policy"
     printf 'compiler %s\n' "$compiler_digest"
     printf 'benchmark %s\n' "$benchmark_digest"
   } > "$sweep/machine"

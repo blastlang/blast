@@ -1,0 +1,78 @@
+import "std:io" { fail }
+import "std:text" { byteLength }
+
+// Share sparse coordinates and extraction limits between BIFF and XML.
+// Empty rows are [], and omitted cells before the last value are null.
+export type Workbook
+  sheets: JSON[by text]
+  rows: int = 0
+  cells: int = 0
+  size: int = 0
+end
+
+export type Sheet
+  name: text
+  index: int = -1
+  rows: JSON[]
+  cells: JSON[]
+end
+
+export func startSheet(book: Workbook, name: text): Sheet
+  if name === "" || book.sheets.has?(name) || book.sheets.length >= 1024
+    fail("A worksheet name is empty, repeated or beyond the 1,024 sheet limit.")
+  end
+
+  return Sheet(name: name, rows: [], cells: [])
+end
+
+func flushRow(mut sheet: Sheet)
+  if sheet.index >= 0
+    mut sheet.rows.push(JSON(sheet.cells))
+
+    sheet.cells = []
+  end
+end
+
+export func startRow(mut book: Workbook, mut sheet: Sheet, index: int)
+  if index <= sheet.index || index >= 1048576
+    fail("Expected increasing worksheet rows from 1 through 1,048,576.")
+  end
+
+  book.rows += index - sheet.index
+
+  if book.rows > 1048576
+    fail("The workbook exceeds the extracted row limit.")
+  end
+
+  flushRow(mut sheet)
+
+  sheet.index = index
+
+  while sheet.rows.length < index
+    mut sheet.rows.push(JSON([]))
+  end
+end
+
+export func writeCell(mut book: Workbook, mut sheet: Sheet, column: int, value: JSON)
+  if sheet.index < 0 || column < sheet.cells.length || column >= 16384
+    fail("Expected increasing worksheet columns from A through XFD.")
+  end
+
+  book.cells += column + 1 - sheet.cells.length
+  book.size += byteLength(toJSON(value))
+
+  if book.cells > 1048576 || book.size > 64 * 1024 * 1024
+    fail("The workbook exceeds the extracted cell or text limit.")
+  end
+
+  while sheet.cells.length < column
+    mut sheet.cells.push(JSON(null))
+  end
+
+  mut sheet.cells.push(value)
+end
+
+export func finishSheet(mut book: Workbook, mut sheet: Sheet)
+  flushRow(mut sheet)
+  mut book.sheets.setAt(sheet.name, JSON(sheet.rows))
+end

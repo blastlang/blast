@@ -1,813 +1,3772 @@
-import { startsWith, endsWith } from "std:text";
-import { primitive } from "../check/builtins";
-import { note } from "../check/hints";
-import { exact, literalRatio } from "../check/numbers";
-import { Decl, element, findDecl, managed, indexOf, nativeType } from "../check/symbols";
-import { numeric, literalNumber, quantity, fraction } from "../ir/arithmetic";
-import { State, Value, local, value, produced, requireType, site, slot, line, emit, branchTo, jump, mark, stringConstant, keep, drop, display, writable, target } from "../ir/builder";
-import { Task, dispatch } from "../ir/tasks";
-import { qualify } from "../project/modules";
-import { identifier, token, peek, need, advance } from "../syntax/cursor";
-import { Token, complain, misspelled, propose } from "../syntax/diagnostics";
-import { decoded } from "../syntax/lexer";
+import "std:text" { startsWith, endsWith }
 
-func precedence(op: string): int
-  if (op === "||")
-    return 1;
-  else if (op === "&&")
-    return 2;
-  else if (op === "===" || op === "!==")
-    return 3;
-  else if (op === "<" || op === ">" || op === "<=" || op === ">=")
-    return 4;
-  else if (op === "+" || op === "-")
-    return 5;
-  else if (op === "*" || op === "%" || op === "/")
-    return 6;
+import "../check/builtins" { primitive, readerLevel }
+import "../check/collections" { checkContainer, checkKey, element, keyType, tableType }
+import "../check/inference" { blockHint, complete, expected as expectedType, infer, unsolved }
+import "../check/instances" { specialize, specializeMethod, template as generic, validateType }
+import "../check/members" {
+  byteMethods,
+  jsonMethods,
+  jsonQuestions,
+  members,
+  rangeProperties,
+  textMethods
+}
+import "../check/parameters" {
+  Parameters, applied, baseName, callable, label as typeName, signature, typeInputs
+}
+import "../check/hints" { note }
+import "../check/optional" { optional, maybe, payload }
+import "../check/presence" { Presence, given, inverted, combined }
+import "../check/references" { declaration, member as propertyUse, variable }
+import "../check/queries" { checkQuery, queryExample }
+import "../check/numbers" { exact, literalRatio }
+import "../check/symbols" {
+  Decl,
+  Variant,
+  enumIndex,
+  tagged,
+  findDecl,
+  readType,
+  readTypeArguments,
+  managed,
+  indexOf,
+  nativeType,
+  errorNames,
+  errorTypes
+}
+import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
+import "../ir/ordering" { orderedCall }
+import "../ir/records" { defaultField, required, scalar }
+import "../ir/arithmetic" { numeric, convertFloat, literalNumber, quantity, fraction }
+import "../ir/builder" {
+  take, watch, watchSlot, forget, State, state,
+  Value,
+  local,
+  bind,
+  restore,
+  value,
+  produced,
+  requireType,
+  requirePositive,
+  site,
+  slot,
+  invoke,
+  effect as perform,
+  op as instruction,
+  store,
+  branchTo,
+  jump,
+  mark,
+  unreachable,
+  stringConstant,
+  keep,
+  drop,
+  display,
+  writable,
+  target,
+  recordLayout,
+  includeReaders
+}
+import "../ir/json" { encode, jsonText }
+import "../ir/decoding" { decode }
+import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
+import "../ir/queries" { queryState, openQuery, closeQuery }
+import "../ir/tables" { newTable, setEntry, readEntry, column }
+import "../ir/tasks" { Task, dispatch }
+import "../ir/batches" { Batches, batchable, collectBatches }
+import "../ir/groups" { Group, openGroup, closeGroup }
+import "../ir/functions" { beginClosure, endClosure, namedFunction, invokeFunction }
+import "../project/modules" { qualify }
+import "../syntax/cursor" { identifier, token, peek, need, advance, startsMatch }
+import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
+import "../syntax/json" { jsonArray }
+import "../syntax/lexer" { decoded }
+
+func precedence(op: text): int
+  if op === "||"
+    return 1
+  else if op === "&&"
+    return 2
+  else if op === "===" || op === "!=="
+    return 3
+  else if op === "<" || op === ">" || op === "<=" || op === ">="
+    return 4
+  else if op === ".." || op === "..<"
+    return 5
+  else if op === "+" || op === "-"
+    return 6
+  else if op === "*" || op === "%" || op === "/"
+    return 7
   end
-  return 0;
+
+  return 0
 end
 
-func predicate(op: string): string
-  if (op === "===")
-    return "eq";
-  else if (op === "!==")
-    return "ne";
-  else if (op === "<")
-    return "slt";
-  else if (op === "<=")
-    return "sle";
-  else if (op === ">")
-    return "sgt";
+func predicate(op: text): text
+  if op === "==="
+    return "eq"
+  else if op === "!=="
+    return "ne"
+  else if op === "<"
+    return "slt"
+  else if op === "<="
+    return "sle"
+  else if op === ">"
+    return "sgt"
   end
-  return "sge";
+
+  return "sge"
 end
 
-func arithmetic(op: string): string
-  if (op === "+" || op === "+=")
-    return "@bl_add";
-  else if (op === "-" || op === "-=")
-    return "@bl_sub";
-  else if (op === "*" || op === "*=")
-    return "@bl_mul";
+func arithmetic(op: text): text
+  if op === "+" || op === "+="
+    return "bl_add"
+  else if op === "-" || op === "-="
+    return "bl_sub"
+  else if op === "*" || op === "*="
+    return "bl_mul"
   end
-  return "@bl_rem";
+
+  return "bl_rem"
 end
 
-export func integerOp(mut s: State, t: Token, left: string, right: string)
-  const op = arithmetic(t.raw);
-  if (!s.options.bounded)
-    site(mut s, t);
-    emit(mut s, "call i64 " + op + "(" + s.location + ", i64 " + left + ", i64 " + right + ")");
-    return;
+export func integerOp(mut s: State, t: Token, left: text, right: text)
+  const op = arithmetic(t.raw)
+
+  if !s.options.bounded
+    site(mut s, t)
+    invoke(mut s, op, ["frame", s.location, left, right])
+
+    return
   end
-  const next = "checked" + string(s.serial);
-  if (op === "@bl_rem")
-    emit(mut s, "icmp eq i64 " + right + ", 0");
-    line(mut s, "br i1 " + s.reg + ", label %zero, label %" + next);
-    mark(mut s, next);
-    emit(mut s, "icmp eq i64 " + right + ", -1");
-    emit(mut s, "select i1 " + s.reg + ", i64 1, i64 " + right);
-    emit(mut s, "srem i64 " + left + ", " + s.reg);
-    return;
+
+  if op === "bl_rem"
+    instruction(mut s, "remainder", [left, right])
+  else if op === "bl_add"
+    instruction(mut s, "checkedAdd", [left, right])
+  else if op === "bl_sub"
+    instruction(mut s, "checkedSub", [left, right])
+  else
+    instruction(mut s, "checkedMul", [left, right])
   end
-  const instruction = op === "@bl_add" ? "sadd" : (op === "@bl_sub" ? "ssub" : "smul");
-  emit(mut s, "call {i64,i1} @llvm." + instruction + ".with.overflow.i64(i64 " + left + ", i64 " + right + ")");
-  const pair = s.reg;
-  emit(mut s, "extractvalue {i64,i1} " + pair + ", 1");
-  line(mut s, "br i1 " + s.reg + ", label %overflow, label %" + next);
-  mark(mut s, next);
-  emit(mut s, "extractvalue {i64,i1} " + pair + ", 0");
 end
 
 func binary(mut s: State, t: Token, left: Value, right: Value)
-  const op = t.raw;
-  if (exact(left.kind) || exact(right.kind) || op === "/")
-    numeric(mut s, t, op, predicate(op), left, right);
-    return;
-  end
-  requireType(t, right.kind, left.kind);
-  if (left.kind === "void")
-    complain(t, "Cannot compute with a missing result.");
-  end
-  if (precedence(op) === 3 || precedence(op) === 4)
-    if (precedence(op) === 4)
-      requireType(t, left.kind, "int");
+  const op = t.raw
+
+  if op === ".." || op === "..<"
+    if left.kind !== "int" || right.kind !== "int"
+      complain(t, "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
     end
-    if (managed(left.kind))
-      emit(mut s, "call i64 @bl_equal(i64 " + left.code + ", i64 " + right.code + ")");
-      emit(mut s, "icmp " + predicate(op) + " i64 " + s.reg + ", 1");
+
+    site(mut s, t)
+    invoke(mut s, "rt_range", ["frame", s.location, left.code, right.code, op === ".." ? "1" : "0"])
+    take(mut s, "Range", s.reg)
+
+    return
+  end
+
+  if left.kind === "nil" || right.kind === "nil"
+    testMissing(mut s, t, left, right)
+
+    return
+  end
+
+  if (optional(left.kind) || optional(right.kind)) &&
+    (op !== "===" && op !== "!==" || left.kind !== right.kind)
+    complain(
+      t,
+      "BLAST_OPTIONAL Check for nil before using this value or supply a fallback with ??."
+    )
+  end
+
+  if exact(left.kind) ||
+    exact(right.kind) ||
+    left.kind === "float" ||
+    right.kind === "float" ||
+    op === "/"
+    numeric(mut s, t, op, predicate(op), left, right)
+
+    return
+  end
+
+  requireType(t, right.kind, left.kind)
+
+  if left.kind === "void"
+    complain(t, "Cannot compute with a missing result.")
+  end
+
+  if precedence(op) === 3 || precedence(op) === 4
+    if precedence(op) === 4
+      requireType(t, left.kind, "int")
+    end
+
+    const enumeration = enumIndex(s.decls, payload(left.kind))
+
+    if managed(left.kind) && (enumeration < 0 || tagged(s.decls[enumeration]))
+      invoke(mut s, "bl_equal", [left.code, right.code])
+      instruction(mut s, predicate(op), [s.reg, "1"])
     else
-      emit(mut s, "icmp " + predicate(op) + " i64 " + left.code + ", " + right.code);
+      instruction(mut s, predicate(op), [left.code, right.code])
     end
-    emit(mut s, "zext i1 " + s.reg + " to i64");
-    s.result = value("bool", s.reg);
-  else if (op === "+" && left.kind === "string")
-    emit(mut s, "call i64 @bl_concat(i64 " + left.code + ", i64 " + right.code + ")");
-    s.result = produced("string", s.reg);
+
+    s.result = value("bool", s.reg)
+  else if op === "+" && left.kind === "text"
+    invoke(mut s, "bl_concat", [left.code, right.code])
+    take(mut s, "text", s.reg)
   else
-    requireType(t, left.kind, "int");
-    integerOp(mut s, t, left.code, right.code);
-    s.result = value("int", s.reg);
+    requireType(t, left.kind, "int")
+    integerOp(mut s, t, left.code, right.code)
+
+    s.result = value("int", s.reg)
   end
-  drop(mut s, left);
-  drop(mut s, right);
+
+  drop(mut s, left)
+  drop(mut s, right)
 end
 
-func callInputs(mut s: State, t: Token, types: string[], modes: bool[], receiver: Value, mut values: Value[])
-  let writes: string[] = [];
-  if (receiver.kind !== "")
-    mut values.push(receiver);
-    if (modes[0])
-      if (receiver.place === "")
-        complain(t, "BLAST_IMMUTABLE This method needs a writable receiver.");
+// Dynamic indexes may coincide. A pair of different literal indexes or
+// record fields proves that the two paths lead to disjoint storage.
+func overlaps(left: text, right: text): bool
+  const a = left.split(".")
+  const b = right.split(".")
+
+  if a[0] !== b[0]
+    return false
+  end
+
+  let i = 1
+
+  while i < a.length && i < b.length
+    if a[i] !== b[i] && !startsWith(a[i], "r") && !startsWith(b[i], "r")
+      return false
+    end
+
+    i += 1
+  end
+
+  return true
+end
+
+func nestedWrite(t: Token)
+  complain(t, "BLAST_MUT Use a mutable call as a statement, bind its result or return it directly.")
+end
+
+func trailingBlock(s: State, pos: int): bool
+  const tokens = s.src.cursor.tokens
+
+  return pos > 0 && pos + 1 < tokens.length && tokens[pos].raw === "{" &&
+    tokens[pos].line === tokens[pos - 1].line &&
+    (tokens[pos + 1].raw === "|" || tokens[pos + 1].raw === "||")
+end
+
+func callInputs(
+  mut s: State,
+  t: Token,
+  types: text[],
+  modes: bool[],
+  receiver: Value,
+  mut values: Value[],
+  params: Parameters?,
+  hints: text[],
+  mut solved: text[]
+)
+  let writes: text[] = []
+
+  if receiver.kind !== ""
+    mut values.push(receiver)
+
+    if modes[0]
+      if receiver.place === ""
+        complain(t, "BLAST_IMMUTABLE This method needs a writable receiver.")
       end
-      mut writes.push(receiver.place);
+
+      mut writes.push(receiver.place)
     end
   end
-  need(mut s.src.cursor, "(");
-  let i = values.length;
-  while (peek(s.src.cursor) !== ")")
-    if (i >= types.length)
-      complain(t, "Too many arguments to " + t.raw + ".");
+
+  let i = values.length
+  let trailing = trailingBlock(s, s.src.cursor.pos)
+
+  if endsWith(t.raw, "?") && peek(s.src.cursor) !== "(" && !trailing
+    if values.length !== types.length
+      complain(t, "BLAST_PREDICATE Supply arguments to " + t.raw + " in parentheses.")
     end
-    const exclusive = peek(s.src.cursor) === "mut";
-    if (exclusive !== modes[i])
-      complain(token(s.src.cursor), "BLAST_MUT The mut marker must agree with the parameter.");
-    end
-    if (exclusive)
-      if (!s.mutableCall || s.depth !== 1)
-        complain(t, "BLAST_MUT Mutable calls must stand alone.");
+
+    return
+  end
+
+  if !trailing
+    need(mut s.src.cursor, "(")
+  end
+
+  while true
+    if peek(s.src.cursor) === ")"
+      trailing = i + 1 === types.length && callable(types[i]) &&
+        trailingBlock(s, s.src.cursor.pos + 1)
+
+      if !trailing
+        break
       end
-      advance(mut s.src.cursor);
+
+      advance(mut s.src.cursor)
     end
-    expression(mut s, 1, types[i]);
-    requireType(t, s.result.kind, types[i]);
-    if (exclusive)
-      if (s.result.place === "")
-        complain(t, "BLAST_IMMUTABLE Expected a writable variable or field.");
+
+    if i >= types.length
+      complain(t, "Too many arguments to " + t.raw + ".")
+    end
+
+    const exclusive = peek(s.src.cursor) === "mut"
+
+    if exclusive !== modes[i]
+      complain(token(s.src.cursor), "BLAST_MUT The mut marker must agree with the parameter.")
+    end
+
+    if exclusive
+      if !s.mutableCall || s.depth !== 1
+        nestedWrite(t)
       end
-      for (const prior of writes)
-        if (startsWith(prior + ".", s.result.place + ".") || startsWith(s.result.place + ".", prior + "."))
-          complain(t, "BLAST_BORROW Overlapping mutable arguments.");
+
+      advance(mut s.src.cursor)
+    end
+
+    if params !== nil
+      let context = expectedType(types[i], params, solved)
+
+      if context === "" && !exclusive && !hints.empty?
+        context = expectedType(types[i], params, hints)
+      end
+
+      if context === "" && peek(s.src.cursor) === "{"
+        context = blockHint(types[i], params, solved)
+      end
+
+      expression(mut s, 1, context)
+      infer(types[i], s.result.kind, params, mut solved)
+
+      const wanted = expectedType(types[i], params, solved)
+
+      if wanted !== ""
+        promote(mut s, wanted)
+        requireType(t, s.result.kind, wanted)
+      else if s.result.kind !== "nil"
+        requireType(t, s.result.kind, types[i])
+      end
+    else if (types[i] === "#number" || types[i] === "#exact") && i === 0
+      const at = token(s.src.cursor)
+
+      expression(mut s, 1, "")
+
+      const kind = s.result.kind
+
+      if types[i] === "#exact" && kind !== "int" && !exact(kind)
+        complain(at, "BLAST_TYPE Expected an int, decimal or quantity. Got " + typeName(kind) + ".")
+      end
+
+      if kind !== "int" && kind !== "float" && !exact(kind)
+        complain(
+          at,
+          "BLAST_TYPE Expected an int, float, decimal or quantity. Got " + typeName(kind) + "."
+        )
+      end
+    else
+      const same = types[i] === "#number" || types[i] === "#exact"
+      const expected = same ? values[0].kind : types[i]
+
+      expression(mut s, 1, expected)
+      requireType(t, s.result.kind, expected)
+    end
+
+    if exclusive
+      if s.result.place === ""
+        complain(t, "BLAST_IMMUTABLE Expected a writable variable or field.")
+      end
+
+      for prior of writes
+        if overlaps(prior, s.result.place)
+          complain(t, "BLAST_BORROW Overlapping mutable arguments.")
         end
       end
-      mut writes.push(s.result.place);
+
+      mut writes.push(s.result.place)
     end
-    mut values.push(s.result);
-    i += 1;
-    if (peek(s.src.cursor) !== ")")
-      need(mut s.src.cursor, ",");
+
+    mut values.push(s.result)
+
+    i += 1
+
+    if trailing
+      break
+    end
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
     end
   end
-  if (values.length !== types.length)
-    complain(t, "Wrong number of arguments to " + t.raw + ".");
+
+  if values.length !== types.length
+    complain(t, "Wrong number of arguments to " + t.raw + ".")
   end
-  advance(mut s.src.cursor);
-  if (writes.length > 0)
-    i = 0;
-    while (i < values.length)
-      if (!modes[i] && managed(values[i].kind) && !values[i].owned)
-        keep(mut s, values[i]);
-        mut values.setAt(i, produced(values[i].kind, values[i].code));
+
+  if !trailing
+    advance(mut s.src.cursor)
+  end
+
+  if writes.length > 0
+    i = 0
+
+    while i < values.length
+      if !modes[i] && managed(values[i].kind) && !values[i].owned
+        keep(mut s, values[i])
+        watch(mut s, values[i].code)
+        mut values.setAt(i, produced(values[i].kind, values[i].code))
       end
-      i += 1;
+
+      i += 1
     end
   end
 end
 
-func arguments(mut s: State, t: Token, callee: string, types: string[], modes: bool[], result: string, receiver: Value)
-  let values: Value[] = [];
-  callInputs(mut s, t, types, modes, receiver, mut values);
-  let i = 0;
-  site(mut s, t);
-  let call = "call i64 " + callee + "(" + s.location;
-  while (i < values.length)
-    if (modes[i])
-      writable(mut s, values[i].place);
-      call += ", ptr " + s.reg;
+func arguments(
+  mut s: State,
+  t: Token,
+  callee: text,
+  types: text[],
+  modes: bool[],
+  result: text,
+  receiver: Value
+)
+  let values: Value[] = []
+  let solved: text[] = []
+
+  callInputs(mut s, t, types, modes, receiver, mut values, nil, [], mut solved)
+  sendCall(mut s, t, callee, modes, result, values)
+end
+
+func sendCall(mut s: State, t: Token, callee: text, modes: bool[], result: text, values: Value[])
+  let i = 0
+
+  site(mut s, t)
+
+  let inputs = ["frame", s.location]
+
+  while i < values.length
+    if modes[i]
+      writable(mut s, values[i].place)
+      mut inputs.push(s.reg)
     else
-      call += ", i64 " + values[i].code;
+      mut inputs.push(values[i].code)
     end
-    i += 1;
-  end
-  emit(mut s, call + ")");
-  s.result = produced(result, s.reg);
-  for (const v of values)
-    drop(mut s, v);
-  end
-end
 
-func scalar(mut s: State, t: Token)
-  if (t.kind === "number" || t.kind === "decimalLiteral")
-    literalNumber(mut s, t, false);
-  else if (t.kind === "string")
-    stringConstant(mut s, decoded(t));
-    s.result = value("string", s.reg);
+    i += 1
+  end
+
+  if result === "#number"
+    orderedCall(mut s, callee, values)
   else
-    s.result = value("bool", t.raw === "true" ? "1" : "0");
+    const exactDivision = callee === "rt_quotient" && values[0].kind !== "int"
+
+    invoke(mut s, exactDivision ? "bl_quotient" : callee, inputs)
+    take(mut s, result, s.reg)
+  end
+
+  for v of values
+    drop(mut s, v)
   end
 end
 
-func construct(mut s: State, t: Token, decl: Decl, idx: int)
-  emit(mut s, "call i64 @bl_new(i64 ptrtoint (ptr @layout" + string(idx) + " to i64), i64 " + string(decl.types.length) + ")");
-  const item = s.reg;
-  let used: string[] = [];
-  const named = peek(s.src.cursor) === "(";
-  const close = named ? ")" : "}";
-  need(mut s.src.cursor, named ? "(" : "{");
-  while (peek(s.src.cursor) !== close)
-    const field = identifier(s.src.cursor);
-    const pos = indexOf(decl.names, field);
-    if (pos < 0 || indexOf(used, field) >= 0)
-      complain(token(s.src.cursor), "BLAST_FIELD Unknown or repeated field " + field + ".");
-    end
-    mut used.push(field);
-    advance(mut s.src.cursor);
-    need(mut s.src.cursor, ":");
-    expression(mut s, 1, decl.types[pos]);
-    requireType(t, s.result.kind, decl.types[pos]);
-    keep(mut s, s.result);
-    line(mut s, "call void @bl_put(i64 " + item + ", i64 " + string(pos) + ", i64 " + s.result.code + ")");
-    if (peek(s.src.cursor) !== close)
-      need(mut s.src.cursor, ",");
-    end
+func explicitTypes(mut s: State, t: Token, mut index: int)
+  if peek(s.src.cursor) === "<"
+    let args: text[] = []
+
+    readTypeArguments(mut s.src, mut args)
+    specialize(mut s.decls, index, args, t)
+
+    index = findDecl(s.decls, applied(s.decls[index].key, args))
   end
-  advance(mut s.src.cursor);
-  for (const fieldIndex in decl.names)
-    const name = decl.names[fieldIndex];
-    if (indexOf(used, name) < 0)
-      const initial = decl.defaults[fieldIndex];
-      if (initial.raw === name)
-        complain(t, "BLAST_FIELD Missing field " + name + " constructing " + decl.name + ".");
+end
+
+// The surrounding annotation describes the result of the whole expression.
+// In wrap(value).size() it cannot establish the type of value.
+func resultHint(s: State, hint: text): text
+  const open = peek(s.src.cursor)
+
+  if hint === "" || (open !== "(" && open !== "[" && open !== "{")
+    return hint
+  end
+
+  const close = open === "(" ? ")" : open === "[" ? "]" : "}"
+  const tokens = s.src.cursor.tokens
+
+  let depth = 1
+  let i = s.src.cursor.pos + 1
+
+  while i < tokens.length - 1
+    const part = tokens[i].raw
+
+    if part === open || (open === "{" && tokens[i].kind === "interpolation")
+      depth += 1
+    else if part === close
+      depth -= 1
+
+      if depth === 0
+        const next = tokens[i + 1].raw
+
+        if next === "??"
+          return maybe(hint)
+        end
+
+        const index = next === "[" && tokens[i].line === tokens[i + 1].line
+
+        if next === "." || next === "?." || index || next === "?" ||
+          precedence(next) > 0
+          return ""
+        end
+
+        return hint
       end
-      scalar(mut s, initial);
-      requireType(initial, s.result.kind, decl.types[fieldIndex]);
-      line(mut s, "call void @bl_put(i64 " + item + ", i64 " + string(fieldIndex) + ", i64 " + s.result.code + ")");
+    end
+
+    i += 1
+  end
+
+  return ""
+end
+
+func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut values: Value[])
+  explicitTypes(mut s, t, mut index)
+
+  const decl = s.decls[index]
+  const params = generic(decl) ? decl.params : nil
+
+  let solved: text[] = []
+  let hints: text[] = []
+  let context = ""
+
+  if params !== nil
+    solved = unsolved(params)
+    context = resultHint(s, hint)
+
+    if context !== ""
+      hints = unsolved(params)
+
+      infer(payload(decl.result), payload(context), params, mut hints)
     end
   end
-  s.result = produced(decl.key, item);
+
+  callInputs(mut s, t, decl.types, decl.modes, value("", ""), mut values, params, hints, mut solved)
+
+  if params === nil
+    return
+  end
+
+  // Arguments establish the types. An enclosing annotation can fill
+  // in a parameter that occurs only in the result, as in empty<T>().
+  if solved.contains?("")
+    infer(decl.result, context, params, mut solved)
+  end
+
+  complete(t, params, solved)
+  specialize(mut s.decls, index, solved, t)
+
+  index = findDecl(s.decls, applied(decl.key, solved))
+
+  for i in values
+    const kind = s.decls[index].types[i]
+
+    if values[i].kind === "nil" && optional(kind)
+      values[i].kind = kind
+    end
+
+    requireType(t, values[i].kind, kind)
+  end
+end
+
+func functionCall(mut s: State, t: Token, index: int, hint: text)
+  let actual = index
+  let values: Value[] = []
+
+  functionInputs(mut s, t, hint, mut actual, mut values)
+
+  const decl = s.decls[actual]
+
+  if s.options.indexed
+    mut s.references.push(declaration(t, decl))
+  end
+
+  sendCall(mut s, t, target(s, actual), decl.modes, decl.result, values)
+end
+
+func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value)
+  if row.length < 3
+    complain(t, "BLAST_PROVIDER Unsupported standard function.")
+  end
+
+  let types: text[] = []
+  let modes: bool[] = []
+
+  for (let i = 3; i < row.length; i += 1)
+    mut types.push(row[i])
+    mut modes.push(false)
+  end
+
+  if receiver.kind !== ""
+    requireType(t, receiver.kind, types[0])
+  end
+
+  arguments(mut s, t, row[1], types, modes, row[2], receiver)
+end
+
+// A bare field reads the local with the same name. Leave that token for
+// normal expression checking, including ownership and optional narrowing.
+func fieldValue(mut s: State, field: Token, close: text, code: text)
+  const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+
+  if field.kind === "name" && (next === "," || next === close)
+    if local(s, field.raw) < 0
+      complain(
+        field,
+        code + " No local named " + field.raw + ". Supply a value after the colon or use a local name."
+      )
+    end
+  else
+    advance(mut s.src.cursor)
+    need(mut s.src.cursor, ":")
+  end
+end
+
+func construct(mut s: State, t: Token, base: int, member: int)
+  fillRecord(mut s, t, base, member, nil)
+end
+
+func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?)
+  const patternDecl = s.decls[base]
+  const outside = patternDecl.token.file !== s.src.file
+
+  if original === nil && !patternDecl.privateFields.empty? && outside
+    complain(
+      t,
+      "BLAST_PRIVATE " + patternDecl.name + " has private fields. Use a function from its module to create it."
+    )
+  end
+
+  const shape = member < 0 ? Variant(
+    names: patternDecl.names,
+    start: 0
+  ) : patternDecl.variants[member]
+
+  const params = generic(patternDecl) ? patternDecl.params : nil
+  const named = peek(s.src.cursor) === "("
+  const close = named ? ")" : "}"
+
+  let solved: text[] = []
+  let fields: int[] = []
+  let values: Value[] = []
+
+  if params !== nil
+    solved = unsolved(params)
+  end
+
+  need(mut s.src.cursor, named ? "(" : "{")
+
+  if original !== nil && peek(s.src.cursor) === close
+    complain(t, "BLAST_FIELD Give with at least one field to replace.")
+  end
+
+  // Evaluate fields in source order. Their types determine the storage
+  // layout before any values are transferred into the record.
+  while peek(s.src.cursor) !== close
+    const at = token(s.src.cursor)
+    const field = identifier(s.src.cursor)
+    const pos = indexOf(shape.names, field)
+
+    if outside && patternDecl.privateFields.contains?(field)
+      complain(at, "BLAST_PRIVATE The field " + field + " is private to its module.")
+    end
+
+    if pos < 0 || fields.contains?(pos)
+      complain(at, "BLAST_FIELD Unknown or repeated field " + field + ".")
+    end
+
+    if s.options.indexed && member < 0 && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+      mut s.references.push(propertyUse(at, patternDecl, pos))
+    end
+
+    fieldValue(mut s, at, close, "BLAST_FIELD")
+
+    const pattern = patternDecl.types[shape.start + pos]
+
+    if params === nil
+      expression(mut s, 1, pattern)
+      requireType(at, s.result.kind, pattern)
+    else
+      expression(mut s, 1, expectedType(pattern, params, solved))
+      infer(pattern, s.result.kind, params, mut solved)
+    end
+
+    mut fields.push(pos)
+    mut values.push(s.result)
+
+    if peek(s.src.cursor) !== close
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+
+  let index = base
+
+  if params !== nil
+    complete(t, params, solved)
+    specialize(mut s.decls, base, solved, t)
+
+    index = findDecl(s.decls, applied(patternDecl.key, solved))
+  end
+
+  const decl = s.decls[index]
+  const offset = member < 0 ? 0 : 1
+
+  if s.options.indexed && member < 0 && original.nil? && t.kind === "name"
+    mut s.references.push(declaration(t, decl))
+  end
+
+  if member < 0
+    invoke(mut s, "bl_new", ["&" + recordLayout(s.options.core, index), text(decl.types.length)])
+    take(mut s, decl.key, s.reg)
+  else
+    newCase(mut s, index, member)
+  end
+
+  const item = s.result
+
+  for i in fields
+    const pos = fields[i]
+    const kind = decl.types[shape.start + pos]
+
+    s.result = values[i]
+
+    promote(mut s, kind)
+    requireType(t, s.result.kind, kind)
+    keep(mut s, s.result)
+    perform(mut s, "bl_put", [item.code, text(offset + pos), s.result.code])
+  end
+
+  for i in shape.names
+    if fields.contains?(i)
+      continue
+    end
+
+    const kind = decl.types[shape.start + i]
+    const name = shape.names[i]
+    const initial = member < 0 ? decl.defaults[i] : t
+
+    if original !== nil
+      invoke(mut s, "bl_get", [original.code, text(i)])
+
+      s.result = value(kind, s.reg)
+    else if required(kind, name, initial, member)
+      const target = member < 0 ? decl.name : decl.name + "." + decl.names[member]
+
+      complain(t, "BLAST_FIELD Missing field " + name + " constructing " + target + ".")
+    else
+      defaultField(mut s, kind, name, initial, member)
+    end
+
+    keep(mut s, s.result)
+    perform(mut s, "bl_put", [item.code, text(offset + i), s.result.code])
+  end
+
+  if original !== nil
+    drop(mut s, original)
+  end
+
+  s.result = item
 end
 
 export func missingAwait(s: State, t: Token)
-  if (!s.canAwait)
-    complain(t, "BLAST_AWAIT This call needs await. Use async func on the enclosing function.");
+  if !s.canAwait
+    complain(t, "BLAST_AWAIT This call needs await. Use async func on the enclosing function.")
   end
-  const message = t.raw === "parallel" ? "Use await parallel(...) to join the operations." : "Use await " + t.raw + "(...) or include this call in await parallel(...).";
-  propose(t, "types", "BLAST_AWAIT", message, "await " + t.raw);
+
+  const message = t.raw === "parallel" ? "Use await parallel(...) to join the operations." : "Use await " + t.raw + "(...) or include this call in await parallel(...)."
+
+  propose(t, "types", "BLAST_AWAIT", message, "await " + t.raw)
 end
 
-func call(mut s: State, t: Token)
-  if (s.options.bounded)
-    complain(t, "BLAST_BOUNDED A bounded calculation cannot call " + t.raw + ". Inline the operation or use the hosted profile.");
+func jsonPart(mut s: State, buffer: text)
+  const at = token(s.src.cursor)
+
+  if s.depth > 45
+    complain(at, "BLAST_JSON JSON nesting limit reached.")
   end
-  let name = t.raw;
-  if (name === "console" && peek(s.src.cursor) === ".")
-    advance(mut s.src.cursor);
-    need(mut s.src.cursor, "log");
-    name = "print";
+
+  if at.raw === "null"
+    advance(mut s.src.cursor)
+    jsonText(mut s, buffer, "null")
+
+    return
   end
-  if (name === "print" || name === "string" || name === "int" || name === "decimal")
-    need(mut s.src.cursor, "(");
-    expression(mut s, 1, "");
-    need(mut s.src.cursor, ")");
-    if (name === "decimal")
-      requireType(t, s.result.kind, "int");
-      fraction(mut s, s.result);
-      return;
-    end
-    if (name === "int")
-      requireType(t, s.result.kind, "string");
-      site(mut s, t);
-      emit(mut s, "call i64 @bl_int(" + s.location + ", i64 " + s.result.code + ")");
-      drop(mut s, s.result);
-      s.result = value("int", s.reg);
-      return;
-    end
-    display(mut s, t, s.result);
-    s.result.place = "";
-    if (name === "print")
-      s.effects += 1;
-      site(mut s, t);
-      emit(mut s, "call i64 @bl_print(" + s.location + ", i64 " + s.result.code + ")");
-      drop(mut s, s.result);
-      s.result = value("void", s.reg);
-    end
-    return;
+
+  const object = at.raw === "{"
+
+  if !object && !(at.raw === "[" && jsonArray(s.src.cursor))
+    expression(mut s, 1, "")
+
+    const input = s.result
+
+    encode(mut s, at, buffer, input)
+    drop(mut s, input)
+
+    return
   end
-  const key = qualify(s.src, name);
-  if (startsWith(key, "std:"))
-    const row = primitive(key);
-    if (startsWith(key, "std:perf::") && key !== "std:perf::blackBox")
-      s.measured = true;
+
+  s.depth += 1
+
+  const close = object ? "}" : "]"
+
+  advance(mut s.src.cursor)
+  jsonText(mut s, buffer, at.raw)
+
+  let fields: text[] = []
+  let first = true
+
+  while peek(s.src.cursor) !== close
+    if !first
+      jsonText(mut s, buffer, ",")
     end
-    if (startsWith(key, "std:crypto::") && key !== "std:crypto::sha256")
-      s.crypto = true;
-      s.effects += 1;
+
+    first = false
+
+    if object
+      const field = token(s.src.cursor)
+
+      if field.kind !== "name" && field.kind !== "string"
+        complain(field, "BLAST_JSON Expected a field name or a quoted key.")
+      end
+
+      const name = field.kind === "string" ? decoded(field) : field.raw
+
+      if indexOf(fields, name) >= 0
+        complain(field, "BLAST_JSON Each field in a JSON object needs a unique name.")
+      end
+
+      mut fields.push(name)
+      jsonText(mut s, buffer, quoted(name) + ":")
+
+      fieldValue(mut s, field, "}", "BLAST_JSON")
     end
-    if (row.length < 3)
-      complain(t, "BLAST_PROVIDER Unsupported standard function.");
+
+    jsonPart(mut s, buffer)
+
+    if peek(s.src.cursor) !== close
+      need(mut s.src.cursor, ",")
     end
-    let types: string[] = [];
-    let modes: bool[] = [];
-    let i = 3;
-    while (i < row.length)
-      mut types.push(row[i]);
-      mut modes.push(false);
-      i += 1;
-    end
-    if (startsWith(key, "std:io::") || startsWith(key, "std:process::") || startsWith(key, "std:perf::") || startsWith(key, "std:time::") || startsWith(key, "std:thread::") || (startsWith(key, "std:fs::") && !startsWith(key, "std:fs::has")))
-      s.effects += 1;
-    end
-    arguments(mut s, t, "@" + row[1], types, modes, row[2], value("", ""));
-    return;
   end
-  const idx = findDecl(s.decls, key);
-  if (idx === -1)
-    complain(t, "BLAST_NAME Unknown function or type " + name + ".");
-  end
-  const decl = s.decls[idx];
-  if (decl.role === "type")
-    construct(mut s, t, decl, idx);
-    return;
-  end
-  if (decl.asynchronous)
-    missingAwait(s, t);
-  end
-  if (!decl.simpleReturn)
-    s.effects += 1;
-  end
-  arguments(mut s, t, target(s, idx), decl.types, decl.modes, decl.result, value("", ""));
+
+  advance(mut s.src.cursor)
+  jsonText(mut s, buffer, close)
+
+  s.depth -= 1
 end
 
-func list(mut s: State, hint: string)
-  const t = token(s.src.cursor);
-  advance(mut s.src.cursor);
-  let kind = element(hint);
-  let items: Value[] = [];
-  while (peek(s.src.cursor) !== "]")
-    expression(mut s, 1, kind);
-    if (kind === "")
-      kind = s.result.kind;
+func jsonValue(mut s: State, kind: text)
+  slot(mut s)
+
+  const buffer = s.reg
+
+  stringConstant(mut s, "")
+  store(mut s, buffer, s.reg)
+  watchSlot(mut s, buffer)
+  jsonPart(mut s, buffer)
+  forget(mut s, buffer)
+  instruction(mut s, "load", [buffer])
+  take(mut s, kind, s.reg)
+end
+
+func reference(mut s: State, t: Token, index: int)
+  const decl = s.decls[index]
+
+  if s.options.bounded
+    complain(t, "BLAST_BOUNDED Function values need the hosted runtime.")
+  end
+
+  if generic(decl)
+    complain(t, "BLAST_FUNCTION Supply the type arguments before taking a generic function.")
+  end
+
+  if decl.asynchronous
+    complain(t, "BLAST_FUNCTION Call the async function with await.")
+  end
+
+  if decl.modes.contains?(true)
+    complain(t, "BLAST_FUNCTION A function value cannot take a mut parameter.")
+  end
+
+  if s.options.indexed
+    mut s.references.push(declaration(t, decl))
+  end
+
+  namedFunction(mut s, index)
+end
+
+func structured(key: text): bool
+  if key === "std:json::parseJSON"
+    return true
+  end
+
+  if !key.startsWith?("std:files::")
+    return false
+  end
+
+  const row = primitive(key)
+
+  return row.length > 2 && (row[2] === "JSON" || row[2] === "JSON[]")
+end
+
+func readStructured(mut s: State, t: Token, row: text[], hint: text)
+  const explicit = peek(s.src.cursor) === "<"
+
+  let kind = ""
+
+  if explicit
+    let types: text[] = []
+
+    readTypeArguments(mut s.src, mut types)
+
+    if types.length !== 1
+      complain(t, "BLAST_JSON Supply one result type for " + t.raw + ".")
     end
-    requireType(t, s.result.kind, kind);
-    if (kind === "void" || endsWith(kind, "[]"))
-      complain(t, "Use a list of values.");
+
+    kind = types[0]
+
+    validateType(mut s.decls, kind, t)
+  else
+    kind = resultHint(s, hint)
+
+    if kind === "JSON?" || kind === "void"
+      kind = ""
     end
-    mut items.push(s.result);
-    if (peek(s.src.cursor) !== "]")
-      need(mut s.src.cursor, ",");
+  end
+
+  if row[2] === "JSON[]" && kind !== ""
+    if !explicit
+      kind = payload(kind)
+    end
+
+    if !kind.endsWith?("[]")
+      if explicit
+        complain(t, "BLAST_JSON Give " + t.raw + " a list type such as Row[].")
+      end
+
+      kind = ""
     end
   end
-  advance(mut s.src.cursor);
-  if (kind === "")
-    complain(t, "Give an empty list a type.");
+
+  primitiveCall(mut s, t, row, value("", ""))
+
+  if kind !== "" && kind !== row[2]
+    decode(mut s, t, kind, s.result)
   end
-  let layout = "0";
-  if (managed(kind))
-    layout = "1";
+end
+
+func call(mut s: State, t: Token, hint: text)
+  if s.options.bounded
+    complain(
+      t,
+      "BLAST_BOUNDED A bounded calculation cannot call " + t.raw + ". Inline the operation or use the hosted profile."
+    )
   end
-  emit(mut s, "call i64 @bl_new(i64 " + layout + ", i64 " + string(items.length) + ")");
-  const ref = s.reg;
-  let i = 0;
-  while (i < items.length)
-    keep(mut s, items[i]);
-    line(mut s, "call void @bl_put(i64 " + ref + ", i64 " + string(i) + ", i64 " + items[i].code + ")");
-    i += 1;
+
+  let name = t.raw
+
+  if name === "printJSON" || name === "toJSON" || name === "JSON"
+    need(mut s.src.cursor, "(")
+    jsonValue(mut s, name === "JSON" ? "JSON" : "text")
+    need(mut s.src.cursor, ")")
+
+    if name === "printJSON"
+      s.effects += 1
+
+      site(mut s, t)
+      invoke(mut s, "bl_print", ["frame", s.location, s.result.code])
+      drop(mut s, s.result)
+
+      s.result = value("void", s.reg)
+    end
+
+    return
   end
-  s.result = produced(kind + "[]", ref);
+
+  if name === "console" && peek(s.src.cursor) === "."
+    advance(mut s.src.cursor)
+    need(mut s.src.cursor, "log")
+
+    name = "print"
+  end
+
+  if (
+    name === "print" ||
+    name === "text" ||
+    name === "string" ||
+    name === "int" ||
+    name === "float" ||
+    name === "decimal"
+  )
+    need(mut s.src.cursor, "(")
+    expression(mut s, 1, "")
+    need(mut s.src.cursor, ")")
+
+    if name === "float"
+      convertFloat(mut s, t, s.result)
+
+      return
+    end
+
+    if name === "decimal"
+      requireType(t, s.result.kind, "int")
+      fraction(mut s, s.result)
+
+      return
+    end
+
+    if name === "int"
+      const floating = s.result.kind === "float"
+
+      if !floating
+        requireType(t, s.result.kind, "text")
+      end
+
+      site(mut s, t)
+      invoke(mut s, floating ? "bl_float_int" : "bl_int", ["frame", s.location, s.result.code])
+      drop(mut s, s.result)
+
+      s.result = value("int", s.reg)
+
+      return
+    end
+
+    display(mut s, t, s.result)
+
+    s.result.place = ""
+
+    if name === "print"
+      s.effects += 1
+
+      site(mut s, t)
+      invoke(mut s, "bl_print", ["frame", s.location, s.result.code])
+      drop(mut s, s.result)
+
+      s.result = value("void", s.reg)
+    end
+
+    return
+  end
+
+  const key = qualify(s.src, name)
+
+  let idx = findDecl(s.decls, key)
+
+  if idx >= 0 && peek(s.src.cursor) === "<"
+    let args: text[] = []
+
+    readTypeArguments(mut s.src, mut args)
+    specialize(mut s.decls, idx, args, t)
+
+    idx = findDecl(s.decls, applied(key, args))
+  end
+
+  if idx < 0 && startsWith(key, "std:")
+    const row = primitive(key)
+
+    if startsWith(key, "std:files::") || startsWith(key, "std:json::")
+      includeReaders(mut s, readerLevel(key))
+    end
+
+    if startsWith(key, "std:perf::") && key !== "std:perf::blackBox"
+      s.measured = true
+    end
+
+    if startsWith(key, "std:crypto::") && key !== "std:crypto::sha256"
+      s.crypto = true
+      s.effects += 1
+    end
+
+    if (
+      startsWith(key, "std:io::") ||
+      startsWith(key, "std:files::") ||
+      startsWith(key, "std:process::") ||
+      startsWith(key, "std:perf::") ||
+      startsWith(key, "std:time::") ||
+      startsWith(key, "std:thread::") ||
+      (startsWith(key, "std:fs::") && !startsWith(key, "std:fs::has"))
+    )
+      s.effects += 1
+    end
+
+    if structured(key)
+      readStructured(mut s, t, row, hint)
+    else
+      primitiveCall(mut s, t, row, value("", ""))
+    end
+
+    return
+  end
+
+  if idx === -1
+    complain(t, "BLAST_NAME Unknown function or type " + name + ".")
+  end
+
+  const decl = s.decls[idx]
+
+  if generic(decl) && decl.role === "type"
+    const context = payload(resultHint(s, hint))
+
+    if baseName(context) === decl.key && endsWith(context, ">")
+      const concrete = findDecl(s.decls, context)
+
+      if concrete >= 0
+        construct(mut s, t, concrete, -1)
+
+        return
+      end
+    end
+  end
+
+  if decl.role === "type"
+    construct(mut s, t, idx, -1)
+
+    return
+  end
+
+  if decl.role === "enum"
+    if peek(s.src.cursor) === "."
+      enumMember(mut s, t, idx, hint)
+
+      return
+    end
+
+    complain(t, "BLAST_ENUM Choose a case such as " + name + "." + decl.names[0] + ".")
+  end
+
+  if peek(s.src.cursor) !== "(" && !trailingBlock(s, s.src.cursor.pos)
+    reference(mut s, t, idx)
+
+    return
+  end
+
+  if decl.asynchronous
+    missingAwait(s, t)
+  end
+
+  if !decl.simpleReturn
+    s.effects += 1
+  end
+
+  functionCall(mut s, t, idx, hint)
+end
+
+func emptyCollection(mut s: State, at: Token, hint: text)
+  const kind = payload(hint)
+  const item = element(kind)
+  const key = keyType(kind)
+
+  if item === ""
+    complain(at, "Give an empty collection a type such as int[] or int[by text].")
+  end
+
+  checkContainer(at, item)
+
+  const layout = managed(item) ? "1" : "0"
+
+  if key === ""
+    invoke(mut s, "bl_new", [layout, "0"])
+  else
+    invoke(mut s, "bl_table_new", [managed(key) ? "1" : "0", layout])
+  end
+
+  take(mut s, kind, s.reg)
+end
+
+func collection(mut s: State, hint: text)
+  const t = token(s.src.cursor)
+
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === "]"
+    advance(mut s.src.cursor)
+    emptyCollection(mut s, t, hint)
+
+    return
+  end
+
+  let kind = element(payload(hint))
+  let key = keyType(payload(hint))
+  let table = ""
+  let items: Value[] = []
+
+  while peek(s.src.cursor) !== "]"
+    const start = token(s.src.cursor)
+
+    expression(mut s, 1, key === "" ? kind : key)
+
+    if key === "" && peek(s.src.cursor) === ":"
+      if kind !== ""
+        complain(
+          start,
+          "BLAST_TYPE A list cannot contain keyed entries. Use a table for key and value pairs."
+        )
+      end
+
+      key = s.result.kind
+
+      checkKey(start, key)
+    end
+
+    const first = s.result
+
+    let item = start
+
+    if key !== ""
+      requireType(start, first.kind, key)
+      need(mut s.src.cursor, ":")
+
+      item = token(s.src.cursor)
+
+      expression(mut s, 1, kind)
+    end
+
+    if kind === ""
+      kind = s.result.kind
+
+      if kind === "nil"
+        complain(item, "BLAST_OPTIONAL Give the collection a type such as int?[].")
+      end
+    end
+
+    requireType(item, s.result.kind, kind)
+
+    if kind === "void"
+      complain(item, "A collection needs a value at each position.")
+    end
+
+    if key !== ""
+      if table === ""
+        newTable(mut s, key, kind)
+
+        table = s.reg
+      end
+
+      setEntry(mut s, start, table, first, s.result, true)
+    else
+      mut items.push(s.result)
+    end
+
+    if peek(s.src.cursor) !== "]"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+
+  checkContainer(t, kind)
+
+  if key !== ""
+    forget(mut s, table)
+    instruction(mut s, "load", [table])
+    take(mut s, tableType(kind, key), s.reg)
+
+    return
+  end
+
+  let layout = "0"
+
+  if managed(kind)
+    layout = "1"
+  end
+
+  invoke(mut s, "bl_new", [layout, text(items.length)])
+
+  const ref = s.reg
+
+  let i = 0
+
+  while i < items.length
+    keep(mut s, items[i])
+    perform(mut s, "bl_put", [ref, text(i), items[i].code])
+
+    i += 1
+  end
+
+  take(mut s, kind + "[]", ref)
 end
 
 func template(mut s: State)
-  const first = token(s.src.cursor);
-  stringConstant(mut s, decoded(first));
-  advance(mut s.src.cursor);
-  if (first.kind === "close")
-    s.result = value("string", s.reg);
-    return;
+  const first = token(s.src.cursor)
+
+  stringConstant(mut s, decoded(first))
+  advance(mut s.src.cursor)
+
+  if first.kind === "close"
+    s.result = value("text", s.reg)
+
+    return
   end
-  const initial = s.reg;
-  slot(mut s);
-  const buffer = s.reg;
-  line(mut s, "store i64 " + initial + ", ptr " + buffer);
-  while (true)
-    const start = token(s.src.cursor);
-    expression(mut s, 1, "");
-    need(mut s.src.cursor, "}");
-    display(mut s, start, s.result);
-    line(mut s, "call void @bl_append(ptr " + buffer + ", i64 " + s.result.code + ")");
-    drop(mut s, s.result);
-    const next = token(s.src.cursor);
-    if (next.leading !== "")
-      stringConstant(mut s, decoded(next));
-      line(mut s, "call void @bl_append(ptr " + buffer + ", i64 " + s.reg + ")");
+
+  const initial = s.reg
+
+  slot(mut s)
+
+  const buffer = s.reg
+
+  store(mut s, buffer, initial)
+  watchSlot(mut s, buffer)
+
+  while true
+    const start = token(s.src.cursor)
+
+    expression(mut s, 1, "")
+    need(mut s.src.cursor, "}")
+    display(mut s, start, s.result)
+    perform(mut s, "bl_append", [buffer, s.result.code])
+    drop(mut s, s.result)
+
+    const next = token(s.src.cursor)
+
+    if next.leading !== ""
+      stringConstant(mut s, decoded(next))
+      perform(mut s, "bl_append", [buffer, s.reg])
     end
-    advance(mut s.src.cursor);
-    if (next.kind === "close")
-      break;
+
+    advance(mut s.src.cursor)
+
+    if next.kind === "close"
+      break
     end
-    if (next.kind !== "interpolation")
-      complain(next, "Expected the rest of a template.");
+
+    if next.kind !== "interpolation"
+      complain(next, "Expected the rest of a template.")
     end
   end
-  emit(mut s, "load i64, ptr " + buffer);
-  s.result = produced("string", s.reg);
+
+  forget(mut s, buffer)
+  instruction(mut s, "load", [buffer])
+  take(mut s, "text", s.reg)
 end
 
 func roundingOperand(mut s: State, t: Token)
-  expression(mut s, 1, "");
-  if (s.result.kind !== "int" && s.result.kind !== "decimal")
-    complain(t, "BLAST_ROUNDING Divide integers or decimals here.");
+  expression(mut s, 1, "")
+
+  if s.result.kind !== "int" && s.result.kind !== "decimal"
+    complain(t, "BLAST_ROUNDING Divide integers or decimals here.")
   end
-  fraction(mut s, s.result);
+
+  fraction(mut s, s.result)
 end
 
 func rounded(mut s: State, t: Token)
-  need(mut s.src.cursor, ".");
-  need(mut s.src.cursor, "divide");
-  need(mut s.src.cursor, "(");
-  roundingOperand(mut s, t);
-  const a = s.result;
-  need(mut s.src.cursor, ",");
-  roundingOperand(mut s, t);
-  const b = s.result;
-  let places = -1;
-  let mode = -1;
-  const modes = ["halfEven", "halfAwayFromZero", "towardZero", "floor", "ceil"];
-  while (peek(s.src.cursor) === ",")
-    advance(mut s.src.cursor);
-    if (peek(s.src.cursor) === ")")
-      break;
+  need(mut s.src.cursor, ".")
+  need(mut s.src.cursor, "divide")
+  need(mut s.src.cursor, "(")
+  roundingOperand(mut s, t)
+
+  const a = s.result
+
+  need(mut s.src.cursor, ",")
+  roundingOperand(mut s, t)
+
+  const b = s.result
+
+  let places = -1
+  let mode = -1
+
+  const modes = ["halfEven", "halfAwayFromZero", "towardZero", "floor", "ceil"]
+
+  while peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) === ")"
+      break
     end
-    const name = identifier(s.src.cursor);
-    advance(mut s.src.cursor);
-    need(mut s.src.cursor, ":");
-    const option = token(s.src.cursor);
-    if (name === "places" && places < 0 && option.kind === "number")
-      places = literalRatio(option, false).top;
-      if (places > 18)
-        complain(option, "BLAST_ROUNDING Choose a precision between 0 and 18.");
+
+    const name = identifier(s.src.cursor)
+
+    advance(mut s.src.cursor)
+    need(mut s.src.cursor, ":")
+
+    const option = token(s.src.cursor)
+
+    if name === "places" && places < 0 && option.kind === "number"
+      places = literalRatio(option, false).top
+
+      if places > 18
+        complain(option, "BLAST_ROUNDING Choose a precision between 0 and 18.")
       end
-    else if (name === "rounding" && mode < 0 && option.kind === "string")
-      mode = indexOf(modes, decoded(option));
-      if (mode < 0)
-        complain(option, "BLAST_ROUNDING Choose halfEven, halfAwayFromZero, towardZero, floor or ceil.");
+    else if name === "rounding" && mode < 0 && option.kind === "string"
+      mode = indexOf(modes, decoded(option))
+
+      if mode < 0
+        complain(
+          option,
+          "BLAST_ROUNDING Choose halfEven, halfAwayFromZero, towardZero, floor or ceil."
+        )
       end
     else
-      complain(option, "BLAST_ROUNDING Supply places and rounding once each.");
+      complain(option, "BLAST_ROUNDING Supply places and rounding once each.")
     end
-    advance(mut s.src.cursor);
+
+    advance(mut s.src.cursor)
   end
-  if (places < 0 || mode < 0)
-    complain(t, "BLAST_ROUNDING Supply places and rounding.");
+
+  if places < 0 || mode < 0
+    complain(t, "BLAST_ROUNDING Supply places and rounding.")
   end
-  need(mut s.src.cursor, ")");
-  site(mut s, t);
-  emit(mut s, "call i64 @bl_round(" + s.location + ", i64 " + a.code + ", i64 " + b.code + ", i64 " + string(places) + ", i64 " + string(mode) + ")");
-  s.result = produced("decimal", s.reg);
-  drop(mut s, a);
-  drop(mut s, b);
+
+  need(mut s.src.cursor, ")")
+  site(mut s, t)
+  invoke(mut s, "bl_round", ["frame", s.location, a.code, b.code, text(places), text(mode)])
+  take(mut s, "decimal", s.reg)
+  drop(mut s, a)
+  drop(mut s, b)
 end
 
 func asyncTarget(s: State, t: Token): int
-  const idx = findDecl(s.decls, qualify(s.src, t.raw));
-  if (idx < 0)
-    complain(t, "BLAST_AWAIT Expected an async function. Check the declaration or import for " + t.raw + ".");
+  const idx = findDecl(s.decls, qualify(s.src, t.raw))
+
+  if idx < 0
+    complain(
+      t,
+      "BLAST_AWAIT Expected an async function. Check the declaration or import for " + t.raw + "."
+    )
   end
-  if (!s.decls[idx].asynchronous)
-    complain(t, "BLAST_AWAIT " + t.raw + " runs synchronously. Call it directly.");
+
+  if !s.decls[idx].asynchronous
+    complain(t, "BLAST_AWAIT " + t.raw + " runs synchronously. Call it directly.")
   end
-  return idx;
+
+  return idx
 end
 
 func awaitContext(s: State, t: Token)
-  if (!s.canAwait)
-    complain(t, "BLAST_AWAIT Use await in an async func, test or top-level script.");
+  if !s.canAwait
+    complain(t, "BLAST_AWAIT Use await in an async func, test or top-level script.")
   end
+end
+
+func groupBlock(s: State): bool
+  const tokens = s.src.cursor.tokens
+
+  let depth = 1
+  let i = s.src.cursor.pos
+
+  while i + 1 < tokens.length
+    if tokens[i].raw === "("
+      depth += 1
+    else if tokens[i].raw === ")"
+      depth -= 1
+
+      if depth === 0
+        return tokens[i + 1].raw === "{"
+      end
+    end
+
+    i += 1
+  end
+
+  return false
+end
+
+func readLimit(mut s: State, mut limit: text)
+  const at = token(s.src.cursor)
+
+  if at.raw !== "limit"
+    complain(at, "BLAST_ASYNC Use limit: count to cap concurrent work.")
+  end
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, ":")
+  expression(mut s, 1, "int")
+  requireType(at, s.result.kind, "int")
+
+  limit = s.result.code
+
+  requirePositive(mut s, at, limit, "37")
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+  end
+
+  if peek(s.src.cursor) !== ")"
+    complain(token(s.src.cursor), "BLAST_ASYNC Put the concurrency limit last and supply it once.")
+  end
+end
+
+func blockNames(mut s: State, mut item: Token, mut key: Token)
+  need(mut s.src.cursor, "{")
+  need(mut s.src.cursor, "|")
+  identifier(s.src.cursor)
+
+  item = token(s.src.cursor)
+  key.raw = ""
+
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+    identifier(s.src.cursor)
+
+    key = token(s.src.cursor)
+
+    advance(mut s.src.cursor)
+  end
+
+  need(mut s.src.cursor, "|")
+end
+
+func awaitEach(mut s: State, at: Token, settled: bool)
+  expression(mut s, 1, "")
+
+  const source = s.result
+
+  let limit = ""
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== ")"
+      readLimit(mut s, mut limit)
+    end
+  end
+
+  need(mut s.src.cursor, ")")
+
+  let item = at
+  let key = at
+
+  blockNames(mut s, mut item, mut key)
+
+  const name = s.prefix + "mapped" + text(s.serial)
+
+  s.serial += 1
+
+  let worker = state(s.src, s.decls, name + "_", s.options)
+  let group = Group(at, source, name, settled, limit)
+
+  openGroup(mut s, mut worker, mut group, item, key)
+
+  const child = token(worker.src.cursor)
+
+  if child.raw === "await"
+    propose(child, "types", "BLAST_AWAIT", "Pass the async call directly. The group awaits it.", "")
+  end
+
+  identifier(worker.src.cursor)
+
+  const index = asyncTarget(worker, child)
+
+  advance(mut worker.src.cursor)
+  functionCall(mut worker, child, index, "")
+  need(mut worker.src.cursor, "}")
+  closeGroup(mut s, mut worker, group)
 end
 
 export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
-  const t = token(s.src.cursor);
-  awaitContext(s, t);
-  need(mut s.src.cursor, "parallel");
-  need(mut s.src.cursor, "(");
-  let tasks: Task[] = [];
-  while (peek(s.src.cursor) !== ")")
-    const child = token(s.src.cursor);
-    if (child.raw === "await")
-      propose(child, "types", "BLAST_AWAIT", "Pass each async call directly. The group awaits them together.", "");
+  const t = token(s.src.cursor)
+
+  awaitContext(s, t)
+  need(mut s.src.cursor, "parallel")
+
+  const settled = peek(s.src.cursor) === "."
+
+  if settled
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== "settled"
+      complain(
+        token(s.src.cursor),
+        "BLAST_ASYNC Use await parallel(...) or await parallel.settled(...)."
+      )
     end
-    identifier(s.src.cursor);
-    const index = asyncTarget(s, child);
-    const decl = s.decls[index];
-    advance(mut s.src.cursor);
-    let values: Value[] = [];
-    callInputs(mut s, child, decl.types, decl.modes, value("", ""), mut values);
-    mut tasks.push(Task(token: child, index: index, inputs: values));
-    if (peek(s.src.cursor) !== ")")
-      need(mut s.src.cursor, ",");
+
+    advance(mut s.src.cursor)
+  end
+
+  need(mut s.src.cursor, "(")
+
+  if groupBlock(s)
+    if separate
+      complain(t, "BLAST_ASYNC Bind results from a collection to one name.")
+    end
+
+    awaitEach(mut s, t, settled)
+
+    return
+  end
+
+  let tasks: Task[] = []
+  let limit = ""
+
+  while peek(s.src.cursor) !== ")"
+    const child = token(s.src.cursor)
+
+    if child.raw === "limit" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+      readLimit(mut s, mut limit)
+
+      break
+    end
+
+    if child.raw === "await"
+      propose(
+        child,
+        "types",
+        "BLAST_AWAIT",
+        "Pass each async call directly. The group awaits them together.",
+        ""
+      )
+    end
+
+    identifier(s.src.cursor)
+
+    let index = asyncTarget(s, child)
+
+    advance(mut s.src.cursor)
+
+    let values: Value[] = []
+
+    functionInputs(mut s, child, "", mut index, mut values)
+
+    if s.options.indexed
+      mut s.references.push(declaration(child, s.decls[index]))
+    end
+
+    mut tasks.push(Task(token: child, index: index, inputs: values))
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
     end
   end
-  if (tasks.length === 0)
-    complain(t, "BLAST_ASYNC Give parallel an async call to run.");
+
+  if tasks.length === 0
+    complain(t, "BLAST_ASYNC Give parallel an async call to run.")
   end
-  advance(mut s.src.cursor);
-  dispatch(mut s, t, tasks, separate, mut outputs);
+
+  advance(mut s.src.cursor)
+  dispatch(mut s, t, tasks, separate, settled, limit, mut outputs)
 end
 
-func awaited(mut s: State, at: Token)
-  awaitContext(s, at);
-  const t = token(s.src.cursor);
-  if (t.raw === "parallel")
-    let outputs: Value[] = [];
-    awaitedGroup(mut s, false, mut outputs);
-    return;
+func awaited(mut s: State, at: Token, hint: text)
+  awaitContext(s, at)
+
+  const t = token(s.src.cursor)
+
+  if t.raw === "parallel"
+    let outputs: Value[] = []
+
+    awaitedGroup(mut s, false, mut outputs)
+
+    return
   end
-  identifier(s.src.cursor);
-  const idx = asyncTarget(s, t);
-  const decl = s.decls[idx];
-  advance(mut s.src.cursor);
-  s.effects += 1;
-  arguments(mut s, t, target(s, idx), decl.types, decl.modes, decl.result, value("", ""));
+
+  identifier(s.src.cursor)
+
+  const idx = asyncTarget(s, t)
+
+  advance(mut s.src.cursor)
+
+  s.effects += 1
+
+  functionCall(mut s, t, idx, hint)
 end
 
-func prefix(mut s: State, hint: string)
-  const t = token(s.src.cursor);
-  if (t.raw === "{")
-    const position = findDecl(s.decls, hint);
-    if (position < 0 || s.decls[position].role !== "type")
-      complain(t, "Give the record a type or use a named constructor.");
-    end
-    construct(mut s, t, s.decls[position], position);
-    return;
-  end
-  if (t.raw === "[")
-    list(mut s, hint);
-    return;
-  end
-  advance(mut s.src.cursor);
-  if (t.raw === "await")
-    awaited(mut s, t);
-  else if (t.raw === "parallel")
-    missingAwait(s, t);
-  else if (t.raw === "(")
-    expression(mut s, 1, hint);
-    need(mut s.src.cursor, ")");
-  else if (t.raw === "!" || t.raw === "-" || t.raw === "+")
-    if (t.raw === "-" && (token(s.src.cursor).kind === "number" || token(s.src.cursor).kind === "decimalLiteral"))
-      literalNumber(mut s, token(s.src.cursor), true);
-      advance(mut s.src.cursor);
-      return;
-    end
-    expression(mut s, 7, "");
-    if (t.raw === "!")
-      requireType(t, s.result.kind, "bool");
-      emit(mut s, "xor i64 " + s.result.code + ", 1");
-      s.result = value("bool", s.reg);
-    else if (exact(s.result.kind))
-      if (t.raw === "-")
-        const x = s.result;
-        site(mut s, t);
-        emit(mut s, "call i64 @bl_neg(" + s.location + ", i64 " + x.code + ")");
-        drop(mut s, x);
-        s.result = produced(x.kind, s.reg);
+func enumMember(mut s: State, head: Token, base: int, hint: text)
+  need(mut s.src.cursor, ".")
+
+  const at = token(s.src.cursor)
+  const name = identifier(s.src.cursor)
+
+  advance(mut s.src.cursor)
+
+  let index = base
+
+  if generic(s.decls[base])
+    const context = payload(resultHint(s, hint))
+
+    if baseName(context) === s.decls[base].key && endsWith(context, ">")
+      const concrete = findDecl(s.decls, context)
+
+      if concrete >= 0
+        index = concrete
       end
-      s.result.place = "";
-    else
-      requireType(t, s.result.kind, "int");
-      integerOp(mut s, t, "0", s.result.code);
-      s.result = value("int", s.reg);
     end
-  else if (t.kind === "open")
-    template(mut s);
-  else if (t.kind === "number" || t.kind === "decimalLiteral" || t.kind === "string" || t.raw === "true" || t.raw === "false")
-    scalar(mut s, t);
-  else if (t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0)
-    rounded(mut s, t);
-  else if (t.raw === "console" && peek(s.src.cursor) === "." && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log")
-    call(mut s, t);
-  else if (t.kind === "name" && peek(s.src.cursor) === "(")
-    call(mut s, t);
-  else if (t.kind === "name")
-    const i = local(s, t.raw);
-    if (i === -1)
-      let names: string[] = [];
-      for (const item of s.locals)
-        if (!startsWith(item.name, "#"))
-          mut names.push(item.name);
+  end
+
+  const decl = s.decls[index]
+  const member = indexOf(decl.names, name)
+  const call = peek(s.src.cursor) === "("
+
+  if s.options.indexed
+    mut s.references.push(declaration(head, decl))
+
+    if member >= 0
+      mut s.references.push(propertyUse(at, decl, member))
+    end
+  end
+
+  if member >= 0 && !decl.variants[member].names.empty?
+    if !call
+      complain(at, "BLAST_ENUM Supply fields for " + head.raw + "." + name + ".")
+    end
+
+    construct(mut s, head, index, member)
+
+    return
+  end
+
+  if call && (name === "values" || name === "parse")
+    if tagged(decl)
+      complain(at, "BLAST_ENUM " + name + "() needs an enum with no case fields.")
+    end
+
+    if generic(decl)
+      complain(head, "BLAST_GENERIC Supply type arguments for " + head.raw + ".")
+    end
+
+    advance(mut s.src.cursor)
+
+    if name === "values"
+      need(mut s.src.cursor, ")")
+      enumValues(mut s, index)
+    else
+      expression(mut s, 1, "text")
+      requireType(at, s.result.kind, "text")
+      need(mut s.src.cursor, ")")
+      parseCase(mut s, index, s.result)
+    end
+
+    return
+  end
+
+  if member < 0
+    misspelled(at, "BLAST_ENUM", "Unknown case " + head.raw + "." + name + ".", decl.names)
+  end
+
+  if call
+    complain(at, "BLAST_ENUM Omit the parentheses on a case with no fields.")
+  end
+
+  if generic(decl)
+    complain(head, "BLAST_GENERIC Supply type arguments for " + head.raw + ".")
+  end
+
+  newCase(mut s, index, member)
+end
+
+func closure(mut s: State, at: Token, hint: text, deferred: bool)
+  const kind = payload(hint)
+  const inferred = callable(kind)
+  const name = s.prefix + "block" + text(s.serial)
+
+  s.serial += 1
+
+  let types = typeInputs(inferred ? kind : "")
+  let names: Token[] = []
+  let result = ""
+
+  if inferred
+    const output = types[types.length - 1]
+
+    result = output === "#infer" ? "" : output
+
+    mut types.dropLast()
+  end
+
+  need(mut s.src.cursor, "{")
+
+  if deferred && (peek(s.src.cursor) === "|" || peek(s.src.cursor) === "}")
+    complain(
+      token(s.src.cursor),
+      "BLAST_LAZY Provide an expression without parameters inside lazy { ... }."
+    )
+  end
+
+  if peek(s.src.cursor) === "||"
+    advance(mut s.src.cursor)
+  else if !deferred
+    need(mut s.src.cursor, "|")
+
+    while peek(s.src.cursor) !== "|"
+      const input = token(s.src.cursor)
+
+      identifier(s.src.cursor)
+      advance(mut s.src.cursor)
+
+      if peek(s.src.cursor) === ":"
+        advance(mut s.src.cursor)
+
+        let declared = ""
+
+        readType(mut s.src, mut declared)
+        validateType(mut s.decls, declared, input)
+
+        if !inferred
+          mut types.push(declared)
+        else if names.length < types.length
+          requireType(input, declared, types[names.length])
+        end
+      else if !inferred
+        complain(input, "BLAST_FUNCTION Give " + input.raw + " a type or provide a function type.")
+      end
+
+      mut names.push(input)
+
+      if peek(s.src.cursor) !== "|"
+        need(mut s.src.cursor, ",")
+      end
+    end
+
+    need(mut s.src.cursor, "|")
+  end
+
+  if names.length !== types.length
+    complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + " inputs.")
+  end
+
+  let body = state(s.src, s.decls, name + "_", s.options)
+
+  beginClosure(s, mut body, at, name, names, types)
+  expression(mut body, 1, result)
+  need(mut body.src.cursor, "}")
+
+  if deferred && body.result.kind === "nil"
+    complain(at, "BLAST_LAZY Give nil a result type such as Lazy<text?>.")
+  else if result !== ""
+    requireType(at, body.result.kind, result)
+  else if body.result.kind === "nil"
+    complain(at, "BLAST_FUNCTION Give the block an optional result type before returning nil.")
+  end
+
+  endClosure(mut s, mut body, signature(types, body.result.kind))
+end
+
+// Only the loader is evaluated here. Its captures follow the same
+// snapshot and ownership rules as any other function value.
+func delay(mut s: State, at: Token, hint: text)
+  const kind = payload(resultHint(s, hint))
+  const expected = baseName(kind) === "Lazy" ? typeInputs(kind)[0] : "#infer"
+  const loader = signature([], expected)
+
+  if peek(s.src.cursor) === "{"
+    closure(mut s, at, loader, true)
+  else
+    need(mut s.src.cursor, "(")
+    expression(mut s, 1, loader)
+    need(mut s.src.cursor, ")")
+  end
+
+  const fn = s.result
+  const parts = typeInputs(fn.kind)
+
+  if !callable(fn.kind) || parts.length !== 1 || parts[0] === "void"
+    complain(
+      at,
+      "BLAST_LAZY Use lazy { expression } or pass a zero-argument function that returns a value."
+    )
+  end
+
+  keep(mut s, fn)
+  invoke(mut s, "bl_lazy", [fn.code, managed(parts[0]) ? "1" : "0"])
+  take(mut s, applied("Lazy", parts), s.reg)
+end
+
+func indirect(mut s: State, at: Token)
+  const fn = s.result
+
+  let types = typeInputs(fn.kind)
+
+  const result = types[types.length - 1]
+
+  mut types.dropLast()
+
+  let values: Value[] = []
+  let solved: text[] = []
+
+  const modes = types.map { |input| false }
+
+  callInputs(mut s, at, types, modes, value("", ""), mut values, nil, [], mut solved)
+  invokeFunction(mut s, at, fn, values, result)
+end
+
+func callsLocal(s: State, name: text): bool
+  const index = local(s, name)
+
+  return index >= 0 && callable(payload(s.locals[index].kind))
+end
+
+func prefix(mut s: State, hint: text)
+  const t = token(s.src.cursor)
+
+  if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
+    matchExpression(mut s, hint)
+
+    return
+  end
+
+  if t.raw === "nil"
+    if s.options.bounded
+      complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
+    end
+
+    advance(mut s.src.cursor)
+
+    s.result = value("nil", "0")
+
+    return
+  end
+
+  const context = t.raw === "(" || t.raw === "[" ? resultHint(s, hint) : hint
+
+  if t.raw === "{" && (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "|" ||
+    s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "||")
+    closure(mut s, t, hint, false)
+
+    return
+  end
+
+  if payload(context) === "JSON" && (t.raw === "{" || t.raw === "null" || t.raw === "[")
+    jsonValue(mut s, "JSON")
+
+    return
+  end
+
+  if t.raw === "{"
+    const position = findDecl(s.decls, payload(hint))
+
+    if position < 0 || s.decls[position].role !== "type"
+      complain(t, "Give the record a type or use a named constructor.")
+    end
+
+    construct(mut s, t, position, -1)
+
+    return
+  end
+
+  if t.raw === "["
+    collection(mut s, context)
+
+    return
+  end
+
+  advance(mut s.src.cursor)
+
+  if t.raw === "await"
+    awaited(mut s, t, hint)
+  else if t.raw === "lazy" && (peek(s.src.cursor) === "{" || peek(s.src.cursor) === "(") &&
+    local(s, t.raw) < 0 && findDecl(s.decls, qualify(s.src, t.raw)) < 0
+    delay(mut s, t, hint)
+  else if t.raw === "parallel"
+    missingAwait(s, t)
+  else if t.raw === "("
+    parseExpression(mut s, 1, context)
+    need(mut s.src.cursor, ")")
+  else if t.raw === "!" || t.raw === "-" || t.raw === "+"
+    if (
+      t.raw === "-" &&
+      (token(s.src.cursor).kind === "number" || token(s.src.cursor).kind === "decimalLiteral" || token(s.src.cursor).kind === "floatLiteral")
+    )
+      literalNumber(mut s, token(s.src.cursor), true)
+      advance(mut s.src.cursor)
+
+      return
+    end
+
+    expression(mut s, 8, "")
+
+    if t.raw === "!"
+      requireType(t, s.result.kind, "bool")
+
+      const proof = s.result.proof
+
+      instruction(mut s, "xor", [s.result.code, "1"])
+
+      s.result = value("bool", s.reg)
+      s.result.proof = inverted(proof)
+    else if s.result.kind === "float"
+      if t.raw === "-"
+        numeric(mut s, t, "-", "", value("float", "0"), s.result)
+      end
+
+      s.result.place = ""
+    else if exact(s.result.kind)
+      if t.raw === "-"
+        const x = s.result
+
+        site(mut s, t)
+        invoke(mut s, "bl_neg", ["frame", s.location, x.code])
+        drop(mut s, x)
+        take(mut s, x.kind, s.reg)
+      end
+
+      s.result.place = ""
+    else
+      requireType(t, s.result.kind, "int")
+      integerOp(mut s, t, "0", s.result.code)
+
+      s.result = value("int", s.reg)
+    end
+  else if t.kind === "open"
+    template(mut s)
+  else if (
+    t.kind === "number" ||
+    t.kind === "decimalLiteral" ||
+    t.kind === "floatLiteral" ||
+    t.kind === "string" ||
+    t.raw === "true" ||
+    t.raw === "false"
+  )
+    scalar(mut s, t)
+  else if t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
+    rounded(mut s, t)
+  else if (
+    t.raw === "console" &&
+    peek(s.src.cursor) === "." &&
+    s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log"
+  )
+    call(mut s, t, hint)
+  else if t.kind === "name" && (((peek(s.src.cursor) === "(" ||
+    trailingBlock(s, s.src.cursor.pos)) && !callsLocal(s, t.raw)) ||
+    (peek(s.src.cursor) === "<" && local(s, t.raw) < 0 &&
+      (findDecl(s.decls, qualify(s.src, t.raw)) >= 0 || structured(qualify(s.src, t.raw)))))
+    call(mut s, t, hint)
+  else if t.raw === "mut"
+    nestedWrite(t)
+  else if t.kind === "name"
+    const i = local(s, t.raw)
+
+    if i === -1 && peek(s.src.cursor) === "."
+      const index = enumIndex(s.decls, qualify(s.src, t.raw))
+
+      if index >= 0
+        enumMember(mut s, t, index, hint)
+
+        return
+      end
+    end
+
+    if i === -1
+      let index = findDecl(s.decls, qualify(s.src, t.raw))
+
+      if peek(s.src.cursor) === "?" && token(s.src.cursor).offset === t.offset + t.raw.byteLength
+        const predicate = findDecl(s.decls, qualify(s.src, t.raw + "?"))
+
+        if predicate >= 0 && s.decls[predicate].role === "func"
+          index = predicate
+
+          advance(mut s.src.cursor)
         end
       end
-      misspelled(t, "BLAST_NAME", "Unknown local " + t.raw + ".", names);
+
+      if index >= 0 && s.decls[index].role === "func"
+        reference(mut s, t, index)
+
+        return
+      end
+
+      let names: text[] = []
+
+      for item of s.locals
+        if !startsWith(item.name, "#")
+          mut names.push(item.name)
+        end
+      end
+
+      misspelled(t, "BLAST_NAME", "Unknown local " + t.raw + ".", names)
     end
-    const symbol = s.locals[i];
-    if (symbol.slot === "#borrowed")
-      complain(t, "BLAST_BORROW Use the loop item here. " + t.raw + " is in use until the loop ends.");
+
+    const symbol = s.locals[i]
+
+    if symbol.slot === "#borrowed"
+      complain(
+        t,
+        "BLAST_BORROW Use the loop item here. " + t.raw + " is in use until the loop ends."
+      )
     end
-    for (const loop of s.loops)
-      if (loop.exclusive === symbol.slot)
-        complain(t, "BLAST_BORROW Use the loop item inside this mut loop. " + t.raw + " becomes available again after end.");
+
+    for loop of s.loops
+      if loop.exclusive === symbol.slot
+        complain(
+          t,
+          "BLAST_BORROW Use the loop item inside this mut loop. " + t.raw + " becomes available again after end."
+        )
       end
     end
-    emit(mut s, "load i64, ptr " + symbol.slot);
-    s.result = value(symbol.kind, s.reg);
-    if (symbol.editable)
-      s.result.place = symbol.slot;
+
+    instruction(mut s, "load", [symbol.slot])
+
+    s.result = value(symbol.kind, s.reg)
+
+    if symbol.editable
+      s.result.place = symbol.slot
+    else if optional(symbol.kind)
+      const next = peek(s.src.cursor)
+
+      if s.known.contains?(i) && next !== "?." && next !== "??" && !presenceQuestion(s)
+        unwrap(mut s, s.result)
+      else
+        s.result.optionalLocal = i
+      end
+    end
+
+    if s.options.indexed
+      mut s.references.push(variable(t, symbol.declaration, s.result.kind))
     end
   else
-    complain(t, "BLAST_SYNTAX Expected an expression.");
+    complain(t, "BLAST_SYNTAX Expected an expression.")
   end
+end
+
+func tableMethod(mut s: State, base: Value, t: Token)
+  const name = t.raw === "has?" ? "has" : t.raw
+
+  if name === "setAt" || name === "remove"
+    complain(t, "BLAST_MUT Use mut before a table update.")
+  end
+
+  if name !== "get" && name !== "has" && name !== "getOr" && name !== "keys" && name !== "values"
+    misspelled(
+      t,
+      "BLAST_NAME",
+      "Unknown table method " + name + ". Use has, get, getOr, keys, values, setAt or remove.",
+      ["has", "get", "getOr", "keys", "values"]
+    )
+  end
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "(")
+
+  if name === "keys" || name === "values"
+    need(mut s.src.cursor, ")")
+    column(mut s, base, name === "keys")
+
+    return
+  end
+
+  const key = keyType(base.kind)
+  const start = token(s.src.cursor)
+
+  expression(mut s, 1, key)
+  requireType(start, s.result.kind, key)
+
+  const input = s.result
+
+  if name === "get"
+    need(mut s.src.cursor, ")")
+    invoke(mut s, "bl_table_find", [base.code, input.code])
+    selected(mut s, element(base.kind), s.reg)
+    drop(mut s, input)
+    drop(mut s, base)
+
+    return
+  end
+
+  if name === "has"
+    need(mut s.src.cursor, ")")
+    invoke(mut s, "bl_table_has", [base.code, input.code])
+
+    s.result = value("bool", s.reg)
+
+    drop(mut s, input)
+    drop(mut s, base)
+
+    return
+  end
+
+  need(mut s.src.cursor, ",")
+
+  const fallback = token(s.src.cursor)
+  const kind = element(base.kind)
+
+  expression(mut s, 1, kind)
+  requireType(fallback, s.result.kind, kind)
+  need(mut s.src.cursor, ")")
+  readEntry(mut s, t, base, input, s.result)
+end
+
+func jsonRead(mut s: State, base: Value, at: Token, op: text, kind: text, key: Value)
+  includeReaders(mut s, 1)
+  site(mut s, at)
+
+  let args = ["frame", s.location, base.code]
+
+  if key.kind !== ""
+    mut args.push(key.code)
+  end
+
+  invoke(mut s, "rt_json_" + op, args)
+  drop(mut s, base)
+  drop(mut s, key)
+  take(mut s, kind, s.reg)
+end
+
+func presenceQuestion(s: State): bool
+  if peek(s.src.cursor) !== "."
+    return false
+  end
+
+  const name = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+
+  return name === "nil?" || name === "present?"
+end
+
+func noArguments(mut s: State)
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === "("
+    advance(mut s.src.cursor)
+    need(mut s.src.cursor, ")")
+  end
+end
+
+func jsonMethod(mut s: State, base: Value, t: Token)
+  const name = t.raw === "has?" ? "has" : t.raw
+
+  if endsWith(name, "?")
+    const questions = jsonQuestions()
+    const kinds = ["object", "array", "string", "number", "bool", "null"]
+    const question = indexOf(questions, name)
+
+    if question < 0
+      misspelled(t, "BLAST_JSON", "Unknown predicate " + name + " on JSON.", questions)
+    end
+
+    noArguments(mut s)
+    stringConstant(mut s, kinds[question])
+    jsonRead(mut s, base, t, "matches", "bool", value("text", s.reg))
+
+    if s.options.indexed
+      mut s.references.push(variable(t, nil, "bool"))
+    end
+
+    // A successful kind check proves that a lookup found a value.
+    // Failure can mean either a different kind or a missing entry.
+    if base.optionalLocal >= 0
+      s.result.proof = Presence(yes: [base.optionalLocal], no: [])
+    end
+
+    return
+  end
+
+  const names = jsonMethods()
+
+  const types = [
+    "text",
+    "int",
+    "bool",
+    "decimal",
+    "float",
+    "text",
+    "text",
+    "text[]",
+    "JSON[]",
+    "bool",
+    "JSON?",
+    "JSON[by text]"
+  ]
+
+  const i = indexOf(names, name === "has" ? "has?" : name)
+
+  if i < 0
+    misspelled(t, "BLAST_JSON", "Unknown method " + name + " on JSON.", names)
+  end
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "(")
+
+  let key = value("", "")
+  let op = name
+
+  if name === "has"
+    expression(mut s, 1, "text")
+    requireType(t, s.result.kind, "text")
+
+    key = s.result
+  else if name === "get"
+    const at = token(s.src.cursor)
+
+    expression(mut s, 1, "")
+
+    key = s.result
+
+    if key.kind !== "text" && key.kind !== "int"
+      complain(at, "BLAST_JSON Index a JSON object with text or an array with an int.")
+    end
+
+    op = key.kind === "int" ? "getIndex" : "getField"
+  end
+
+  need(mut s.src.cursor, ")")
+  jsonRead(mut s, base, t, op, types[i], key)
+end
+
+func textMethod(mut s: State, base: Value, t: Token)
+  const methods = textMethods()
+
+  const names = [
+    "trim",
+    "split",
+    "lines",
+    "chars",
+    "codePoints",
+    "charAt",
+    "replaceAll",
+    "repeat",
+    "lowerASCII",
+    "upperASCII",
+    "blank",
+    "startsWith",
+    "endsWith",
+    "contains"
+  ]
+
+  const id = indexOf(methods, t.raw)
+
+  if id < 0
+    misspelled(t, "BLAST_NAME", "Unknown text method " + t.raw + ".", methods)
+  end
+
+  advance(mut s.src.cursor)
+
+  const noArgs = peek(s.src.cursor) === "(" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ")"
+  const name = noArgs && t.raw === "split" ? "words" : names[id]
+
+  primitiveCall(mut s, t, primitive("std:text::" + name), base)
+end
+
+func bytesMethod(mut s: State, base: Value, t: Token)
+  const methods = byteMethods()
+
+  if indexOf(methods, t.raw) < 0
+    misspelled(t, "BLAST_NAME", "Unknown bytes method " + t.raw + ".", methods)
+  end
+
+  advance(mut s.src.cursor)
+
+  const name = t.raw === "text" ? "toText" : t.raw === "validUtf8?" ? "validUtf8" : t.raw
+
+  primitiveCall(mut s, t, primitive("std:bytes::" + name), base)
+end
+
+func containsItem(mut s: State, base: Value, t: Token)
+  const kind = element(base.kind)
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "(")
+  expression(mut s, 1, kind)
+  requireType(t, s.result.kind, kind)
+  need(mut s.src.cursor, ")")
+
+  const item = s.result
+
+  let q = queryState("any?", text(s.serial), base, t)
+  let empty = t
+
+  s.serial += 1
+  empty.raw = ""
+
+  openQuery(mut s, mut q, empty, empty)
+
+  const current = s.result
+
+  let equality = t
+
+  equality.raw = "==="
+
+  binary(mut s, equality, current, value(kind, item.code))
+  closeQuery(mut s, q)
+  drop(mut s, item)
 end
 
 export func method(mut s: State, base: Value, changes: bool)
-  need(mut s.src.cursor, ".");
-  const t = token(s.src.cursor);
-  const name = identifier(s.src.cursor);
-  const idx = findDecl(s.decls, base.kind + "." + name);
-  if (idx < 0 || s.decls[idx].role !== "func")
-    complain(t, "Unknown method " + name + " on " + base.kind + ".");
+  if peek(s.src.cursor) === "?."
+    advance(mut s.src.cursor)
+  else
+    need(mut s.src.cursor, ".")
   end
-  const decl = s.decls[idx];
-  if (decl.modes[0] !== changes)
-    if (changes)
-      complain(t, "BLAST_MUT Remove mut before this read-only method.");
+
+  const t = token(s.src.cursor)
+  const name = identifier(s.src.cursor)
+
+  if changes && (base.kind === "text" || base.kind === "bytes" || element(base.kind) !== "")
+    complain(t, "BLAST_MUT Remove mut before this read-only method.")
+  end
+
+  if base.kind === "text"
+    textMethod(mut s, base, t)
+
+    return
+  end
+
+  if base.kind === "bytes"
+    bytesMethod(mut s, base, t)
+
+    return
+  end
+
+  if base.kind === "text[]" && name === "join"
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) === "(" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ")"
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+      site(mut s, t)
+      stringConstant(mut s, "")
+      invoke(mut s, "rt_join", ["frame", s.location, base.code, s.reg])
+      take(mut s, "text", s.reg)
+      drop(mut s, base)
+    else
+      primitiveCall(mut s, t, primitive("std:text::join"), base)
     end
-    complain(t, "BLAST_MUT Use mut before a method that changes its receiver.");
+
+    return
   end
-  advance(mut s.src.cursor);
-  if (!decl.simpleReturn)
-    s.effects += 1;
+
+  if base.kind === "JSON"
+    if changes
+      complain(t, "BLAST_MUT JSON values are immutable.")
+    end
+
+    jsonMethod(mut s, base, t)
+
+    return
   end
-  arguments(mut s, t, target(s, idx), decl.types, decl.modes, decl.result, base);
+
+  if keyType(base.kind) !== ""
+    tableMethod(mut s, base, t)
+
+    return
+  end
+
+  if element(base.kind) !== "" && name === "contains?"
+    containsItem(mut s, base, t)
+
+    return
+  end
+
+  if element(base.kind) !== "" && name === "get"
+    advance(mut s.src.cursor)
+    need(mut s.src.cursor, "(")
+    expression(mut s, 1, "int")
+    requireType(t, s.result.kind, "int")
+    need(mut s.src.cursor, ")")
+    invoke(mut s, "bl_find_index", [base.code, s.result.code])
+    selected(mut s, element(base.kind), s.reg)
+    drop(mut s, base)
+
+    return
+  end
+
+  if endsWith(base.kind, ">") && findDecl(s.decls, base.kind + "." + name) < 0
+    specializeMethod(mut s.decls, base.kind, name, t)
+  end
+
+  const idx = findDecl(s.decls, base.kind + "." + name)
+
+  if idx < 0 && name === "with"
+    const record = findDecl(s.decls, base.kind)
+
+    if record >= 0 && s.decls[record].role === "type"
+      if changes
+        complain(t, "BLAST_MUT A record update returns a new value. Remove mut.")
+      end
+
+      advance(mut s.src.cursor)
+
+      if peek(s.src.cursor) !== "("
+        complain(t, "BLAST_FIELD List the fields to replace in parentheses.")
+      end
+
+      fillRecord(mut s, t, record, -1, base)
+
+      return
+    end
+  end
+
+  if idx < 0 || s.decls[idx].role !== "func"
+    complain(t, "Unknown method " + name + " on " + typeName(base.kind) + ".")
+  end
+
+  const decl = s.decls[idx]
+
+  if decl.hidden && decl.token.file !== s.src.file
+    complain(t, "BLAST_PRIVATE The method " + name + " is private to its module.")
+  end
+
+  if s.options.indexed
+    mut s.references.push(declaration(t, decl))
+  end
+
+  if decl.modes[0] !== changes
+    if changes
+      complain(t, "BLAST_MUT Remove mut before this read-only method.")
+    end
+
+    complain(t, "BLAST_MUT Use mut before a method that changes its receiver.")
+  end
+
+  advance(mut s.src.cursor)
+
+  if !decl.simpleReturn
+    s.effects += 1
+  end
+
+  arguments(mut s, t, target(s, idx), decl.types, decl.modes, decl.result, base)
 end
 
-func postfix(mut s: State)
-  while (peek(s.src.cursor) === "." || peek(s.src.cursor) === "[")
-    const base = s.result;
-    const t = token(s.src.cursor);
-    if (t.raw === "." && s.src.cursor.pos + 2 < s.src.cursor.tokens.length && s.src.cursor.tokens[s.src.cursor.pos + 2].raw === "do")
-      return;
+// Only the final query in a chain can use the declared result. A map
+// supplies one element per iteration and a flatMap supplies a whole list.
+func queryHint(s: State, name: text, hint: text): text
+  if hint === "" ||
+    (name !== "map" && name !== "mapValues" && name !== "flatMap" && name !== "filterMap")
+    return ""
+  end
+
+  const result = payload(resultHint(s, hint))
+  const item = element(result)
+
+  if name === "mapValues"
+    return keyType(result) === "" ? "" : item
+  end
+
+  if item === "" || keyType(result) !== ""
+    return ""
+  end
+
+  if name === "flatMap"
+    return result
+  end
+
+  return name === "filterMap" ? maybe(item) : item
+end
+
+func query(mut s: State, base: Value, hint: text)
+  advance(mut s.src.cursor)
+
+  const at = token(s.src.cursor)
+
+  let q = queryState(at.raw, text(s.serial), base, at)
+  let item = at
+  let key = at
+
+  s.serial += 1
+  item.raw = ""
+  key.raw = ""
+
+  advance(mut s.src.cursor)
+
+  const block = peek(s.src.cursor) === "{"
+  const extreme = q.name === "min" || q.name === "max"
+  const context = queryHint(s, q.name, hint)
+
+  if q.name === "compact" && (block || peek(s.src.cursor) === "(")
+    complain(
+      at,
+      "BLAST_QUERY Use .compact by itself or .filterMap { |item| item.note } to transform items."
+    )
+  end
+
+  if extreme && block
+    complain(at, "BLAST_QUERY Use " + q.name + "By to select an item by a score.")
+  end
+
+  if extreme && base.kind === "Range"
+    const fn = q.name === "min" ? "rt_rangeFirst" : "rt_rangeLast"
+
+    site(mut s, at)
+    invoke(mut s, fn, ["frame", s.location, base.code])
+    take(mut s, "int?", s.reg)
+    drop(mut s, base)
+
+    return
+  end
+
+  let fn = value("", "")
+  let contract: text[] = []
+
+  if block
+    blockNames(mut s, mut item, mut key)
+  else if peek(s.src.cursor) === "("
+    advance(mut s.src.cursor)
+    expression(mut s, 1, "")
+    need(mut s.src.cursor, ")")
+
+    fn = s.result
+
+    if !callable(fn.kind)
+      complain(at, "BLAST_QUERY Pass a function or give " + q.name + " a block.")
     end
-    if (t.raw === "." && s.src.cursor.pos + 2 < s.src.cursor.tokens.length && s.src.cursor.tokens[s.src.cursor.pos + 2].raw === "(")
-      if (s.receiver && s.depth === 1)
-        return;
-      end
-      method(mut s, base, false);
-      continue;
+
+    contract = typeInputs(fn.kind)
+
+    if contract.length < 2 || contract.length > 3
+      complain(at, "BLAST_FUNCTION A collection passes a value and optionally its index or key.")
     end
-    if (t.raw === "." && (base.kind === "int" || base.kind === "decimal"))
-      advance(mut s.src.cursor);
-      quantity(mut s, token(s.src.cursor), base);
-      advance(mut s.src.cursor);
-      continue;
+
+    if contract.length === 3
+      key.raw = "#key" + q.tag
     end
-    if (t.raw === "[")
-      let kind = element(base.kind);
-      let key = "int";
-      let fn = "@bl_at";
-      if (base.kind === "bytes")
-        kind = "int";
-        fn = "@rt_byteAt";
-      else if (base.kind === "TextFiles" || base.kind === "ByteFiles")
-        key = "string";
-        kind = "bytes";
-        if (base.kind === "TextFiles")
-          kind = "string";
-        end
-        fn = "@bl_lookup";
-      else if (kind === "")
-        complain(t, "Index a list, bytes or a file snapshot.");
+  else if q.name !== "sum" && q.name !== "compact" && !extreme
+    complain(at, "BLAST_QUERY Give " + q.name + " a block such as " + queryExample(q.name) + ".")
+  end
+
+  openQuery(mut s, mut q, item, key)
+
+  if fn.kind !== ""
+    let args = [s.result]
+
+    requireType(at, s.result.kind, contract[0])
+
+    if contract.length === 3
+      const binding = s.locals[s.locals.length - 1]
+
+      requireType(at, binding.kind, contract[1])
+      instruction(mut s, "load", [binding.slot])
+      mut args.push(value(binding.kind, s.reg))
+    end
+
+    invokeFunction(mut s, at, value(fn.kind, fn.code), args, contract[contract.length - 1])
+  else if block
+    if q.name === "filterMap"
+      // Keep a nonoptional result visible to the block checker.
+      parseExpression(mut s, 1, context)
+
+      if s.result.kind === "nil"
+        promote(mut s, context)
       end
-      advance(mut s.src.cursor);
-      expression(mut s, 1, key);
-      if (key === "string" && s.result.kind === "int")
-        fn = "@bl_file_at";
-      else
-        requireType(t, s.result.kind, key);
-      end
-      need(mut s.src.cursor, "]");
-      site(mut s, t);
-      emit(mut s, "call i64 " + fn + "(" + s.location + ", i64 " + base.code + ", i64 " + s.result.code + ")");
-      drop(mut s, s.result);
-      s.result = value(kind, s.reg);
-      if (key === "string")
-        s.result.owned = true;
-      end
-    else if (endsWith(base.kind, "[]") || nativeType(base.kind))
-      if (s.src.cursor.tokens[s.src.cursor.pos + 1].raw !== "length")
-        return;
-      end
-      advance(mut s.src.cursor);
-      advance(mut s.src.cursor);
-      if (base.kind === "TextFiles" || base.kind === "ByteFiles")
-        site(mut s, t);
-        emit(mut s, "call i64 @bl_file_count(" + s.location + ", i64 " + base.code + ")");
-      else
-        emit(mut s, "call i64 @bl_len(i64 " + base.code + ")");
-      end
-      s.result = value("int", s.reg);
     else
-      advance(mut s.src.cursor);
-      const field = identifier(s.src.cursor);
-      const idx = findDecl(s.decls, base.kind);
-      if (idx === -1 || s.decls[idx].role !== "type")
-        complain(t, "BLAST_FIELD Cannot access a field on " + base.kind + ".");
-      end
-      const decl = s.decls[idx];
-      const slot = indexOf(decl.names, field);
-      if (slot < 0)
-        misspelled(token(s.src.cursor), "BLAST_FIELD", "No field named " + field + " on " + decl.name + ".", decl.names);
-      end
-      advance(mut s.src.cursor);
-      emit(mut s, "call i64 @bl_get(i64 " + base.code + ", i64 " + string(slot) + ")");
-      s.result = value(decl.types[slot], s.reg);
-      if (base.place !== "")
-        s.result.place = base.place + "." + string(slot);
+      expression(mut s, 1, context)
+    end
+
+    need(mut s.src.cursor, "}")
+  end
+
+  closeQuery(mut s, q)
+  drop(mut s, fn)
+end
+
+func callsMethod(s: State, kind: text): bool
+  const pos = s.src.cursor.pos
+  const tokens = s.src.cursor.tokens
+
+  if pos + 2 >= tokens.length
+    return false
+  end
+
+  const field = tokens[pos + 1].raw
+
+  if tokens[pos + 2].raw === "(" || trailingBlock(s, pos + 2)
+    const record = findDecl(s.decls, kind)
+
+    if record >= 0 && s.decls[record].role === "type"
+      const index = indexOf(s.decls[record].names, field)
+
+      if index >= 0 && callable(payload(s.decls[record].types[index]))
+        return false
       end
     end
-    if (base.owned)
-      keep(mut s, s.result);
-      s.result.owned = managed(s.result.kind);
-      drop(mut s, base);
+
+    return true
+  end
+
+  if field === "empty?" && (kind === "text" || nativeType(kind) || element(kind) !== "")
+    return false
+  end
+
+  return endsWith(field, "?")
+end
+
+func rangeMember(mut s: State, base: Value)
+  const t = token(s.src.cursor)
+
+  advance(mut s.src.cursor)
+
+  if t.raw === "["
+    expression(mut s, 1, "int")
+    requireType(t, s.result.kind, "int")
+    need(mut s.src.cursor, "]")
+    site(mut s, t)
+    invoke(mut s, "rt_rangeGet", ["frame", s.location, base.code, s.result.code])
+
+    const item = s.reg
+    const tag = text(s.serial)
+
+    s.serial += 1
+
+    branchTo(mut s, item, "inRange" + tag, "outOfRange" + tag)
+    mark(mut s, "outOfRange" + tag)
+    perform(mut s, "bl_error", ["frame", s.location, "1", "0"])
+    unreachable(mut s)
+    mark(mut s, "inRange" + tag)
+    invoke(mut s, "bl_get", [item, "0"])
+
+    s.result = value("int", s.reg)
+
+    perform(mut s, "bl_drop", [item])
+    drop(mut s, base)
+
+    return
+  end
+
+  const at = token(s.src.cursor)
+  const name = identifier(s.src.cursor)
+
+  advance(mut s.src.cursor)
+
+  if name === "get" || name === "contains?"
+    const fn = name === "get" ? "rt_rangeGet" : "rt_rangeContains"
+    const kind = name === "get" ? "int?" : "bool"
+
+    arguments(mut s, at, fn, ["Range", "int"], [false, false], kind, base)
+
+    return
+  end
+
+  const names = rangeProperties()
+  const kinds = ["int", "int", "bool", "bool", "int?", "int?", "int"]
+  const id = indexOf(names, name)
+
+  if id < 0
+    misspelled(at, "BLAST_FIELD", "Unknown Range member " + name + ".", names)
+  end
+
+  if id < 3
+    invoke(mut s, "bl_get", [base.code, text(id)])
+  else
+    const methods = ["rt_rangeEmpty", "rt_rangeFirst", "rt_rangeLast", "rt_rangeLength"]
+
+    site(mut s, at)
+    invoke(mut s, methods[id - 3], ["frame", s.location, base.code])
+  end
+
+  take(mut s, kinds[id], s.reg)
+  drop(mut s, base)
+end
+
+export func batchSize(mut s: State, at: Token): text
+  need(mut s.src.cursor, "(")
+  expression(mut s, 1, "int")
+  requireType(at, s.result.kind, "int")
+  need(mut s.src.cursor, ")")
+
+  return s.result.code
+end
+
+func lazyMember(mut s: State, base: Value)
+  const index = peek(s.src.cursor) === "["
+
+  advance(mut s.src.cursor)
+
+  const field = token(s.src.cursor)
+
+  if !index && field.raw === "value"
+    const result = typeInputs(base.kind)[0]
+
+    advance(mut s.src.cursor)
+    site(mut s, field)
+    invoke(mut s, "bl_force", ["frame", s.location, base.code])
+    take(mut s, result, s.reg)
+
+    s.effects += 1
+  else if !index && (field.raw === "loaded?" || field.raw === "failed?")
+    noArguments(mut s)
+    invoke(mut s, "bl_lazy_status", [base.code, field.raw === "failed?" ? "1" : "0"])
+
+    s.result = value("bool", s.reg)
+  else
+    misspelled(
+      field,
+      "BLAST_FIELD",
+      "Read .value to use a lazy result.",
+      ["value", "loaded?", "failed?"]
+    )
+  end
+
+  if s.options.indexed
+    mut s.references.push(variable(field, nil, s.result.kind))
+  end
+
+  drop(mut s, base)
+end
+
+func member(mut s: State, hint: text)
+  const base = s.result
+  const t = token(s.src.cursor)
+
+  if baseName(base.kind) === "Lazy"
+    lazyMember(mut s, base)
+
+    return
+  end
+
+  if t.raw !== "[" && batchable(base.kind)
+    const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+    if name.raw === "eachBatch"
+      return
+    end
+
+    if name.raw === "batches"
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+
+      const size = batchSize(mut s, name)
+
+      let batches = Batches(at: name, source: base, size, tag: text(s.serial))
+
+      collectBatches(mut s, mut batches)
+
+      return
     end
   end
+
+  if t.raw !== "[" &&
+    (element(base.kind) !== "" || base.kind === "Range") &&
+    checkQuery(s.src.cursor, keyType(base.kind) !== "")
+    query(mut s, base, hint)
+
+    return
+  end
+
+  if (
+    t.raw !== "[" &&
+    s.src.cursor.pos + 2 < s.src.cursor.tokens.length &&
+    s.src.cursor.tokens[s.src.cursor.pos + 2].raw === "do"
+  )
+    return
+  end
+
+  if base.kind === "Range"
+    rangeMember(mut s, base)
+
+    return
+  end
+
+  if t.raw !== "[" && callsMethod(s, base.kind)
+    if s.receiver && s.depth === 1
+      return
+    end
+
+    method(mut s, base, false)
+
+    return
+  end
+
+  if t.raw !== "[" && (base.kind === "int" || base.kind === "decimal")
+    advance(mut s.src.cursor)
+    quantity(mut s, token(s.src.cursor), base)
+    advance(mut s.src.cursor)
+
+    return
+  end
+
+  if base.kind === "Error"
+    need(mut s.src.cursor, t.raw)
+
+    const field = token(s.src.cursor)
+    const names = errorNames()
+    const kinds = errorTypes()
+    const index = indexOf(names, field.raw)
+
+    if index < 0 || t.raw === "["
+      misspelled(field, "BLAST_FIELD", "Unknown Error field " + field.raw + ".", names)
+    end
+
+    advance(mut s.src.cursor)
+    invoke(mut s, "bl_get", [base.code, text(index)])
+
+    s.result = value(kinds[index], s.reg)
+  else if base.kind === "JSON"
+    advance(mut s.src.cursor)
+
+    const field = token(s.src.cursor)
+
+    if t.raw === "["
+      expression(mut s, 1, "")
+
+      if s.result.kind !== "text" && s.result.kind !== "int"
+        complain(field, "BLAST_JSON Index a JSON object with text or an array with an int.")
+      end
+
+      need(mut s.src.cursor, "]")
+
+      const key = s.result
+
+      jsonRead(mut s, base, t, key.kind === "int" ? "index" : "field", "JSON", key)
+    else
+      if field.kind !== "name"
+        complain(field, "BLAST_JSON Expected a field name after the dot.")
+      end
+
+      advance(mut s.src.cursor)
+
+      if field.raw === "length"
+        jsonRead(mut s, base, t, "length", "int", value("", ""))
+      else
+        stringConstant(mut s, field.raw)
+        jsonRead(mut s, base, t, "field", "JSON", value("text", s.reg))
+      end
+    end
+
+    return
+  else if t.raw === "["
+    let kind = element(base.kind)
+
+    const tableKey = keyType(base.kind)
+
+    if tableKey !== ""
+      advance(mut s.src.cursor)
+
+      const start = token(s.src.cursor)
+
+      expression(mut s, 1, tableKey)
+      requireType(start, s.result.kind, tableKey)
+      need(mut s.src.cursor, "]")
+      readEntry(mut s, t, base, s.result, value("", "0"))
+
+      return
+    end
+
+    let key = "int"
+    let fn = "bl_at"
+
+    if base.kind === "text"
+      kind = "text"
+      fn = "rt_charAt"
+    else if base.kind === "bytes"
+      kind = "int"
+      fn = "rt_byteAt"
+    else if base.kind === "TextFiles" || base.kind === "ByteFiles"
+      key = "text"
+      kind = "bytes"
+
+      if base.kind === "TextFiles"
+        kind = "text"
+      end
+    else if kind === ""
+      complain(t, "Index a list, table, byte sequence or file snapshot.")
+    end
+
+    advance(mut s.src.cursor)
+    expression(mut s, 1, key)
+
+    if key !== "text" || s.result.kind !== "int"
+      requireType(t, s.result.kind, key)
+    end
+
+    need(mut s.src.cursor, "]")
+
+    const index = s.result
+
+    site(mut s, t)
+
+    if key === "text"
+      // Snapshots own a stable values list. As with a list index, borrow
+      // until the result escapes or the receiver is a temporary.
+      if index.kind === "int"
+        invoke(mut s, "bl_get", [base.code, "1"])
+        invoke(mut s, "bl_at", ["frame", s.location, s.reg, index.code])
+      else
+        invoke(mut s, "bl_table_read", ["frame", s.location, base.code, index.code, "18", "0"])
+      end
+    else
+      invoke(mut s, fn, ["frame", s.location, base.code, index.code])
+    end
+
+    drop(mut s, index)
+
+    if base.kind === "text"
+      const tag = text(s.serial)
+      const result = s.reg
+
+      s.serial += 1
+
+      branchTo(mut s, result, "inText" + tag, "outOfText" + tag)
+      mark(mut s, "outOfText" + tag)
+      perform(mut s, "bl_error", ["frame", s.location, "1", "0"])
+      unreachable(mut s)
+      mark(mut s, "inText" + tag)
+      take(mut s, "text", result)
+      drop(mut s, base)
+
+      return
+    end
+
+    s.result = value(kind, s.reg)
+
+    if element(base.kind) !== "" && base.place !== ""
+      s.result.place = base.place + "." + index.code
+    end
+  else if element(base.kind) !== "" || nativeType(base.kind) || base.kind === "text"
+    const fieldName = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+    const property = fieldName === "empty?" ? "empty" : fieldName
+
+    if base.kind === "text" &&
+      (property === "first" || property === "last" || property === "length")
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+      site(mut s, t)
+
+      if property === "first"
+        invoke(mut s, "rt_charAt", ["frame", s.location, base.code, "0"])
+      else if property === "last"
+        invoke(mut s, "rt_lastChar", ["frame", s.location, base.code])
+      else
+        invoke(mut s, "rt_textLength", ["frame", s.location, base.code])
+      end
+
+      take(mut s, property === "length" ? "int" : "text?", s.reg)
+      drop(mut s, base)
+
+      return
+    end
+
+    if element(base.kind) !== "" &&
+      keyType(base.kind) === "" &&
+      (property === "first" || property === "last")
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+
+      if property === "first"
+        invoke(mut s, "bl_find_index", [base.code, "0"])
+      else
+        invoke(mut s, "bl_last", [base.code])
+      end
+
+      selected(mut s, element(base.kind), s.reg)
+      drop(mut s, base)
+
+      return
+    end
+
+    if property !== "empty" &&
+      property !== "length" &&
+      !(base.kind === "text" && property === "byteLength")
+      if keyType(base.kind) !== ""
+        const field = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+        if field.raw === "keys" || field.raw === "values"
+          propose(
+            field,
+            "types",
+            "BLAST_FIELD",
+            "Call " + field.raw + "() to get a list snapshot.",
+            field.raw + "()"
+          )
+        end
+
+        misspelled(field, "BLAST_FIELD", "Use .length to count entries in a table.", ["length"])
+      else if element(base.kind) !== "" && !s.receiver
+        const field = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+        misspelled(field, "BLAST_FIELD", "Unknown list property " + field.raw + ".", [
+          "first", "last", "empty?", "length", "compact", "sum", "min", "max"
+        ])
+      end
+
+      return
+    end
+
+    advance(mut s.src.cursor)
+    advance(mut s.src.cursor)
+
+    if keyType(base.kind) !== ""
+      invoke(mut s, "bl_get", [base.code, "0"])
+      invoke(mut s, "bl_len", [s.reg])
+    else if base.kind === "TextFiles" || base.kind === "ByteFiles"
+      site(mut s, t)
+      invoke(mut s, "bl_file_count", ["frame", s.location, base.code])
+    else
+      invoke(mut s, "bl_len", [base.code])
+    end
+
+    if property === "empty"
+      instruction(mut s, "eq", [s.reg, "0"])
+
+      s.result = value("bool", s.reg)
+    else
+      s.result = value("int", s.reg)
+    end
+  else
+    advance(mut s.src.cursor)
+
+    const field = identifier(s.src.cursor)
+    const idx = findDecl(s.decls, base.kind)
+
+    if idx >= 0 && tagged(s.decls[idx])
+      complain(
+        token(s.src.cursor),
+        "BLAST_FIELD Use match to read " + field + " from a case of " + typeName(base.kind) + "."
+      )
+    end
+
+    if idx === -1 || s.decls[idx].role !== "type"
+      complain(t, "BLAST_FIELD Cannot access a field on " + typeName(base.kind) + ".")
+    end
+
+    const decl = s.decls[idx]
+    const slot = indexOf(decl.names, field)
+    const outside = decl.token.file !== s.src.file
+
+    if outside && decl.privateFields.contains?(field)
+      complain(
+        token(s.src.cursor),
+        "BLAST_PRIVATE The field " + field + " is private to its module."
+      )
+    end
+
+    if slot < 0
+      const visible = decl.names.select { |name| !outside || !decl.privateFields.contains?(name) }
+
+      misspelled(
+        token(s.src.cursor),
+        "BLAST_FIELD",
+        "No field named " + field + " on " + decl.name + ".",
+        visible
+      )
+    end
+
+    if s.options.indexed
+      mut s.references.push(propertyUse(token(s.src.cursor), decl, slot))
+    end
+
+    advance(mut s.src.cursor)
+    invoke(mut s, "bl_get", [base.code, text(slot)])
+
+    s.result = value(decl.types[slot], s.reg)
+
+    if base.place !== ""
+      s.result.place = base.place + "." + text(slot)
+    end
+  end
+
+  if base.owned
+    keep(mut s, s.result)
+
+    s.result.owned = managed(s.result.kind)
+
+    if s.result.owned
+      watch(mut s, s.result.code)
+    end
+
+    drop(mut s, base)
+  end
+end
+
+func safeMember(mut s: State, hint: text)
+  const t = token(s.src.cursor)
+  const base = s.result
+
+  if !optional(base.kind)
+    complain(t, "BLAST_OPTIONAL Use . on a value that is always present.")
+  end
+
+  const tag = text(s.serial)
+
+  slot(mut s)
+
+  const result = s.reg
+
+  store(mut s, result, "0")
+  branchTo(mut s, base.code, "access" + tag, "accessed" + tag)
+  mark(mut s, "access" + tag)
+  unwrap(mut s, base)
+  member(mut s, hint)
+
+  if token(s.src.cursor).offset === t.offset || s.result.kind === "void"
+    complain(t, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
+  end
+
+  present(mut s, s.result)
+
+  const kind = s.result.kind
+
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+  jump(mut s, "accessed" + tag)
+  mark(mut s, "accessed" + tag)
+  drop(mut s, base)
+  instruction(mut s, "load", [result])
+  take(mut s, kind, s.reg)
+end
+
+func postfix(mut s: State, hint: text)
+  while peek(s.src.cursor) === "." || peek(s.src.cursor) === "[" || peek(s.src.cursor) === "?." ||
+    ((peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)) &&
+      callable(payload(s.result.kind)))
+    const start = s.src.cursor.pos
+
+    // A leading list starts a statement. Multiline indexes keep the
+    // opening bracket beside the collection they index.
+    if (peek(s.src.cursor) === "[" || peek(s.src.cursor) === "(") &&
+      token(s.src.cursor).line > s.src.cursor.tokens[start - 1].line
+      return
+    end
+
+    if s.src.memberOffset >= 0
+      const op = token(s.src.cursor)
+
+      if (op.raw === "." || op.raw === "?.") && op.offset + op.raw.byteLength === s.src.memberOffset
+        const writing = s.receiver && s.depth === 1
+
+        if writing && s.result.place.empty?
+          throw toJSON({members: []})
+        end
+
+        const choices = members(s.result.kind, op.raw === "?.", s.src.file, s.decls, writing)
+
+        // An editor probe ends at this exact dot. Later syntax may
+        // still be incomplete, so unwind just like a diagnostic.
+        throw toJSON({members: choices})
+      end
+    end
+
+    if peek(s.src.cursor) === "?."
+      safeMember(mut s, hint)
+    else if optional(s.result.kind)
+      if presenceQuestion(s)
+        advance(mut s.src.cursor)
+
+        const exists = peek(s.src.cursor) === "present?"
+
+        if s.options.indexed
+          mut s.references.push(variable(token(s.src.cursor), nil, "bool"))
+        end
+
+        noArguments(mut s)
+        testPresence(mut s, s.result, exists)
+
+        continue
+      end
+
+      if s.result.kind === "JSON?" && peek(s.src.cursor) === "."
+        const field = s.src.cursor.tokens[start + 1]
+
+        if endsWith(field.raw, "?") && field.raw !== "has?"
+          advance(mut s.src.cursor)
+          jsonMethod(mut s, s.result, field)
+
+          continue
+        end
+      end
+
+      if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "{"
+        complain(
+          token(s.src.cursor),
+          "BLAST_OPTIONAL Check for nil or supply a fallback with ?? before calling this function."
+        )
+      end
+
+      complain(
+        token(s.src.cursor),
+        "BLAST_OPTIONAL Use ?. to read an optional value or ?? to supply a fallback."
+      )
+    else if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "{"
+      indirect(mut s, s.src.cursor.tokens[start - 1])
+    else
+      member(mut s, hint)
+    end
+
+    if start === s.src.cursor.pos
+      return
+    end
+  end
+end
+
+export func raise(mut s: State, at: Token)
+  advance(mut s.src.cursor)
+  expression(mut s, 1, "")
+
+  const message = s.result
+
+  if message.kind !== "text" && message.kind !== "Error"
+    complain(at, "BLAST_THROW Throw a text message or a caught Error.")
+  end
+
+  site(mut s, at)
+
+  perform(
+    mut s,
+    message.kind === "text" ? "rt_fail" : "bl_rethrow",
+    ["frame", s.location, message.code]
+  )
+
+  unreachable(mut s)
+end
+
+func fallback(mut s: State)
+  const left = s.result
+  const at = token(s.src.cursor)
+
+  if !optional(left.kind)
+    complain(at, "BLAST_OPTIONAL Only an optional value needs a fallback.")
+  end
+
+  const tag = text(s.serial)
+  const kind = payload(left.kind)
+
+  advance(mut s.src.cursor)
+  slot(mut s)
+
+  const result = s.reg
+
+  branchTo(mut s, left.code, "existing" + tag, "fallback" + tag)
+  mark(mut s, "existing" + tag)
+  unwrap(mut s, left)
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+  jump(mut s, "settled" + tag)
+  mark(mut s, "fallback" + tag)
+
+  if peek(s.src.cursor) === "throw"
+    raise(mut s, token(s.src.cursor))
+  else
+    expression(mut s, 1, kind)
+    requireType(at, s.result.kind, kind)
+    keep(mut s, s.result)
+    store(mut s, result, s.result.code)
+    jump(mut s, "settled" + tag)
+  end
+
+  mark(mut s, "settled" + tag)
+  drop(mut s, left)
+  instruction(mut s, "load", [result])
+  take(mut s, kind, s.reg)
 end
 
 func shortCircuit(mut s: State, op: Token, left: Value)
-  requireType(op, left.kind, "bool");
-  const tag = string(s.serial);
-  const before = s.here;
-  const right = "right" + tag;
-  const after = "done" + tag;
-  if (op.raw === "&&")
-    branchTo(mut s, left.code, right, after);
+  requireType(op, left.kind, "bool")
+
+  const tag = text(s.serial)
+
+  slot(mut s)
+
+  const result = s.reg
+
+  store(mut s, result, left.code)
+
+  const right = "right" + tag
+  const after = "done" + tag
+
+  if op.raw === "&&"
+    branchTo(mut s, left.code, right, after)
   else
-    branchTo(mut s, left.code, after, right);
+    branchTo(mut s, left.code, after, right)
   end
-  mark(mut s, right);
-  expression(mut s, precedence(op.raw) + 1, "");
-  requireType(op, s.result.kind, "bool");
-  const last = s.here;
-  jump(mut s, after);
-  mark(mut s, after);
-  emit(mut s, "phi i64 [" + left.code + ", %" + before + "], [" + s.result.code + ", %" + last + "]");
-  s.result = value("bool", s.reg);
+
+  mark(mut s, right)
+
+  const before = s.known
+
+  s.known = given(before, left.proof, op.raw === "&&")
+
+  expression(mut s, precedence(op.raw) + 1, "")
+
+  s.known = before
+
+  requireType(op, s.result.kind, "bool")
+
+  const proof = combined(left.proof, s.result.proof, op.raw === "&&")
+
+  store(mut s, result, s.result.code)
+
+  jump(mut s, after)
+  mark(mut s, after)
+  instruction(mut s, "load", [result])
+
+  s.result = value("bool", s.reg)
+  s.result.proof = proof
 end
 
-func choose(mut s: State, hint: string)
-  const t = token(s.src.cursor);
-  requireType(t, s.result.kind, "bool");
-  advance(mut s.src.cursor);
-  const tag = string(s.serial);
-  const yes = "yes" + tag;
-  const no = "no" + tag;
-  const done = "choice" + tag;
-  branchTo(mut s, s.result.code, yes, no);
-  mark(mut s, yes);
-  expression(mut s, 1, hint);
-  const left = s.result;
-  if (left.kind === "void")
-    complain(t, "Both branches must produce a value.");
+func branchType(left: text, right: text, hint: text): text
+  if left === "nil" && right === "nil"
+    return optional(hint) ? hint : "nil"
+  else if left === "nil"
+    return maybe(right)
+  else if right === "nil" || right === maybe(left)
+    return maybe(left)
   end
-  keep(mut s, left);
-  const leftBlock = s.here;
-  jump(mut s, done);
-  need(mut s.src.cursor, ":");
-  mark(mut s, no);
-  expression(mut s, 1, hint);
-  const right = s.result;
-  requireType(t, right.kind, left.kind);
-  keep(mut s, right);
-  const rightBlock = s.here;
-  jump(mut s, done);
-  mark(mut s, done);
-  emit(mut s, "phi i64 [" + left.code + ", %" + leftBlock + "], [" + right.code + ", %" + rightBlock + "]");
-  s.result = produced(left.kind, s.reg);
+
+  return left
 end
 
-export func expression(mut s: State, level: int, hint: string)
-  if (s.depth > 45)
-    complain(token(s.src.cursor), "Expression nesting limit reached.");
+// A pattern borrows fields from the subject. Only the selected arm
+// loads them. finishMatch retains its result before dropping the subject.
+func matchFields(mut s: State, decl: Decl, member: int, subject: Value)
+  const at = token(s.src.cursor)
+
+  if member >= decl.names.length || decl.variants[member].names.empty?
+    complain(at, "BLAST_MATCH This case has no fields to bind.")
   end
-  s.depth += 1;
-  const start = s.src.cursor.pos;
-  prefix(mut s, hint);
-  postfix(mut s);
-  while (precedence(peek(s.src.cursor)) >= level)
-    const op = token(s.src.cursor);
-    const left = s.result;
-    advance(mut s.src.cursor);
-    if (op.raw === "&&" || op.raw === "||")
-      shortCircuit(mut s, op, left);
+
+  const variant = decl.variants[member]
+
+  need(mut s.src.cursor, "(")
+
+  if peek(s.src.cursor) === ")"
+    complain(at, "BLAST_MATCH Name a field or omit the parentheses to ignore the data.")
+  end
+
+  let used: int[] = []
+
+  while peek(s.src.cursor) !== ")"
+    const field = token(s.src.cursor)
+    const name = identifier(s.src.cursor)
+    const pos = indexOf(variant.names, name)
+
+    if pos < 0
+      misspelled(
+        field,
+        "BLAST_MATCH",
+        "Unknown field " + name + " for " + decl.name + "." + decl.names[member] + ".",
+        variant.names
+      )
+    end
+
+    if used.contains?(pos)
+      complain(field, "BLAST_MATCH Already bound field " + name + ".")
+    end
+
+    mut used.push(pos)
+
+    if s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+    end
+
+    const binding = token(s.src.cursor)
+    const alias = identifier(s.src.cursor)
+
+    advance(mut s.src.cursor)
+    slot(mut s)
+
+    const address = s.reg
+
+    bind(mut s, binding, alias, decl.types[variant.start + pos], false, false, address)
+    invoke(mut s, "bl_get", [subject.code, text(pos + 1)])
+    store(mut s, address, s.reg)
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+end
+
+func matchExpression(mut s: State, hint: text)
+  const start = token(s.src.cursor)
+
+  advance(mut s.src.cursor)
+  expression(mut s, 1, "")
+
+  const subject = s.result
+  const index = enumIndex(s.decls, payload(subject.kind))
+
+  if index < 0
+    complain(start, "BLAST_MATCH Match an enum or an optional enum.")
+  end
+
+  const decl = s.decls[index]
+
+  let labels = decl.names
+
+  if optional(subject.kind)
+    mut labels.push("nil")
+  end
+
+  let seen: bool[by text] = []
+  let arms: Arm[] = []
+  let kind = ""
+
+  const tag = text(s.serial) + "_"
+  const depth = s.locals.length
+
+  matchTag(mut s, decl, subject)
+
+  const discriminator = s.reg
+
+  slot(mut s)
+
+  const place = s.reg
+
+  while peek(s.src.cursor) !== "end"
+    const body = "caseBody" + tag + text(seen.length)
+    const finish = "caseKeep" + tag + text(arms.length)
+
+    let next = ""
+    let grouped = false
+    let pattern = -1
+
+    while true
+      const at = token(s.src.cursor)
+      const name = at.raw
+      const member = indexOf(labels, name)
+
+      if member < 0
+        misspelled(at, "BLAST_MATCH", "Unknown case " + name + " for " + decl.name + ".", labels)
+      end
+
+      if seen.has(name)
+        complain(at, "BLAST_MATCH Already handled " + name + ".")
+      end
+
+      mut seen.setAt(name, true)
+      advance(mut s.src.cursor)
+
+      const expected = name === "nil" ? "0" : caseAddress(s, index, member)
+
+      next = "caseNext" + tag + text(seen.length)
+
+      instruction(mut s, "eq", [discriminator, expected])
+      branchTo(mut s, s.reg, body, next)
+
+      if peek(s.src.cursor) === "("
+        if grouped
+          complain(at, "BLAST_MATCH Bind fields in a separate arm for each case.")
+        end
+
+        pattern = member
+
+        break
+      end
+
+      if peek(s.src.cursor) !== ","
+        break
+      end
+
+      grouped = true
+
+      advance(mut s.src.cursor)
+      mark(mut s, next)
+    end
+
+    mark(mut s, body)
+
+    if pattern >= 0
+      matchFields(mut s, decl, pattern, subject)
+
+      if peek(s.src.cursor) === ","
+        complain(token(s.src.cursor), "BLAST_MATCH Bind fields in a separate arm for each case.")
+      end
+    end
+
+    need(mut s.src.cursor, "=>")
+
+    const at = token(s.src.cursor)
+
+    if at.raw === "throw"
+      raise(mut s, at)
+      restore(mut s, depth)
     else
-      expression(mut s, precedence(op.raw) + 1, "");
-      binary(mut s, op, left, s.result);
+      parseExpression(mut s, 1, hint)
+
+      if s.result.kind === "void"
+        complain(at, "BLAST_MATCH Every case must produce a value.")
+      end
+
+      kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+
+      mut arms.push(Arm(at: at, result: s.result, finish: finish))
+      restore(mut s, depth)
+      jump(mut s, finish)
     end
-    if (s.analyze >= 0)
-      note(mut s.calculations, s.decls[s.analyze], s.src.cursor.tokens, start, s.src.cursor.pos, op);
+
+    mark(mut s, next)
+
+    if peek(s.src.cursor) !== "end"
+      need(mut s.src.cursor, ";")
     end
   end
-  if (level === 1 && peek(s.src.cursor) === "?")
-    choose(mut s, hint);
+
+  if seen.length !== labels.length
+    const missing = labels.select { |label| !seen.has(label) }
+
+    complain(
+      start,
+      "BLAST_MATCH The match on " + decl.name + " must also handle " + missing.join(", ") + "."
+    )
   end
-  s.depth -= 1;
+
+  if arms.empty?
+    complain(start, "BLAST_MATCH At least one case must produce a value.")
+  end
+
+  need(mut s.src.cursor, "end")
+  unreachable(mut s)
+  finishMatch(mut s, subject, arms, kind, place, "caseDone" + tag)
+end
+
+func choose(mut s: State, hint: text)
+  const t = token(s.src.cursor)
+
+  requireType(t, s.result.kind, "bool")
+  advance(mut s.src.cursor)
+
+  const tag = text(s.serial)
+  const yes = "yes" + tag
+  const no = "no" + tag
+  const done = "choice" + tag
+
+  slot(mut s)
+
+  const result = s.reg
+  const proof = s.result.proof
+  const before = s.known
+
+  branchTo(mut s, s.result.code, yes, no)
+  mark(mut s, yes)
+
+  s.known = given(before, proof, true)
+
+  // A bare [] can borrow its type from either arm. Delay only that
+  // literal so the selected arm alone allocates a list or a table.
+  const first = token(s.src.cursor)
+  const tokens = s.src.cursor.tokens
+  const pos = s.src.cursor.pos
+
+  const deferred = hint === "" && first.raw === "[" &&
+    tokens[pos + 1].raw === "]" && tokens[pos + 2].raw === ":"
+
+  if deferred
+    advance(mut s.src.cursor)
+    advance(mut s.src.cursor)
+
+    s.result = value("", "0")
+  else
+    parseExpression(mut s, 1, hint)
+  end
+
+  const left = s.result
+
+  jump(mut s, "keepYes" + tag)
+  need(mut s.src.cursor, ":")
+  mark(mut s, no)
+
+  s.known = given(before, proof, false)
+
+  let context = hint
+
+  if hint === "" && peek(s.src.cursor) === "[" &&
+    tokens[s.src.cursor.pos + 1].raw === "]" && element(payload(left.kind)) !== ""
+    context = left.kind
+  end
+
+  parseExpression(mut s, 1, context)
+
+  s.known = before
+
+  const right = s.result
+
+  if left.kind === "void" || right.kind === "void"
+    complain(t, "Both branches must produce a value.")
+  end
+
+  const kind = deferred ? right.kind : branchType(left.kind, right.kind, hint)
+
+  promote(mut s, kind)
+  requireType(t, s.result.kind, kind)
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+  jump(mut s, done)
+  mark(mut s, "keepYes" + tag)
+
+  if deferred
+    emptyCollection(mut s, first, kind)
+  else
+    s.result = left
+  end
+
+  promote(mut s, kind)
+  requireType(t, s.result.kind, kind)
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+  jump(mut s, done)
+  mark(mut s, done)
+  instruction(mut s, "load", [result])
+  take(mut s, kind, s.reg)
+end
+
+func parseExpression(mut s: State, level: int, hint: text)
+  if s.depth > 45
+    complain(token(s.src.cursor), "Expression nesting limit reached.")
+  end
+
+  s.depth += 1
+
+  const start = s.src.cursor.pos
+
+  prefix(mut s, hint)
+
+  if s.depth === 1
+    s.mutableCall = false
+  end
+
+  expressionTail(mut s, start, level, hint)
+
+  s.depth -= 1
+end
+
+// Receiver methods and ordinary functions share the same operators.
+// Only the leading call can take mutable arguments.
+export func afterMutation(mut s: State, start: int, hint: text)
+  s.depth += 1
+
+  expressionTail(mut s, start, 1, hint)
+
+  s.depth -= 1
+
+  promote(mut s, hint)
+end
+
+func expressionTail(mut s: State, start: int, level: int, hint: text)
+  postfix(mut s, hint)
+
+  while precedence(peek(s.src.cursor)) >= level
+    const op = token(s.src.cursor)
+    const left = s.result
+
+    advance(mut s.src.cursor)
+
+    if op.raw === "&&" || op.raw === "||"
+      shortCircuit(mut s, op, left)
+    else
+      expression(mut s, precedence(op.raw) + 1, "")
+      binary(mut s, op, left, s.result)
+    end
+
+    if s.analyze >= 0
+      note(
+        mut s.calculations,
+        s.decls[s.analyze],
+        s.src.cursor.tokens,
+        start,
+        s.src.cursor.pos,
+        op
+      )
+    end
+  end
+
+  if level === 1
+    if peek(s.src.cursor) === "??"
+      fallback(mut s)
+    else if peek(s.src.cursor) === "?"
+      choose(mut s, hint)
+    end
+  end
+end
+
+export func expression(mut s: State, level: int, hint: text)
+  parseExpression(mut s, level, hint)
+
+  if level === 1
+    promote(mut s, hint)
+  end
 end

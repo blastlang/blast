@@ -1,0 +1,40 @@
+import "std:perf" { liveObjects }
+
+func advance(mut rows: int[])
+  parallel for mut counter of rows
+    counter += 1
+  end
+end
+
+let rows = [0, 1, 2, 3, 4, 5, 6, 7]
+let caught = false
+
+const baseline = liveObjects()
+
+try
+  advance(mut rows)
+catch issue
+  if issue.code !== "BLAST_THREAD"
+    throw issue
+  end
+
+  caught = true
+end
+
+if !caught || rows !== [0, 1, 2, 3, 4, 5, 6, 7]
+  throw `A partial launch changed the input or did not report an error. Rows = ${toJSON(rows)}`
+end
+
+100.times do
+  advance(mut rows)
+end
+
+if rows !== [100, 101, 102, 103, 104, 105, 106, 107]
+  throw "Lost a worker during recovery"
+end
+
+if liveObjects() !== baseline
+  throw "Unexpected live object after recovery"
+end
+
+print("Recovered from an incomplete worker group.")

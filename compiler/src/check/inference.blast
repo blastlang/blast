@@ -1,0 +1,98 @@
+import "std:text" { endsWith }
+
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType }
+import "./optional" { optional, payload }
+import "./parameters" { Parameters, baseName, callable, signature, substitute, typeInputs }
+
+export func unsolved(params: Parameters): text[]
+  let args: text[] = []
+
+  for name of params.names
+    mut args.push("")
+  end
+
+  return args
+end
+
+// Match the same structure on both sides. A different collection, key
+// type or named record cannot supply a type variable from its contents.
+export func infer(pattern: text, actual: text, params: Parameters, mut args: text[])
+  if actual === "" || actual === "nil" || actual === "void" || !pattern.contains?("~")
+    return
+  end
+
+  for i in params.kinds
+    if params.kinds[i] === pattern
+      if args[i] === ""
+        mut args.setAt(i, actual)
+      end
+
+      return
+    end
+  end
+
+  if optional(pattern)
+    infer(payload(pattern), payload(actual), params, mut args)
+
+    return
+  end
+
+  const item = element(pattern)
+
+  if item !== ""
+    if element(actual) !== "" && keyType(pattern) === keyType(actual)
+      infer(item, element(actual), params, mut args)
+    end
+
+    return
+  end
+
+  if endsWith(pattern, ">") && baseName(pattern) === baseName(actual)
+    const inputs = typeInputs(pattern)
+    const supplied = typeInputs(actual)
+
+    if inputs.length === supplied.length
+      for i in inputs
+        infer(inputs[i], supplied[i], params, mut args)
+      end
+    end
+  end
+end
+
+export func expected(pattern: text, params: Parameters, args: text[]): text
+  for i in params.kinds
+    if args[i] === "" && pattern.contains?(params.kinds[i])
+      return ""
+    end
+  end
+
+  return substitute(pattern, params.kinds, args)
+end
+
+// A block may establish the final type parameter of a transformation.
+// Only use input types that the preceding arguments already determine.
+export func blockHint(pattern: text, params: Parameters, args: text[]): text
+  if !callable(pattern)
+    return ""
+  end
+
+  let inputs = typeInputs(pattern)
+
+  mut inputs.dropLast()
+
+  const resolved = inputs.map { |part| expected(part, params, args) }
+
+  return resolved.contains?("") ? "" : signature(resolved, "#infer")
+end
+
+export func complete(at: Token, params: Parameters, args: text[])
+  for i in args
+    if args[i] === ""
+      complain(
+        at,
+        "BLAST_GENERIC Cannot infer " + params.names[i] + " for " + at.raw + ". Supply the type explicitly."
+      )
+    end
+  end
+end

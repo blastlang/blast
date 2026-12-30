@@ -1,308 +1,637 @@
-import { byteLength, byteAt, sliceBytes, codePoint } from "std:text";
-import { Token, complain, lexError } from "./diagnostics";
+import "std:text" { byteLength, byteAt, sliceBytes, codePoint }
+
+import "./diagnostics" { Token, complain, lexError }
 
 func letter(c: int): bool
-  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
 end
 
 func digit(c: int): bool
-  return c >= 48 && c <= 57;
+  return c >= 48 && c <= 57
 end
 
-func digits(source: string, start: int, file: string, line: int, begin: int): int
-  let i = start;
-  const limit = byteLength(source);
-  if (i >= limit || !digit(byteAt(source, i)))
-    lexError(source, file, start, line, start - begin + 1, "Expected a digit.");
+export func digitValue(c: int): int
+  if digit(c)
+    return c - 48
+  else if c >= 65 && c <= 70
+    return c - 55
+  else if c >= 97 && c <= 102
+    return c - 87
   end
-  while (i < limit)
-    const c = byteAt(source, i);
-    if (c === 95)
-      if (i + 1 >= limit || !digit(byteAt(source, i + 1)))
-        lexError(source, file, i, line, i - begin + 1, "Misplaced numeric separator.");
-      end
-    else if (!digit(c))
-      break;
+
+  return -1
+end
+
+export func radix(source: text, start: int): int
+  if start + 1 < byteLength(source) && byteAt(source, start) === 48
+    const c = byteAt(source, start + 1)
+
+    if c === 120 || c === 88
+      return 16
+    else if c === 111 || c === 79
+      return 8
+    else if c === 98 || c === 66
+      return 2
     end
-    i += 1;
   end
-  return i;
+
+  return 10
 end
 
-func pair(s: string): bool
-  return s === "<=" || s === ">=" || s === "&&" || s === "||" || s === "+=" || s === "-=" || s === "*=" || s === "%=" || s === "/=" || s === "??" || s === "?.";
+func basedDigits(source: text, start: int, file: text, line: int, begin: int, base: int): int
+  let i = start
+  let previous = false
+
+  while i < byteLength(source)
+    const c = byteAt(source, i)
+
+    if c === 95 && previous
+      previous = false
+    else if digit(c) || letter(c)
+      const n = digitValue(c)
+
+      if n < 0 || n >= base
+        lexError(source, file, i, line, i - begin + 1, "Expected a base-" + text(base) + " digit.")
+      end
+
+      previous = true
+    else
+      break
+    end
+
+    i += 1
+  end
+
+  if !previous
+    lexError(source, file, i, line, i - begin + 1, "Expected a base-" + text(base) + " digit.")
+  end
+
+  return i
+end
+
+func digits(source: text, start: int, file: text, line: int, begin: int): int
+  let i = start
+
+  const limit = byteLength(source)
+
+  if i >= limit || !digit(byteAt(source, i))
+    lexError(source, file, start, line, start - begin + 1, "Expected a digit.")
+  end
+
+  while i < limit
+    const c = byteAt(source, i)
+
+    if c === 95
+      if i + 1 >= limit || !digit(byteAt(source, i + 1))
+        lexError(source, file, i, line, i - begin + 1, "Misplaced numeric separator.")
+      end
+    else if !digit(c)
+      break
+    end
+
+    i += 1
+  end
+
+  return i
+end
+
+func pair(s: text): bool
+  return s === "<=" ||
+    s === ">=" ||
+    s === "=>" ||
+    s === "&&" ||
+    s === "||" ||
+    s === "+=" ||
+    s === "-=" ||
+    s === "*=" ||
+    s === "%=" ||
+    s === "/=" ||
+    s === "??" ||
+    s === "?." ||
+    s === ".."
+end
+
+// In a declaration like "let box: Box<int>=make()" the closing angle
+// and the assignment are adjacent. Comparisons still use one >= token.
+func closesType(tokens: Token[]): bool
+  let depth = 1
+  let i = tokens.length
+
+  while i > 0
+    i -= 1
+
+    const part = tokens[i]
+    const raw = part.raw
+
+    if raw === ">"
+      depth += 1
+    else if raw === "<"
+      depth -= 1
+
+      if depth === 0
+        if i < 2 || tokens[i - 1].kind !== "name"
+          return false
+        end
+
+        if tokens[i - 2].raw === "type"
+          return true
+        end
+
+        return i >= 4 && tokens[i - 2].raw === ":" &&
+          (tokens[i - 4].raw === "let" || tokens[i - 4].raw === "const")
+      end
+    else if part.kind !== "name" && raw !== "?" && raw !== "," && raw !== "[" && raw !== "]"
+      return false
+    end
+  end
+
+  return false
 end
 
 func punctuation(c: int): bool
-  const symbols = "();,.[]{}:!+-*%<>/=?|&@";
-  let i = 0;
-  while (i < byteLength(symbols))
-    if (byteAt(symbols, i) === c)
-      return true;
+  const symbols = "();,.[]{}:!+-*%<>/=?|&@"
+
+  let i = 0
+
+  while i < byteLength(symbols)
+    if byteAt(symbols, i) === c
+      return true
     end
-    i += 1;
+
+    i += 1
   end
-  return false;
+
+  return false
 end
 
-export func scan(source: string, file: string): Token[]
-  let tokens: Token[] = [];
-  const length = byteLength(source);
-  let pos = 0;
-  let line = 1;
-  let begin = 0;
-  let frames: int[] = [];
-  let section = 0;
-  while (pos < length)
-    const start = pos;
-    const c = byteAt(source, pos);
-    const col = pos - begin + 1;
-    if (frames.length > 128)
-      lexError(source, file, start, line, col, "Too many nested templates.");
+func question(source: text, at: int, previous: text): bool
+  if at >= byteLength(source) || byteAt(source, at) !== 63
+    return false
+  end
+
+  const next = at + 1 < byteLength(source) ? byteAt(source, at + 1) : 0
+
+  if next === 46 || next === 63 || letter(next) || digit(next)
+    return false
+  end
+
+  return previous === "." || previous === "?." || previous === "func" || previous === "import" ||
+    next === 40 || next === 60 ||
+    ((previous === "{" || previous === "," || previous === "as") && next !== 58)
+end
+
+export func scan(source: text, file: text): Token[]
+  return tokenize(source, file, false)
+end
+
+// An editor may need the next token even if a later line is unfinished.
+export func firstToken(source: text, file: text): Token
+  return tokenize(source, file, true)[0]
+end
+
+func tokenize(source: text, file: text, firstOnly: bool): Token[]
+  let tokens: Token[] = []
+
+  const length = byteLength(source)
+
+  let pos = 0
+  let line = 1
+  let begin = 0
+  let frames: int[] = []
+  let section = 0
+
+  while pos < length
+    const start = pos
+    const c = byteAt(source, pos)
+    const col = pos - begin + 1
+
+    if frames.length > 128
+      lexError(source, file, start, line, col, "Too many nested templates.")
     end
-    if (frames.length > 0 && frames[frames.length - 1] === -1)
-      if (c === 96 || (c === 36 && pos + 1 < length && byteAt(source, pos + 1) === 123))
-        let delimiter = "close";
-        if (c === 96)
-          mut frames.dropLast();
-          pos += 1;
+
+    if frames.length > 0 && frames[frames.length - 1] === -1
+      if c === 96 || (c === 36 && pos + 1 < length && byteAt(source, pos + 1) === 123)
+        let delimiter = "close"
+
+        if c === 96
+          mut frames.dropLast()
+
+          pos += 1
         else
-          mut frames.push(0);
-          delimiter = "interpolation";
-          pos += 2;
+          mut frames.push(0)
+
+          delimiter = "interpolation"
+          pos += 2
         end
-        mut tokens.push(Token(kind: delimiter, raw: sliceBytes(source, start, pos), leading: sliceBytes(source, section, start), file: file, line: line, column: col, source: source, offset: start));
-        continue;
+
+        mut tokens.push(Token(
+          kind: delimiter,
+          raw: sliceBytes(source, start, pos),
+          leading: sliceBytes(source, section, start),
+          file: file,
+          line: line,
+          column: col,
+          source: source,
+          offset: start
+        ))
+
+        continue
       end
-      pos += 1;
-      if (c === 92 && pos < length)
-        pos += 1;
-      else if (c === 13 || c === 10)
-        if (c === 13 && pos < length && byteAt(source, pos) === 10)
-          pos += 1;
+
+      pos += 1
+
+      if c === 92 && pos < length
+        pos += 1
+      else if c === 13 || c === 10
+        if c === 13 && pos < length && byteAt(source, pos) === 10
+          pos += 1
         end
-        line += 1;
-        begin = pos;
+
+        line += 1
+        begin = pos
       end
-      continue;
+
+      continue
     end
-    if (c === 32 || c === 9 || c === 13 || c === 10)
-      pos += 1;
-      if (c === 10 || c === 13)
-        if (c === 13 && pos < length && byteAt(source, pos) === 10)
-          pos += 1;
+
+    if c === 32 || c === 9 || c === 13 || c === 10
+      pos += 1
+
+      if c === 10 || c === 13
+        if c === 13 && pos < length && byteAt(source, pos) === 10
+          pos += 1
         end
-        line += 1;
-        begin = pos;
+
+        line += 1
+        begin = pos
       end
-      continue;
+
+      continue
     end
-    if (c === 47 && pos + 1 < length && byteAt(source, pos + 1) === 47)
-      while (pos < length && byteAt(source, pos) !== 10 && byteAt(source, pos) !== 13)
-        pos += 1;
+
+    if c === 47 && pos + 1 < length && byteAt(source, pos + 1) === 47
+      while pos < length && byteAt(source, pos) !== 10 && byteAt(source, pos) !== 13
+        pos += 1
       end
-      continue;
+
+      continue
     end
-    if (c === 47 && pos + 1 < length && byteAt(source, pos + 1) === 42)
-      const openingLine = line;
-      pos += 2;
-      while (pos + 1 < length && !(byteAt(source, pos) === 42 && byteAt(source, pos + 1) === 47))
-        const commentByte = byteAt(source, pos);
-        if (commentByte === 10 || commentByte === 13)
-          if (commentByte === 13 && byteAt(source, pos + 1) === 10)
-            pos += 1;
+
+    if c === 47 && pos + 1 < length && byteAt(source, pos + 1) === 42
+      const openingLine = line
+
+      pos += 2
+
+      while pos + 1 < length && !(byteAt(source, pos) === 42 && byteAt(source, pos + 1) === 47)
+        const commentByte = byteAt(source, pos)
+
+        if commentByte === 10 || commentByte === 13
+          if commentByte === 13 && byteAt(source, pos + 1) === 10
+            pos += 1
           end
-          line += 1;
-          begin = pos + 1;
+
+          line += 1
+          begin = pos + 1
         end
-        pos += 1;
+
+        pos += 1
       end
-      if (pos + 1 >= length)
-        lexError(source, file, start, openingLine, col, "Close this comment with */.");
+
+      if pos + 1 >= length
+        lexError(source, file, start, openingLine, col, "Close this comment with */.")
       end
-      pos += 2;
-      continue;
+
+      pos += 2
+
+      continue
     end
-    let kind = "operator";
-    pos += 1;
-    if (c === 96)
-      kind = "open";
-      section = pos;
-      mut frames.push(-1);
-    else if (letter(c))
-      kind = "name";
-      while (pos < length && (letter(byteAt(source, pos)) || digit(byteAt(source, pos))))
-        pos += 1;
+
+    let kind = "operator"
+
+    pos += 1
+
+    if c === 96
+      kind = "open"
+      section = pos
+
+      mut frames.push(-1)
+    else if letter(c)
+      kind = "name"
+
+      while pos < length && (letter(byteAt(source, pos)) || digit(byteAt(source, pos)))
+        pos += 1
       end
-    else if (digit(c))
-      kind = "number";
-      pos = digits(source, start, file, line, begin);
-      if (pos + 1 < length && byteAt(source, pos) === 46 && digit(byteAt(source, pos + 1)))
-        kind = "decimalLiteral";
-        pos = digits(source, pos + 1, file, line, begin);
+
+      const count = tokens.length
+
+      const imported = count >= 2 && tokens[count - 2].raw === "import" &&
+        tokens[count - 1].kind === "string" && tokens[count - 1].line === line
+
+      const selected = count >= 2 && tokens[count - 2].raw === "export" &&
+        tokens[count - 1].raw === "default"
+
+      const previous = imported || selected ? "import" : count > 0 ? tokens[count - 1].raw : ""
+
+      if question(source, pos, previous)
+        pos += 1
       end
-      if (pos < length && (byteAt(source, pos) === 69 || byteAt(source, pos) === 101))
-        kind = "decimalLiteral";
-        pos += 1;
-        if (pos < length && (byteAt(source, pos) === 43 || byteAt(source, pos) === 45))
-          pos += 1;
+    else if digit(c)
+      kind = "number"
+
+      const base = radix(source, start)
+
+      if base !== 10
+        pos = basedDigits(source, start + 2, file, line, begin, base)
+      else
+        pos = digits(source, start, file, line, begin)
+      end
+
+      if base === 10 &&
+        pos + 1 < length &&
+        byteAt(source, pos) === 46 &&
+        digit(byteAt(source, pos + 1))
+        kind = "decimalLiteral"
+        pos = digits(source, pos + 1, file, line, begin)
+      end
+
+      if pos < length && (byteAt(source, pos) === 69 || byteAt(source, pos) === 101)
+        kind = "decimalLiteral"
+        pos += 1
+
+        if pos < length && (byteAt(source, pos) === 43 || byteAt(source, pos) === 45)
+          pos += 1
         end
-        pos = digits(source, pos, file, line, begin);
+
+        pos = digits(source, pos, file, line, begin)
       end
-      if (pos < length && letter(byteAt(source, pos)))
-        lexError(source, file, start, line, col, "Separate numbers from names.");
+
+      if base === 10 && pos < length && byteAt(source, pos) === 102
+        kind = "floatLiteral"
+        pos += 1
       end
-    else if (c === 34)
-      kind = "string";
-      while (pos < length && byteAt(source, pos) !== 34)
-        if (byteAt(source, pos) === 92)
-          pos += 1;
+
+      if pos < length && (letter(byteAt(source, pos)) || digit(byteAt(source, pos)))
+        lexError(source, file, start, line, col, "Separate numbers from names.")
+      end
+    else if c === 34
+      kind = "string"
+
+      while pos < length && byteAt(source, pos) !== 34
+        if byteAt(source, pos) === 92
+          pos += 1
         end
-        if (pos >= length || byteAt(source, pos) < 32)
-          lexError(source, file, start, line, col, "Unclosed or invalid string.");
+
+        if pos >= length || byteAt(source, pos) < 32
+          lexError(source, file, start, line, col, "Unclosed or invalid string.")
         end
-        pos += 1;
+
+        pos += 1
       end
-      if (pos >= length)
-        lexError(source, file, start, line, col, "Unclosed string.");
+
+      if pos >= length
+        lexError(source, file, start, line, col, "Unclosed string.")
       end
-      pos += 1;
-    else if (punctuation(c))
-      if (frames.length > 0 && (c === 123 || c === 125))
-        const frame = frames.length - 1;
-        const braces = frames[frame];
-        if (c === 123)
-          mut frames.setAt(frame, braces + 1);
-        else if (braces > 0)
-          mut frames.setAt(frame, braces - 1);
+
+      pos += 1
+    else if punctuation(c)
+      if frames.length > 0 && (c === 123 || c === 125)
+        const frame = frames.length - 1
+        const braces = frames[frame]
+
+        if c === 123
+          mut frames.setAt(frame, braces + 1)
+        else if braces > 0
+          mut frames.setAt(frame, braces - 1)
         else
-          mut frames.dropLast();
-          section = pos;
+          mut frames.dropLast()
+
+          section = pos
         end
       end
-      if ((c === 61 || c === 33) && pos + 1 < length && byteAt(source, pos) === 61 && byteAt(source, pos + 1) === 61)
-        pos += 2;
-      else if (pos < length && byteAt(source, pos) < 128 && pair(sliceBytes(source, start, pos + 1)))
-        pos += 1;
+
+      if c === 46 &&
+        pos + 1 < length &&
+        byteAt(source, pos) === 46 &&
+        byteAt(source, pos + 1) === 60
+        pos += 2
+      else if (
+        (c === 61 || c === 33) &&
+        pos + 1 < length &&
+        byteAt(source, pos) === 61 &&
+        byteAt(source, pos + 1) === 61
+      )
+        pos += 2
+      else if (
+        pos < length &&
+        byteAt(source, pos) < 128 &&
+        pair(sliceBytes(source, start, pos + 1)) &&
+        !(c === 62 && closesType(tokens))
+      )
+        pos += 1
       end
     else
-      lexError(source, file, start, line, col, "Unsupported source character.");
+      lexError(source, file, start, line, col, "Unsupported source character.")
     end
-    const raw = sliceBytes(source, start, pos);
-    mut tokens.push(Token(kind: kind, raw: raw, leading: "", file: file, line: line, column: col, source: source, offset: start));
-  end
-  if (frames.length > 0)
-    if (frames[frames.length - 1] < 0)
-      lexError(source, file, pos, line, pos - begin + 1, "Close this template with a backtick.");
+
+    const raw = sliceBytes(source, start, pos)
+
+    mut tokens.push(Token(
+      kind: kind,
+      raw: raw,
+      leading: "",
+      file: file,
+      line: line,
+      column: col,
+      source: source,
+      offset: start
+    ))
+
+    if firstOnly
+      return tokens
     end
-    lexError(source, file, pos, line, pos - begin + 1, "Close this interpolation with }.");
   end
-  mut tokens.push(Token(kind: "eof", raw: "", leading: "", file: file, line: line, column: pos - begin + 1, source: source, offset: pos));
-  return tokens;
+
+  if frames.length > 0
+    if frames[frames.length - 1] < 0
+      lexError(source, file, pos, line, pos - begin + 1, "Close this template with a backtick.")
+    end
+
+    lexError(source, file, pos, line, pos - begin + 1, "Close this interpolation with }.")
+  end
+
+  mut tokens.push(Token(
+    kind: "eof",
+    raw: "",
+    leading: "",
+    file: file,
+    line: line,
+    column: pos - begin + 1,
+    source: source,
+    offset: pos
+  ))
+
+  return tokens
 end
 
 func hexCode(token: Token, i: int): int
-  if (i + 4 >= byteLength(token.raw))
-    complain(token, "Expected four hex digits after a Unicode escape.");
+  if i + 4 >= byteLength(token.raw)
+    complain(token, "Expected four hex digits after a Unicode escape.")
   end
-  let number = 0;
-  let offset = 0;
-  while (offset < 4)
-    const b = byteAt(token.raw, i + offset);
-    number *= 16;
-    if (digit(b))
-      number += b - 48;
-    else if (b >= 65 && b <= 70)
-      number += b - 55;
-    else if (b >= 97 && b <= 102)
-      number += b - 87;
-    else
-      complain(token, "Expected a hexadecimal digit.");
+
+  let number = 0
+  let offset = 0
+
+  while offset < 4
+    const n = digitValue(byteAt(token.raw, i + offset))
+
+    if n < 0
+      complain(token, "Expected a hexadecimal digit.")
     end
-    offset += 1;
+
+    number = number * 16 + n
+    offset += 1
   end
-  return number;
+
+  return number
 end
 
-export func decoded(token: Token): string
-  const template = token.kind === "close" || token.kind === "interpolation";
-  let raw = token.raw;
-  let limit = byteLength(raw) - 1;
-  let first = 1;
-  if (template)
-    raw = token.leading;
-    limit = byteLength(raw);
-    first = 0;
-  else if (token.kind !== "string")
-    complain(token, "Expected a string literal.");
+export func decoded(token: Token): text
+  const template = token.kind === "close" || token.kind === "interpolation"
+
+  let raw = token.raw
+  let limit = byteLength(raw) - 1
+  let first = 1
+
+  if template
+    raw = token.leading
+    limit = byteLength(raw)
+    first = 0
+  else if token.kind !== "string"
+    complain(token, "Expected a string literal.")
   end
-  let result = "";
-  let i = first;
-  while (i < limit)
-    if (byteAt(raw, i) === 92)
-      result += sliceBytes(raw, first, i);
-      i += 1;
-      const c = byteAt(raw, i);
-      if (c === 92 || (template && (c === 96 || c === 36)) || (!template && (c === 34 || c === 47)))
-        result += codePoint(c);
-      else if (!template && c === 98)
-        result += codePoint(8);
-      else if (!template && c === 102)
-        result += codePoint(12);
-      else if (!template && c === 117)
-        let scalar = hexCode(token, i + 1);
-        i += 4;
-        if (scalar >= 55296 && scalar <= 56319)
-          if (i + 2 >= limit || byteAt(raw, i + 1) !== 92 || byteAt(raw, i + 2) !== 117)
-            complain(token, "Expected a low surrogate.");
+
+  let result = ""
+  let i = first
+
+  while i < limit
+    if byteAt(raw, i) === 92
+      result += sliceBytes(raw, first, i)
+      i += 1
+
+      const c = byteAt(raw, i)
+
+      if c === 92 || (template && (c === 96 || c === 36)) || (!template && (c === 34 || c === 47))
+        result += codePoint(c)
+      else if !template && c === 98
+        result += codePoint(8)
+      else if !template && c === 102
+        result += codePoint(12)
+      else if !template && c === 117
+        let scalar = hexCode(token, i + 1)
+
+        i += 4
+
+        if scalar >= 55296 && scalar <= 56319
+          if i + 2 >= limit || byteAt(raw, i + 1) !== 92 || byteAt(raw, i + 2) !== 117
+            complain(token, "Expected a low surrogate.")
           end
-          const low = hexCode(token, i + 3);
-          if (low < 56320 || low > 57343)
-            complain(token, "Expected a low surrogate.");
+
+          const low = hexCode(token, i + 3)
+
+          if low < 56320 || low > 57343
+            complain(token, "Expected a low surrogate.")
           end
-          scalar = 65536 + (scalar - 55296) * 1024 + low - 56320;
-          i += 6;
-        else if (scalar >= 56320 && scalar <= 57343)
-          complain(token, "Unexpected low surrogate.");
+
+          scalar = 65536 + (scalar - 55296) * 1024 + low - 56320
+          i += 6
+        else if scalar >= 56320 && scalar <= 57343
+          complain(token, "Unexpected low surrogate.")
         end
-        result += codePoint(scalar);
-      else if (c === 110)
-        result += "\n";
-      else if (c === 114)
-        result += "\r";
-      else if (c === 116)
-        result += "\t";
+
+        result += codePoint(scalar)
+      else if c === 110
+        result += "\n"
+      else if c === 114
+        result += "\r"
+      else if c === 116
+        result += "\t"
       else
-        complain(token, "Unsupported escape.");
+        complain(token, "Unsupported escape.")
       end
-      first = i + 1;
+
+      first = i + 1
     end
-    i += 1;
+
+    i += 1
   end
-  return result + sliceBytes(raw, first, limit);
+
+  return result + sliceBytes(raw, first, limit)
 end
 
-export func escaped(value: string): string
-  const digits = "0123456789ABCDEF";
-  let s = "";
-  let first = 0;
-  let i = 0;
-  while (i < byteLength(value))
-    const byte = byteAt(value, i);
-    if (byte === 34 || byte === 92 || byte < 32 || byte > 126)
-      if (i > first)
-        s += sliceBytes(value, first, i);
+export func escaped(value: text): text
+  const digits = "0123456789ABCDEF"
+
+  let s = ""
+  let first = 0
+  let i = 0
+
+  while i < byteLength(value)
+    const byte = byteAt(value, i)
+
+    if byte === 34 || byte === 92 || byte < 32 || byte > 126
+      if i > first
+        s += sliceBytes(value, first, i)
       end
-      let top = 0;
-      let bottom = byte;
-      while (bottom >= 16)
-        top += 1;
-        bottom -= 16;
+
+      let top = 0
+      let bottom = byte
+
+      while bottom >= 16
+        top += 1
+        bottom -= 16
       end
-      s += "\\" + sliceBytes(digits, top, top + 1) + sliceBytes(digits, bottom, bottom + 1);
-      first = i + 1;
+
+      s += "\\" + sliceBytes(digits, top, top + 1) + sliceBytes(digits, bottom, bottom + 1)
+      first = i + 1
     end
-    i += 1;
+
+    i += 1
   end
-  return s + sliceBytes(value, first, i);
+
+  return s + sliceBytes(value, first, i)
+end
+
+test "identifier starts, decimal digits and punctuation have separate roles" do
+  expect(letter(byteAt("_", 0))).toEqual(true)
+  expect(letter(byteAt("9", 0))).toEqual(false)
+  expect(digitValue(byteAt("9", 0))).toEqual(9)
+  expect(digitValue(byteAt("A", 0))).toEqual(10)
+  expect(punctuation(byteAt("?", 0))).toEqual(true)
+  expect(punctuation(byteAt("a", 0))).toEqual(false)
+end
+
+test "a predicate suffix leaves optional access and fallback intact" do
+  expect(question("empty?", 5, ".")).toEqual(true)
+  expect(question("empty?(", 5, "")).toEqual(true)
+  expect(question("empty?", 5, "import")).toEqual(true)
+  expect(question("name?.", 4, "")).toEqual(false)
+  expect(question("name??", 4, "")).toEqual(false)
+  expect(pair("?.")).toEqual(true)
+  expect(pair("??")).toEqual(true)
+  expect(pair("?(")).toEqual(false)
+end
+
+test "an import can supply a generic type used next to an assignment" do
+  const source = "import \"./box\" Box\nlet x: Box<int>=item\nprint(n>=0)"
+  const tokens = scan(source, "generic.blast").map { |t| t.raw }
+
+  expect(tokens[9]).toEqual(">")
+  expect(tokens[10]).toEqual("=")
+  expect(tokens[15]).toEqual(">=")
+end
+
+test "lookahead skips comments and stops before an unrelated unfinished literal" do
+  expect(firstToken(" /* as */ , { name }\nprint(\"", "edit.blast").raw).toEqual(",")
+  expect(firstToken("// next\nas\tAlias", "edit.blast").raw).toEqual("as")
+  expect(firstToken(" // nothing else", "edit.blast").kind).toEqual("eof")
 end

@@ -1,0 +1,227 @@
+import "std:io" { fail }
+import "std:text" { startsWith }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./encoding" { align }
+
+// Locations >= 0 are CPU register numbers. A negative location is a
+// spilled value at sp + (-location - 8). Slots hold real addresses.
+export type Frame
+  locations: int[by text]
+  slots: int[by text]
+  saved: int[]
+  saveOffset: int
+  size: int
+  calls: bool
+  bounded: bool
+  last: int[by text]
+end
+
+type Allocation
+  registers: int[]
+  volatileCount: int
+  busy: int[]
+  spills: int[]
+  last: int[by text]
+  heads: int[]
+  tails: int[by int]
+  callsBefore: int[]
+  saved: int
+  locations: int[by text]
+  base: int
+end
+
+func reaches(mut a: Allocation, target: int, from: int)
+  if target < from
+    mut a.tails.setAt(target, from)
+  end
+end
+
+// A use before a back edge can execute again. Keep definitions outside
+// the loop alive through the edge, including across a call in the body.
+func assign(mut a: Allocation, name: text, birth: int)
+  let last = a.last.getOr(name, -1)
+
+  if last < 0
+    return
+  end
+
+  if last <= birth
+    fail("BLAST_IR Invalid lifetime for " + name + ".")
+  end
+
+  for head of a.heads
+    if head > last
+      break
+    end
+
+    if head > birth && a.tails[head] > last
+      last = a.tails[head]
+    end
+  end
+
+  const acrossCall = a.callsBefore[last] > birth
+
+  for (let i = acrossCall ? a.volatileCount : 0; i < a.registers.length; i += 1)
+    if a.busy[i] <= birth
+      mut a.busy.setAt(i, last)
+      mut a.locations.setAt(name, a.registers[i])
+
+      if i >= a.volatileCount + a.saved
+        a.saved = i - a.volatileCount + 1
+      end
+
+      return
+    end
+  end
+
+  let slot = 0
+
+  while slot < a.spills.length && a.spills[slot] > birth
+    slot += 1
+  end
+
+  if slot === a.spills.length
+    mut a.spills.push(last)
+  else
+    mut a.spills.setAt(slot, last)
+  end
+
+  mut a.locations.setAt(name, -a.base - 8 * (slot + 1))
+end
+
+export func intrinsic(name: text): bool
+  return name === "bl_len" || name === "bl_get" || name === "bl_put" || name === "bl_slot" ||
+    name === "rt_byteLength" || name === "rt_floatBits" || name === "rt_bitAnd" || name === "rt_bitOr" || name === "rt_bitXor"
+end
+
+export func allocate(fn: Routine, arm: bool): Frame
+  let regs = arm ? [9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] :
+    [10, 11, 3, 12, 13, 14, 15]
+
+  // A bounded function never calls out. Keep its leading parameters in
+  // their incoming registers and use the rest as scratch after last use.
+  if fn.bounded
+    regs = arm ? [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] :
+      [7, 6, 10, 11, 8, 9, 3, 12, 13, 14, 15]
+  end
+
+  const inputs = arm ? 8 : 6
+
+  let a = Allocation(
+    registers: regs, volatileCount: regs.length - (arm ? 10 : 5), busy: [], spills: [], last: [], heads: [],
+    tails: [], callsBefore: [], saved: 0, locations: [], base: 0
+  )
+
+  for r of regs
+    mut a.busy.push(-2)
+  end
+
+  let labels: int[by text] = []
+  let call = -2
+  let outgoing = 0
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    mut a.callsBefore.push(call)
+
+    if step.op === "label"
+      mut labels.setAt(step.target, i)
+    else if step.op === "call" && !intrinsic(step.target)
+      call = i
+
+      if step.args.length > inputs + outgoing
+        outgoing = step.args.length - inputs
+      end
+    else if step.op === "branch" || step.op === "jump"
+      reaches(mut a, labels.getOr(step.target, i), i)
+
+      if step.op === "branch"
+        reaches(mut a, labels.getOr(step.otherwise, i), i)
+      end
+    end
+
+    for arg of step.args
+      if !immediate(arg) && !startsWith(arg, "&")
+        mut a.last.setAt(arg, i)
+      end
+    end
+  end
+
+  for label in labels
+    const head = labels[label]
+
+    if a.tails.has?(head)
+      mut a.heads.push(head)
+    end
+  end
+
+  let slots: int[by text] = []
+
+  a.base = 8 * outgoing
+
+  for slot of fn.slots
+    if a.last.has?(slot.name)
+      mut slots.setAt(slot.name, a.base)
+
+      a.base += slot.words * 8
+    end
+  end
+
+  for name of fn.parameters
+    assign(mut a, name, -1)
+  end
+
+  for index in fn.steps
+    const result = fn.steps[index].result
+
+    if result !== ""
+      assign(mut a, result, index)
+    end
+  end
+
+  let saved: int[] = []
+
+  for (let k = 0; k < a.saved; k += 1)
+    mut saved.push(regs[k + a.volatileCount])
+  end
+
+  const offset = a.base + a.spills.length * 8
+  const size = align(offset + saved.length * 8, 16)
+
+  if size > 1048576
+    fail("BLAST_FRAME Reduce the local storage used by " + fn.name + ".")
+  end
+
+  return Frame(
+    locations: a.locations,
+    slots: slots,
+    saved: saved,
+    saveOffset: offset,
+    size: size,
+    calls: call >= 0,
+    bounded: fn.bounded,
+    last: a.last
+  )
+end
+
+// A comparison consumed only by its immediate branch can stay in flags.
+export func fuses(frame: Frame, steps: Instruction[], index: int): bool
+  if index + 1 >= steps.length || steps[index + 1].op !== "branch"
+    return false
+  end
+
+  const step = steps[index]
+  const op = step.op
+
+  if step.result === "" ||
+    steps[index + 1].args[0] !== step.result ||
+    frame.last[step.result] !== index + 1
+    return false
+  end
+
+  return op === "eq" || op === "ne" || op === "slt" || op === "sle" ||
+    op === "sgt" || op === "sge" || op === "ult" || op === "ugt"
+end

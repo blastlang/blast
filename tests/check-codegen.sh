@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+umask 077
+export BLAST_NO_CACHE=1 BLAST_MEMORY_AUDIT=1
+cd "$(dirname "$0")/.."
+. ./bootstrap/platform.sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/blast-codegen.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+
+./blast test --mutate --json compiler/src/ir/verify_tests.blast > "$work/flow.json"
+for name in 'dominates?' 'initialized?' identifier immediate canonical; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
+  done
+done
+printf '%s\n' 'IR control-flow examples and ten assertion-based mutation checks passed.'
+
+# Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
+# alternating sum contributes +1 from an odd start and -1 from an even one.
+cat > "$work/expected" <<'RESULT'
+816
+[false,true,true,true,false]
+[3,-3,3]
+["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","0"]
+["BLAST_ZERO","BLAST_INDEX","BLAST_INDEX","BLAST_INDEX"]
+["9","10","240","128"]
+["7.5","0","BLAST_OVERFLOW","BLAST_ZERO"]
+[-1,0,1,1]
+[-9223372036854775808,9223372036854775807,10,5.25]
+[-2.5,"1 s",1]
+[2,-5,5]
+[144,4,-36]
+["0.000003 s","-0.02 m","0"]
+["first","last","empty","first"]
+["skip","later","done"]
+0
+{"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
+[{"done":{"value":3}},{"skipped":{"reason":"blank"}},{"skipped":{"reason":"BLAST_INPUT"}},{"done":{"value":0}},"pending"]
+[[-2,-1],[0,1],[2]]
+{"credit":[0,2,4],"debit":[-1]}
+{"credit":6,"debit":-1}
+[0,2,4,-1]
+[-1]
+[0,1,2]
+0
+RESULT
+
+source=tests/compiler/targets.blast
+for format in exe obj asm c; do
+  ./blast build --emit "$format" "$source" -o "$work/$format" >/dev/null
+done
+if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/asm"; then
+  printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
+  exit 1
+fi
+
+cc -std=c11 -O2 -fno-strict-aliasing -x c -I library/native "$work/c" $blast_link -o "$work/portable"
+cc -std=c11 -O2 -fno-strict-aliasing -c library/native/runtime.c -o "$work/runtime.o"
+cc -x assembler -c "$work/asm" -o "$work/assembled.o"
+cc "$work/assembled.o" "$work/runtime.o" $blast_link -o "$work/listing"
+mv "$work/obj" "$work/combined.o"
+cc "$work/combined.o" $blast_link -o "$work/combined"
+
+for build in exe combined listing portable; do
+  for workers in 1 4; do
+    BLAST_THREADS=$workers "$work/$build" > "$work/actual" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+    test ! -s "$work/error" || { cat "$work/error" >&2; exit 1; }
+    cmp "$work/expected" "$work/actual"
+  done
+done
+
+# A series of comparisons that only decides which block runs next.
+./blast emit --profile bounded bench/sensor.blast > "$work/sensor.ir"
+if grep -Eq '^  (slot|store|call) ' "$work/sensor.ir"; then
+  cat "$work/sensor.ir" >&2
+  exit 1
+fi
+printf '%s\n' 'Direct, combined, assembled and portable programs matched independent answers.'

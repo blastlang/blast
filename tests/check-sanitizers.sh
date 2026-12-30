@@ -9,22 +9,32 @@ trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1
 instrument() {
   sanitizer=$1
-  ./blast emit "$2" > "$work/input.ll"
-  case "$sanitizer" in
-    address) pattern='__asan_report_(load|store)' ;;
-    thread) pattern='__tsan_(read|write)' ;;
-  esac
-  sed -E "s/^(define .*\\))([^{]*\\{)$/\\1 sanitize_${sanitizer}\\2/" "$work/input.ll" > "$work/program.ll"
-  if grep '^define ' "$work/program.ll" | grep -v "sanitize_$sanitizer" >/dev/null; then
-    printf 'Missing %s instrumentation\n' "$sanitizer" >&2
-    exit 1
+  extra=${5:-}
+  source=$(mktemp "$work/input.XXXXXXXX")
+  if [ "${3:-}" = test ]; then
+    if [ "${4:-}" = files ]; then extra="-DBLAST_DOCUMENTS -lz"; fi
+    compiler=${BLASTC:-"$PWD/out/blastc"}
+    {
+      printf '%s\n' '#include "runtime.c"'
+      "$compiler" --core "library/${4:-core}.blast"
+      BLAST_LIBRARY="$PWD/library" "$compiler" --test "$2"
+    } > "$source"
+  else
+    ./blast build --emit c "$2" -o "$source.c" > /dev/null
+    source="$source.c"
   fi
-  clang -Wno-override-module -x ir -O1 -fsanitize="$sanitizer" "$work/program.ll" $blast_link -o "$work/instrumented"
+  case "$sanitizer" in
+    address) pattern='__asan_report_(load|store)'; checks=address,undefined ;;
+    thread) pattern='__tsan_(read|write)'; checks=thread ;;
+  esac
+  cc -std=c11 -fno-strict-aliasing -fno-omit-frame-pointer -O1 -g -I library/native \
+    -fsanitize="$checks" -fno-sanitize-recover=all -x c "$source" $extra $blast_link -o "$work/instrumented"
   nm "$work/instrumented" > "$work/symbols"
   grep -Eq "$pattern" "$work/symbols"
 }
 . ./tests/path-inputs.sh
 . ./tests/async-results.sh
+. ./tests/thread-start.sh
 instrument address tests/runtime/copies.blast
 "$work/instrumented" text > "$work/actual"
 "$work/instrumented" numbers >> "$work/actual"
@@ -52,4 +62,50 @@ for sanitizer in address thread; do
   if [ -s "$work/error" ]; then cat "$work/error" >&2; exit 1; fi
   check_async_rows 4 73 '🛰' "$work/actual"
   printf 'Checked 73 groups of nested async operations under %s sanitizer.\n' "$sanitizer"
+  instrument "$sanitizer" tests/runtime/lazy.blast
+  /bin/sh tests/check-lazy.sh "$work/instrumented"
+  for program in tests/compiler/nested.blast tests/compiler/workers.blast tests/compiler/settled.blast tests/compiler/batches.blast tests/compiler/functions.blast tests/compiler/lazy.blast examples/history.blast bench/replay.blast; do
+    instrument "$sanitizer" "$program" test core
+    BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+    test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+    printf 'Checked %s under %s sanitizer.\n' "$program" "$sanitizer"
+  done
+  check_thread_start -O1 -g -fno-omit-frame-pointer -fsanitize="$checks" -fno-sanitize-recover=all
+  printf 'Checked recovery from failed thread creation under %s sanitizer.\n' "$sanitizer"
 done
+for name in queries collections generics stacks conditional errors visibility records enums variants presence regex strings ranges floats ordering quantities binary utf8 url json decoding; do
+  library=core
+  if [ "$name" = json ] || [ "$name" = decoding ]; then library=json; fi
+  instrument address "tests/compiler/$name.blast" test "$library"
+  BLAST_THREADS=4 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+  test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+  printf 'Checked %s through instrumented portable code.\n' "$name"
+done
+
+instrument address tests/compiler/utf8.blast test core -DBLAST_SCALAR_UTF8
+"$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+printf '%s\n' 'Checked UTF-8 using the portable scalar fallback.'
+
+instrument address tests/runtime/store.blast
+/bin/sh tests/check-store.sh "$work/instrumented"
+
+instrument address tests/runtime/http.blast
+/bin/sh tests/check-http.sh "$work/instrumented"
+
+instrument address examples/board
+/bin/sh tests/check-board.sh "$work/instrumented"
+
+instrument address compiler/src/main.blast
+BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh
+
+./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" >/dev/null
+instrument address tests/compiler/documents.blast test files
+mkdir "$work/documents"
+(
+  cd "$work/documents"
+  "$work/fixtures"
+  "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+)
+test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+printf '%s\n' 'Checked the file readers and their error paths under address and undefined behavior sanitizers.'

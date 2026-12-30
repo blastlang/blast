@@ -1,0 +1,427 @@
+import "std:io" { fail }
+import "std:perf" { heapAllocs, liveObjects }
+
+type Order
+  id: text
+  total: int
+  note: text?
+
+  func free?
+    return this.total === 0
+  end
+
+  func costsMoreThan?(limit: int)
+    return this.total > limit
+  end
+end
+
+func sample(): Order[]
+  return [
+    Order(id: "A", total: 5),
+    Order(id: "B", total: 0, note: ""),
+    Order(id: "C", total: 7)
+  ]
+end
+
+func decision?(order: Order)
+  if order.id === "C"
+    fail("Visited an item after the result was known.")
+  end
+
+  return order.free?
+end
+
+func fallback(): int
+  fail("Evaluated an unused fallback.")
+
+  return 99
+end
+
+test "queries preserve order and carry their result type into the next operation" do
+  const paid = sample().select { |order| order.costsMoreThan?(0) }
+  const ids = paid.map { |order, i| `${i} ${order.id}` }
+
+  expect(ids).toEqual(["0 A", "1 C"])
+  expect(paid.sum { |order| order.total }).toEqual(12)
+  expect(sample().count { |order| order.free? }).toEqual(1)
+  expect(sample().find { |order| order.free? }?.total ?? 40).toEqual(0)
+  expect(sample().find { |o| o.total < 0 }?.id).toEqual(nil)
+  expect(sample().get(1)?.note ?? "no note").toEqual("")
+  expect(sample().first?.note ?? "no note").toEqual("no note")
+  expect(sample().last?.id).toEqual("C")
+  expect(sample().get(-1)).toEqual(nil)
+  expect(sample().get(3)).toEqual(nil)
+end
+
+test "the answer ends a search" do
+  expect(sample().find { |order| decision?(order) }?.id).toEqual("B")
+  expect(sample().any? { |order| decision?(order) }).toEqual(true)
+  expect(sample().none? { |order| decision?(order) }).toEqual(false)
+  expect(sample().all? { |order| !decision?(order) }).toEqual(false)
+end
+
+test "empty collections have defined answers" do
+  const empty: Order[] = []
+
+  expect(empty.empty?).toEqual(true)
+  expect(empty.first).toEqual(nil)
+  expect(empty.last).toEqual(nil)
+  expect(empty.find { |o| o.free? }).toEqual(nil)
+  expect(empty.map { |o| o.id }).toEqual([])
+  expect(empty.select { |o| o.free? }).toEqual([])
+  expect(empty.any? { |o| o.free? }).toEqual(false)
+  expect(empty.none? { |o| o.free? }).toEqual(true)
+  expect(empty.all? { |o| o.free? }).toEqual(true)
+  expect(empty.count { |o| o.free? }).toEqual(0)
+  expect(empty.sum { |o| o.total }).toEqual(0)
+end
+
+test "missing and present values stay distinct" do
+  const prices = ["A": 0, "B": -9223372036854775808]
+  const enabled = ["alerts": false]
+  const words = ["title": ""]
+  const values: int?[] = [nil, 0, 2]
+
+  expect(prices.get("A") ?? fallback()).toEqual(0)
+  expect(prices.get("B") ?? fallback()).toEqual(-9223372036854775808)
+  expect(prices.get("C") ?? 20).toEqual(20)
+  expect(enabled.get("alerts") ?? true).toEqual(false)
+  expect(words.get("title") ?? "fallback").toEqual("")
+  expect(values.first === nil).toEqual(true)
+  expect(values.get(1) !== nil).toEqual(true)
+  expect(toJSON(values)).toEqual("[null,0,2]")
+end
+
+test "query results keep their own snapshot" do
+  let words = ["new": "draft", "old": "done"]
+
+  const initial = words.get("new")
+  const lower = words.select { |word, key| key === "new" && !word.empty? }
+
+  mut words.setAt("new", "posted")
+  mut words.remove("old")
+  expect(initial).toEqual("draft")
+  expect(lower["new"]).toEqual("draft")
+  expect(words.get("old")).toEqual(nil)
+  expect(words.has?("new")).toEqual(true)
+  expect(words["new"]).toEqual("posted")
+end
+
+test "sums use checked arithmetic and retain units" do
+  const empty: decimal[] = []
+
+  expect(empty.sum).toEqual(0.0)
+  expect([0.1, 0.2].sum).toEqual(0.3)
+  expect([2.ms, 1.s].sum).toEqual(1002.ms)
+  expect([1, 2, 3].map { |i| i * i }.sum).toEqual(14)
+end
+
+test "optional conversion happens after arithmetic and branching" do
+  const whole: int? = (1 + 2) * 3
+  const left = true ? nil : 0
+  const right = false ? 9 : nil
+  const answer: text? = (true ? "three" : "four") + "!"
+
+  expect(whole ?? 7).toEqual(9)
+  expect(left ?? 8).toEqual(8)
+  expect(right ?? 10).toEqual(10)
+  expect(answer).toEqual("three!")
+end
+
+test "groupBy preserves the first appearance of each key and every member" do
+  const rows = sample()
+  const groups: Order[][by text] = rows.groupBy { |order| order.free? ? "free" : "paid" }
+
+  expect(groups.keys()).toEqual(["paid", "free"])
+  expect(groups["paid"].map { |o| o.id }).toEqual(["A", "C"])
+  expect(groups["paid"].sum { |o| o.total }).toEqual(12)
+  expect(groups["free"]).toEqual([rows[1]])
+
+  const ranked = ["a", "b", "c", "d", "e"].groupBy { |x, i| i % 2 }
+
+  expect(ranked.keys()).toEqual([0, 1])
+  expect(ranked[0]).toEqual(["a", "c", "e"])
+  expect(ranked[1]).toEqual(["b", "d"])
+
+  const low = -0x8000_0000_0000_0000
+  const high = 0x7fff_ffff_ffff_ffff
+  const extremes = [low, 0, high, low].groupBy { |n| n }
+
+  expect(extremes.keys()).toEqual([low, 0, high])
+  expect(extremes[low]).toEqual([low, low])
+  expect((high - 1..high).groupBy { |n| "a" }).toEqual(["a": [high - 1, high]])
+end
+
+test "groups own nested values across growth, copies and edits" do
+  let rows = (0..<1024).map { |i| [text(i)] }
+  let groups = rows.groupBy { |row, i| "key-" + text(i % 64) }
+
+  const snapshot = groups
+
+  rows[3][0] = "in source"
+  groups["key-3"][1][0] = "in group"
+
+  expect(groups.length).toEqual(64)
+  expect(groups["key-3"].length).toEqual(16)
+  expect(groups["key-3"][0][0]).toEqual("3")
+  expect(groups["key-3"][1][0]).toEqual("in group")
+  expect(snapshot["key-3"][1][0]).toEqual("67")
+  expect(rows[67][0]).toEqual("67")
+  expect(groups["key-63"][15][0]).toEqual("1023")
+end
+
+test "flatMap removes exactly one list level in traversal order" do
+  const rows: int?[][] = [[nil, 0], [], [8], [nil, -1]]
+  const pairs = (2..4).flatMap { |n, i| [n, i] }
+
+  expect(rows.flatMap { |row| row }).toEqual([nil, 0, 8, nil, -1])
+  expect(rows.batches(3).flatMap { |batch| batch }).toEqual(rows)
+  expect(pairs).toEqual([2, 0, 3, 1, 4, 2])
+
+  const table = ["first": "x", "second": "y"]
+
+  expect(table.flatMap { |v, key| [key, v] }).toEqual(["first", "x", "second", "y"])
+
+  let values = [["red"], ["blue"]]
+  let copies = values.flatMap { |row| [row, row] }
+
+  copies[0][0] = "changed"
+  values[1][0] = "other"
+
+  expect(copies).toEqual([["changed"], ["red"], ["blue"], ["blue"]])
+end
+
+test "compact and filterMap discard only nil and narrow the result" do
+  const choices: bool?[] = [false, nil, true, nil, false]
+  const sizes: int?[] = [nil, 0, 5, nil, -1]
+  const notes: text?[] = ["", nil, "ok", ""]
+  const flags: bool[] = choices.compact
+  const present: int[] = sizes.filterMap { |n| n }
+  const kept: text[] = sample().filterMap { |order| order.note }
+
+  expect(flags).toEqual([false, true, false])
+  expect(choices.filterMap { |flag| flag }).toEqual(flags)
+  expect(present).toEqual([0, 5, -1])
+  expect(sizes.compact.sum).toEqual(4)
+  expect(kept).toEqual([""])
+  expect(notes.compact).toEqual(["", "ok", ""])
+  expect((0..6).filterMap { |n| n % 2 === 0 ? n : nil }).toEqual([0, 2, 4, 6])
+  expect((1..4).filterMap { |n| n < 3 ? nil : "x" + text(n) }).toEqual(["x3", "x4"])
+end
+
+test "table compaction retains keys and a transform returns a list" do
+  const input: int?[by text] = ["x": 0, "y": nil, "z": 7, "w": 8]
+  const kept: int[by text] = input.compact
+  const keys = input.filterMap { |value, key| value === nil ? nil : key }
+  const grouped = input.groupBy { |value, key| key === "z" ? 1 : 0 }
+
+  expect(kept.keys()).toEqual(["x", "z", "w"])
+  expect(kept.values()).toEqual([0, 7, 8])
+  expect(keys).toEqual(["x", "z", "w"])
+  expect(grouped[0]).toEqual([0, nil, 8])
+  expect(grouped[1]).toEqual([7])
+
+  const settings: bool?[by int] = [3: false, -1: nil, 0: true]
+
+  expect(settings.compact.values()).toEqual([false, true])
+end
+
+test "empty inputs keep their inferred result types and skip every block" do
+  const orders: Order[] = []
+  const nested: int[][] = []
+  const notes: text?[] = [nil, nil]
+  const labels: text?[]? = nil
+  const grouped: Order[][by int] = orders.groupBy { |order| fallback() }
+  const ids: int[] = nested.flatMap { |row| [fallback()] }
+  const missing: text[] = orders.filterMap { |order| order.note }
+
+  expect(grouped.keys()).toEqual([])
+  expect(ids).toEqual([])
+  expect(missing).toEqual([])
+  expect(notes.compact).toEqual([])
+  expect(labels?.compact).toEqual(nil)
+  expect((0..<0).groupBy { |n| text(n) }.length).toEqual(0)
+end
+
+func labelFor(n: int): text
+  if n === 4
+    throw "stop " + text(n)
+  end
+
+  return "group-" + text(n % 2)
+end
+
+test "an interrupted query releases grouped items and temporary results" do
+  const before = liveObjects()
+
+  let caught = 0
+
+  64.times do
+    try
+      const result = (1..8).map { |n| [n] }.groupBy { |row| labelFor(row[0]) }
+
+      expect(result.length).toEqual(-1)
+    catch error
+      expect(error.message).toEqual("stop 4")
+
+      caught += 1
+    end
+
+    try
+      const result = (0..9).flatMap { |n| [[text(n)], [labelFor(n)]] }
+
+      expect(result.length).toEqual(-1)
+    catch error
+      expect(error.message).toEqual("stop 4")
+
+      caught += 1
+    end
+
+    try
+      const result = (0..9).filterMap { |n| n === 3 ? nil : labelFor(n) }
+
+      expect(result.length).toEqual(-1)
+    catch error
+      expect(error.message).toEqual("stop 4")
+
+      caught += 1
+    end
+  end
+
+  expect(caught).toEqual(192)
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "an empty collection borrows the type from either branch" do
+  const items = [-1, 2, 4, -3]
+  const positive = items.flatMap { |n| n > 0 ? [n] : [] }
+  const negative = items.flatMap { |n| n >= 0 ? [] : [n] }
+  const labels = items.map { |n| n > 0 ? [] : ["reason": text(n)] }
+  const counts = items.map { |n| n > 0 ? ["positive": n] : [] }
+
+  expect(positive).toEqual([2, 4])
+  expect(negative).toEqual([-1, -3])
+  expect(labels[0]).toEqual(["reason": "-1"])
+  expect(labels[1].length).toEqual(0)
+  expect(counts[0].length).toEqual(0)
+  expect(counts[1]).toEqual(["positive": 2])
+
+  const none: int[]? = nil
+  const empty = true ? [] : none
+  const absent = false ? [] : none
+  const skipped = true ? [] : [fallback()]
+
+  expect(empty?.length).toEqual(0)
+  expect(absent).toEqual(nil)
+  expect(skipped).toEqual([])
+end
+
+test "mapValues keeps each key in place even for missing or false results" do
+  const orders = ["x": [2, 4], "b": [0], "key": [8]]
+  const totals: int[by text] = orders.mapValues { |items| items.sum }
+  const paid = totals.mapValues { |amount, key| key === "x" ? nil : amount > 0 }
+  const empty: Order[by int] = []
+  const labels: text[by int] = empty.mapValues { |order| order.id }
+
+  expect(totals.keys()).toEqual(["x", "b", "key"])
+  expect(totals.values()).toEqual([6, 0, 8])
+  expect(paid.values()).toEqual([nil, false, true])
+  expect(paid.has?("x")).toEqual(true)
+  expect(paid.compact.keys()).toEqual(["b", "key"])
+  expect(labels.length).toEqual(0)
+
+  let source = [3: ["a"], -20: ["b"]]
+  let copy = source.mapValues { |row| row }
+
+  source[3][0] = "changed"
+  copy[-20][0] = "other"
+
+  expect(copy[3]).toEqual(["a"])
+  expect(source[-20]).toEqual(["b"])
+
+  const records: Order[by int] = source.mapValues { |row, k| {id: row[0], total: k} }
+  const lists: text[][by int] = source.mapValues { |v| [] }
+
+  expect(records[3].id).toEqual("changed")
+  expect(records[-20].total).toEqual(-20)
+  expect(lists.values()).toEqual([[], []])
+end
+
+test "keys, index entries and values detach on the first change to either table" do
+  let input = ["a": 1, "b": 2, "c": 3]
+  let rows = input.mapValues { |n, key| [key, text(n)] }
+
+  mut rows.setAt("d", ["new"])
+  expect(input.has?("d")).toEqual(false)
+
+  mut input.setAt("e", 5)
+  expect(rows.has?("e")).toEqual(false)
+
+  mut rows.setAt("f", ["grow"])
+  mut rows.remove("a")
+  mut input.remove("c")
+
+  rows["b"][0] = "changed"
+  input["b"] = 12
+
+  expect(input.keys()).toEqual(["a", "b", "e"])
+  expect(input.values()).toEqual([1, 12, 5])
+  expect(rows.keys()).toEqual(["b", "c", "d", "f"])
+  expect(rows["b"]).toEqual(["changed", "2"])
+  expect(rows["c"]).toEqual(["c", "3"])
+  expect(rows["f"]).toEqual(["grow"])
+
+  const transient = ["a": [0], "b": [1]].mapValues { |values| values }
+
+  expect(transient["a"]).toEqual([0])
+  expect(transient["b"]).toEqual([1])
+end
+
+test "a projection fills fixed storage without growing arrays or rebuilding the index" do
+  const input = (0..<257).map { |n| n }
+
+  let table: int[by int] = []
+
+  for n of input
+    mut table.setAt(n, n)
+  end
+
+  const before = heapAllocs()
+  const list = input.map { |n| n + 1 }
+  const first = heapAllocs()
+  const values = table.map { |n| n + 1 }
+  const second = heapAllocs()
+  const projection = table.mapValues { |n| n + 1 }
+  const after = heapAllocs()
+
+  expect(list[256]).toEqual(257)
+  expect(values).toEqual(list)
+  expect(projection[256]).toEqual(257)
+  expect(first - before).toEqual(1)
+  expect(second - first).toEqual(1)
+  expect(after - second).toEqual(2)
+end
+
+test "throwing from mapValues releases a partial result and preserves the keys" do
+  const table = [17: 1, -1: 2, 0: 4, 1: 5]
+  const before = liveObjects()
+
+  let seen = 0
+
+  64.times do
+    try
+      const result = table.mapValues { |n| [text(n), labelFor(n)] }
+
+      expect(result.length).toEqual(-1)
+    catch error
+      expect(error.message).toEqual("stop 4")
+
+      seen += 1
+    end
+  end
+
+  expect(seen).toEqual(64)
+  expect(table.keys()).toEqual([17, -1, 0, 1])
+  expect(table[0]).toEqual(4)
+  expect(liveObjects() - before).toEqual(0)
+end

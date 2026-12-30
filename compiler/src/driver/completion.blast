@@ -1,0 +1,88 @@
+import "std:text" { byteAt, sliceBytes }
+
+import "../syntax/diagnostics" { endpoint }
+import "./compile" { complete }
+import "./documents" { Document, byteOffset, projectFor }
+import "./imports" { importSuggestions }
+
+func identifierByte?(c: int)
+  return c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+end
+
+func suffix?(source: text, start: int)
+  if start >= source.byteLength || byteAt(source, start) !== 63
+    return false
+  end
+
+  if start + 1 === source.byteLength
+    return true
+  end
+
+  const next = byteAt(source, start + 1)
+
+  return next !== 46 && next !== 63
+end
+
+export func suggestions(doc: Document, open: Document[by text], position: JSON): JSON[]
+  const source = doc.source
+  const cursor = byteOffset(source, position)
+
+  let first = cursor
+
+  if first > 0 && suffix?(source, first - 1)
+    first -= 1
+  end
+
+  while first > 0 && identifierByte?(byteAt(source, first - 1))
+    first -= 1
+  end
+
+  if first === 0
+    return []
+  end
+
+  let stop = cursor
+
+  while stop < source.byteLength && identifierByte?(byteAt(source, stop))
+    stop += 1
+  end
+
+  if suffix?(source, stop)
+    stop += 1
+  end
+
+  const before = sliceBytes(source, 0, first)
+  const after = sliceBytes(source, stop, source.byteLength)
+  const prefix = sliceBytes(source, first, cursor)
+  const start = endpoint(before, 0, 0)
+  const range: JSON = {start, end: start.with(character: start.character + stop - first)}
+
+  if byteAt(source, first - 1) !== 46
+    return importSuggestions(doc, open, before, prefix, after, range)
+  end
+
+  // Keep the next line's first token out of the unfinished selector.
+  // Only a dot reached by the expression checker can supply candidates.
+  const parenthesized = after.trim().startsWith?("(")
+  const probe = doc.with(source: before + "_" + after)
+  const choices = complete(projectFor(probe, open), first)
+
+  let result: JSON[] = []
+
+  for choice of choices
+    if choice.name.startsWith?(prefix)
+      const call = choice.emptyCall && !parenthesized
+      const newText = choice.name + (call ? "()" : "")
+      const textEdit: JSON = {range, newText}
+
+      mut result.push({
+        label: choice.name,
+        kind: choice.method ? 2 : 5,
+        detail: choice.detail,
+        textEdit
+      })
+    end
+  end
+
+  return result
+end

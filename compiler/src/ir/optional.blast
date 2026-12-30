@@ -1,0 +1,91 @@
+import "../check/optional" { maybe, optional, payload }
+import "../check/presence" { Presence }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  take, State, Value, value, produced, op, invoke, effect, keep, slot, store,
+  branchTo, mark, jump, drop
+}
+
+// A missing value is a zero address. Managed values already have an
+// address. A scalar needs a box so every bit pattern remains usable.
+export func present(mut s: State, x: Value)
+  if managed(x.kind)
+    s.result = x
+    s.result.kind = maybe(x.kind)
+    s.result.place = ""
+  else
+    invoke(mut s, "bl_new", ["0", "1"])
+    effect(mut s, "bl_put", [s.reg, "0", x.code])
+    take(mut s, maybe(x.kind), s.reg)
+  end
+end
+
+export func promote(mut s: State, hint: text)
+  if optional(hint)
+    if s.result.kind === "nil"
+      s.result = value(hint, "0")
+    else if s.result.kind === payload(hint)
+      present(mut s, s.result)
+    end
+  end
+end
+
+export func unwrap(mut s: State, input: Value)
+  const kind = payload(input.kind)
+
+  if managed(kind)
+    s.result = value(kind, input.code)
+  else
+    invoke(mut s, "bl_get", [input.code, "0"])
+
+    s.result = value(kind, s.reg)
+  end
+end
+
+export func testMissing(mut s: State, at: Token, left: Value, right: Value)
+  const x = left.kind === "nil" ? right : left
+
+  if !optional(x.kind) || (at.raw !== "===" && at.raw !== "!==")
+    complain(at, "BLAST_OPTIONAL Compare nil with an optional value using === or !==.")
+  end
+
+  testPresence(mut s, x, at.raw === "!==")
+end
+
+export func testPresence(mut s: State, x: Value, exists: bool)
+  op(mut s, exists ? "ne" : "eq", [x.code, "0"])
+  drop(mut s, x)
+
+  s.result = value("bool", s.reg)
+
+  if x.optionalLocal >= 0
+    if exists
+      s.result.proof = Presence(yes: [x.optionalLocal], no: [])
+    else
+      s.result.proof = Presence(yes: [], no: [x.optionalLocal])
+    end
+  end
+end
+
+// The lookup returns the address of the matching slot. Reading the
+// slot only on the success path distinguishes a stored zero from absence.
+export func selected(mut s: State, kind: text, address: text)
+  const tag = text(s.serial)
+
+  slot(mut s)
+
+  const result = s.reg
+
+  store(mut s, result, "0")
+  branchTo(mut s, address, "found" + tag, "selected" + tag)
+  mark(mut s, "found" + tag)
+  op(mut s, "load", [address])
+  present(mut s, value(kind, s.reg))
+  keep(mut s, s.result)
+  store(mut s, result, s.result.code)
+  jump(mut s, "selected" + tag)
+  mark(mut s, "selected" + tag)
+  op(mut s, "load", [result])
+  take(mut s, maybe(kind), s.reg)
+end

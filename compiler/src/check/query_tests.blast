@@ -1,0 +1,34 @@
+import "../syntax/cursor" { Cursor, endsStatement, startsMatch }
+import "../syntax/lexer" { scan }
+import "./queries" { checkQuery }
+
+test "a query may contain a match expression and end before another call" do
+  const tokens = scan("rows.map { |x| match x ready => 1 end }\nrows.get(0)", "rows.blast")
+
+  expect(checkQuery(Cursor(tokens, pos: 1), false)).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: 2))).toEqual(false)
+  expect(startsMatch(tokens, 7)).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: 14))).toEqual(true)
+  expect(checkQuery(Cursor(tokens, pos: 15), false)).toEqual(false)
+
+  const ordinary = scan("rows.get(1).match(value)", "lookup.blast")
+
+  expect(startsMatch(ordinary, 7)).toEqual(false)
+  expect(checkQuery(Cursor(tokens: ordinary, pos: 1), true)).toEqual(false)
+end
+
+test "generic closing angles and comparisons leave the query in place" do
+  const tokens = scan("const a: Rows<int>=items.select { |n| n >= 10 }", "typed.blast")
+
+  expect(tokens[6].raw).toEqual(">")
+  expect(tokens[7].raw).toEqual("=")
+  expect(checkQuery(Cursor(tokens, pos: 9), false)).toEqual(true)
+  expect(tokens[16].raw).toEqual(">=")
+  expect(tokens[17].raw).toEqual("10")
+end
+
+test "a trailing dot needs a member before it can start a query" do
+  const tokens = scan("orders.", "incomplete.blast")
+
+  expect(checkQuery(Cursor(tokens, pos: 1), false)).toEqual(false)
+end

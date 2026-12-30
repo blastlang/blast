@@ -1,0 +1,61 @@
+import "./meter" { Meter as Reading, meter, reset, summary, ticket }
+
+test "module functions can guard the whole lifetime of a value" do
+  let sample: Reading = meter("response")
+
+  expect(sample.peak()).toEqual(nil)
+
+  mut sample.record(17)
+
+  const saved = sample
+  const relabeled = sample.with(label: "latency")
+
+  mut sample.record(42)
+  expect(saved.peak()).toEqual(17)
+  expect(relabeled.peak()).toEqual(17)
+  expect(relabeled.label).toEqual("latency")
+  expect(sample.label).toEqual("response")
+  expect(sample.peak()).toEqual(42)
+
+  const count = reset(mut sample)
+
+  expect(count).toEqual(1)
+  expect(sample.peak()).toEqual(nil)
+  expect(saved.peak()).toEqual(17)
+end
+
+func failedMeasurement(mut value: Reading): text
+  try
+    mut value.record(-1)
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+test "a failed update leaves the previous reading available" do
+  let sample = meter("network")
+
+  mut sample.record(8)
+
+  const reason = failedMeasurement(mut sample)
+
+  expect(reason).toEqual("A reading cannot be negative.")
+  expect(sample.peak()).toEqual(8)
+end
+
+test "automatic JSON only includes public fields, even within the module" do
+  let sample = meter("sample")
+
+  mut sample.record(581)
+
+  sample.label = "duration"
+
+  const report = "{\"label\":\"duration\",\"unit\":\"ms\"}"
+
+  expect(toJSON(sample)).toEqual(report)
+  expect(summary(sample)).toEqual(report)
+  expect(toJSON({data: [sample]})).toEqual("{\"data\":[" + report + "]}")
+  expect(toJSON(ticket())).toEqual("{}")
+end

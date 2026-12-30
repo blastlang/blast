@@ -1,0 +1,59 @@
+# Editing Blast
+
+Run `./blast check --frozen compiler` once from the checkout. Give your editor the absolute path to the `blast` launcher followed by the argument `lsp`. Associate `*.blast` with the language ID `blast`. A project can use `dependencies.toml` or `.git` as a root marker. You can also edit a standalone script.
+
+The editor starts the [language server](../compiler/src/driver/editor.blast) and speaks to it over standard input and output. Checking a file reads its imports and uses unsaved buffers in the same session. It never runs the program, writes your edits or listens on a network port.
+
+## Try it
+
+1. Open [orders.blast](../examples/orders.blast). Hover over a name, jump to its definition or open the document outline.
+2. Type `.` after a value and ask for completion. Records offer accessible fields and methods. Optional values offer presence checks. Try `?.` to explore the wrapped value.
+3. At the top of a script, type `import "std:files" readJ` and ask for completion. Choose `readJSON`. The result is `import "std:files" { readJSON }`. Inside braces, the list contains only named exports.
+4. Open [the board entry point](../examples/board/src/main.blast). Jump from `startServer` to the [default function](../examples/board/src/web.blast). After a path, completion suggests the default under its original name. You can [choose any available local name](SYNTAX.md#modules-and-comments).
+5. Change a field name and look at the diagnostic. A suggested replacement appears as a quick fix only when the compiler can check the corrected buffer. Undo the edit to clear the error.
+6. Run the editor's format command to see the same layout as `./blast fmt`. The editor decides when to save it.
+
+## Neovim
+
+Add this to your Lua configuration on a version supporting [`vim.lsp.config`](https://neovim.io/doc/user/lsp/). Replace `/absolute/path/to/blast` with the launcher.
+
+```lua
+vim.filetype.add({ extension = { blast = "blast" } })
+
+vim.lsp.config("blast", {
+  cmd = { "/absolute/path/to/blast", "lsp" },
+  filetypes = { "blast" },
+  root_markers = { "dependencies.toml", ".git" },
+})
+
+vim.lsp.enable("blast")
+```
+
+## Helix
+
+Add this entry to [`languages.toml`](https://docs.helix-editor.com/languages.html) and replace the command path. Use `:lsp-restart` after updating the compiler.
+
+```toml
+[language-server.blast]
+command = "/absolute/path/to/blast"
+args = ["lsp"]
+
+[[language]]
+name = "blast"
+scope = "source.blast"
+file-types = ["blast"]
+roots = ["dependencies.toml", ".git"]
+language-servers = ["blast"]
+comment-token = "//"
+indent = { tab-width = 2, unit = "  " }
+```
+
+## Behavior and limits
+
+- The server reports the first compiler error in each open document. Opening, editing, saving or closing a file also refreshes affected open importers. Close an unsaved dependency to return to its version on disk.
+- Navigation uses the last check of the current buffer. Hover, definitions and the outline need a successful check. Completion can still work at a trailing dot if the compiler can resolve the receiver. An earlier error can prevent that.
+- The client can send full text or incremental edits. Positions count UTF-16 code units. A character like 🚀 occupies two units. The server ignores out-of-date edits.
+- The [transport](../compiler/src/driver/protocol.blast) uses [JSON-RPC](https://www.jsonrpc.org/specification) with [Language Server Protocol framing](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/). `Content-Length` counts UTF-8 bytes. The input limits are 8 KiB for the header and 16 MiB for the body.
+- Rename, debugging and background filesystem watching are outside this server's current capabilities. Save a dependent file or reopen it to pick up external edits.
+
+Run `/bin/sh tests/check-editor.sh` to exercise a complete session without installing an editor.

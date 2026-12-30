@@ -1,0 +1,42 @@
+import "../check/optional" { optional, payload }
+import "../check/symbols" { enumIndex, indexOf }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { decoded }
+import "./arithmetic" { literalNumber }
+import "./builder" { State, value, requireType, stringConstant }
+import "./enums" { newCase }
+import "./optional" { promote }
+
+export func scalar(mut s: State, t: Token)
+  if t.kind === "number" || t.kind === "decimalLiteral" || t.kind === "floatLiteral"
+    literalNumber(mut s, t, false)
+  else if t.kind === "string"
+    stringConstant(mut s, decoded(t))
+
+    s.result = value("text", s.reg)
+  else
+    s.result = value("bool", t.raw === "true" ? "1" : "0")
+  end
+end
+
+// Omission has the same meaning in a constructor and a decoded record.
+// An explicit JSON null never selects a declared default.
+export func required(kind: text, name: text, initial: Token, member: int): bool
+  return !optional(kind) && (member >= 0 || (initial.raw === name && initial.kind !== "case"))
+end
+
+export func defaultField(mut s: State, kind: text, name: text, initial: Token, member: int)
+  if member < 0 && initial.kind === "case"
+    const enumeration = enumIndex(s.decls, payload(kind))
+    const choice = indexOf(s.decls[enumeration].names, initial.raw)
+
+    newCase(mut s, enumeration, choice)
+  else if member >= 0 || initial.raw === name || initial.raw === "nil"
+    s.result = value(kind, "0")
+  else
+    scalar(mut s, initial)
+  end
+
+  promote(mut s, kind)
+  requireType(initial, s.result.kind, kind)
+end

@@ -38,7 +38,7 @@ if [ "$#" = 1 ]; then
 fi
 
 challenge() {
-  sed "s/return adjusted(rawMs, cones) <= 75000;/return $1;/" examples/scoring.blast > "$work/scoring.blast"
+  sed "s/return adjusted(rawMs, cones) <= 75000/return $1/" examples/scoring.blast > "$work/scoring.blast"
   result=0
   ./blast "$work/laps.blast" > "$work/out" 2> "$work/error" || result=$?
   if [ "$result" != 1 ] || [ -s "$work/error" ] || ! grep -Fxq "$2" "$work/out"; then

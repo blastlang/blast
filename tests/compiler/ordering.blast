@@ -1,0 +1,133 @@
+import "std:math" { abs, min, max, clamp }
+import "std:perf" { liveObjects }
+
+type Product
+  name: text
+  price: decimal
+  weight: int
+end
+
+func catalog(): Product[]
+  return [
+    Product(name: "A", price: 3.50, weight: 4),
+    Product(name: "B", price: 1.25, weight: 5),
+    Product(name: "C", price: 1.25, weight: 6)
+  ]
+end
+
+func measured(row: Product): decimal
+  if row.name === "C"
+    throw "unpriced"
+  end
+
+  return row.price + 0.5
+end
+
+test "ordered functions retain each numeric type" do
+  expect(min(-9223372036854775808, 9223372036854775807)).toEqual(-9223372036854775808)
+  expect(max(-9223372036854775808, 9223372036854775807)).toEqual(9223372036854775807)
+  expect(min(1.75, abs(-0.25))).toEqual(0.25)
+  expect(max(36.kmh, 7.mps)).toEqual(10.mps)
+  expect(abs(-3.ms)).toEqual(3.ms)
+  expect(abs(-5e-324f)).toEqual(5e-324f)
+  expect(abs(-0f)).toEqual(0f)
+  expect(min(-1e300f, 0f)).toEqual(-1e300f)
+  expect(max(-3f, -1f)).toEqual(-1f)
+end
+
+test "clamp includes both bounds and handles a single point" do
+  expect(clamp(-5, 1, 9)).toEqual(1)
+  expect(clamp(2, 1, 9)).toEqual(2)
+  expect(clamp(10, 1, 9)).toEqual(9)
+  expect(clamp(0.25, 0.25, 1.5)).toEqual(0.25)
+  expect(clamp(1.5, 0.25, 1.5)).toEqual(1.5)
+  expect(clamp(8.ms, 1.s, 1.s)).toEqual(1.s)
+  expect(clamp(-1.125f, -1f, 0f)).toEqual(-1f)
+  expect(clamp(1e300f, -1f, 0.125f)).toEqual(0.125f)
+end
+
+test "reversed bounds and an unrepresentable absolute value are errors" do
+  let problems: text[] = []
+
+  try
+    print(abs(-9223372036854775808))
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    print(clamp(0, 1, 0))
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    print(clamp(0.0, 1.0, 0.0))
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    print(clamp(0f, 1f, 0f))
+  catch error
+    mut problems.push(error.code)
+  end
+
+  expect(problems).toEqual(["BLAST_OVERFLOW", "BLAST_BOUNDS", "BLAST_BOUNDS", "BLAST_BOUNDS"])
+end
+
+test "empty lists, tables and ranges have no extreme value" do
+  const numbers: int[] = []
+  const times: Duration[by text] = []
+  const products: Product[] = []
+
+  expect(numbers.min).toEqual(nil)
+  expect(times.max).toEqual(nil)
+  expect(products.minBy { |p| p.price }).toEqual(nil)
+  expect((5..<5).max).toEqual(nil)
+  expect((-9223372036854775808..9223372036854775807).max).toEqual(9223372036854775807)
+  expect((-9223372036854775808..9223372036854775807).min).toEqual(-9223372036854775808)
+end
+
+test "direct reductions preserve zero, negative scores and units" do
+  expect([1, 2, 0, 3].min).toEqual(0)
+  expect([-7, -9, -8].max).toEqual(-7)
+  expect([-1.5f, -1.25f, -12f].min).toEqual(-12f)
+  expect([0.0, 1.2, -2.5].max).toEqual(1.2)
+  expect(["a": 5.ms, "b": 1.s, "c": 3.ms].min).toEqual(3.ms)
+  expect([1.s, 1001.ms].max).toEqual(1001.ms)
+end
+
+test "a score picks the first tied item and keeps it alive" do
+  const cheapest = catalog().minBy { |p| p.price }
+  const heavy = catalog().maxBy { |p| p.weight }
+  const pairs = [4: "A", 2: "B", 9: "C"]
+
+  expect(cheapest?.name ?? "none").toEqual("B")
+  expect(heavy?.name ?? "none").toEqual("C")
+  expect(pairs.minBy { |name, key| key }).toEqual("B")
+  expect(pairs.maxBy { |name, key| key }).toEqual("C")
+  expect((2..6).minBy { |n| abs(n - 5) }).toEqual(5)
+  expect([[1, 2], [4], []].maxBy { |row| row.sum }?.first ?? 0).toEqual(4)
+end
+
+test "partial scores and temporary inputs are released when scoring fails" do
+  const before = liveObjects()
+
+  let count = 0
+
+  100.times do
+    try
+      const selected = catalog().minBy { |p| measured(p) }
+
+      printJSON(selected)
+    catch error
+      expect(error.message).toEqual("unpriced")
+
+      count += 1
+    end
+  end
+
+  expect(count).toEqual(100)
+  expect(liveObjects() - before).toEqual(0)
+end

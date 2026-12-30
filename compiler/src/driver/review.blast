@@ -1,0 +1,146 @@
+import "std:json" { parseJSON }
+
+import "../project/workspace" { relative }
+import "../syntax/diagnostics" { endpoint }
+import "../syntax/format" { formatSource }
+import "./compile" { inspect }
+import "./documents" { Document, projectFor, replace }
+import "./navigation" { Navigation }
+
+export type Review
+  dependencies: text[]
+  diagnostics: JSON[]
+  fix: JSON?
+  index: Navigation?
+end
+
+func point(source: JSON): JSON
+  return {line: source.line.int() - 1, character: source.column.int() - 1}
+end
+
+func span(range: JSON): JSON
+  return {start: point(range.start), end: point(range.end)}
+end
+
+func verified(doc: Document, open: Document[by text], proposal: JSON): JSON?
+  const range = span(proposal.range)
+  const newText = proposal.text.text()
+  const candidate = doc.with(source: replace(doc.source, range, newText))
+
+  let paths: text[] = []
+
+  try
+    inspect(projectFor(candidate, open), mut paths, false)
+  catch
+    return nil
+  end
+
+  return JSON({range, newText})
+end
+
+func problem(
+  doc: Document,
+  open: Document[by text],
+  dependencies: text[],
+  entry: text,
+  report: JSON
+): Review
+  const issue = report.diagnostics[0]
+  const code = issue.code.text()
+  const file = report.file.text()
+  const local = file === entry
+  const zero: JSON = {line: 0, character: 0}
+  const range = local ? span(issue.range) : JSON({start: zero, end: zero})
+  const message = local ? issue.message.text() : file + " · " + issue.message.text()
+  const diagnostic: JSON = {range, message, code, source: "Blast", severity: 1}
+
+  let fix: JSON? = nil
+
+  if local
+    if const proposal = issue.get("fix")
+      fix = verified(doc, open, proposal)
+    end
+  end
+
+  return Review(dependencies, diagnostics: [diagnostic], fix)
+end
+
+export func review(doc: Document, open: Document[by text]): Review
+  let dependencies: text[] = []
+  let entry = ""
+
+  try
+    const project = projectFor(doc, open)
+
+    entry = relative(project.root, project.entry)
+
+    const index = inspect(project, mut dependencies, true)
+
+    return Review(dependencies, diagnostics: [], index)
+  catch error
+    if error.code === "BLAST_FAILURE" && error.message.startsWith?("{")
+      return problem(doc, open, dependencies, entry, parseJSON(error.message))
+    end
+
+    const start: JSON = {line: 0, character: 0}
+    const message = "Blast could not check this document."
+
+    const issue: JSON = {
+      range: {start, end: start},
+      message,
+      source: "Blast",
+      code: error.code,
+      severity: 1
+    }
+
+    return Review(dependencies, diagnostics: [issue])
+  end
+end
+
+func before?(a: JSON, b: JSON)
+  return a.line.int() < b.line.int() ||
+    (a.line.int() === b.line.int() && a.character.int() < b.character.int())
+end
+
+export func actions(doc: Document, result: Review, params: JSON, versioned: bool): JSON[]
+  const fix = result.fix
+
+  if fix.nil?
+    return []
+  end
+
+  if const only = params.context.get("only")
+    if !only.values().any? { |kind| kind.text() === "quickfix" || kind.text() === "" }
+      return []
+    end
+  end
+
+  if before?(params.range.end, fix.range.start) || before?(fix.range.end, params.range.start)
+    return []
+  end
+
+  const title = "Blast · " + result.diagnostics[0].message.text()
+  const document: JSON = {uri: doc.uri, version: doc.version}
+  const changes = [doc.uri: [fix]]
+
+  const edit = versioned ? JSON({documentChanges: [{
+    textDocument: document,
+    edits: [fix]
+  }]}) : JSON({changes})
+
+  const action: JSON = {title, kind: "quickfix", diagnostics: result.diagnostics, edit}
+
+  return [action]
+end
+
+export func formatting(doc: Document): JSON[]
+  const newText = formatSource(doc.source, doc.path)
+
+  if newText === doc.source
+    return []
+  end
+
+  const range: JSON = {start: {line: 0, character: 0}, end: endpoint(doc.source, 0, 0)}
+
+  return [{range, newText}]
+end

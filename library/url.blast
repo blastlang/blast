@@ -1,0 +1,113 @@
+import "std:bytes" { fromText, pack }
+import "std:math" { quotient }
+import "std:text" { byteAt, findText, sliceBytes }
+
+func digit(value: int): int
+  if value >= 48 && value <= 57
+    return value - 48
+  else if value >= 65 && value <= 70
+    return value - 55
+  else if value >= 97 && value <= 102
+    return value - 87
+  end
+
+  throw "Expected two hexadecimal digits after %."
+end
+
+func decode(value: text, form: bool): text
+  if !value.contains?("%") && (!form || !value.contains?("+"))
+    return value
+  end
+
+  const input = fromText(value)
+
+  let output: int[] = []
+  let i = 0
+
+  while i < input.length
+    const unit = input[i]
+
+    if unit === 37
+      if i + 2 >= input.length
+        throw "Expected two hexadecimal digits after %."
+      end
+
+      mut output.push(digit(input[i + 1]) * 16 + digit(input[i + 2]))
+
+      i += 2
+    else
+      mut output.push(form && unit === 43 ? 32 : unit)
+    end
+
+    i += 1
+  end
+
+  return pack(output).text()
+end
+
+func encode(value: text, form: bool): text
+  const input = fromText(value)
+  const hex = "0123456789ABCDEF"
+
+  let output: int[] = []
+
+  for i of 0..<input.length
+    const unit = input[i]
+
+    if (unit >= 65 && unit <= 90) || (unit >= 97 && unit <= 122) ||
+      (unit >= 48 && unit <= 57) || unit === 45 || unit === 46 || unit === 95 ||
+      unit === (form ? 42 : 126)
+      mut output.push(unit)
+    else if form && unit === 32
+      mut output.push(43)
+    else
+      mut output.push(37)
+      mut output.push(byteAt(hex, quotient(unit, 16)))
+      mut output.push(byteAt(hex, unit % 16))
+    end
+  end
+
+  return pack(output).text()
+end
+
+export func encodeComponent(value: text): text
+  return encode(value, false)
+end
+
+export func decodeComponent(value: text): text
+  return decode(value, false)
+end
+
+export func encodeForm(fields: text[by text]): text
+  let parts: text[] = []
+
+  for key of fields.keys()
+    mut parts.push(encode(key, true) + "=" + encode(fields[key], true))
+  end
+
+  return parts.join("&")
+end
+
+// A map has one value per name. Reject ambiguous inputs instead of
+// silently choosing the first or last occurrence of a field.
+export func decodeForm(data: text): text[by text]
+  let fields: text[by text] = []
+
+  for pair of data.split("&")
+    if pair.empty?
+      continue
+    end
+
+    const at = findText(pair, "=", 0)
+    const name = decode(at < 0 ? pair : sliceBytes(pair, 0, at), true)
+    const value = at < 0 ? "" : decode(sliceBytes(pair, at + 1, pair.byteLength), true)
+
+    if fields.has?(name)
+      throw "A form field appears more than once."
+    end
+
+    mut fields.setAt(name, value)
+  end
+
+  return fields
+end

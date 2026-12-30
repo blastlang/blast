@@ -1,0 +1,378 @@
+import "std:text" { byteAt, byteLength, sliceBytes }
+
+import "./text" { dataByte, dataMatch, isDigit, skipSpace }
+import "./yamlflow" { yamlDivider, yamlError, yamlInline, yamlKey, yamlScan, yamlTail }
+
+type YAMLSource
+  lines: text[]
+  terminated: bool
+end
+
+func leadingSpaces(s: text): int
+  let i = 0
+
+  while dataByte(s, i) === 32
+    i += 1
+  end
+
+  return i
+end
+
+func indent(s: text, line: int): int
+  const i = leadingSpaces(s)
+
+  if dataByte(s, i) === 9
+    yamlError(line, "Use spaces for indentation.")
+  end
+
+  return i
+end
+
+func visible(src: YAMLSource, start: int): int
+  let line = start
+
+  while line < src.lines.length
+    const s = src.lines[line]
+    const first = dataByte(s, skipSpace(s, 0))
+
+    if first >= 0 && first !== 35
+      break
+    end
+
+    line += 1
+  end
+
+  return line
+end
+
+func marker(s: text, word: text): bool
+  return dataMatch(s, 0, word) && yamlDivider(s, 2)
+end
+
+func dash(s: text, at: int): bool
+  return dataByte(s, at) === 45 && yamlDivider(s, at)
+end
+
+func breaks(count: int): text
+  let out = ""
+
+  for i of 0..<count
+    out += "\n"
+  end
+
+  return out
+end
+
+// Hold line breaks until the next line is known. The folded style joins
+// ordinary lines and preserves breaks around more-indented content.
+func blockText(src: YAMLSource, mut row: int, parent: int, header: text): JSON
+  const folded = byteAt(header, 0) === 62
+
+  let chomp = 0
+  let margin = -1
+
+  for i of 1..<byteLength(header)
+    const c = byteAt(header, i)
+
+    if (c === 43 || c === 45) && chomp === 0
+      chomp = c
+    else if isDigit(c) && c !== 48 && margin < 0
+      margin = parent + c - 48
+    else
+      yamlError(row - 1, "Invalid block scalar header.")
+    end
+  end
+
+  let out = ""
+  let pending = 0
+  let more = false
+  let leading = 0
+
+  while row < src.lines.length
+    const s = src.lines[row]
+    const spaces = leadingSpaces(s)
+    const empty = spaces === byteLength(s)
+
+    if !empty
+      if spaces <= parent
+        break
+      end
+
+      if margin < 0
+        margin = spaces
+
+        if leading > margin
+          yamlError(row, "A leading empty line is over-indented.")
+        end
+      end
+
+      if spaces < margin
+        yamlError(row, "Invalid block scalar indentation.")
+      end
+    else if margin < 0 && spaces > leading
+      leading = spaces
+    end
+
+    if margin >= 0 && byteLength(s) > margin
+      const indented = spaces > margin || dataByte(s, margin) === 9
+
+      if folded && out !== "" && !more && !indented
+        out += pending === 1 ? " " : breaks(pending - 1)
+      else
+        out += breaks(pending)
+      end
+
+      out += sliceBytes(s, margin, byteLength(s))
+      more = indented
+      pending = 0
+    end
+
+    row += 1
+
+    if row < src.lines.length || src.terminated
+      pending += 1
+    end
+  end
+
+  if chomp === 43
+    out += breaks(pending)
+  else if chomp === 0 && out !== "" && pending > 0
+    out += "\n"
+  end
+
+  return JSON(out)
+end
+
+func continuation(src: YAMLSource, mut row: int, parent: int, first: text): text
+  let value = first
+
+  while row < src.lines.length
+    const next = visible(src, row)
+
+    if next === src.lines.length
+      break
+    end
+
+    const s = src.lines[next]
+    const col = indent(s, next)
+
+    if col <= parent
+      break
+    end
+
+    const view = yamlScan(s, col, next, 0)
+
+    if view.colon >= 0 || dash(s, col) || view.open > 0
+      yamlError(next, "Unexpected nested value after a scalar.")
+    end
+
+    for i of row..<next
+      if skipSpace(src.lines[i], 0) < byteLength(src.lines[i])
+        yamlError(next, "A comment ends a plain scalar.")
+      end
+    end
+
+    value += next === row ? " " : breaks(next - row)
+    value += yamlTail(s, col, view.stop)
+    row = next + 1
+  end
+
+  return value
+end
+
+func yamlValue(
+  src: YAMLSource, mut row: int, start: int, parent: int, depth: int,
+  compact: bool, indentless: bool
+): JSON
+  if depth > 96
+    yamlError(row, "Nesting limit exceeded.")
+  end
+
+  const line = row
+  const s = src.lines[row]
+  const at = skipSpace(s, start)
+  const first = dataByte(s, at)
+
+  if first < 0 || first === 35
+    row = visible(src, row + 1)
+
+    if row < src.lines.length
+      const next = src.lines[row]
+      const col = indent(next, row)
+
+      if col > parent || (indentless && col === parent && dash(next, col))
+        return yamlBlock(src, mut row, col, depth)
+      end
+    end
+
+    return JSON(null)
+  end
+
+  const view = yamlScan(s, at, line, 0)
+
+  if view.colon >= 0 || dash(s, at)
+    if !compact
+      yamlError(line, "Start a nested mapping or sequence on a new line.")
+    end
+
+    return yamlBlock(src, mut row, at, depth)
+  end
+
+  row += 1
+
+  let value = yamlTail(s, at, view.stop)
+
+  if first === 124 || first === 62
+    return blockText(src, mut row, parent, value)
+  end
+
+  if first === 91 || first === 123
+    let open = view.open
+
+    while open > 0
+      if row === src.lines.length
+        yamlError(line, "Missing a closing bracket.")
+      end
+
+      const next = src.lines[row]
+      const col = indent(next, row)
+      const tail = yamlScan(next, col, row, open)
+
+      if marker(next, "---") || marker(next, "...")
+        yamlError(row, "Unexpected document marker inside a collection.")
+      end
+
+      value += " "
+      value += yamlTail(next, col, tail.stop)
+      open = tail.open
+      row += 1
+    end
+  else if first !== 34 && first !== 39
+    const joined = continuation(src, mut row, parent, value)
+
+    value = joined
+  end
+
+  return yamlInline(value, line, depth)
+end
+
+func yamlBlock(src: YAMLSource, mut row: int, col: int, depth: int): JSON
+  const sequence = dash(src.lines[row], col)
+
+  let items: JSON[] = []
+  let fields: JSON[by text] = []
+  let initial = true
+
+  while row < src.lines.length
+    const s = src.lines[row]
+
+    if (!initial && indent(s, row) !== col) || marker(s, "---") || marker(s, "...")
+      break
+    end
+
+    if dash(s, col) !== sequence
+      break
+    end
+
+    if sequence
+      const item = yamlValue(src, mut row, col + 1, col, depth + 1, true, false)
+
+      mut items.push(item)
+    else
+      const view = yamlScan(s, col, row, 0)
+
+      if view.colon < 0
+        if !initial
+          yamlError(row, "Expected a mapping key and colon.")
+        end
+
+        return yamlValue(src, mut row, col, col, depth, false, false)
+      end
+
+      const name = yamlKey(yamlTail(s, col, view.colon), row)
+
+      if fields.has?(name)
+        yamlError(row, "Duplicate key.")
+      end
+
+      const value = yamlValue(src, mut row, view.colon + 1, col, depth + 1, false, true)
+
+      mut fields.setAt(name, value)
+    end
+
+    initial = false
+    row = visible(src, row)
+  end
+
+  if initial
+    return JSON(null)
+  end
+
+  return sequence ? JSON(items) : JSON(fields)
+end
+
+export func yamlDocument(s: text): JSON
+  const last = dataByte(s, byteLength(s) - 1)
+  const src = YAMLSource(lines: s.lines(), terminated: last === 10 || last === 13)
+
+  for i in src.lines
+    const line = src.lines[i]
+
+    for j of 0..<byteLength(line)
+      const c = byteAt(line, j)
+
+      if (c < 32 && c !== 9) || c === 127
+        yamlError(i, "Invalid control character.")
+      end
+    end
+  end
+
+  let row = visible(src, 0)
+  let start = -1
+
+  if row < src.lines.length && marker(src.lines[row], "---")
+    const next = skipSpace(src.lines[row], 3)
+    const first = dataByte(src.lines[row], next)
+
+    if first < 0 || first === 35
+      row = visible(src, row + 1)
+    else
+      start = next
+    end
+  end
+
+  if row === src.lines.length
+    return JSON(null)
+  end
+
+  let document = JSON(null)
+
+  if start >= 0
+    const value = yamlValue(src, mut row, start, 0, 0, false, false)
+
+    document = value
+  else
+    const col = indent(src.lines[row], row)
+    const value = yamlBlock(src, mut row, col, 0)
+
+    document = value
+  end
+
+  row = visible(src, row)
+
+  if row < src.lines.length && marker(src.lines[row], "...")
+    const first = dataByte(src.lines[row], skipSpace(src.lines[row], 3))
+
+    if first >= 0 && first !== 35
+      yamlError(row, "Unexpected content after the document marker.")
+    end
+
+    row = visible(src, row + 1)
+  end
+
+  if row < src.lines.length
+    yamlError(row, "Unexpected indentation or a second document.")
+  end
+
+  return document
+end

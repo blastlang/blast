@@ -1,0 +1,153 @@
+import "../check/builtins" { standardNames }
+import "../check/references" { describe }
+import "../check/symbols" { Decl, collect }
+import "../project/modules" { Binding, Source, sources, standardFile }
+import "../syntax/lexer" { firstToken, scan }
+import "./documents" { Document, projectFor }
+
+type Export
+  name: text
+  detail: text
+  kind: int
+  direct: bool = false
+end
+
+func exports(files: Source[], slot: Binding): Export[]
+  let choices: Export[] = []
+
+  if slot.module.startsWith?("std:") && standardFile(slot.module).empty?
+    for name of standardNames(slot.module)
+      mut choices.push(Export(name, detail: slot.module, kind: 3))
+    end
+
+    return choices
+  end
+
+  // Dependencies precede the incomplete entry. Collect their declarations
+  // in order so imported types in public signatures resolve normally.
+  let decls: Decl[] = []
+
+  for i of 0..<(files.length - 1)
+    let src = files[i]
+
+    collect(mut src, mut decls, false, false)
+  end
+
+  for decl of decls
+    const direct = slot.primary && decl.primary
+
+    if decl.token.file === slot.module && (direct || decl.exposed)
+      const kind = decl.role === "func" ? 3 : decl.role === "enum" ? 13 : 22
+      const detail = direct ? describe(decl.with(exposed: false)) : describe(decl)
+
+      mut choices.push(Export(name: decl.name, detail, kind, direct))
+    end
+  end
+
+  return choices
+end
+
+// Include names to the right of the cursor when the import is complete.
+// While typing, an unfinished list or a later error can still leave a
+// usable prefix. Only recover from ordinary compiler diagnostics.
+func resolve(doc: Document, open: Document[by text], head: text, rest: text, close: text): Source[]
+  if rest !== ""
+    try
+      return sources(projectFor(doc.with(source: head + rest), open))
+    catch error
+      if error.code !== "BLAST_FAILURE"
+        throw error
+      end
+    end
+  end
+
+  return sources(projectFor(doc.with(source: head + close), open))
+end
+
+export func importSuggestions(
+  doc: Document,
+  open: Document[by text],
+  before: text,
+  prefix: text,
+  after: text,
+  range: JSON
+): JSON[]
+  if !before.contains?("import")
+    return []
+  end
+
+  try
+    // Give the normal loader a complete import, even when the user has
+    // only typed the opening brace. A comment cannot supply this token.
+    const placeholder = "_item" + text(before.byteLength)
+    const tokens = scan(before + placeholder, doc.path)
+    const i = tokens.length - 2
+
+    if i < 2 || tokens[0].raw !== "import" || tokens[i].offset !== before.byteLength
+      return []
+    end
+
+    const last = tokens[i - 1]
+    const bare = last.kind === "string"
+
+    if !bare && last.raw !== "{" && last.raw !== ","
+      return []
+    end
+
+    if last.raw === "{" && tokens[i - 2].kind !== "string" && tokens[i - 2].raw !== ","
+      return []
+    end
+
+    const next = bare ? firstToken(after, doc.path).raw : ""
+
+    if next === "as"
+      return []
+    end
+
+    const mixed = last.raw === "," && i >= 3 && tokens[i - 3].kind === "string"
+    const addComma = next === "{"
+    const onlyDefault = addComma || next === ","
+    const head = before + (mixed ? "{ " : "")
+    const probe = head + placeholder + (mixed ? " }" : "")
+    const rest = (addComma ? "," : "") + after
+    const files = resolve(doc, open, probe, rest, bare || mixed ? "" : " }")
+    const bindings = files[files.length - 1].bindings
+    const slot = bindings.find { |item| item.token.offset === head.byteLength }
+
+    if slot.nil?
+      return []
+    end
+
+    const bound = bindings.select { |item| item.token.offset !== head.byteLength }
+    const left = before.endsWith?("{") || before.endsWith?(",") || before.endsWith?("\"")
+    const right = addComma ? (after.startsWith?("{") ? ", " : ",") : after.startsWith?("}") ? " " : ""
+
+    let items: JSON[] = []
+
+    for choice of exports(files, slot)
+      const name = choice.name
+
+      if !name.startsWith?(prefix) || (onlyDefault && !choice.direct)
+        continue
+      end
+
+      if slot.alias.nil? && bound.any? { |item| item.name === name }
+        continue
+      end
+
+      const spelling = (bare || mixed) && !choice.direct ? "{ " + name + " }" : name
+      const newText = (left ? " " : "") + spelling + right
+      const textEdit: JSON = {range, newText}
+
+      mut items.push({label: name, detail: choice.detail, kind: choice.kind, textEdit})
+    end
+
+    return items
+  catch error
+    if error.code !== "BLAST_FAILURE"
+      throw error
+    end
+
+    return []
+  end
+end

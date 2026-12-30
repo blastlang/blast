@@ -1,0 +1,71 @@
+import "std:http" { Request, Server, html, plain, json, redirect, escapeHTML }
+
+type Reading
+  label: text
+  count: int
+end
+
+test "responses keep their status, body and typed encoding separate" do
+  const response = plain("Not here").withStatus(404)
+
+  expect(response.body).toEqual("Not here")
+  expect(response.status).toEqual(404)
+  expect(html("<p>Tea</p>").status).toEqual(200)
+  expect(redirect("/board?q=tea").status).toEqual(303)
+  expect(json(Reading(label: "Tea ☕", count: 4)).body).toEqual(`{"label":"Tea ☕","count":4}`)
+  expect(escapeHTML("<&\"'>")).toEqual("&lt;&amp;&quot;&#39;&gt;")
+end
+
+test "a form understands mixed case media types and Unicode values" do
+  const request = Request(
+    method: "POST",
+    path: "/",
+    query: [],
+    headers: ["content-type": "Application/X-Www-Form-Urlencoded; charset=UTF-8"],
+    body: "label=%E2%98%95+%26+lemons"
+  )
+
+  expect(request.header("CONTENT-Type")).toEqual("Application/X-Www-Form-Urlencoded; charset=UTF-8")
+  expect(request.header("missing")).toEqual(nil)
+  expect(request.form()).toEqual(["label": "☕ & lemons"])
+end
+
+test "redirects only support local paths" do
+  let rejected: text[] = []
+
+  for path of ["", "next", "//elsewhere", "/a b", "/a\nb", "/a\\b"]
+    try
+      print(redirect(path).status)
+    catch error
+      mut rejected.push(error.code)
+    end
+  end
+
+  expect(rejected).toEqual([
+    "BLAST_FAILURE", "BLAST_FAILURE", "BLAST_FAILURE", "BLAST_FAILURE", "BLAST_FAILURE", "BLAST_FAILURE"
+  ])
+end
+
+test "invalid server options are rejected before opening a listener" do
+  const invalid = [
+    Server(port: -1),
+    Server(port: 65536),
+    Server(port: 0, maxRequests: -1),
+    Server(port: 0, timeoutMs: 0),
+    Server(port: 0, timeoutMs: 60001)
+  ]
+
+  let rejected = 0
+
+  for server of invalid
+    try
+      server.serve { |request| plain(request.path) }
+    catch error
+      if error.code === "BLAST_FAILURE"
+        rejected += 1
+      end
+    end
+  end
+
+  expect(rejected).toEqual(5)
+end

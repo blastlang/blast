@@ -1,0 +1,94 @@
+import "std:collections" { Stack, stack }
+
+type Revision<T>
+  value: T
+end
+
+export type History<T>
+  private present: T
+  private past: Stack<Revision<T>>
+  private future: Stack<Revision<T>>
+
+  func current(): T
+    return this.present
+  end
+
+  mut func record(value: T)
+    mut this.past.push(Revision(value: this.present))
+    mut this.future.clear()
+
+    this.present = value
+  end
+
+  mut func undo(): bool
+    return restore(mut this.present, mut this.past, mut this.future)
+  end
+
+  mut func redo(): bool
+    return restore(mut this.present, mut this.future, mut this.past)
+  end
+end
+
+func restore<T>(
+  mut present: T,
+  mut source: Stack<Revision<T>>,
+  mut target: Stack<Revision<T>>
+): bool
+  if const item = mut source.pop()
+    mut target.push(Revision(value: present))
+
+    present = item.value
+
+    return true
+  end
+
+  return false
+end
+
+export func history<T>(present: T): History<T>
+  return {present, past: stack([]), future: stack([])}
+end
+
+test "a new edit replaces redo only on its own branch" do
+  let original = history([1, 2])
+
+  mut original.record([3, 4])
+
+  const restored = mut original.undo()
+
+  expect(restored).toEqual(true)
+  expect(original.current()).toEqual([1, 2])
+
+  let branch = original
+  let values = branch.current()
+
+  values[0] = 5
+
+  mut branch.record(values)
+
+  const expired = mut branch.redo()
+  const redone = mut original.redo()
+
+  expect(expired).toEqual(false)
+  expect(redone).toEqual(true)
+  expect(branch.current()).toEqual([5, 2])
+  expect(original.current()).toEqual([3, 4])
+end
+
+test "a saved nil and an empty history have different outcomes" do
+  let title: History<text?> = history(nil)
+
+  mut title.record("Draft")
+
+  const restored = mut title.undo()
+  const empty = mut title.undo()
+
+  expect(restored).toEqual(true)
+  expect(empty).toEqual(false)
+  expect(title.current()).toEqual(nil)
+
+  const again = mut title.redo()
+
+  expect(again).toEqual(true)
+  expect(title.current()).toEqual("Draft")
+end

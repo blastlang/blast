@@ -1,0 +1,50 @@
+type Invoice
+  customer: text
+  amount: decimal
+  paidOn: text?
+
+  func paid?
+    return this.paidOn.present?
+  end
+end
+
+func paidTotals(invoices: Invoice[]): decimal[by text]
+  return invoices
+    .select { |invoice| invoice.paid? }
+    .groupBy { |invoice| invoice.customer }
+    .mapValues { |items| items.sum { |item| item.amount } }
+end
+
+const invoices: Invoice[] = [
+  {customer: "Oak", amount: 12.50, paidOn: "2026-05-01"},
+  {customer: "Pine", amount: 9.00},
+  {customer: "Elm", amount: 0.00, paidOn: "2026-05-02"},
+  {customer: "Oak", amount: 7.45, paidOn: "2026-05-03"}
+]
+
+printJSON(paidTotals(invoices))
+
+test "a paid zero counts and an unpaid invoice stays out" do
+  const rows: Invoice[] = [
+    {customer: "A", amount: 0.00, paidOn: "2026-06-01"},
+    {customer: "A", amount: 30.00},
+    {customer: "B", amount: 20.00}
+  ]
+
+  expect(paidTotals(rows)).toEqual(["A": 0.00])
+  expect(paidTotals([])).toEqual([])
+end
+
+test "customers appear in the order of their first payment" do
+  const rows: Invoice[] = [
+    {customer: "A", amount: 10.00},
+    {customer: "B", amount: 0.10, paidOn: "2026-06-02"},
+    {customer: "A", amount: 1.25, paidOn: "2026-06-03"},
+    {customer: "B", amount: 0.20, paidOn: "2026-06-04"}
+  ]
+
+  const totals = paidTotals(rows)
+
+  expect(totals.keys()).toEqual(["B", "A"])
+  expect(totals.values()).toEqual([0.30, 1.25])
+end

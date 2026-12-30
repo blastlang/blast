@@ -1,374 +1,1078 @@
-import { byteLength, byteAt, sliceBytes, startsWith, endsWith, trim } from "std:text";
-import { Source, qualify } from "../project/modules";
-import { Cursor, advance, identifier, need, peek, token } from "../syntax/cursor";
-import { Token, complain } from "../syntax/diagnostics";
-import { decoded } from "../syntax/lexer";
-import { primitive } from "./builtins";
-import { exact, literalRatio } from "./numbers";
+import "std:text" { findText, byteLength, byteAt, sliceBytes, startsWith, endsWith, trim }
+
+import "../project/modules" { Binding, Source, moduleKey, qualify, standardFile }
+import "../syntax/cursor" { Cursor, advance, identifier, need, peek, startsMatch, token }
+import "../syntax/diagnostics" { Token, complain, misspelled, propose }
+import "../syntax/lexer" { decoded }
+import "./builtins" { primitive, standardNames }
+import "./optional" { maybe, optional, payload }
+import "./parameters" {
+  Parameters,
+  applied,
+  baseName,
+  parameter,
+  bindParameters,
+  callable,
+  signature,
+  label as typeName
+}
+import "./collections" { collectionSuffix }
+import "./numbers" { exact, literalRatio, literalFloat }
+
+// Variants share the declaration's type list, so specialization can
+// substitute all case fields in the same pass as record fields.
+export type Variant
+  names: text[]
+  start: int
+end
 
 export type Decl
-  key: string;
-  name: string;
-  role: string;
-  exposed: bool;
-  simpleReturn: bool;
-  asynchronous: bool = false;
-  names: string[];
-  defaults: Token[];
-  types: string[];
-  modes: bool[];
-  result: string;
-  start: int;
-  finish: int;
-  token: Token;
+  key: text
+  name: text
+  role: text
+  exposed: bool
+  primary: bool = false
+  hidden: bool = false
+  params: Parameters? = nil
+  privateFields: text[]
+  variants: Variant[]
+  simpleReturn: bool
+  asynchronous: bool = false
+  names: text[]
+  sites: Token[]
+  defaults: Token[]
+  types: text[]
+  modes: bool[]
+  result: text
+  start: int
+  finish: int
+  token: Token
 end
 
-export func findDecl(decls: Decl[], key: string): int
-  let i = 0;
-  while (i < decls.length)
-    if (decls[i].key === key)
-      return i;
+export func findDecl(decls: Decl[], key: text): int
+  let i = 0
+
+  while i < decls.length
+    if decls[i].key === key
+      return i
     end
-    i += 1;
+
+    i += 1
   end
-  return -1;
+
+  return -1
 end
 
-export func indexOf(names: string[], name: string): int
-  let i = 0;
-  while (i < names.length)
-    if (names[i] === name)
-      return i;
+export func enumIndex(decls: Decl[], key: text): int
+  if findText(key, "::", 0) < 0
+    return -1
+  end
+
+  const i = findDecl(decls, key)
+
+  return i >= 0 && decls[i].role === "enum" ? i : -1
+end
+
+export func tagged(decl: Decl): bool
+  return decl.role === "enum" && !decl.types.empty?
+end
+
+export func indexOf(names: text[], name: text): int
+  let i = 0
+
+  while i < names.length
+    if names[i] === name
+      return i
     end
-    i += 1;
+
+    i += 1
   end
-  return -1;
+
+  return -1
 end
 
-export func element(kind: string): string
-  if (!endsWith(kind, "[]"))
-    return "";
-  end
-  return sliceBytes(kind, 0, byteLength(kind) - 2);
+// The last runtime slot holds a diagnostic for rethrow and stays private.
+export func errorNames(): text[]
+  return ["code", "message", "hint", "file", "line", "column", "task"]
 end
 
-export func nativeType(kind: string): bool
-  return kind === "bytes" || kind === "TextFiles" || kind === "ByteFiles";
+export func errorTypes(): text[]
+  return ["text", "text", "text", "text", "int", "int", "int?"]
 end
 
-export func typeAt(src: Source): string
-  let result = identifier(src.cursor);
-  if (result !== "string" && result !== "int" && result !== "bool" && !nativeType(result) && !exact(result))
-    result = qualify(src, result);
-  end
-  if (src.cursor.tokens[src.cursor.pos + 1].raw === "[")
-    result += "[]";
-  end
-  return result;
+export func nativeType(kind: text): bool
+  return kind === "Lazy" ||
+    kind === "bytes" ||
+    kind === "TextFiles" ||
+    kind === "ByteFiles" ||
+    kind === "JSON" ||
+    kind === "Range" ||
+    kind === "Error"
 end
 
-export func skipType(mut c: Cursor)
-  advance(mut c);
-  if (peek(c) === "[")
-    advance(mut c);
-    need(mut c, "]");
-  end
-end
+func typeArguments(mut src: Source, depth: int, mut args: text[])
+  need(mut src.cursor, "<")
 
-export func managed(kind: string): bool
-  return kind !== "int" && kind !== "bool" && kind !== "void";
-end
+  if peek(src.cursor) === ">"
+    complain(token(src.cursor), "BLAST_GENERIC Supply at least one type argument.")
+  end
 
-export func validateType(decls: Decl[], kind: string, t: Token)
-  if (kind === "int" || kind === "string" || kind === "bool" || nativeType(kind) || exact(kind))
-    return;
-  end
-  const base = element(kind);
-  if (base !== "")
-    validateType(decls, base, t);
-    return;
-  end
-  const idx = findDecl(decls, kind);
-  if (idx < 0 || decls[idx].role !== "type")
-    complain(t, "Unknown type " + kind + ".");
-  end
-end
+  while true
+    let arg = ""
 
-func checkLayout(decls: Decl[], mut sizes: int[], index: int, depth: int)
-  const record = decls[index];
-  if (sizes[index] === -1)
-    complain(record.token, "BLAST_LAYOUT Cyclic layouts are forbidden.");
-  end
-  if (sizes[index] > 0)
-    return;
-  end
-  if (depth > 64)
-    complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.");
-  end
-  mut sizes.setAt(index, -1);
-  let size = 1;
-  for (const kind of record.types)
-    const item = element(kind);
-    const child = findDecl(decls, item === "" ? kind : item);
-    if (child >= 0)
-      checkLayout(decls, mut sizes, child, depth + 1);
+    parseType(mut src, mut arg, depth + 1)
+    mut args.push(arg)
+
+    if peek(src.cursor) !== ","
+      break
     end
-    size += child >= 0 && item === "" ? sizes[child] : 1;
-    if (size > 4096)
-      complain(record.token, "BLAST_LAYOUT Record layout is too large.");
-    end
+
+    advance(mut src.cursor)
   end
-  mut sizes.setAt(index, size);
+
+  need(mut src.cursor, ">")
 end
 
-export func validateDecls(decls: Decl[])
-  let sizes: int[] = [];
-  for (const decl of decls)
-    for (const kind of decl.types)
-      validateType(decls, kind, decl.token);
+export func readTypeArguments(mut src: Source, mut args: text[])
+  typeArguments(mut src, 0, mut args)
+end
+
+export func readType(mut src: Source, mut kind: text)
+  parseType(mut src, mut kind, 0)
+end
+
+func functionType(mut src: Source, mut kind: text, nesting: int)
+  const opening = token(src.cursor)
+
+  advance(mut src.cursor)
+
+  let inputs: text[] = []
+
+  while peek(src.cursor) !== ")"
+    if peek(src.cursor) === "mut"
+      complain(token(src.cursor), "BLAST_FUNCTION A function value accepts inputs by value.")
     end
-    if (decl.result !== "void")
-      validateType(decls, decl.result, decl.token);
+
+    let input = ""
+
+    parseType(mut src, mut input, nesting + 1)
+    mut inputs.push(input)
+
+    if peek(src.cursor) !== ","
+      break
     end
-    mut sizes.push(0);
+
+    advance(mut src.cursor)
   end
-  for (const index in decls)
-    const decl = decls[index];
-    if (decl.role === "type")
-      checkLayout(decls, mut sizes, index, 0);
-      for (const name of decl.names)
-        if (findDecl(decls, decl.key + "." + name) >= 0)
-          complain(decl.token, "BLAST_NAME A field and method cannot share the name " + name + ".");
-        end
-      end
+
+  need(mut src.cursor, ")")
+
+  if peek(src.cursor) !== "=>"
+    if inputs.length !== 1 || !callable(inputs[0])
+      complain(opening, "BLAST_FUNCTION Use a function type such as (int) => text.")
+    end
+
+    kind = inputs[0]
+
+    return
+  end
+
+  advance(mut src.cursor)
+
+  let result = "void"
+
+  if peek(src.cursor) === "void"
+    advance(mut src.cursor)
+  else
+    parseType(mut src, mut result, nesting + 1)
+  end
+
+  kind = signature(inputs, result)
+end
+
+func namedType(mut src: Source, mut kind: text, nesting: int)
+  // The lexer also recognizes predicate names in comma-separated
+  // imports. In a type position a trailing question mark means optional.
+  const raw = identifier(src.cursor)
+  const attached = optional(raw)
+
+  kind = payload(raw)
+
+  if kind === "string"
+    kind = "text"
+  end
+
+  if kind !== "text" &&
+    kind !== "float" &&
+    kind !== "int" &&
+    kind !== "bool" &&
+    !nativeType(kind) &&
+    !exact(kind)
+    kind = qualify(src, kind)
+
+    if src.indexed
+      const at = token(src.cursor)
+
+      mut src.annotations.push(Binding(module: src.file, name: raw, key: kind, token: at))
     end
   end
+
+  advance(mut src.cursor)
+
+  if peek(src.cursor) === "<"
+    let args: text[] = []
+
+    typeArguments(mut src, nesting, mut args)
+
+    kind = applied(kind, args)
+  end
+
+  if attached
+    kind = maybe(kind)
+  end
+end
+
+func parseType(mut src: Source, mut kind: text, nesting: int)
+  if nesting > 32
+    complain(token(src.cursor), "BLAST_GENERIC Type arguments exceed 32 levels of nesting.")
+  end
+
+  if peek(src.cursor) === "("
+    functionType(mut src, mut kind, nesting)
+  else
+    namedType(mut src, mut kind, nesting)
+  end
+
+  if !optional(kind) && peek(src.cursor) === "?"
+    kind = maybe(kind)
+
+    advance(mut src.cursor)
+  end
+
+  let depth = 0
+
+  while peek(src.cursor) === "["
+    depth += 1
+
+    if depth > 64
+      complain(token(src.cursor), "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
+    end
+
+    collectionSuffix(mut src.cursor, mut kind)
+
+    if peek(src.cursor) === "?"
+      kind += "?"
+
+      advance(mut src.cursor)
+    end
+  end
+end
+
+export func managed(kind: text): bool
+  return kind !== "float" && kind !== "int" && kind !== "bool" && kind !== "void" && kind !== "nil"
 end
 
 func skipBody(mut c: Cursor)
-  let depth = 1;
-  let last = "";
-  let previousLine = 0;
-  while (depth > 0)
-    const raw = peek(c);
-    if (raw === "end")
-      depth -= 1;
-    else if ((raw === "if" && (last !== "else" || previousLine !== token(c).line)) || raw === "while" || raw === "for" || raw === "do")
-      depth += 1;
+  let depth = 1
+  let last = ""
+  let previousLine = 0
+
+  while depth > 0
+    const raw = peek(c)
+
+    // A JSON field can share its spelling with a block keyword.
+    const field = token(c).kind === "name" &&
+      (last === "." || last === "?." || c.tokens[c.pos + 1].raw === ":")
+
+    if !field && raw === "end"
+      depth -= 1
+    else if (
+      !field &&
+      ((raw === "if" && (last !== "else" || previousLine !== token(c).line)) || raw === "while" || raw === "for" || raw === "do" || raw === "try" || startsMatch(c.tokens, c.pos))
+    )
+      depth += 1
     end
-    last = raw;
-    previousLine = token(c).line;
-    advance(mut c);
+
+    last = raw
+    previousLine = token(c).line
+
+    advance(mut c)
   end
 end
 
 func simpleReturn(c: Cursor, start: int, modes: bool[]): bool
-  if (c.tokens[start].raw !== "return")
-    return false;
+  if c.tokens[start].raw !== "return"
+    return false
   end
-  for (const exclusive of modes)
-    if (exclusive)
-      return false;
+
+  for exclusive of modes
+    if exclusive
+      return false
     end
   end
-  let i = start + 1;
-  while (i < c.pos - 2)
-    if (c.tokens[i].raw === ";" || (c.tokens[i].kind === "name" && c.tokens[i + 1].raw === "("))
-      return false;
+
+  let i = start + 1
+
+  const stop = c.pos - (c.tokens[c.pos - 2].raw === ";" ? 2 : 1)
+
+  while i < stop
+    if (
+      c.tokens[i].raw === ";" ||
+      c.tokens[i].raw === "return" ||
+      (c.tokens[i].kind === "name" && c.tokens[i + 1].raw === "(")
+    )
+      return false
     end
-    i += 1;
+
+    i += 1
   end
-  return true;
+
+  return true
 end
 
-func checkedDefault(t: Token, kind: string, negative: bool): Token
-  if ((t.kind === "number" && kind === "int") || (t.kind === "decimalLiteral" && kind === "decimal"))
-    literalRatio(t, negative);
-    if (negative)
-      return Token(kind: t.kind, raw: "-" + t.raw, leading: "", file: t.file, line: t.line, column: t.column);
+func checkedDefault(t: Token, kind: text, negative: bool): Token
+  if optional(kind)
+    if !negative && t.raw === "nil"
+      return t
     end
-    return t;
+
+    return checkedDefault(t, payload(kind), negative)
   end
-  if (!negative && t.kind === "string" && kind === "string")
-    decoded(t);
-    return t;
+
+  if (
+    (t.kind === "number" && kind === "int") ||
+    (t.kind === "decimalLiteral" && kind === "decimal") ||
+    (t.kind === "floatLiteral" && kind === "float")
+  )
+    if kind === "float"
+      literalFloat(t, negative)
+    else
+      literalRatio(t, negative)
+    end
+
+    if negative
+      return Token(
+        kind: t.kind,
+        raw: "-" + t.raw,
+        leading: "",
+        file: t.file,
+        line: t.line,
+        column: t.column
+      )
+    end
+
+    return t
   end
-  if (negative || kind !== "bool" || (t.raw !== "true" && t.raw !== "false"))
-    complain(t, "A field default must be a scalar literal of type " + kind + ".");
+
+  if !negative && t.kind === "string" && kind === "text"
+    decoded(t)
+
+    return t
   end
-  return t;
+
+  if negative || kind !== "bool" || (t.raw !== "true" && t.raw !== "false")
+    complain(t, "A field default must be a scalar literal of type " + typeName(kind) + ".")
+  end
+
+  return t
 end
 
-func collectOne(mut src: Source, mut decls: Decl[], owner: string, mutableReceiver: bool)
-  const exposed = peek(src.cursor) === "export";
-  if (exposed)
-    advance(mut src.cursor);
+func caseFields(mut src: Source, name: text, mut variant: Variant, mut types: text[])
+  need(mut src.cursor, "(")
+
+  if peek(src.cursor) === ")"
+    complain(token(src.cursor), "BLAST_ENUM Omit the parentheses on a case with no fields.")
   end
-  const asynchronous = peek(src.cursor) === "async";
-  if (asynchronous)
-    advance(mut src.cursor);
-    if (peek(src.cursor) !== "func" || owner !== "")
-      complain(token(src.cursor), "BLAST_ASYNC Use async func for a top-level operation.");
+
+  while peek(src.cursor) !== ")"
+    const at = token(src.cursor)
+    const field = identifier(src.cursor)
+
+    if variant.names.contains?(field)
+      complain(at, "BLAST_ENUM Duplicate field " + field + " in " + name + ".")
+    end
+
+    mut variant.names.push(field)
+    advance(mut src.cursor)
+    need(mut src.cursor, ":")
+
+    let kind = ""
+
+    readType(mut src, mut kind)
+    mut types.push(kind)
+
+    if peek(src.cursor) !== ")"
+      need(mut src.cursor, ",")
     end
   end
-  const role = peek(src.cursor);
-  if (role !== "type" && role !== "func")
-    complain(token(src.cursor), "BLAST_EXPORT Only functions and types can be exported.");
-  end
-  advance(mut src.cursor);
-  const t = token(src.cursor);
-  const short = identifier(src.cursor);
-  const name = owner === "" ? short : owner + "." + short;
-  const key = src.file + "::" + name;
-  if (findDecl(decls, key) >= 0 || qualify(src, name) !== key || name === "int" || name === "string" || name === "bool" || nativeType(name) || exact(name) || name === "print")
-    complain(t, "BLAST_NAME Duplicate or reserved declaration " + name + ".");
-  end
-  advance(mut src.cursor);
-  let names: string[] = [];
-  let defaults: Token[] = [];
-  let types: string[] = [];
-  let modes: bool[] = [];
-  let close = "end";
-  if (role === "func")
-    need(mut src.cursor, "(");
-    close = ")";
-    if (owner !== "")
-      mut names.push("this");
-      mut types.push(src.file + "::" + owner);
-      mut modes.push(mutableReceiver);
+
+  advance(mut src.cursor)
+end
+
+func enumCases(
+  mut src: Source,
+  name: text,
+  mut names: text[],
+  mut sites: Token[],
+  mut variants: Variant[],
+  mut types: text[]
+)
+  let known: bool[by text] = []
+
+  while peek(src.cursor) !== "end"
+    const at = token(src.cursor)
+
+    if at.kind === "eof"
+      complain(at, "BLAST_SYNTAX Expected end after the cases of " + name + ".")
     end
-  else if (peek(src.cursor) === "=")
-    advance(mut src.cursor);
-    need(mut src.cursor, "{");
-    close = "}";
+
+    const next = src.cursor.tokens[src.cursor.pos + 1]
+
+    if at.raw === "func" || at.raw === "mut" ||
+      (at.raw === "private" && at.line === next.line && (next.raw === "func" || next.raw === "mut"))
+      break
+    end
+
+    const label = identifier(src.cursor)
+
+    if endsWith(label, "?") || src.cursor.tokens[src.cursor.pos + 1].raw === "?"
+      complain(at, "BLAST_ENUM A case name cannot end in a question mark.")
+    end
+
+    if known.has(label)
+      complain(at, "BLAST_ENUM Duplicate case " + name + "." + label + ".")
+    end
+
+    mut known.setAt(label, true)
+    mut names.push(label)
+    mut sites.push(at)
+    advance(mut src.cursor)
+
+    let variant = Variant(names: [], start: types.length)
+
+    if peek(src.cursor) === "("
+      caseFields(mut src, name + "." + label, mut variant, mut types)
+    end
+
+    mut variants.push(variant)
+
+    if peek(src.cursor) === ","
+      advance(mut src.cursor)
+    else if peek(src.cursor) !== "end"
+      need(mut src.cursor, ";")
+    end
   end
-  while (peek(src.cursor) !== close)
-    if (close === "end" && (peek(src.cursor) === "func" || peek(src.cursor) === "mut"))
-      const changes = peek(src.cursor) === "mut";
-      if (changes)
-        advance(mut src.cursor);
-        if (peek(src.cursor) !== "func")
-          complain(token(src.cursor), "Use mut func to declare a method.");
+
+  if names.length === 0
+    complain(token(src.cursor), "BLAST_ENUM Declare at least one case for " + name + ".")
+  end
+end
+
+func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
+  need(mut src.cursor, "<")
+
+  if peek(src.cursor) === ">"
+    complain(token(src.cursor), "BLAST_GENERIC Give each type parameter a name.")
+  end
+
+  while true
+    const at = token(src.cursor)
+    const name = identifier(src.cursor)
+
+    if optional(name) || output.names.contains?(name) || name === owner || name === "int" || name === "bool" ||
+      name === "text" || name === "string" || name === "float" || exact(name) || nativeType(name) ||
+      qualify(src, name) !== moduleKey(src.file, name)
+      complain(at, "BLAST_GENERIC Duplicate or reserved type parameter " + name + ".")
+    end
+
+    advance(mut src.cursor)
+
+    let constraint = ""
+
+    if peek(src.cursor) === ":"
+      advance(mut src.cursor)
+
+      if peek(src.cursor) !== "JSONData"
+        complain(token(src.cursor), "BLAST_GENERIC The supported data constraint is JSONData.")
+      end
+
+      constraint = peek(src.cursor)
+
+      advance(mut src.cursor)
+    end
+
+    mut output.names.push(name)
+    mut output.kinds.push(parameter(id, name, constraint))
+
+    if peek(src.cursor) !== ","
+      break
+    end
+
+    advance(mut src.cursor)
+  end
+
+  need(mut src.cursor, ">")
+end
+
+func reserved(name: text): bool
+  return name === "int" || name === "float" || name === "text" || name === "string" ||
+    name === "bool" || nativeType(name) || exact(name) || name === "print" ||
+    name === "printJSON" || name === "toJSON"
+end
+
+func collectOne(
+  mut src: Source,
+  mut decls: Decl[],
+  owner: text,
+  mutableReceiver: bool,
+  hidden: bool,
+  inherited: Parameters?
+)
+  const exposed = peek(src.cursor) === "export"
+
+  if exposed
+    advance(mut src.cursor)
+  end
+
+  const primary = exposed && peek(src.cursor) === "default"
+
+  if primary
+    advance(mut src.cursor)
+  end
+
+  const asynchronous = peek(src.cursor) === "async"
+
+  if asynchronous
+    advance(mut src.cursor)
+
+    if peek(src.cursor) !== "func" || owner !== ""
+      complain(token(src.cursor), "BLAST_ASYNC Use async func for a top-level operation.")
+    end
+  end
+
+  const role = peek(src.cursor)
+
+  if role !== "type" && role !== "func" && role !== "enum"
+    complain(token(src.cursor), "BLAST_EXPORT Only functions and types can be exported.")
+  end
+
+  advance(mut src.cursor)
+
+  const t = token(src.cursor)
+  const short = identifier(src.cursor)
+  const name = owner === "" ? short : owner + "." + short
+  const key = moduleKey(src.file, name)
+
+  if findDecl(decls, key) >= 0 || qualify(src, name) !== key || reserved(name)
+    complain(t, "BLAST_NAME Duplicate or reserved declaration " + name + ".")
+  end
+
+  advance(mut src.cursor)
+
+  const scope = src.bindings.length
+
+  let params = inherited
+
+  if peek(src.cursor) === "<"
+    if owner !== ""
+      complain(t, "BLAST_GENERIC Declare type parameters on a record, enum or top-level function.")
+    end
+
+    let declared = Parameters(names: [], kinds: [])
+
+    parameters(mut src, decls.length, name, mut declared)
+    bindParameters(mut src, declared, t)
+
+    params = declared
+  end
+
+  let names: text[] = []
+  let sites: Token[] = []
+  let defaults: Token[] = []
+  let types: text[] = []
+  let modes: bool[] = []
+  let privateFields: text[] = []
+  let variants: Variant[] = []
+  let close = "end"
+
+  const predicate = role === "func" && endsWith(name, "?")
+  const bare = predicate && peek(src.cursor) !== "("
+
+  if role === "func"
+    if !bare
+      need(mut src.cursor, "(")
+
+      close = ")"
+    end
+
+    if owner !== ""
+      const record = moduleKey(src.file, owner)
+
+      mut names.push("this")
+      mut sites.push(t)
+      mut types.push(inherited === nil ? record : applied(record, inherited.kinds))
+      mut modes.push(mutableReceiver)
+    end
+  else if role === "enum"
+    enumCases(mut src, name, mut names, mut sites, mut variants, mut types)
+  else if peek(src.cursor) === "="
+    advance(mut src.cursor)
+    need(mut src.cursor, "{")
+
+    close = "}"
+  end
+
+  while !bare && peek(src.cursor) !== close
+    const restricted = (role === "type" || role === "enum") && peek(src.cursor) === "private" &&
+      src.cursor.tokens[src.cursor.pos + 1].raw !== ":"
+
+    if restricted
+      advance(mut src.cursor)
+    end
+
+    if close === "end" && (peek(src.cursor) === "func" || peek(src.cursor) === "mut")
+      const changes = peek(src.cursor) === "mut"
+
+      if changes
+        advance(mut src.cursor)
+
+        if peek(src.cursor) !== "func"
+          complain(token(src.cursor), "Use mut func to declare a method.")
         end
       end
-      collectOne(mut src, mut decls, name, changes);
-      continue;
+
+      collectOne(mut src, mut decls, name, changes, restricted, params)
+
+      continue
     end
-    const fieldToken = token(src.cursor);
-    if (close === "end" && fieldToken.raw === "async")
-      complain(fieldToken, "BLAST_ASYNC Declare an async function outside the type and pass the receiver as a value.");
+
+    const fieldToken = token(src.cursor)
+
+    if role === "enum"
+      complain(fieldToken, "BLAST_ENUM Declare all cases before the methods of " + name + ".")
     end
-    const editable = role === "func" && peek(src.cursor) === "mut";
-    if (editable && asynchronous)
-      complain(fieldToken, "BLAST_ASYNC An async operation takes values. Return the edited copy instead of accepting mut.");
+
+    if close === "end" && fieldToken.raw === "async"
+      complain(
+        fieldToken,
+        "BLAST_ASYNC Declare an async function outside the type and pass the receiver as a value."
+      )
     end
-    if (editable)
-      advance(mut src.cursor);
+
+    const editable = role === "func" && peek(src.cursor) === "mut"
+
+    if editable && asynchronous
+      complain(
+        fieldToken,
+        "BLAST_ASYNC An async operation takes values. Return the edited copy instead of accepting mut."
+      )
     end
-    const slot = identifier(src.cursor);
-    if (indexOf(names, slot) !== -1)
-      complain(token(src.cursor), "BLAST_NAME Duplicate field or parameter " + slot + ".");
+
+    if editable
+      advance(mut src.cursor)
     end
-    mut names.push(slot);
-    mut modes.push(editable);
-    advance(mut src.cursor);
-    need(mut src.cursor, ":");
-    mut types.push(typeAt(src));
-    skipType(mut src.cursor);
-    if (role === "type")
-      let initial = fieldToken;
-      if (peek(src.cursor) === "=")
-        advance(mut src.cursor);
-        const negative = peek(src.cursor) === "-";
-        if (negative)
-          advance(mut src.cursor);
+
+    const slot = identifier(src.cursor)
+
+    if indexOf(names, slot) !== -1
+      complain(token(src.cursor), "BLAST_NAME Duplicate field or parameter " + slot + ".")
+    end
+
+    if restricted
+      mut privateFields.push(slot)
+    end
+
+    mut names.push(slot)
+    mut sites.push(token(src.cursor))
+    mut modes.push(editable)
+    advance(mut src.cursor)
+    need(mut src.cursor, ":")
+
+    let kind = ""
+
+    readType(mut src, mut kind)
+    mut types.push(kind)
+
+    if role === "type"
+      let initial = fieldToken
+
+      if peek(src.cursor) === "="
+        advance(mut src.cursor)
+
+        const negative = peek(src.cursor) === "-"
+
+        if negative
+          advance(mut src.cursor)
         end
-        initial = checkedDefault(token(src.cursor), types[types.length - 1], negative);
-        advance(mut src.cursor);
+
+        const first = token(src.cursor)
+
+        if !negative && first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."
+          if qualify(src, first.raw) !== baseName(payload(kind))
+            complain(first, "BLAST_ENUM Choose a case of the field's declared type.")
+          end
+
+          advance(mut src.cursor)
+          advance(mut src.cursor)
+          identifier(src.cursor)
+
+          initial = token(src.cursor)
+          initial.kind = "case"
+        else
+          initial = checkedDefault(first, kind, negative)
+        end
+
+        advance(mut src.cursor)
       end
-      mut defaults.push(initial);
-      need(mut src.cursor, ";");
-    else if (peek(src.cursor) !== ")")
-      need(mut src.cursor, ",");
+
+      mut defaults.push(initial)
+      need(mut src.cursor, ";")
+    else if peek(src.cursor) !== ")"
+      need(mut src.cursor, ",")
     end
   end
-  advance(mut src.cursor);
-  if (close === "}")
-    need(mut src.cursor, ";");
+
+  if !bare
+    advance(mut src.cursor)
   end
-  let result = "void";
-  if (role === "func" && peek(src.cursor) === ":")
-    advance(mut src.cursor);
-    result = typeAt(src);
-    skipType(mut src.cursor);
+
+  if close === "}"
+    need(mut src.cursor, ";")
   end
-  const start = src.cursor.pos;
-  if (role === "func")
-    skipBody(mut src.cursor);
+
+  let result = predicate ? "bool" : "void"
+
+  if role === "func" && peek(src.cursor) === ":"
+    advance(mut src.cursor)
+    readType(mut src, mut result)
   end
-  mut decls.push(Decl(key: key, name: name, role: role, exposed: exposed, asynchronous: asynchronous, simpleReturn: role === "func" && !asynchronous && simpleReturn(src.cursor, start, modes), names: names, defaults: defaults, types: types, modes: modes, result: result, start: start, finish: src.cursor.pos, token: t));
+
+  if predicate && result !== "bool"
+    complain(t, "BLAST_PREDICATE A question must return bool.")
+  end
+
+  const start = src.cursor.pos
+
+  if role === "func"
+    skipBody(mut src.cursor)
+  end
+
+  mut decls.push(Decl(
+    key: key,
+    name: name,
+    role: role,
+    exposed: exposed && !primary,
+    primary,
+    hidden: hidden,
+    params: params,
+    privateFields: privateFields,
+    variants,
+    asynchronous: asynchronous,
+    simpleReturn: role === "func" && !asynchronous && simpleReturn(src.cursor, start, modes),
+    names: names,
+    sites,
+    defaults: defaults,
+    types: types,
+    modes: modes,
+    result: result,
+    start: start,
+    finish: src.cursor.pos,
+    token: t
+  ))
+
+  while src.bindings.length > scope
+    mut src.bindings.dropLast()
+  end
 end
 
 func collectTest(mut c: Cursor, mut decls: Decl[])
-  const t = token(c);
-  advance(mut c);
-  const name = decoded(token(c));
-  const key = t.file + "::test::" + name;
-  if (trim(name) === "" || findDecl(decls, key) >= 0)
-    complain(t, "Use a unique, nonempty test name.");
+  const t = token(c)
+
+  advance(mut c)
+
+  const name = decoded(token(c))
+  const key = t.file + "::test::" + name
+
+  if trim(name) === "" || findDecl(decls, key) >= 0
+    complain(t, "Use a unique, nonempty test name.")
   end
-  validateTestName(name, t);
-  advance(mut c);
-  need(mut c, "do");
-  const start = c.pos;
-  skipBody(mut c);
-  let names: string[] = [];
-  let modes: bool[] = [];
-  let defaults: Token[] = [];
-  mut decls.push(Decl(key: key, name: name, role: "test", exposed: false, simpleReturn: false, names: names, defaults: defaults, types: names, modes: modes, result: "void", start: start, finish: c.pos, token: t));
+
+  validateTestName(name, t)
+  advance(mut c)
+  need(mut c, "do")
+
+  const start = c.pos
+
+  skipBody(mut c)
+
+  let names: text[] = []
+  let modes: bool[] = []
+  let defaults: Token[] = []
+
+  mut decls.push(Decl(
+    key: key,
+    name: name,
+    role: "test",
+    exposed: false,
+    privateFields: [],
+    variants: [],
+    simpleReturn: false,
+    names: names,
+    sites: [],
+    defaults: defaults,
+    types: names,
+    modes: modes,
+    result: "void",
+    start: start,
+    finish: c.pos,
+    token: t
+  ))
 end
 
-func validateTestName(name: string, t: Token)
-  let offset = 0;
-  while (offset < byteLength(name))
-    if (byteAt(name, offset) < 32)
-      complain(t, "Use a single line for the test name.");
+func validateTestName(name: text, t: Token)
+  let offset = 0
+
+  while offset < byteLength(name)
+    if byteAt(name, offset) < 32
+      complain(t, "Use a single line for the test name.")
     end
-    offset += 1;
+
+    offset += 1
   end
 end
 
-export func collect(mut src: Source, mut decls: Decl[], main: bool)
-  while (peek(src.cursor) === "type" || peek(src.cursor) === "func" || peek(src.cursor) === "export" || peek(src.cursor) === "async")
-    collectOne(mut src, mut decls, "", false);
+// Inline defaults and a separate "export default Name" select the same
+// declaration. A named export is independent of that choice.
+export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
+  bindImports(mut src, decls, core)
+
+  let chosen: Token? = nil
+
+  while (
+    peek(src.cursor) === "type" ||
+    peek(src.cursor) === "enum" ||
+    peek(src.cursor) === "func" ||
+    peek(src.cursor) === "export" ||
+    peek(src.cursor) === "async" ||
+    (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
+  )
+    if peek(src.cursor) === "test"
+      collectTest(mut src.cursor, mut decls)
+
+      continue
+    end
+
+    const tokens = src.cursor.tokens
+    const pos = src.cursor.pos
+
+    if peek(src.cursor) === "export" && tokens[pos + 1].raw === "default"
+      const next = tokens[pos + 2]
+
+      if chosen.present?
+        complain(tokens[pos + 1], "BLAST_EXPORT Choose just one default export per file.")
+      end
+
+      if !["func", "type", "enum", "async"].contains?(next.raw)
+        advance(mut src.cursor)
+        advance(mut src.cursor)
+        identifier(src.cursor)
+
+        chosen = next
+
+        advance(mut src.cursor)
+        need(mut src.cursor, ";")
+
+        continue
+      end
+    end
+
+    collectOne(mut src, mut decls, "", false, false, nil)
+
+    const collected = decls[decls.length - 1]
+
+    if collected.primary
+      chosen = collected.token
+    end
   end
-  let c = src.cursor;
-  while (peek(c) !== "")
-    const word = peek(c);
-    if (word === "test" && c.tokens[c.pos + 1].kind === "string")
-      collectTest(mut c, mut decls);
-    else if (!main)
-      complain(token(c), "BLAST_INITIALIZER Imported modules can only declare types, functions and tests.");
+
+  if const at = chosen
+    const key = moduleKey(src.file, at.raw)
+    const index = findDecl(decls, key)
+
+    if index < 0
+      complain(at, "BLAST_EXPORT Choose a function, type or enum declared in this file.")
+    end
+
+    if !decls[index].primary
+      decls[index].primary = true
+
+      if src.indexed
+        mut src.annotations.push(Binding(module: src.file, name: at.raw, key, token: at))
+      end
+    end
+  end
+
+  let c = src.cursor
+
+  while peek(c) !== ""
+    const word = peek(c)
+
+    if word === "test" && c.tokens[c.pos + 1].kind === "string"
+      collectTest(mut c, mut decls)
+    else if !main
+      complain(
+        token(c),
+        "BLAST_INITIALIZER Imported modules can only declare types, functions and tests."
+      )
     else
-      advance(mut c);
-      if (word === "if" || word === "do" || word === "for" || word === "while")
-        skipBody(mut c);
+      const block = word === "if" || word === "do" || word === "for" || word === "while" ||
+        startsMatch(c.tokens, c.pos)
+
+      advance(mut c)
+
+      if block
+        skipBody(mut c)
       end
     end
   end
 end
 
-export func validateImports(src: Source, decls: Decl[])
-  for (const binding of src.bindings)
-    if (startsWith(binding.key, "std:"))
-      if (primitive(binding.key).length === 0)
-        complain(binding.token, "BLAST_PROVIDER Unknown standard function " + binding.key + ".");
+func publicNames(module: text, decls: Decl[]): text[]
+  if module.startsWith?("std:") && standardFile(module).empty?
+    return standardNames(module)
+  end
+
+  return decls.select { |decl| decl.exposed && decl.token.file === module }.map { |decl| decl.name }
+end
+
+func missingDefault(binding: Binding, decls: Decl[])
+  const names = publicNames(binding.module, decls)
+
+  if names.empty?
+    if binding.module.startsWith?("std:")
+      complain(binding.token, "BLAST_PROVIDER Unknown standard module " + binding.module + ".")
+    end
+
+    complain(
+      binding.token,
+      "BLAST_EXPORT This file exports nothing. Mark one declaration with export default to import it here."
+    )
+  end
+
+  const same = names.contains?(binding.name)
+
+  if same || names.length === 1
+    const name = same ? binding.name : names[0] + " as " + binding.name
+    const replacement = "{ " + name + " }"
+
+    propose(
+      binding.token,
+      "types",
+      "BLAST_EXPORT",
+      "This module has no default. Use " + replacement + " for the named export.",
+      replacement
+    )
+  end
+
+  complain(
+    binding.token,
+    "BLAST_EXPORT This module has no default. Select named exports in braces."
+  )
+end
+
+func namedDefault(src: Source, binding: Binding)
+  const message = "This is the default export. Put the local name directly after the module path."
+  const tokens = src.cursor.tokens
+
+  // Removing braces is safe only for a single item. Leave a group with
+  // comments or other imports for the programmer to arrange.
+  for i of 2..<src.cursor.pos
+    if tokens[i].offset !== binding.token.offset || tokens[i - 2].kind !== "string" ||
+      tokens[i - 1].raw !== "{"
+      continue
+    end
+
+    let last = i + (binding.alias.nil? ? 1 : 3)
+
+    if tokens[last].raw === ","
+      last += 1
+    end
+
+    if tokens[last].raw === "}"
+      const first = tokens[i - 1]
+      const raw = sliceBytes(src.text, first.offset, tokens[last].offset + 1)
+
+      if !raw.contains?("/")
+        propose(first.with(raw), "types", "BLAST_EXPORT", message, binding.name)
       end
+    end
+
+    break
+  end
+
+  complain(binding.token, "BLAST_EXPORT " + message)
+end
+
+// Dependencies have already been collected. Resolve local names before
+// reading signatures so every use, including a type, gets the same key.
+func bindImports(mut src: Source, decls: Decl[], core: bool)
+  for slot in src.bindings
+    const binding = src.bindings[slot]
+    const local = binding.alias ?? binding.token
+
+    if reserved(binding.name)
+      complain(local, "BLAST_NAME " + binding.name + " is built in. Choose a different local name.")
+    end
+
+    let result = ""
+
+    if binding.primary
+      if const target = decls.find { |decl| decl.primary && decl.token.file === binding.module }
+        src.bindings[slot].key = target.key
+        result = target.result
+      else
+        missingDefault(binding, decls)
+      end
+    else if startsWith(binding.module, "std:") && standardFile(binding.module) === ""
+      const transport = src.standard && src.file === "std:http" &&
+        startsWith(binding.key, "std:internal::http")
+
+      const fields = primitive(binding.key)
+
+      if (!core && !transport && startsWith(binding.key, "std:internal::")) || fields.empty?
+        misspelled(
+          binding.token,
+          "BLAST_PROVIDER",
+          "Unknown standard function " + binding.key + ".",
+          standardNames(binding.module)
+        )
+      end
+
+      result = fields[2]
     else
-      const i = findDecl(decls, binding.key);
-      if (i < 0 || !decls[i].exposed)
-        complain(binding.token, "BLAST_EXPORT This declaration is private or missing.");
+      const i = findDecl(decls, binding.key)
+
+      if i < 0 || !decls[i].exposed
+        if i >= 0 && decls[i].primary
+          namedDefault(src, binding)
+        end
+
+        misspelled(
+          binding.token,
+          "BLAST_EXPORT",
+          "This declaration is private or missing.",
+          publicNames(binding.module, decls)
+        )
       end
+
+      result = decls[i].result
+    end
+
+    if optional(binding.name) && result !== "bool"
+      complain(
+        local,
+        "BLAST_PREDICATE Only a function returning bool can have a question mark in its name."
+      )
     end
   end
 end

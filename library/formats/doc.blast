@@ -1,0 +1,167 @@
+import "std:bits" { bitAnd }
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:text" { byteLength, sliceBytes }
+
+import "./compound" { openCompound, readStream }
+import "./unicode" { Units, appendUnit, finishUnits }
+
+// A field contains an instruction and, optionally, a stored result.
+// Only the result contributes to the main document's visible text.
+type Story
+  out: Units
+  fields: bool[]
+  hidden: int = 0
+end
+
+func character(mut story: Story, c: int)
+  if c === 0x13
+    if story.fields.length >= 96
+      fail("Word field nesting limit exceeded.")
+    end
+
+    mut story.fields.push(true)
+
+    story.hidden += 1
+  else if c === 0x14 || c === 0x15
+    if story.fields.empty?
+      fail("Unmatched Word field marker.")
+    end
+
+    const last = story.fields.length - 1
+
+    if story.fields[last]
+      story.hidden -= 1
+    end
+
+    if c === 0x15
+      mut story.fields.dropLast()
+    else
+      mut story.fields.setAt(last, false)
+    end
+  else if story.hidden === 0
+    if c === 7 || c === 9
+      appendUnit(mut story.out, 9)
+    else if c === 10 || c === 11 || c === 12 || c === 13 || c === 14
+      appendUnit(mut story.out, 10)
+    else if c === 30
+      appendUnit(mut story.out, 0x2011)
+    else if c === 31
+      appendUnit(mut story.out, 0x00ad)
+    else if c >= 32
+      appendUnit(mut story.out, c)
+    end
+  end
+end
+
+func piece(word: bytes, encoded: int, count: int, mut story: Story)
+  const compressed = bitAnd(encoded, 0x40000000) !== 0
+  const offset = bitAnd(encoded, 0x3fffffff)
+  const start = compressed ? quotient(offset, 2) : offset
+  const width = compressed ? 1 : 2
+
+  if start < 426 || start + count * width > word.length || (compressed && offset % 2 !== 0)
+    fail("Word text piece is outside its stream.")
+  end
+
+  // The compressed form has a small set of punctuation substitutions.
+  const symbols = [
+    0x80, 0x81, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+    0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8d, 0x8e, 0x8f,
+    0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x9d, 0x9e, 0x0178
+  ]
+
+  for i of 0..<count
+    if compressed
+      const c = word[start + i]
+
+      character(mut story, c >= 0x80 && c < 0xa0 ? symbols[c - 0x80] : c)
+    else
+      character(mut story, word.u16LE(start + 2 * i))
+    end
+  end
+end
+
+func mainStory(word: bytes, table: bytes, at: int, length: int, characters: int): text
+  const stop = at + length
+
+  let pos = at
+
+  if stop > table.length || characters > 16 * 1024 * 1024
+    fail("Invalid Word piece table or excessive text length.")
+  end
+
+  while pos + 3 <= stop && table[pos] === 1
+    pos += 3 + table.u16LE(pos + 1)
+  end
+
+  if pos + 9 > stop || table[pos] !== 2
+    fail("Missing Word text piece table.")
+  end
+
+  const size = table.u32LE(pos + 1)
+
+  pos += 5
+
+  if size < 4 || pos + size !== stop || (size - 4) % 12 !== 0 || table.u32LE(pos) !== 0
+    fail("Invalid Word text piece table.")
+  end
+
+  const count = quotient(size - 4, 12)
+  const records = pos + (count + 1) * 4
+
+  let story = Story(out: Units(), fields: [])
+  let read = 0
+
+  for i of 0..<count
+    if read === characters
+      break
+    end
+
+    const next = table.u32LE(pos + (i + 1) * 4)
+    const encoded = table.u32LE(records + i * 8 + 2)
+
+    if next <= read
+      fail("Word text positions must increase.")
+    end
+
+    const limit = next > characters ? characters : next
+
+    piece(word, encoded, limit - read, mut story)
+
+    read = limit
+  end
+
+  if read !== characters || !story.fields.empty?
+    fail("Incomplete Word document text.")
+  end
+
+  const value = finishUnits(story.out)
+
+  if value.endsWith?("\n")
+    return sliceBytes(value, 0, byteLength(value) - 1)
+  end
+
+  return value
+end
+
+export func docText(data: bytes): text
+  const file = openCompound(data)
+  const word = readStream(file, "WordDocument")
+
+  if word.length < 426 || word.u16LE(0) !== 0xa5ec || word.u16LE(2) < 0x00c1 ||
+    word.u16LE(32) !== 14 || word.u16LE(62) !== 22 || word.u16LE(152) < 34
+    fail("Expected a Word 97–2003 document.")
+  end
+
+  const flags = word.u16LE(10)
+
+  if bitAnd(flags, 0x8100) !== 0
+    fail("Encrypted Word documents are unsupported.")
+  end
+
+  const table = readStream(file, bitAnd(flags, 0x200) !== 0 ? "1Table" : "0Table")
+
+  return mainStory(word, table, word.u32LE(418), word.u32LE(422), word.u32LE(76))
+end

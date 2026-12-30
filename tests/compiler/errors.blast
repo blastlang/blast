@@ -1,0 +1,263 @@
+import "std:bytes" { pack }
+import "std:fs" { loadFiles }
+import "std:perf" { liveObjects }
+
+type Pair
+  label: text
+  value: int
+end
+
+func number(input: text): int
+  return int(input)
+end
+
+func convert(input: text, mut events: text[]): text
+  try
+    mut events.push("open")
+
+    return "n=" + text(number(input))
+  catch error
+    mut events.push(error.code)
+
+    return "invalid:" + input
+  finally
+    mut events.push("close")
+  end
+end
+
+func nested(mut events: text[]): int
+  try
+    try
+      throw "broken"
+    catch first
+      mut events.push("caught")
+
+      throw first
+    finally
+      mut events.push("inside")
+    end
+  catch second
+    mut events.push(second.message)
+
+    return second.line
+  finally
+    mut events.push("outside")
+  end
+end
+
+func interrupted(): text
+  try
+    return "saved " + text(42)
+  finally
+    throw "close failed"
+  end
+end
+
+async func load(id: int): text
+  const result = "task " + text(id)
+
+  if id > 0
+    throw result
+  end
+
+  return result
+end
+
+func failures(i: int)
+  const input = "bad" + text(i)
+
+  if i % 5 === 0
+    const partial = Pair(label: "working" + text(i), value: number(input))
+
+    print(partial.value)
+  else if i % 5 === 1
+    const partial = ["kept" + text(i), text(number(input))]
+
+    printJSON(partial)
+  else if i % 5 === 2
+    printJSON({status: input, value: number(input)})
+  else if i % 5 === 3
+    print(`reading ${input}: ${number(input)}`)
+  else
+    const labels = ["1", "2", input].map { |item| text(number(item)) }
+
+    printJSON(labels)
+  end
+end
+
+func recover(message: text): Error
+  try
+    throw message
+  catch error
+    return error
+  end
+end
+
+test "return preserves its value while cleanup runs exactly once" do
+  let events: text[] = []
+
+  const success = convert("42", mut events)
+  const failure = convert("wrong", mut events)
+
+  expect(success).toEqual("n=42")
+  expect(failure).toEqual("invalid:wrong")
+  expect(events).toEqual(["open", "close", "open", "BLAST_INPUT", "close"])
+end
+
+test "rethrow preserves the original source and runs nested cleanup in order" do
+  let events: text[] = []
+
+  const line = nested(mut events)
+
+  expect(line).toEqual(31)
+  expect(events).toEqual(["caught", "inside", "broken", "outside"])
+end
+
+test "a failing finally releases a pending result" do
+  let reason = ""
+
+  try
+    print(interrupted())
+  catch error
+    reason = error.message
+
+    expect(error.task).toEqual(nil)
+  end
+
+  expect(reason).toEqual("close failed")
+end
+
+test "break and continue still run finally" do
+  let events: int[] = []
+
+  for n of [1, 2, 3, 4]
+    try
+      if n === 1
+        continue
+      end
+
+      if n === 3
+        break
+      end
+
+      mut events.push(n * 10)
+    finally
+      mut events.push(n)
+    end
+  end
+
+  expect(events).toEqual([1, 20, 2, 3])
+end
+
+test "partial expressions release all owners after each caught failure" do
+  let count = 0
+
+  const before = liveObjects()
+
+  500.times do |i|
+    try
+      failures(i)
+    catch error
+      if error.code === "BLAST_INPUT"
+        count += 1
+      end
+    end
+  end
+
+  expect(count).toEqual(500)
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "the first failing task in input order wins after all workers finish" do
+  let count = 0
+
+  const before = liveObjects()
+
+  10.times do
+    try
+      const [first, second, third] = await parallel(load(0), load(1), load(2))
+
+      print(first)
+    catch error
+      expect(error.task).toEqual(1)
+      expect(error.message).toEqual("task 1")
+    finally
+      count += 1
+    end
+  end
+
+  expect(count).toEqual(10)
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "an error keeps its fields after leaving the catch block" do
+  const before = liveObjects()
+
+  expect(recover("read" + text(5)).message).toEqual("read5")
+  expect(text(recover("format"))).toEqual("format")
+  expect(recover("missing").task).toEqual(nil)
+  expect(liveObjects() - before).toEqual(0)
+
+  const error = recover("bad row")
+
+  expect(error.code).toEqual("BLAST_FAILURE")
+  expect(error.file).toEqual("errors.blast")
+  expect(error.column).toEqual(5)
+  expect(toJSON(error)).toEqual(`{"code":"BLAST_FAILURE","message":"bad row","hint":"Review the failing operation.","file":"errors.blast","line":90,"column":5,"task":null}`)
+end
+
+test "catch releases native buffers built before validation failed" do
+  let caught = 0
+
+  const before = liveObjects()
+
+  try
+    const data = pack([1, 300])
+
+    print(data.length)
+  catch error
+    expect(error.code).toEqual("BLAST_RANGE")
+
+    caught += 1
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+
+  try
+    const files = loadFiles(["examples/hello.blast", "examples/hello.blast"])
+
+    print(files.length)
+  catch error
+    expect(error.code).toEqual("BLAST_FILE_KEY")
+
+    caught += 1
+  end
+
+  expect(caught).toEqual(2)
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "unrepresentable range lengths and invalid indexes are recoverable" do
+  const all = -9223372036854775808..9223372036854775807
+  const before = liveObjects()
+
+  let length = ""
+  let missing = ""
+
+  try
+    print(all.length)
+  catch error
+    length = error.code
+  end
+
+  try
+    print((3..<8)[5])
+  catch error
+    missing = error.code
+  end
+
+  expect(length).toEqual("BLAST_OVERFLOW")
+  expect(missing).toEqual("BLAST_INDEX")
+  expect(liveObjects() - before).toEqual(0)
+end

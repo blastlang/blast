@@ -8,15 +8,15 @@ Save this example as `ship.blast`. The last available item can ship. Asking for 
 
 ```blast
 func canShip(available: int, requested: int): bool
-  return requested > 0 && requested <= available;
+  return requested > 0 && requested <= available
 end
 
 test "the last item can ship" do
-  expect(canShip(1, 1)).toEqual(true);
+  expect(canShip(1, 1)).toEqual(true)
 end
 
 test "the order exceeds stock" do
-  expect(canShip(1, 2)).toEqual(false);
+  expect(canShip(1, 2)).toEqual(false)
 end
 ```
 
@@ -33,3 +33,23 @@ Run `./blast test --mutate ship.blast`. The second test catches a function that 
 `test` runs test blocks separately from top-level script statements. The compiler rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and [some aliases](../tests/ui/testing/alias.blast). A test that reaches its end without an assertion fails. `--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
+
+## Test files
+
+`blast test` and `blast verify` set `BLAST_TEST_DIR` to an empty temporary directory. Test blocks in a process share it. Each mutation starts with a fresh directory. The launcher removes these directories when the command finishes.
+
+```blast
+import "std:io" { readText, writeText }
+import "std:process" { envOr }
+
+test "a note keeps its line break" do
+  const folder = envOr("BLAST_TEST_DIR", "")
+
+  expect(folder.empty?).toEqual(false)
+
+  const path = folder + "/note.txt"
+
+  writeText(path, "First\nSecond")
+  expect(readText(path)).toEqual("First\nSecond")
+end
+```

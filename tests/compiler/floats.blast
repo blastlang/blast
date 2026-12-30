@@ -1,0 +1,174 @@
+import "std:bits" { floatBits }
+import "std:math" {
+  atan2, ceil, cos, exp, floor, hypot, log, log2, log10, parseFloat, pow,
+  round, sin, sqrt, tan, trunc
+}
+
+type Point
+  x: float
+  y: float = -4f
+  weight: float?
+
+  func distance(): float
+    return hypot(this.x, this.y)
+  end
+end
+
+async func square(x: float): float
+  return x * x
+end
+
+func conversion(input: text): text
+  try
+    return text(float(input))
+  catch error
+    return error.code
+  end
+end
+
+func rejected(which: int): text
+  try
+    if which === 0
+      return text(1f / 0f)
+    else if which === 1
+      return text(1f % -0.0f)
+    else if which === 2
+      return text(1e308f * 2f)
+    else if which === 3
+      return text(int(1.75f))
+    else if which === 4
+      return text(int(9_223_372_036_854_775_808f))
+    else if which === 5
+      return text(float(9_007_199_254_740_993))
+    else if which === 6
+      return text(float(9_223_372_036_854_775_807))
+    else if which === 7
+      return text(sqrt(-1f))
+    else if which === 8
+      return text(log(0f))
+    else if which === 9
+      return text(pow(-2f, 0.5f))
+    else if which === 10
+      return text(atan2(0f, 0f))
+    end
+
+    return text(exp(1_000f))
+  catch error
+    return error.code
+  end
+end
+
+test "fractional literals remain exact unless given the float suffix" do
+  const price = 0.1 + 0.2
+  const approximate = 0.1f + 0.2f
+  const tiny = 5e-324f
+  const huge = 1.7976931348623157e308f
+
+  expect(price).toEqual(0.3)
+  expect(floatBits(approximate)).toEqual(0x3fd3333333333334)
+  expect(approximate > 0.3f).toEqual(true)
+  expect(floatBits(tiny)).toEqual(1)
+  expect(floatBits(huge)).toEqual(0x7fefffffffffffff)
+  expect(text(huge)).toEqual("1.7976931348623157e308")
+  expect(text(approximate)).toEqual("0.30000000000000004")
+  expect(text(-0f)).toEqual("0")
+  expect(floatBits(-0.0f)).toEqual(0)
+  expect(floatBits(tiny / 2f)).toEqual(0)
+  expect(floatBits(1e-300f)).toEqual(0x01a56e1fc2f8f359)
+end
+
+test "compound operations, comparisons and conversions preserve types" do
+  let x: float = 1.0_5E+1f
+
+  x /= 2f
+  x += 1.25f
+  x *= -2f
+  x -= -1f
+  x %= 5f
+
+  expect(x).toEqual(-2f)
+  expect(x < -1f).toEqual(true)
+  expect(x > -1f).toEqual(false)
+  expect(x <= -2f).toEqual(true)
+  expect(x >= -2f).toEqual(true)
+  expect(x !== 0f).toEqual(true)
+  expect(-x).toEqual(2f)
+  expect(+x).toEqual(-2f)
+  expect(float(0.125)).toEqual(0.125f)
+  expect(float(-9223372036854775808)).toEqual(-9223372036854775808f)
+  expect(int(-9223372036854775808f)).toEqual(-9223372036854775808)
+  expect(int(9_223_372_036_854_774_784f)).toEqual(9_223_372_036_854_774_784)
+  expect(int(float(9_007_199_254_740_994))).toEqual(9_007_199_254_740_994)
+end
+
+test "text conversions distinguish an invalid value from zero" do
+  const invalid = [
+    "", " ", " 1", "1 ", "-.", ".3", "0.", "--1", "1+", "4e", "4e-",
+    "1_0", "0x1p2", "1.2f", "nan", "-NaN", "inf", "-Infinity", "1\u00002",
+    "1e309", "-1e-324"
+  ]
+
+  for input of invalid
+    expect(parseFloat(input)).toEqual(nil)
+    expect(conversion(input)).toEqual("BLAST_FLOAT")
+  end
+
+  expect(parseFloat("0")).toEqual(0f)
+  expect(parseFloat("-0e900")).toEqual(0f)
+  expect(parseFloat("+3.125e-1")).toEqual(0.3125f)
+  expect(float("5e-324")).toEqual(5e-324f)
+  expect(float("0012.5")).toEqual(12.5f)
+end
+
+test "invalid arithmetic and inexact integer conversions are catchable" do
+  expect(rejected(0)).toEqual("BLAST_ZERO")
+  expect(rejected(1)).toEqual("BLAST_ZERO")
+  expect(rejected(2)).toEqual("BLAST_OVERFLOW")
+  expect(rejected(3)).toEqual("BLAST_INEXACT")
+  expect(rejected(4)).toEqual("BLAST_OVERFLOW")
+  expect(rejected(5)).toEqual("BLAST_INEXACT")
+  expect(rejected(6)).toEqual("BLAST_INEXACT")
+  expect(rejected(7)).toEqual("BLAST_DOMAIN")
+  expect(rejected(8)).toEqual("BLAST_DOMAIN")
+  expect(rejected(9)).toEqual("BLAST_DOMAIN")
+  expect(rejected(10)).toEqual("BLAST_DOMAIN")
+  expect(rejected(11)).toEqual("BLAST_OVERFLOW")
+end
+
+test "float values travel through records, optionals, lists and tasks" do
+  const point = Point(x: 3f, weight: 0f)
+  const zero = Point(x: -0f)
+  const empty: float[] = []
+  const xs = [-2.5f, 0.5f, 4f]
+  const [a, b] = await parallel(square(3f), square(4f))
+
+  expect(point.distance()).toEqual(5f)
+  expect(point.weight).toEqual(0f)
+  expect(zero.weight).toEqual(nil)
+  expect(zero).toEqual(Point(x: 0f))
+  expect(toJSON(point)).toEqual(`{"x":3,"y":-4,"weight":0}`)
+  expect(empty.sum).toEqual(0f)
+  expect(xs.sum).toEqual(2f)
+  expect(xs.sum { |n| n * n }).toEqual(22.5f)
+  expect(xs.find { |n| n > 0f }).toEqual(0.5f)
+  expect(xs.contains?(0.5f)).toEqual(true)
+  expect(sqrt(a + b)).toEqual(5f)
+end
+
+test "common math functions keep the result in the float domain" do
+  expect(sqrt(16f)).toEqual(4f)
+  expect(pow(2f, -3f)).toEqual(0.125f)
+  expect(sin(0f)).toEqual(0f)
+  expect(cos(0f)).toEqual(1f)
+  expect(tan(0f)).toEqual(0f)
+  expect(atan2(0f, 1f)).toEqual(0f)
+  expect(log(1f)).toEqual(0f)
+  expect(log2(1024f)).toEqual(10f)
+  expect(log10(100f)).toEqual(2f)
+  expect(exp(0f)).toEqual(1f)
+  expect(floor(-3.2f)).toEqual(-4f)
+  expect(ceil(-3.2f)).toEqual(-3f)
+  expect(trunc(-3.9f)).toEqual(-3f)
+  expect(round(-3.5f)).toEqual(-4f)
+  expect(round(3.5f)).toEqual(4f)
+end

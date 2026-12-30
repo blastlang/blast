@@ -1,0 +1,57 @@
+import "std:bits" { floatBits, floatFromBits }
+import "std:bytes" { fromText, joinBytes, pack }
+
+func failure(data: bytes, width: int, at: int): text
+  try
+    if width === 4
+      return text(data.f32BE(at))
+    end
+
+    return text(data.f64LE(at))
+  catch error
+    return error.code
+  end
+end
+
+test "byte offsets support both orders without alignment assumptions" do
+  const bytes = pack([255, 1, 2, 3, 4, 5, 6, 7, 8])
+  const high = pack([128, 0, 0, 0, 0, 0, 0, 0])
+
+  expect(bytes.u16LE(1)).toEqual(0x0201)
+  expect(bytes.u16BE(1)).toEqual(0x0102)
+  expect(bytes.u32LE(5)).toEqual(0x08070605)
+  expect(bytes.u32BE(5)).toEqual(0x05060708)
+  expect(bytes.i64LE(1)).toEqual(0x0807060504030201)
+  expect(bytes.i64BE(1)).toEqual(0x0102030405060708)
+  expect(high.i64BE(0)).toEqual(-9223372036854775808)
+  expect(high.i64LE(0)).toEqual(128)
+  expect(bytes.validUtf8?).toEqual(false)
+  expect(bytes.findByte(6, 0)).toEqual(6)
+  expect(bytes.slice(1, 3)).toEqual(pack([1, 2]))
+  expect(joinBytes([fromText("A"), fromText("🚀")]).text()).toEqual("A🚀")
+end
+
+test "binary floating point is finite, including subnormal inputs" do
+  const word = pack([0, 0, 192, 63])
+  const wide = pack([0, 0, 0, 0, 0, 0, 248, 191])
+
+  expect(word.f32LE(0)).toEqual(1.5f)
+  expect(pack([63, 192, 0, 0]).f32BE(0)).toEqual(1.5f)
+  expect(wide.f64LE(0)).toEqual(-1.5f)
+  expect(pack([191, 248, 0, 0, 0, 0, 0, 0]).f64BE(0)).toEqual(-1.5f)
+  expect(floatFromBits(1)).toEqual(5e-324f)
+  expect(floatBits(floatFromBits(-9223372036854775808))).toEqual(0)
+  expect(failure(pack([127, 128, 0, 0]), 4, 0)).toEqual("BLAST_FLOAT")
+  expect(failure(pack([0, 0, 0, 0, 0, 0, 248, 127]), 8, 0)).toEqual("BLAST_FLOAT")
+end
+
+test "the last complete value fits and partial reads fail" do
+  const bytes = pack([0, 0, 0, 0, 0, 0, 0, 0])
+
+  expect(failure(bytes, 4, 4)).toEqual("0")
+  expect(failure(bytes, 4, 5)).toEqual("BLAST_INDEX")
+  expect(failure(bytes, 8, 0)).toEqual("0")
+  expect(failure(bytes, 8, -1)).toEqual("BLAST_INDEX")
+  expect(failure(bytes, 8, 1)).toEqual("BLAST_INDEX")
+  expect(failure(bytes, 4, 9223372036854775807)).toEqual("BLAST_INDEX")
+end

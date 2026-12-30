@@ -1,0 +1,212 @@
+import "std:io" { fail, readText, writeText }
+import "std:json" { parseJSON }
+import "std:text" { sliceBytes }
+
+// Editors count UTF-16 units. Blast slices UTF-8 bytes.
+func byteOffset(source: text, location: JSON): int
+  const target = location.offset.int()
+
+  let offset = 0
+  let units = 0
+  let line = 1
+  let lineStart = 0
+
+  for char of source.chars()
+    if units >= target
+      break
+    end
+
+    units += char.byteLength === 4 ? 2 : 1
+    offset += char.byteLength
+
+    if char === "\n"
+      line += 1
+      lineStart = units
+    end
+  end
+
+  if units !== target
+    fail("The suggested edit cuts a character or runs past the source.")
+  end
+
+  if location.line.int() !== line || location.column.int() !== units - lineStart + 1
+    fail("The line and column disagree with the edit offset.")
+  end
+
+  return offset
+end
+
+func applyEdit(source: text, report: JSON): text
+  const issue = report.diagnostics[0]
+  const verified = issue.get("fix")?.get("verified")?.text() ?? ""
+
+  if issue.code.text() !== "BLAST_QUERY" || verified !== "types"
+    fail(`Expected a verified collection edit for ${report.file.text()}.`)
+  end
+
+  const edit = issue.fix
+  const start = byteOffset(source, edit.range.start)
+  const stop = byteOffset(source, edit.range.end)
+  const before = sliceBytes(source, 0, start)
+  const after = sliceBytes(source, stop, source.byteLength)
+
+  return before + edit.text.text() + after
+end
+
+const folder = args[0]
+const prepare = args[1] === "prepare"
+
+let rows: text[by text] = []
+let translating = false
+
+for line of readText("docs/TYPESCRIPT.md").lines()
+  if line === "| TypeScript habit | Blast |"
+    translating = true
+  else if translating && !line.startsWith?("|")
+    break
+  else if translating && line.startsWith?("| `")
+    const cells = line.split("`")
+
+    if cells.length !== 5 || rows.has?(cells[1])
+      fail(`Invalid or repeated translation in docs/TYPESCRIPT.md near ${cells[1]}`)
+    end
+
+    mut rows.setAt(cells[1], cells[3].replaceAll("\\|", "|"))
+  end
+end
+
+const imports = rows.get("import { total } from \"./orders\"") ?? throw "Missing import example."
+const primary = rows.get("import Foo from \"./bar\"") ?? throw "Missing default import example."
+const mixed = rows.get("import Card, { label as title } from \"./bar\"") ?? throw "Missing combined import."
+const alias = rows.get("import { total as count } from \"./orders\"") ?? throw "Missing named alias."
+const empty = rows.get("const ids: string[] = []") ?? throw "Missing empty list example."
+const twice = rows.get("const twice = (n: number) => n * 2") ?? throw "Missing block example."
+const mapped = rows.get("values.map(twice)") ?? throw "Missing function example."
+const copy = rows.get("{ ...task, done: true }") ?? throw "Missing copy example."
+const read = rows.get("JSON.parse(raw) as Task") ?? throw "Missing typed input example."
+const present = rows.get("name !== undefined") ?? throw "Missing presence example."
+const absent = rows.get("name === undefined") ?? throw "Missing absence example."
+const array = rows.get("Array.isArray(data)") ?? throw "Missing JSON question."
+
+const setup = `import "std:json" { parseJSON }
+
+${primary}
+${mixed}
+${imports}
+${alias}
+
+type Task
+  title: text
+  done: bool = false
+end
+
+type Item
+  id: int
+  name: text
+  active: bool
+  price: int
+end
+
+type Order
+  lines: int[]
+end
+
+test "translate the TypeScript guide" do
+  ${empty}
+  ${twice}
+
+  const values = [1, -2, 3]
+  const task = Task(title: "Ship")
+  const raw = "{\\"title\\":\\"Ship\\"}"
+
+  expect(${mapped}).toEqual([2, -4, 6])
+  expect(${copy}).toEqual(Task(title: "Ship", done: true))
+  expect(${read}).toEqual(task)
+  expect(task.done).toEqual(false)
+
+  const items: Item[] = [
+    {id: 1, name: "Tea", active: false, price: 7},
+    {id: 2, name: "Café 🪐", active: true, price: 5}
+  ]
+
+  const orders: Order[] = [{lines: [2, 4]}, {lines: []}, {lines: [3]}]
+
+  expect(total(ids)).toEqual(0)
+  expect(count(["abc"])).toEqual(1)
+  expect(Foo(name: "Bar").name).toEqual("Bar")
+  expect(title(Card(name: "Oak"))).toEqual("Oak")
+
+  for id of [2, 9]
+    const value = id === 2 ? items[1] : Item(id, name: "Coffee", active: true, price: 8)
+    const name: text? = id === 2 ? "" : nil
+    const data = id === 2 ? JSON([]) : JSON({})
+
+    expect(${present}).toEqual(id === 2)
+    expect(${absent}).toEqual(id === 9)
+    expect(${array}).toEqual(id === 2)
+
+`
+
+const answers = [
+  "items.filter": "[items[1]]",
+  "items.map": "[0, 5]",
+  "orders.flatMap": "[2, 4, 3]",
+  "items.some": "true",
+  "items.every": "false",
+  "items.includes": "id === 2",
+  "items.find": "id === 2 ? \"Café 🪐\" : \"Unknown\""
+]
+
+if rows.length !== answers.length + 12
+  fail("Check every translation in docs/TYPESCRIPT.md.")
+end
+
+if prepare
+  const orders = "export func total(ids: text[]): int\n  return ids.length\nend\n"
+
+  writeText(folder + "/orders.blast", orders)
+
+  const widget = `export default type Widget
+  name: text
+end
+
+export func label(item: Widget): text
+  return item.name
+end
+`
+
+  writeText(folder + "/bar.blast", widget)
+end
+
+const closing = "  end\nend\n"
+
+let assertions = ""
+
+for method in answers
+  const input = rows.keys().find { |key| key.startsWith?(method + "(") } ?? throw `Missing ${method}`
+  const path = folder + "/query-" + method
+  const tail = `).toEqual(${answers[method]})\n`
+  const source = setup + "    expect(" + input + tail + closing
+
+  if prepare
+    writeText(path + ".blast", source)
+
+    continue
+  end
+
+  if readText(path + ".blast") !== source
+    fail(`The checker changed ${method} in place.`)
+  end
+
+  const edited = applyEdit(source, parseJSON(readText(path + ".json")))
+
+  if edited !== setup + "    expect(" + rows[input] + tail + closing
+    fail(`The suggested edit for ${method} differs from docs/TYPESCRIPT.md.`)
+  end
+
+  assertions += sliceBytes(edited, setup.byteLength, edited.byteLength - closing.byteLength)
+end
+
+if !prepare
+  writeText(folder + "/checked.blast", setup + assertions + closing)
+end

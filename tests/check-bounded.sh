@@ -16,56 +16,85 @@ grep -qF '"source":"'"$(blast_digest < tests/compiler/bounded.blast)"'"' "$work/
 nm -u "$work/sensor.o" > "$work/undefined"
 test ! -s "$work/undefined"
 ./blast emit --profile bounded bench/sensor.blast > "$work/ir"
-if grep -Eq '@(rt_|bl_|malloc|calloc|free|memcpy|blast\.f|main\()' "$work/ir"; then exit 1; fi
-./blast build --profile bounded --emit llvm bench/sensor.blast -o "$work/exported.ll" > /dev/null
-cmp "$work/ir" "$work/exported.ll"
+if grep -Eq '(^  (.* = )?call |^func (bl_|rt_|blast_main))' "$work/ir"; then exit 1; fi
+./blast build --profile bounded --emit ir bench/sensor.blast -o "$work/exported.ir" > /dev/null
+cmp "$work/ir" "$work/exported.ir"
 ./blast build --profile bounded --emit asm bench/sensor.blast -o "$work/exported.s" > /dev/null
 grep -q 'blast_classify:' "$work/exported.s"
 
+# Call the public ABI from another language. Make the destination unaligned
+# and compare its two neighboring bytes as well as the complete result.
 awk '
+  function integer(value) {
+    if (value=="-9223372036854775808") return "INT64_MIN"
+    if (value !~ /^-?[0-9]+$/) exit 2
+    return "(int64_t)" value "LL"
+  }
   BEGIN {
-    print "define i32 @main() {"
-    print "entry:"
-    print "  %bytes = alloca [16 x i8], align 8"
-    print "  %out = getelementptr i8, ptr %bytes, i64 1"
+    print "#include <stdint.h>\n#include <string.h>"
+    print "int main(void) {"
+    print "  unsigned char storage[16], expected[16];"
+    print "  void *out = storage + 1;"
+    print "  int64_t sentinel = 987654321, value;"
   }
   {
     if ($1!~/^[a-z]+$/ || NF<3) exit 1
-    n=NR
-    if (!($1 in arity)) arity[$1]=NF-3
+    if (!($1 in arity)) {
+      arity[$1]=NF-3
+      args=""
+      for (i=4;i<=NF;i++) args=args "int64_t, "
+      print "  extern int blast_" $1 "(" args "void *);"
+    }
     if (arity[$1]!=NF-3) exit 2
-    addr=($3=="null"?"null":"%out")
-    expected=($3=="unchanged" || $3=="null"?"987654321":$3)
-    print "  store i64 987654321, ptr %out, align 1"
+    addr=($3=="null"?"NULL":"out")
+    result=($3=="unchanged" || $3=="null"?"sentinel":integer($3))
+    print "  memset(storage, 0xa5, sizeof storage);"
+    print "  memcpy(out, &sentinel, 8);"
+    print "  memcpy(expected, storage, sizeof expected);"
+    print "  value = " result ";"
+    print "  memcpy(expected + 1, &value, 8);"
     args=""
-    for (i=4;i<=NF;i++) args=args "i64 " $i ", "
-    print "  %s" n " = call i32 @blast_" $1 "(" args "ptr " addr ")"
-    print "  %a" n " = icmp eq i32 %s" n ", " $2
-    print "  %v" n " = load i64, ptr %out, align 1"
-    print "  %b" n " = icmp eq i64 %v" n ", " expected
-    print "  %ok" n " = and i1 %a" n ", %b" n
-    print "  br i1 %ok" n ", label %next" n ", label %failed" n
-    print "failed" n ":\n  ret i32 " n "\nnext" n ":"
+    for (i=4;i<=NF;i++) args=args integer($i) ", "
+    print "  if (blast_" $1 "(" args addr ") != " $2 ") return " NR ";"
+    print "  if (memcmp(storage, expected, sizeof storage)) return " NR ";"
   }
   END {
-    if (NR<45 || NR>254) exit 3
-    print "  ret i32 0\n}"
-    for (name in arity) {
-      args=""
-      for (j=0;j<arity[name];j++) args=args "i64, "
-      print "declare i32 @blast_" name "(" args "ptr)"
-    }
+    if (NR<56 || NR>254) exit 3
+    print "  return 0;\n}"
   }
-' tests/oracles/bounded.txt > "$work/driver.ll"
-clang -Wno-override-module -O2 -c -x ir "$work/driver.ll" -o "$work/driver.o"
-clang "$work/driver.o" "$work/ops.o" "$work/sensor.o" -o "$work/caller"
-result=0
-"$work/caller" || result=$?
-if [ "$result" != 0 ]; then
-  printf 'Failed at bounded vector %s\n' "$result" >&2
-  sed -n "${result}p" tests/oracles/bounded.txt >&2
-  exit 1
-fi
+' tests/oracles/bounded.txt > "$work/driver.c"
+cc -std=c11 -O2 -Wall -Wextra -Werror -c "$work/driver.c" -o "$work/driver.o"
+check_bounded_vectors() {
+  cc "$work/driver.o" "$2" "$3" -o "$work/caller-$1"
+  result=0
+  "$work/caller-$1" || result=$?
+  if [ "$result" != 0 ]; then
+    printf 'Failed at %s bounded vector %s\n' "$1" "$result" >&2
+    sed -n "${result}p" tests/oracles/bounded.txt >&2
+    exit 1
+  fi
+  printf 'Bounded vectors passed for %s.\n' "$1"
+}
+check_bounded_vectors direct "$work/ops.o" "$work/sensor.o"
+./blast build --profile bounded --emit asm tests/compiler/bounded.blast -o "$work/ops.s" >/dev/null
+check_bounded_vectors assembly "$work/ops.s" "$work/exported.s"
+./blast build --profile bounded --emit c tests/compiler/bounded.blast -o "$work/ops.c" >/dev/null
+./blast build --profile bounded --emit c bench/sensor.blast -o "$work/sensor.c" >/dev/null
+for unit in ops sensor; do
+  cc -std=c11 -O2 -fno-strict-aliasing -c "$work/$unit.c" -o "$work/$unit-portable.o"
+done
+check_bounded_vectors portable "$work/ops-portable.o" "$work/sensor-portable.o"
+
+# A freestanding ELF unit has no external dependencies. The matching Linux
+# host can call its exports with the same argument and result convention.
+case "$blast_host" in
+  linux-aarch64|linux-x86_64)
+    target=${blast_host#linux-}-none-elf
+    ./blast build --profile bounded --target "$target" tests/compiler/bounded.blast -o "$work/ops-elf.o" >/dev/null
+    ./blast build --profile bounded --target "$target" bench/sensor.blast -o "$work/sensor-elf.o" >/dev/null
+    check_bounded_vectors "$target" "$work/ops-elf.o" "$work/sensor-elf.o"
+    ;;
+esac
 reject() {
   result=0
   printf '%s\n' "$1" | ./blast build --profile bounded --json - -o "$work/refused.o" > "$work/out" 2> "$work/error" || result=$?
@@ -80,10 +109,14 @@ reject 'export func f(a:int):int return int("4"); end'
 reject 'export func f(a:int):int return a / 2; end'
 reject 'export func f(a:int):int let b:decimal=1; return a; end'
 reject 'export func f(a:string):int return 1; end'
+reject 'export func f<T>(n: int): int return n; end'
+grep -Fq 'A bounded function cannot declare type parameters.' "$work/error"
+reject 'export func f<T>(n: T): T return n; end'
 reject 'export func f(mut a:int):int return a; end'
 reject 'export func f():int return 0; end print(f());'
 reject 'func f():bool return false; end'
-reject 'import { readText } from "std:io"; export func f():int return 123; end'
+reject 'enum Door open, closed end'
+reject 'import "std:io" { readText }; export func f():int return 123; end'
 reject 'export func f(a:int):int if (a>0) return a; end end' BLAST_RETURN
 reject 'export func f():int return false; end' BLAST_TYPE
 for options in 'build --profile bounded --emit exe' 'build --target aarch64-none-elf' 'build --profile bounded --target invalid'; do

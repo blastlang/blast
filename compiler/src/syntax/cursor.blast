@@ -1,57 +1,119 @@
-import { byteLength, findText } from "std:text";
-import { Token, complain, propose } from "./diagnostics";
+import "std:text" { byteLength, findText }
+
+import "./diagnostics" { Token, complain, propose }
 
 export type Cursor
-  tokens: Token[];
-  pos: int;
+  tokens: Token[]
+  pos: int
 end
 
 export func token(c: Cursor): Token
-  return c.tokens[c.pos];
+  return c.tokens[c.pos]
 end
 
-export func peek(c: Cursor): string
-  return token(c).raw;
+export func peek(c: Cursor): text
+  return token(c).raw
 end
 
 export func advance(mut c: Cursor)
-  if (token(c).kind === "eof")
-    complain(token(c), "BLAST_SYNTAX Unexpected end of file.");
+  if token(c).kind === "eof"
+    complain(token(c), "BLAST_SYNTAX Unexpected end of file.")
   end
-  c.pos += 1;
+
+  c.pos += 1
+end
+
+// A newline can end a complete statement. An unfinished expression
+// consumes its next operand before the parser asks for a boundary.
+export func endsStatement(c: Cursor): bool
+  return peek(c) === ";" ||
+    peek(c) === "" ||
+    (c.pos > 0 && token(c).line > c.tokens[c.pos - 1].line)
 end
 
 export func missingSemicolon(c: Cursor)
-  if (c.pos === 0)
-    complain(token(c), "BLAST_SEMICOLON Expected ; after the statement.");
+  if c.pos === 0
+    complain(
+      token(c),
+      "BLAST_SEMICOLON Start a new line or separate the statements with a semicolon."
+    )
   end
-  let at = c.tokens[c.pos - 1];
-  const width = byteLength(at.raw);
-  at.column += width;
-  at.offset += width;
-  at.raw = "";
-  propose(at, "syntax", "BLAST_SEMICOLON", "Expected ; after the statement.", ";");
+
+  let at = c.tokens[c.pos - 1]
+
+  const width = byteLength(at.raw)
+
+  at.column += width
+  at.offset += width
+  at.raw = ""
+
+  propose(
+    at,
+    "syntax",
+    "BLAST_SEMICOLON",
+    "Start a new line or separate the statements with a semicolon.",
+    ";"
+  )
 end
 
-export func need(mut c: Cursor, expected: string)
-  if (peek(c) !== expected)
-    if (expected === ";")
-      missingSemicolon(c);
+export func need(mut c: Cursor, expected: text)
+  if peek(c) !== expected
+    if expected === ";"
+      if endsStatement(c)
+        return
+      end
+
+      missingSemicolon(c)
     end
-    const found = peek(c) === "" ? "the end of the file" : peek(c);
-    complain(token(c), "BLAST_SYNTAX Expected " + expected + ". Found " + found + ".");
+
+    if expected === "end" && (peek(c) === "catch" || peek(c) === "finally")
+      complain(token(c), "BLAST_TRY Close the inner block with end before " + peek(c) + ".")
+    end
+
+    const found = peek(c) === "" ? "the end of the file" : peek(c)
+
+    complain(token(c), "BLAST_SYNTAX Expected " + expected + ". Found " + found + ".")
   end
-  advance(mut c);
+
+  advance(mut c)
 end
 
-export func identifier(c: Cursor): string
-  const t = token(c);
-  if (t.kind !== "name")
-    complain(t, "BLAST_SYNTAX Expected a name.");
+export func identifier(c: Cursor): text
+  const t = token(c)
+
+  if t.kind !== "name"
+    complain(t, "BLAST_SYNTAX Expected a name.")
   end
-  const reserved = "|if|else|while|for|in|of|return|end|mut|func|let|const|true|false|type|do|as|import|export|break|continue|null|await|async|parallel|this|";
-  if (findText(reserved, "|" + t.raw + "|", 0) >= 0)
-    complain(t, "A reserved word cannot be used as a name here.");
+
+  const reserved = "|if|else|while|for|in|of|return|end|mut|func|let|const|try|catch|finally|throw|true|false|type|enum|do|as|import|export|break|continue|null|nil|await|async|parallel|this|"
+
+  if findText(reserved, "|" + t.raw + "|", 0) >= 0
+    complain(t, "A reserved word cannot be used as a name here.")
   end
-  return t.raw;
+
+  return t.raw
+end
+
+// Keep match available as a local, a method or an ordinary function.
+// A match expression starts with a subject on the same line.
+export func startsMatch(tokens: Token[], at: int): bool
+  if tokens[at].raw !== "match"
+    return false
+  end
+
+  if at > 0 &&
+    (tokens[at - 1].raw === "." || tokens[at - 1].raw === "?." || tokens[at - 1].raw === "func")
+    return false
+  end
+
+  const head = tokens[at]
+  const next = tokens[at + 1]
+
+  if next.line !== head.line || next.raw === "of" || next.raw === "in" || next.raw === "as" ||
+    next.raw === "end" || next.raw === "do"
+    return false
+  end
+
+  return next.kind === "name" || next.kind === "string" || next.kind === "number" ||
+    (next.raw === "(" && next.offset > head.offset + 5)
 end

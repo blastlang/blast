@@ -1,133 +1,603 @@
 # Writing Blast
 
-[Run the examples](../README.md#what-works-together) · [Workspaces](WORKSPACES.md) · [Tests](TESTING.md)
+[Run the examples](../README.md#what-works-together) · [Read a file](FILES.md) · [Standard library](../library/README.md) · [Tests](TESTING.md)
 
-Start a program with `print("Hello, World!");`. A single file needs no entry function or package manifest. Use a semicolon after each simple statement and `end` to close a block.
+A Blast script can start with `print("Hello, World!")`. A newline ends a complete statement. Keep an opening index bracket beside the value it indexes. A list can then start the next line. Close a block with `end`. Use `const` for a binding you keep and `let` for a value you plan to update.
+
+Use `./blast fmt` to format a file or directory. Consecutive assignments can stay together. A blank line separates them from calls such as `require(...)`. The formatter keeps consecutive single-line `const` declarations together, and likewise for `let`. It leaves space around multiline statements, after a group of `expect` calls and before a final `return`, `throw`, `break` or `continue`. The first and last statements stay next to their block delimiters. See the [formatting examples](../compiler/src/syntax/format_tests.blast).
 
 ## Functions and loops
 
 ```blast
-func lapLabel(driver: string, lap: int): string
-  return `${driver} · lap ${lap}`;
+func lapLabel(driver: text, lap: int): text
+  return `${driver} · lap ${lap}`
 end
 
-3.times do |i|
-  print(lapLabel("Nova", i + 1));
+for lap of 1..3
+  print(lapLabel("Nova", lap))
 end
 ```
 
-The block receives `0`, `1` and `2`. Backtick strings interpolate expressions inside `${…}`. Use `const` for a binding you will keep and `let` when you need to update it. Use `of` to walk the values of a list and `in` to walk its indexes.
+Backticks interpolate expressions. The inclusive range `1..3` visits 1, 2 and 3. The half-open range `0..<3` visits 0, 1 and 2. Ranges with a lower stop than start are empty. Walking a range does not build a list of its numbers.
 
 ```blast
-const laps = [73, 75, 77];
-let total = 0;
-for (const seconds of laps)
-  total += seconds;
+const laps = [73, 75, 77]
+
+for i in laps
+  print(`Lap ${i + 1} took ${laps[i]} s`)
 end
-print(total);
-for (const i in laps)
-  print(`Lap ${i + 1} took ${laps[i]} s`);
-end
+
+print(laps.sum)
 ```
 
-The first loop prints a total of `225` after all three entries. The second loop labels each lap.
+Use `of` to walk values and `in` to walk indexes or table keys. `laps.each do |seconds, i|` gives you both. The [range tests](../tests/compiler/ranges.blast) cover empty ranges, early exits and integer limits.
 
-## Comments
+## Functions as values
 
-Use `//` for the rest of a line. Use `/* … */` between tokens or across as many lines as you like.
+A function type names its inputs and result. A block can return from a function, live in a record or travel with a job. Its inputs come from the expected type or from annotations on the block itself.
 
 ```blast
-/*
-  Practice laps count toward distance.
-  Only timed laps count toward the leaderboard.
-*/
-const total = 12;
-print(total - /* practice */ 2); // 10
+func positive?(n: int)
+  return n > 0
+end
+
+func scale(factor: int): (int) => int
+  return { |n| n * factor }
+end
+
+func transform<A, B>(input: A, apply: (A) => B): B
+  return apply(input)
+end
+
+const triple = scale(3)
+const add = { |x: int, y: int| x + y }
+const label = transform(14) { |n| text(triple(n)) }
+
+printJSON([-1, 0, 2, 3].select(positive?).map(triple))
+print(add(20, 22))
+print(label)
 ```
 
-Like JavaScript, the first `*/` closes the comment. Block comments do not nest. In a string or the text of a backtick template, the delimiters are ordinary characters. Inside `${…}` you can comment an expression again. See the [runnable example](../tests/compiler/comments.blast).
+This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Choose type arguments for a generic function before saving it, as in `identity<int>`. A block can follow a call when the last argument is a function. If the block is the only argument, write `state.update { |n| n + 1 }`.
 
-## A player, a preview and an undo
+```blast
+let names = ["Oak"]
 
-Try a bonus on a copy, then restore the original score.
+const snapshot: () => text[] = { || names }
+
+mut names.push("Elm")
+printJSON(snapshot())
+printJSON(names)
+```
+
+The first line is `["Oak"]`. A closure keeps a read-only snapshot of the values it uses. The second line is `["Oak","Elm"]`. The changes belong to the original list. A captured value can outlive the call that created it. An exclusive loop borrow cannot escape.
+
+A brace block contains one expression. Use a named function for a sequence of statements. Function values currently take ordinary parameters and run synchronously. A result of `void` means there is no value to use. For an optional function or a list of functions, group the whole signature as `((int) => text)?` or `((int) => text)[]`. Function equality checks whether two values refer to the same function object. See [the tests](../tests/compiler/functions.blast).
+
+## Lazy values
+
+Use `lazy { expression }` to postpone work and remember the result. A lazy value has type `Lazy<T>`. Read `.value` to get a `T`.
+
+```blast
+import "std:files" { readJSON }
+
+type Catalog
+  prices: decimal[by text]
+end
+
+const path = args.first ?? "catalog.json"
+const catalog = lazy { readJSON<Catalog>(path) }
+
+for i of 1..<args.length
+  const item = args[i]
+  const price = catalog.value.prices.get(item)
+
+  printJSON({item, price})
+end
+
+printJSON({loaded: catalog.loaded?})
+```
+
+Run the [catalog example](../examples/lazy.blast) without arguments. It prints `{"loaded":false}` even when `catalog.json` doesn't exist. The first item requested triggers a single typed read. Every later lookup sees the same prices.
+
+```sh
+work="$(mktemp -d)"
+printf '%s\n' '{"prices":{"tea":1.25,"water":0}}' > "$work/prices.json"
+./blast examples/lazy.blast "$work/prices.json" tea water cookies
+```
+
+The three prices are `1.25`, `0` and `null`. The last line reports `{"loaded":true}`.
+
+| State | `.loaded?` | `.failed?` | Reading `.value` |
+|---|---|---|---|
+| Unused | false | false | Runs the loader on this thread |
+| Loading | false | false | Waits for the in-progress load |
+| Ready, including a `nil` result | true | false | Returns the saved value |
+| Failed | false | true | Throws the original error again |
+
+The two questions never start a load. Copies share the same handle, even across parallel workers. Equality compares handles and leaves the loader alone. The block captures a snapshot of the locals it uses. The result follows ordinary value semantics, so editing a returned list leaves the cached copy unchanged.
+
+Pass a zero-argument function as `lazy(fetch)` or use one synchronous expression such as `lazy { fetch(path) }`. Provide a result type when needed, for example `const missing: Lazy<int?> = lazy { nil }`. Put `try` around the read. A fresh lazy value starts a fresh attempt after a failure. To serialize the result, pass `.value` explicitly. Imports are still resolved and checked at compile time.
+
+See [value tests](../tests/compiler/lazy.blast) and [concurrent readers](../tests/runtime/lazy.blast).
+
+## Text and numbers
+
+```blast
+const words = "  Lima   東京  ".split()
+
+print(words.join(" · "))
+print("🚀".length)
+print("🚀".byteLength)
+```
+
+`text` holds UTF-8. Indexes and `length` count Unicode scalar values, so a combining sequence can occupy more than one position. `byteLength` counts encoded bytes. The last two lines print 1 and 4. `split()` collapses whitespace. `split(",")` keeps empty fields. See [text operations](../library/README.md#text).
+
+| Type | Example | Behavior |
+|---|---|---|
+| `bool` | `true`, `false` | Conditions require a Boolean. Equality is written `===` and inequality `!==`. |
+| `int` | `42`, `1_000`, `0x2a`, `0o52`, `0b101010` | Signed 64-bit integers. Overflow and division by zero are errors. |
+| `decimal` | `0.1 + 0.2` | Exact arithmetic within the supported range. This expression evaluates to `0.3`. |
+| `float` | `1.25f`, `1e-9f` | Finite binary64 for approximate calculations. Use the suffix or an explicit conversion. |
+| Quantity | `108.kmh / 120.hz` | Dimensions are checked. The result is a `Length` of `0.25 m`. |
+
+Integer division with `/` produces an exact decimal. A nonterminating result needs a rounding policy. `decimal.divide(1, 3, places: 2, rounding: "halfEven")` yields `0.33`. Use `quotient` from `std:math` to get an integer rounded toward zero. Two durations work too. For example, `quotient(15.us, 4.us)` gives `3` and `15.us % 4.us` gives `3.us`. Microseconds and nanoseconds convert exactly, so `1.us === 1000.ns`.
+
+Mixing `float` with an exact number in arithmetic requires a conversion. `float(0.1)` rounds to binary64. Converting an integer with `float(n)` requires an exact representation. `int(x)` requires a whole, in-range float. See [numeric limits](../library/README.md#numbers) and [fit a line](../examples/fit.blast).
+
+## Records and methods
 
 ```blast
 type Player
-  name: string;
-  score: int = 0;
+  name: text
+  score: int = 0
 
-  func label(): string
-    return `${this.name} · ${this.score}`;
+  func label(): text
+    return `${this.name} · ${this.score}`
   end
 
   mut func award(points: int)
-    this.score += points;
+    this.score += points
   end
 end
 
-const player = Player(name: "Nova", score: 100);
-let preview = player;
+const player = Player(name: "Nova", score: 100)
 
-mut preview.award(400);
+let preview = player
 
-console.log(player.label());  // Nova · 100
-console.log(preview.label()); // Nova · 500
+mut preview.award(400)
 
-preview = player;
-console.log(preview.label()); // Nova · 100
+print(player.label())
+print(preview.label())
+
+preview = player
+
+print(preview.label())
 ```
 
-Use `./blast examples/player.blast` and `./blast test examples/player.blast`. A named `type` groups fields and methods. Fields without a default are required. `Player(name: "Nova")` starts at zero. A plain `func` can read `this`. A `mut func` can change it. Call a mutating method with `mut preview.award(400);`. A direct assignment like `preview.score = 500;` already makes the write visible.
+The scores are 100, 500 and 100. `Player(name: "Nova")` would start at zero. A method reads its receiver through `this`. A `mut func` can change it. A predicate such as `func paid?` returns a Boolean and can be called as `order.paid?`.
 
-In the current runner, assigning a record or list makes an independent value, including nested lists. That can cost a full copy. A normal argument sees the value it had at the call. `move(mut p, p.x);` saves the old coordinate before `move` can change it. Two writes to different fields can coexist, as in `swap(mut p.x, mut p.y);`. Passing both `mut p` and `mut p.x` to one call fails before the program runs.
+A local with the same name as a field supplies its value. `Player(name, score: 100)` means `Player(name: name, score: 100)`. Fields always match by name, even in `Point(y, x)`. With a known result type you can also write `const origin: Point = {x, y}`. Other expressions need a field label. The compiler checks [unknown fields](../tests/ui/records/wrong-name.blast), [missing locals](../tests/ui/records/missing-local.blast) and [types](../tests/ui/records/wrong-local.blast).
 
-The [current checker](../compiler/src/check/symbols.blast) accepts named records, required fields, scalar literal defaults, typed object literals and positional function arguments. A mutating call stands alone as a statement. During `for (mut item of inventory.items)` the body can change the item and cannot otherwise access `inventory`. Recursive record layouts, direct indexed writes and named arguments to ordinary functions remain open. Compare the [record tests](../tests/compiler/records.blast) with the rejected [overlapping writes](../tests/ui/borrow/parent-and-field.blast) and their [diagnostic](../tests/ui/borrow/parent-and-field.stderr).
+Records, lists and tables have value semantics. Copies share storage until a write requires separation. Ordinary arguments observe their value at the call. In `move(mut p, p.x)` the old coordinate is saved before the change. Two independent writes can coexist in `swap(mut p.x, mut p.y)`. Passing both `mut p` and `mut p.x` to one call is an [overlapping write](../tests/ui/borrow/parent-and-field.blast).
 
-## Async calls
-
-In the [file comparison example](../examples/async.blast), two reads can make progress at the same time. Each result goes to the name that matches its position in the call.
+A mutating call can stand alone or start the value of a binding or `return`. You can use the result immediately. This function removes one job and supplies a fallback when the queue is empty.
 
 ```blast
-import { readText } from "std:io";
-import { byteLength } from "std:text";
+import "std:collections" { Queue, queue }
 
-async func fileSize(path: string): int
-  return byteLength(readText(path));
+func nextJob(mut jobs: Queue<text>): text
+  return mut jobs.dequeue() ?? "idle"
 end
 
-const [before, after] = await parallel(fileSize(args[0]), fileSize(args[1]));
-print(`${after - before} bytes`);
+let jobs = queue(["review"])
+
+const first = nextJob(mut jobs)
+const second = nextJob(mut jobs)
+
+printJSON({first, second})
 ```
 
-Use `await` in a script, a test or an `async func`. A direct `await fileSize(path)` runs on the calling thread. An async function takes ordinary values. To change a record, edit a copy and return it. `mut` parameters and async methods are unsupported.
+This prints `{"first":"review","second":"idle"}`. A [cursor](../tests/compiler/records.blast) can also advance and return a value with `const item = mut cursor.take()`. A read-only receiver cannot change. To use the result as an argument or combine two writes, give each result its own name first. The compiler rejects [a nested write](../tests/ui/borrow/mut-return-nested.blast) and [another write in a fallback](../tests/ui/borrow/mut-return-fallback.blast).
 
-- With `const [a, b] = await parallel(first(), second());`, each name gets its own type. Use `let` to make the bindings writable.
-- With `const sizes = await parallel(fileSize(a), fileSize(b));`, both results have the same type and `sizes` is an `int[]`. Use separate bindings for list results.
-- Use `await parallel(save(a), save(b));` when all calls return `void`. The next statement runs after all calls finish successfully.
+During `for mut item of inventory.items` the body can update the item and cannot otherwise access `inventory`. Use `mut list.setAt(i, value)` to replace a list entry. See the [record tests](../tests/compiler/records.blast) and [player example](../examples/player.blast).
 
-Arguments are evaluated left to right before dispatch. The [thread scheduler](../library/llvm/threads.ll) limits concurrency. Never make one operation depend on a sibling starting. Nested groups run locally. A runtime failure ends the process and reports the failing item and its call site. `check --json` may offer a type-checked repair for a missing `await`.
+A file is a module. Use `export` for names another file can import. A field or method marked `private` is accessible only in the defining module, including from other functions in that file. A type with a private field requires a factory function for callers in other files.
+
+```blast
+export type Counter
+  label: text
+  private total: int = 0
+
+  mut func next(): int
+    this.total += 1
+
+    return this.total
+  end
+end
+
+export func counter(label: text): Counter
+  return Counter(label: label)
+end
+```
+
+A caller can import `counter`, write `let orders = counter("orders")`, then bind `const number = mut orders.next()`. The first number is 1. `toJSON(orders)` produces `{"label":"orders"}`. Automatic JSON output skips private fields even in their own module. A type with only private fields encodes as `{}`. A method can still expose data explicitly. See the [meter module](../tests/compiler/meter.blast) and its [caller](../tests/compiler/visibility.blast).
+
+## Update a record
+
+Use `with` to make a copy with selected fields replaced. Unspecified fields retain their current values, including `nil`. A local with the same name can supply a field just as it can in a constructor.
+
+```blast
+type Task
+  title: text
+  done: bool = false
+end
+
+const original = Task(title: "Test a build")
+const title = "Test the installed compiler"
+const finished = original.with(title, done: true)
+
+printJSON(original)
+printJSON(finished)
+```
+
+Only `finished` has the new title and `done` set to true. The compiler checks every field name and type. Private fields can be changed only inside the defining module. A record's own method named `with` takes precedence. See [record updates](../tests/compiler/records.blast) and [module visibility](../tests/compiler/visibility.blast).
+
+## Generic records and functions
+
+Type parameters let one implementation work with different values. Each use has a specific type. Here `reversed()` changes `Pair<text, int>` into `Pair<int, text>`.
+
+```blast
+type Pair<A, B>
+  first: A
+  last: B
+
+  func reversed(): Pair<B, A>
+    return Pair(first: this.last, last: this.first)
+  end
+end
+
+func pair<A, B>(first: A, last: B): Pair<A, B>
+  return {first, last}
+end
+
+const point = pair("Santiago", 42)
+const reversed: Pair<int, text> = point.reversed()
+
+printJSON(reversed)
+```
+
+This prints `{"first":42,"last":"Santiago"}`. Constructors infer from fields and functions infer from arguments. Write type arguments explicitly when values do not establish them, as in `pair<text?, int>(nil, 0)`. A result annotation can supply the type of an empty collection or an unnamed record. In `const pending: Queue<Order> = queue([])`, Blast knows that the list holds orders. With a chain such as `const sizes: int[] = ["a", "bc"].map { |s| s.length }`, the annotation describes the result of `map`. The input list still holds text. Records can have private fields and methods that use their type parameters.
+
+A generic body must work for every type it accepts. Passing a `T` through a function, storing it, or checking it against another `T` is fine. An [unconditional addition](../tests/ui/generics/invalid-body.blast) fails at the definition, even if nobody calls the function. See the [generic module](../tests/compiler/generic-data.blast), its [callers](../tests/compiler/generics.blast) and the [standard stack and queue](../library/README.md#stacks-and-queues).
+
+## Enums and match
+
+An enum names the possible values of a type. The case `Payment.paid` is distinct from the text `"paid"` and from a case on any other enum.
+
+```blast
+enum Payment
+  pending
+  paid
+  refunded
+end
+
+func nextStep(state: Payment?): text
+  return match state
+    pending => "wait"
+    paid => "ship"
+    refunded => "cancel"
+    nil => "review"
+  end
+end
+
+for input of ["paid", "refunded", "other"]
+  const state = Payment.parse(input)
+  const action = nextStep(state)
+
+  printJSON({input, state, action})
+end
+```
+
+Run [the payment example](../examples/payment.blast). Its last line is `{"input":"other","state":null,"action":"review"}`. Parsing compares the exact case name. An unfamiliar spelling returns `nil`. Use `Payment.values()` to get a list in declaration order. Assign a default to a field with `state: Payment = Payment.pending`.
+
+`match` evaluates its subject once and runs only the selected expression. Cover every case, including `nil` for an optional subject. Group cases that share a result with a comma, as in `pending, refunded => false`. Every arm must agree on a result type. Including `nil` as a result makes that type optional. Adding a case produces a [compile error](../tests/ui/enums/unhandled.blast) at each incomplete decision.
+
+### Cases with data
+
+A missing price and a missing product can mean different things. In [this lookup](../examples/lookup.blast), `found` carries the price, which can itself be `nil`. There is no price to read on `missing`.
+
+```blast
+enum Lookup<T>
+  missing
+  found(value: T)
+end
+
+func lookup<T>(table: T[by text], key: text): Lookup<T>
+  if table.has?(key)
+    return Lookup.found(value: table[key])
+  end
+
+  return Lookup.missing
+end
+
+const prices: decimal?[by text] = ["tea": 4.50, "coffee": nil, "water": 0.00]
+
+for name of ["tea", "coffee", "water", "cocoa"]
+  const status = match lookup(prices, name)
+    found(value) => value === nil ? "price pending" : text(value)
+    missing => "unknown item"
+  end
+
+  printJSON({name, status})
+end
+```
+
+The statuses are `"4.5"`, `"price pending"`, `"0"` and `"unknown item"`. The return type `Lookup<T>` tells Blast what `Lookup.missing` means. Without that context, write `Lookup<decimal?>.missing`.
+
+Use the same named fields as a record. A case declared as `moved(x: int, y: int)` accepts `Event.moved(y: 3, x: 7)`. With locals named `x` and `y`, write `Event.moved(x, y)`. Omitted optional fields default to `nil`. A record field can default to a case with no fields.
+
+In a match, `moved(y, x)` binds both fields by name. Use `moved(x: left)` to bind just `x` as `left`. The names are read-only and local to that arm. Use `moved` alone to ignore its data. Group cases only when the arm needs no bindings. An arm can throw a message or an `Error`. At least one arm must produce a value.
+
+Methods follow the last case in the enum. See [generic methods, snapshots and error recovery](../tests/compiler/variants.blast). Equality compares the case and its fields. `text(event)` shows the case name. JSON writes a case with fields as `{"moved":{"x":7,"y":3}}` and a case without fields as its name. `parse` and `values` are available when every case has no fields. See [plain enums](../tests/compiler/enums.blast) for examples. The [bounded profile](BOUNDED.md) accepts scalar functions only.
+
+## Collections and missing values
+
+```blast
+let stock: int[by text] = ["tea": 4, "coffee": 0]
+
+mut stock.setAt("cocoa", 2)
+
+const soldOut = stock.select { |count| count === 0 }
+const coffee = stock.get("coffee") ?? 10
+const water = stock.get("water") ?? 10
+
+printJSON({soldOut, coffee, water})
+```
+
+A table has `text` or `int` keys and preserves insertion order. This program prints `{"soldOut":{"coffee":0},"coffee":0,"water":10}`. Indexing a missing key is an error. `get` returns an optional. `.has?("coffee")` checks whether the entry exists.
+
+A matrix can be a list of rows. A table of rows uses the same type followed by a key. In this example, `before` keeps the original values after the edit.
+
+```blast
+let sheets: int[][][by text] = ["stock": [[2, 1], [4, 6]]]
+
+const before = sheets
+
+sheets["stock"][0][1] += 3
+
+const totals = sheets["stock"].map { |row| row.sum }
+
+printJSON({before, totals})
+```
+
+This prints `{"before":{"stock":[[2,1],[4,6]]},"totals":[6,10]}`. Indexed writes require an existing position. Use `mut rows.push(row)` to append or `mut sheets.setAt(name, rows)` to add a key. Two mutable arguments from the same container need provably separate positions. The checker accepts different literal indexes and rejects [indexes that might coincide](../tests/ui/borrow/indexed-alias.blast). Collection types have a nesting limit of 64. See [nested collections](../tests/compiler/nested.blast) for parallel updates, optional rows and empty cells.
+
+A `T?` contains a value of type `T` or `nil`. Use `?.` to continue only when a value exists and `??` to evaluate a fallback only when it is missing. Use `prices.first ?? throw "No prices"` when a missing value should stop the operation. Zero, empty text and `false` are all present values. `text?[]` is a list of optional strings. `text[]?` is an optional list.
+
+Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check an immutable binding once. When a missing value returns early, the rest of the function sees the payload.
+
+```blast
+func firstPrice(prices: int[]): text
+  const price = prices.first
+
+  if price.nil?
+    return "unlisted"
+  end
+
+  return price === 0 ? "free" : text(price)
+end
+
+print(firstPrice([]))
+print(firstPrice([0]))
+print(firstPrice([42]))
+```
+
+This prints `unlisted`, `free` and `42`. In `price.present? && price > 0` the right side runs only for a present price. A check carries past a branch only when every path to that point proves the value exists. A loop body might never execute. For a changing `let` or a field, first bind the value you want to check with `const`. The [presence tests](../tests/compiler/presence.blast) exercise the same rules with records and Boolean values.
+
+Use a conditional binding to check a result and give the present value a name. `if const` binds a read-only value. `if let` binds a writable copy. The name is local to the successful branch. Use `while` to check a fresh result on each iteration.
+
+```blast
+import "std:collections" { queue }
+
+let pending = queue([0, 1, 2])
+
+if const first = pending.peek()
+  print(`First up is ${first}`)
+end
+
+while let next = mut pending.dequeue()
+  print(next)
+end
+```
+
+The loop prints 0, 1 and 2. Removing the first item returns a present zero. Removing an item from the empty queue returns `nil` and ends the loop. See the [conditional binding tests](../tests/compiler/conditional.blast) for early exits and errors.
+
+```blast
+const scores = [73, 75, 77]
+const finalists = scores.select { |score| score >= 75 }
+const first = finalists.first ?? 0
+const perfect = scores.find { |score| score === 100 }
+
+printJSON({first, perfect, total: finalists.sum})
+```
+
+The output is `{"first":75,"perfect":null,"total":152}`. The writer quotes and escapes names and values, emits numbers and Booleans directly, and maps `nil` to JSON `null`. Use `toJSON` to get serialized text and `JSON(value)` to keep a structured value.
+
+For structured logs, pass an event name and scalar locals. A colon gives a field a different name. Mark sensitive values with `secret` to emit `"[redacted]"`. Logging preserves numbers, Booleans and missing values as JSON values.
+
+```blast
+const order = 21
+const total = 12.50
+const customer = "sample"
+
+log.info("order.paid", order, total, name: secret(customer))
+```
+
+| Operation | Result |
+|---|---|
+| `items.get(i)`, `items.first`, `items.last` | Optional value for a list, range or text. `items[i]` requires a valid index. |
+| `items.find { \|x\| test(x) }` | First match, or `nil`. |
+| `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
+| `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
+| `table.mapValues { \|x, key\| label(x, key) }` | A table of results with the same keys in the same order. |
+| `items.groupBy { \|x\| x.customer }` | A table of lists, ordered by the first appearance of each text or integer key. |
+| `items.flatMap { \|x\| x.lines }` | Concatenate the returned lists in order, removing one level of nesting. |
+| `items.compact` | Drop missing entries from a list or table of optional values. A table keeps its remaining keys. |
+| `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
+| `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
+| `items.min`, `items.max` | Smallest or largest number, or `nil`. A range can answer directly from its endpoints. |
+| `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest numeric score, or `nil` for an empty collection. |
+| `any?`, `all?`, `none?`, `count` | Test a predicate or count matches. The Boolean queries stop once the answer is known. |
+| `items.contains?(value)` | Membership in a list, range or text. |
+
+A query can rank records and return the whole record. The last two offers below have the same price. The earlier offer wins.
+
+```blast
+type Offer
+  seller: text
+  price: decimal
+end
+
+const pears = [
+  Offer(seller: "Eli", price: 3.50),
+  Offer(seller: "Rae", price: 1.25),
+  Offer(seller: "Jo", price: 1.25)
+]
+
+print(pears.minBy { |offer| offer.price }?.seller ?? "sold out")
+```
+
+This prints `Rae`. See the [ordering tests](../tests/compiler/ordering.blast) for units, floating-point values and ties.
+
+The [invoice example](../examples/invoices.blast) groups records, then uses `mapValues` to keep each customer name alongside its total. When the input to `groupBy` is a table, the block can use the original key as its second argument. Each group contains the original values in traversal order. A repeated key adds to its existing group.
+
+Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
+
+See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+## Batches
+
+Use `eachBatch` to process one group at a time. Use `batches` to keep them all.
+
+```blast
+const orders = [7, 3, 9, 1, 4]
+
+orders.eachBatch(2) do |batch, index|
+  printJSON({index, total: batch.sum})
+end
+
+printJSON(orders.batches(2))
+```
+
+The totals are 10, 10 and 4. The final line is `[[7,3],[9,1],[4]]`. The block sees a snapshot, so edits to `orders` leave the current traversal alone. The optional second name is the zero-based batch number. A bare `return` skips the rest of this block.
+
+Lists yield lists, tables keep their keys and insertion order, ranges yield integer lists, and bytes yield byte slices. A byte boundary can split a UTF-8 character. An empty source yields no batches. A nonpositive size raises `BLAST_BATCH_SIZE`. The range count must fit an `int`. See [the batch tests](../tests/compiler/batches.blast) for boundary cases.
+
+## Modules and comments
+
+Start with the module path. A bare name binds the default. Braces select named exports. Use `as` inside the braces to rename one locally.
+
+| Import | What comes into scope |
+|---|---|
+| `import "./bar" Foo` | The file's default, locally named `Foo` |
+| `import "./bar" { Widget }` | The named export `Widget` |
+| `import "./bar" { Widget as Foo }` | The named export `Widget`, locally named `Foo` |
+| `import "./bar" { Widget, describe }` | Two named exports |
+| `import "./bar" Foo, { describe }` | The default as `Foo` and the named export `describe` |
+
+If `bar.blast` declares `export default type Widget`, callers can import it as `Foo` and construct `Foo(...)` directly. A plain `type Widget` stays private, even if it is the only declaration. Adding a helper never changes what a file exports.
+
+Use `export func`, `export type` or `export enum` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
+
+Choose local names that leave built-ins such as `int` and `print` available. An alias ending in `?` must refer to a function that returns `bool`. Use `./blast fmt` to move the path first when pasting an import written with `from` or to put braces around a named alias.
+
+Use `//` for the rest of a line or `/* … */` between tokens and across lines. The first closing delimiter ends a block comment. [These examples](../tests/compiler/comments.blast) cover strings and interpolation.
+
+## Async calls and errors
+
+```blast
+import "std:files" { readBytes }
+
+async func fileSize(path: text): int
+  return readBytes(path).length
+end
+
+try
+  const [before, after] = await parallel(fileSize(args[0]), fileSize(args[1]))
+
+  print(`${after - before} bytes`)
+catch error
+  printJSON({code: error.code, message: error.message, task: error.task})
+finally
+  print("Finished")
+end
+```
+
+`throw "message"` raises a failure. `catch error` binds an `Error` with `code`, `message`, `hint`, `file`, `line`, `column` and optional `task`. Use `throw error` to propagate it. Use `catch` alone to ignore the details. `finally` runs on normal completion, a return, a loop exit and a catchable failure. A failure in `finally` replaces the pending outcome. Test assertions and process exits cannot be converted into passing tests with `catch`.
+
+Use `await` in a script, a test or an `async func`. A direct `await fileSize(path)` runs on the calling thread. Async functions take ordinary values. Mutable parameters and async methods are unsupported.
+
+The [file comparison example](../examples/async.blast) runs two reads together. Arguments are evaluated left to right before dispatch. Each result has its own type in a destructuring assignment. Use `const sizes = await parallel(fileSize(a), fileSize(b))` for a homogeneous list. Tasks that each return an `int[]` produce an `int[][]`. Use a standalone `await parallel(...)` for operations returning `void`.
+
+A group joins before returning to the caller. When a handler catches several task failures, the first failure in input order wins. Each error carries a zero-based task position. Siblings can finish their work even if one task fails. Nested groups run locally. See the [recovery tests](../tests/compiler/errors.blast).
+
+### Collect every result
+
+Use `await parallel.settled(...)` to receive a [typed outcome](../library/README.md#async-results) for every task, including each catchable failure. Use a block for a list, table or range whose length is known at runtime.
+
+```blast
+async func parse(input: text): int
+  return int(input)
+end
+
+const inputs = ["17", "oops", "0"]
+const jobs = await parallel.settled(inputs, limit: 2) { |word| parse(word) }
+const values = jobs.select { |job| job.success? }.map { |job| job.value() }
+
+printJSON(values)
+```
+
+This prints `[17,0]`. The failure at `jobs[1]` has code `BLAST_INPUT`. To keep a fallback for each failure, use `jobs.map { |job| job.valueOr(-1) }`. To handle both cases explicitly, see [the quantity example](../examples/settled.blast).
+
+Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. It calls one async function directly. Captured bindings are read-only. Results follow traversal order, including a table's insertion order. Empty inputs start no workers. A group of void calls returns no value with `parallel` and a list of `Completion` values with `parallel.settled`.
+
+A positive `limit` bounds the workers in this group, including the caller. It also works with fixed calls such as `await parallel(parse(a), parse(b), limit: 1)`. A nonpositive limit raises `BLAST_LIMIT`. Use [batches](#batches) to bound the number of inputs and results kept together. See [orders in batches](../examples/batches.blast) for both controls in one program. Each batch starts a new group with its own task positions.
+
+Fixed arguments run before dispatch. A failure in one of those arguments, an invalid limit or a worker startup failure reaches the caller. In a block, the argument expression runs on the worker, so `parallel.settled` includes a failure there in that item's outcome. See the [settled group tests](../tests/compiler/settled.blast).
+
+The first nonempty group reads `BLAST_THREADS`. Leave it unset or use `auto` for up to 16 threads based on available processors. A value from 1 through 64 limits the total including the caller. A group uses at most one thread per item. Set `BLAST_THREADS=1` to compare results with sequential execution. The [replay benchmark](PERFORMANCE.md#parallel-updates) measures the cost of repeated groups.
 
 ## Parallel loops
 
-The native compiler runs [this loop](../examples/parallel.blast) using CPU threads. Each worker can write its own elements. The compiler rejects growing the list, editing a captured value or touching the borrowed list through its owner. The next statement runs after the workers join. See [how workers share values](ARCHITECTURE.md#values-and-exclusive-changes).
-
 ```blast
-let scores = [100, 250];
-parallel for (mut score of scores)
-  score += 10;
+let scores = [100, 250]
+
+parallel for mut score of scores
+  score += 10
 end
-print(scores[0]);
-print(scores[1]);
+
+printJSON(scores)
 ```
 
-The program prints `110` and `260`. The [roster example](../examples/parallel.blast) uses the same loop on records and tests that the saved roster stays unchanged.
+The program prints `[110,260]`. Each worker can write its own elements. The compiler rejects growing the list, editing a captured value or touching the borrowed list through its owner. The [roster example](../examples/parallel.blast) tests that the saved roster stays unchanged. See [how workers share values](ARCHITECTURE.md#values-and-exclusive-changes).
+
+A parallel loop can also split a range directly. Each iteration sees a read-only integer. The bounds run once in order, and iterations can finish in any order.
+
+```blast
+parallel for n of -2..<3
+  print(n * n)
+end
+```
+
+This prints one zero, two ones and two fours. The loop needs the count to split the work. If the count exceeds the largest `int`, it raises `BLAST_OVERFLOW` before dispatch. A sequential loop can still stop early on a wider range. A [caught error](../tests/compiler/workers.blast) reports the zero-based position in `error.task`. For example, the value `-1` above is at position 1.
 
 ## Check an edit
 
 ```sh
 ./blast tokens examples/scoring.blast
 ./blast check examples/scoring.blast
-printf 'let score = 100' | ./blast check --json -
+printf 'const score = 100\nprint(scroe)\n' | ./blast check --json -
 ```
 
-The last command exits with status 1. It suggests inserting a semicolon at offset 15. The proposed edit has passed a second type check. The JSON range uses zero-based UTF-16 offsets with an exclusive end. Display lines and columns count from one. The checker leaves the original file untouched.
+The last command exits with status 1. The compiler suggests `score` at line 2, column 7 and checks the proposed edit before offering it. JSON offsets count UTF-16 code units from zero and exclude the end position. Display lines and columns start at one. The checker leaves the original file untouched.

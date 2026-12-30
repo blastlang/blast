@@ -1,41 +1,166 @@
 # Blast standard library
 
-Import a built-in module by its `std:` name. This script prints `hello · world · Blast` and works without a package manifest.
+Use methods on common values and import the operations you need from `std:` modules. A script needs no manifest.
 
 ```blast
-import { split, join, trim } from "std:text";
+let parts = " hello,world ".trim().split(",")
 
-let parts = split(trim(" hello,world "), ",");
-mut parts.push("Blast");
-print(join(parts, " · "));
+mut parts.push("Blast")
+print(parts.join(" · "))
 ```
+
+This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) for records, lists, ordered tables, ranges, queries and optional values.
 
 ## Standard imports
 
-| Import | Functions | Boundaries |
+| Import | Operations | Behavior |
 |---|---|---|
-| `std:text` | `byteLength`, `byteAt`, `sliceBytes`, `findText`, `startsWith`, `endsWith`, `codePoint`, `split`, `join`, `trim`, `replaceAll` | Slice ends are exclusive. Invalid UTF-8 boundaries fail. `trim` handles ASCII whitespace. Separators must be nonempty |
-| `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | Text input requires valid UTF-8. Byte input preserves arbitrary data. Writes require a new file. `write` omits the trailing newline. `warn` writes to stderr. `fail` reports a runtime error |
-| `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | Ranges take byte offset and count. The snapshots own immutable file contents. Keys use the exact path spelling |
-| `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte` | Byte indexes return integers from 0 to 255. Decoding validates UTF-8. Search returns −1 on a miss |
-| `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | All except SHA-256 use an optional [OpenSSL provider](../docs/CRYPTOGRAPHY.md) |
-| `std:process` | `envOr`, `exit` | Environment values have a fallback. A test that calls `exit` fails. |
-| `std:thread` | `threadId` | An identifier for the current native thread |
-| `std:time` | `monotonicNanos` | Elapsed time from a monotonic clock in nanoseconds. Resolution depends on the OS |
-| `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `blackBox` | Counts Blast runtime operations. `blackBox` keeps a changing integer visible in an optimized benchmark |
-| `std:math` | `abs`, `min`, `max`, `clamp` | Checked signed integers. A reversed clamp interval fails |
+| `std:async` | `Outcome<T>`, `Completion` | Inspect [async results](#async-results) from individual tasks. |
+| `std:collections` | `Stack`, `Queue`, `stack`, `queue` | Keep values in [removal order](#stacks-and-queues) with a fixed element type. |
+| `std:files` | `readData`, `readDocument`, `readText`, `readBytes` and [format-specific readers](../docs/FILES.md) | Extract data, text or the original bytes from a local file. |
+| `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
+| `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
+| `std:http` | `Server`, `Request`, `Response`, `serve`, `plain`, `html`, `json`, `redirect`, `escapeHTML` | [Serve a local tool](../docs/APPS.md#handle-a-request) on IPv4 loopback. |
+| `std:url` | `encodeComponent`, `decodeComponent`, `encodeForm`, `decodeForm` | Encode and decode UTF-8 [components and form fields](url.blast). Only form decoding converts a literal plus to a space. |
+| `std:text` | [Text operations](#text) | Index text by scalar or work with byte offsets explicitly. |
+| `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
+| `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
+| `std:bits` | `bitAnd`, `bitOr`, `bitXor`, `shiftLeft`, `shiftRight`, `floatBits`, `floatFromBits` | Operate on 64 bits. Right shifts fill with zero. Shift counts must be 0 through 63. |
+| `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
+| `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
+| `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
+| `std:process` | `envOr`, `exit` | Read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
+| `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
+| `std:time` | `monotonicNanos`, `clockResolutionNanos`, `sleep` | Read elapsed time and clock resolution in nanoseconds. `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
+| `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `blackBox` | Measure runtime operations and keep an integer visible to an optimized benchmark. See [measurement limits](../docs/PERFORMANCE.md). |
+| `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | SHA-256 is available in the standard runtime. The remaining operations use an [OpenSSL provider](../docs/CRYPTOGRAPHY.md). |
 
-Use `mut items.push(value);`, `mut items.setAt(index, value);` and `mut items.dropLast();` to edit a list. The checker rejects updates to read-only values. Runtime bounds checks stay enabled in optimized builds.
+Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.
+
+Use `readChunk(limit)` for a stream on standard input. It returns up to `min(limit, 65536)` bytes after one successful read. An empty result means end of input. A nonpositive limit raises `BLAST_CHUNK`. A read can split a UTF-8 character. The [editor protocol](../compiler/src/driver/protocol.blast) joins bytes before decoding text.
+
+## Async results
+
+`await parallel.settled(...)` loads [these enums](async.blast) automatically. Import `Outcome` or `Completion` from `"std:async"` when you want to name the type, for example in a function signature.
+
+| Method | Behavior |
+|---|---|
+| `job.success?`, `job.failure?` | Check which case the job returned. |
+| `job.error()` | Read the original `Error?`, including its task position, or `nil` on success. |
+| `job.value()` | Return the successful value of an `Outcome<T>` or rethrow its error. |
+| `job.valueOr(fallback)` | Use the fallback on failure. A successful `nil` stays `nil`. The fallback is an ordinary argument evaluated before the call. |
+| `job.check()` | On a `Completion` from a void operation, rethrow any failure. |
+
+An `Outcome<T>` has `success(value: T)` and `failure(error: Error)` cases. A `Completion` has `success` and `failure(error: Error)`. See [how to collect every result](../docs/SYNTAX.md#collect-every-result) and [how to handle a batch](../examples/batches.blast).
+
+## Stacks and queues
+
+```blast
+import "std:collections" { Stack, queue, stack }
+
+let inbox = queue(["A", "B"])
+let history: Stack<text> = stack([])
+
+while const job = mut inbox.dequeue()
+  mut history.push(job)
+end
+
+printJSON(history.values())
+```
+
+This prints `["B","A"]`. Create an empty collection with `stack<text>([])`, `queue<int>([])` or a result annotation as above.
+
+| Operation | Stack | Queue |
+|---|---|---|
+| Add | `mut jobs.push(job)` | `mut jobs.enqueue(job)` |
+| Remove | `const last = mut jobs.pop()` | `const first = mut jobs.dequeue()` |
+| Inspect | `jobs.peek()` returns the newest item | `jobs.peek()` returns the oldest item |
+
+Both provide `.empty?`, `.contains?(item)`, `.length()`, `.values()` and `mut jobs.clear()`. The list returned by `.values()` is a snapshot in removal order. An empty collection returns `nil` from `peek`, `pop` or `dequeue`. When the element type itself is optional, a stored `nil` will also end a conditional loop. Check `.empty?` to distinguish those cases.
+
+The [undo and redo example](../examples/history.blast) uses two stacks. A record around each saved value lets `undo()` distinguish a saved `nil` from an empty stack. Copying a history keeps its own redo path. Run `./blast test --mutate examples/history.blast` to check the behavior.
+
+See [the implementation](collections.blast), the [tests](../tests/compiler/stacks.blast) and an [order fulfillment example](../examples/fulfillment.blast).
+
+## Text
+
+The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines, empty fields and invalid indexes.
+
+| Expression | Result |
+|---|---|
+| `s.length`, `s.byteLength` | Count Unicode scalars or UTF-8 bytes. A user-perceived character can contain several scalars. |
+| `s[i]`, `s.get(i)`, `s.first`, `s.last` | Index strictly or get an optional one-scalar string. |
+| `s.empty?`, `s.blank?` | Check for zero length or only Unicode whitespace. |
+| `s.trim()`, `s.replaceAll(old, new)` | Return new text. An empty search pattern is invalid. |
+| `s.repeat(count)` | Repeat the entire string. Zero gives empty text and negative counts fail. |
+| `s.lowerASCII()`, `s.upperASCII()` | Change only the letters A–Z or a–z. Other scalars are preserved. |
+| `s.contains?(part)`, `s.startsWith?(part)`, `s.endsWith?(part)` | Check exact text. |
+| `s.codePoints()` | Return Unicode scalar values as an integer list. `"A🚀".codePoints()` yields `[65, 128640]`. |
+| `s.chars()`, `s.lines()` | Split into scalars or lines. LF, CRLF and CR are accepted. A final line break adds no phantom line. |
+| `s.split()`, `s.split(separator)` | Split on runs of whitespace or a nonempty literal separator. The latter preserves empty fields. |
+| `parts.join()`, `parts.join(separator)` | Join a list of text values with an optional separator. |
+
+`std:text` also exports `byteLength`, `byteAt`, `sliceBytes`, `findText`, `codePoint`, `codePoints`, `scalarAtByte`, `countScalars`, `startsWith`, `endsWith`, `contains`, `blank`, `trim`, `split`, `join`, `replaceAll`, `textLength`, `charAt`, `lastChar`, `chars`, `words` and `lines`. Byte slices exclude the end and must begin and end at UTF-8 boundaries. `findText` returns a byte position or −1. `scalarAtByte(s, i)` reads the integer code point at a UTF-8 byte boundary. `countScalars(s, first, stop)` counts scalars between two byte boundaries without creating a substring. `codePoint(n)` converts it back into text.
+
+The `repeat`, `lowerASCII` and `upperASCII` methods are also available as functions in `std:text`.
+
+## Regular expressions
+
+```blast
+import "std:regex" { regex }
+
+const price = regex("(?<item>[a-z]+)=(?<amount>[0-9.]+)")
+const receipt = "🍐 pear=1.25 apple=3"
+const first = price.match(receipt)
+
+print(first?.capture("amount") ?? "missing")
+printJSON(price.findAll(receipt).map { |m| m.value })
+```
+
+This prints `1.25` and `["pear=1.25","apple=3"]`. Compile a pattern once and reuse it across inputs. `matches?(input)` tests for a match anywhere. `match(input)` returns the first `Match?`. `fullMatch(input)` requires the entire input. Each match includes its `value`, zero-based `start` and exclusive `stop` in Unicode scalars, `captures` in opening order, and a `named` table. A missing group is `nil`. An empty capture is `""`.
+
+`findAll` returns non-overlapping matches. `replaceAll(input, replacement)` inserts the replacement literally. Empty matches advance one scalar and can occur once at the end. `escapeRegex(text)` quotes an input for use as literal pattern text. For literal searches, `text.contains?` and `text.replaceAll` avoid compiling a pattern.
+
+- Alternatives use `|` in source order. Group with `(...)`, `(?:...)` or `(?<name>...)`.
+- Use `.` for one scalar except LF, `[a-z]` for a range, and `[^a-z]` to invert a set. `^` and `$` refer to the absolute beginning and end of input.
+- `\d`, `\w` and `\s` use ASCII digits, word characters and whitespace. Uppercase forms invert the class. `\b` and `\B` test word boundaries and their inverse. In a Blast string, write `"\\d+"` for a run of digits.
+- `?`, `*`, `+`, `{n}`, `{n,}` and `{n,m}` prefer longer matches. Add `?` for a lazy repeat. Backreferences and lookaround are unsupported.
+
+The [compiler](regex/compile.blast) rejects malformed patterns, more than 8,192 pattern bytes, 4,096 instructions, 32 captures or nesting levels, and repeat counts above 256. The [matcher](regex.blast) can skip to a required literal prefix or a small ASCII character set. It visits each instruction at most once per position in a single search. It follows the priority rules described in [Regular Expression Matching](https://swtch.com/~rsc/regexp/regexp2.html). Collecting all matches can revisit input. An operation has 8,388,608 work units shared across searches. Each visited instruction costs one unit and a character set costs one more per stored interval endpoint. Collection and replacement allow up to 65,536 matches. Returned text and captures have a combined limit of 128 MiB. Exceeding a limit raises a catchable error. See the [pattern tests](../tests/compiler/regex.blast).
+
+## Numbers
+
+```blast
+import "std:math" { hypot, parseFloat, quotient }
+
+const distance = hypot(3f, 4f)
+const samples = quotient(17, 4)
+const weight = parseFloat("0.125") ?? 0f
+
+printJSON({distance, samples, weight})
+```
+
+- Integers are signed 64-bit values. Use `quotient` with two integers, two exact decimals or two quantities of the same type. It gives the whole count rounded toward zero. The remainder operator `%` keeps the dividend's type and sign. A zero divisor is an error.
+- Duration units include `ns`, `us`, `ms`, `s`, `min` and `h`. At 48 kHz, `quotient(1.ms, 1 / 48.khz)` is 48. Exact quantities can hold a fractional period, including one that has no finite decimal expansion. See the [quantity tests](../tests/compiler/quantities.blast).
+- `abs`, `min`, `max` and `clamp` preserve the input type. Use one numeric type per call, including compatible units such as `clamp(850.ms, 0.ms, 1.s)`. Both bounds are inclusive. Reversed bounds and an unrepresentable absolute value are errors. Lists, ordered tables and ranges also support [minimum and maximum queries](../tests/compiler/ordering.blast).
+- Exact decimals use a reduced signed numerator and positive denominator that fit in 64 bits. The denominator must divide 10¹⁸. The literal `0.1` is exact. For a rounded quotient use `decimal.divide(a, b, places: 2, rounding: "halfEven")`. Other modes are `halfAwayFromZero`, `towardZero`, `floor` and `ceil`.
+- A `float` is a finite binary64 value. A literal like `1.25f` opts into approximate arithmetic. No infinities or NaNs enter the type. A negative zero becomes zero. Arithmetic may round a tiny result to zero. Literal and text conversion reject nonzero inputs too small to represent.
+- `float(text)` raises `BLAST_FLOAT` for invalid input. `parseFloat(text)` returns `nil`. Use decimal digits with an optional sign, fraction and exponent. Text conversion rejects spaces, hex and numeric separators.
+- `sqrt`, `pow`, `hypot`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `log2` and `log10` take floats. Angles use radians. `floor`, `ceil`, `trunc` and `round` return integral floats. `round` resolves ties away from zero. Use `int` to convert a whole float in range.
+
+Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted line](../examples/fit.blast).
 
 ## Implementation
 
-The [compiler catalog](../compiler/src/check/builtins.blast) maps each imported name to its argument types, result and runtime symbol. [core.blast](core.blast) implements helpers in Blast. [LLVM modules](llvm) handle low-level operations such as [value storage](llvm/values.ll), [file access](llvm/files.ll) and [thread scheduling](llvm/threads.ll). The [platform directory](llvm/platform) contains the host-specific declarations selected by the [driver](../bootstrap/driver.sh).
+The [compiler catalog](../compiler/src/check/builtins.blast) maps public names to parameter types, results and runtime symbols. [Core](core.blast) loads the [text](text.blast), [binary](binary.blast) and [range](range.blast) operations. The driver selects [JSON](json.blast), [structured text](structured.blast) or [documents](files.blast) when the program needs them.
 
-To change a standard function, check its catalog entry and matching implementation together. The [library program](../tests/compiler/library.blast) exercises public imports. The [runtime tests](../tests/runtime) check behavior at the native boundary.
+The [platform runtime](native/runtime.c) supplies [value storage](native/values.h), [file access](native/files.h), [numeric primitives](native/floats.h), [compression](native/documents.h) and [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
 
 ```sh
+/bin/sh tests/check-core.sh
 /bin/sh tests/check-language.sh
 /bin/sh tests/check-files.sh
+/bin/sh tests/check-documents.sh
 ```
 
 For local modules and dependencies, see [projects and workspaces](../docs/WORKSPACES.md).

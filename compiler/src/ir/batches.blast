@@ -1,0 +1,231 @@
+import "../check/collections" { checkContainer, element, keyType }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  State, Value, value, slot, bind, restore, requirePositive, op, invoke, effect, store, keep,
+  mark, jump, branchTo, watchSlot, forget, take
+}
+import "./ranges" { Walk, rangeBounds }
+
+export type Batches
+  at: Token
+  source: Value
+  size: text
+  tag: text
+  scope: int = 0
+  boundary: int = 0
+  chunk: text = ""
+  number: text = ""
+end
+
+export func batchable(kind: text): bool
+  return kind === "Range" || kind === "bytes" || element(kind) !== ""
+end
+
+func chunkKind(source: Value): text
+  return source.kind === "Range" ? "int[]" : source.kind
+end
+
+// Only the active slice is allocated. A table keeps its original keys,
+// a range computes its integers and a list shares its managed elements.
+func fill(
+  mut s: State,
+  b: Batches,
+  data: text,
+  keys: text,
+  first: text,
+  count: text,
+  stop: text
+)
+  const table = keys !== ""
+  const range = b.source.kind === "Range"
+  const kind = element(chunkKind(b.source))
+  const layout = managed(kind) ? "1" : "0"
+
+  if b.source.kind === "bytes"
+    invoke(mut s, "rt_slice", ["frame", s.location, data, first, stop])
+    store(mut s, b.chunk, s.reg)
+
+    return
+  end
+
+  if table
+    const owner = managed(keyType(b.source.kind)) ? "1" : "0"
+
+    invoke(mut s, "bl_table_new", [owner, layout])
+  else
+    invoke(mut s, "bl_new", [layout, count])
+  end
+
+  const target = s.reg
+
+  store(mut s, b.chunk, target)
+  slot(mut s)
+
+  const index = s.reg
+
+  store(mut s, index, "0")
+  jump(mut s, "fill" + b.tag)
+  mark(mut s, "fill" + b.tag)
+  op(mut s, "load", [index])
+
+  const i = s.reg
+
+  op(mut s, "add", [first, i])
+
+  const position = s.reg
+
+  if range
+    op(mut s, "add", [data, position])
+  else
+    invoke(mut s, "bl_get", [data, position])
+  end
+
+  const item = s.reg
+
+  if table
+    invoke(mut s, "bl_get", [keys, position])
+    effect(mut s, "bl_table_set", ["frame", s.location, b.chunk, s.reg, item, "0"])
+  else
+    keep(mut s, value(kind, item))
+    effect(mut s, "bl_put", [target, i, item])
+  end
+
+  op(mut s, "add", [i, "1"])
+  store(mut s, index, s.reg)
+  op(mut s, "ult", [s.reg, count])
+  branchTo(mut s, s.reg, "fill" + b.tag, "yield" + b.tag)
+  mark(mut s, "yield" + b.tag)
+end
+
+export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
+  const source = b.source
+  const tag = b.tag
+
+  b.scope = s.locals.length
+
+  if !batchable(source.kind)
+    complain(b.at, "BLAST_TYPE Batches need a list, table, range or bytes.")
+  end
+
+  requirePositive(mut s, b.at, b.size, "38")
+
+  let data = source.code
+  let keys = ""
+
+  if source.kind === "Range"
+    let walk = Walk()
+
+    rangeBounds(mut s, mut walk, source)
+    invoke(mut s, "rt_rangeCount", ["frame", s.location, walk.first, walk.stop, walk.inclusive])
+
+    data = walk.first
+  else
+    keep(mut s, source)
+    slot(mut s)
+    store(mut s, s.reg, source.code)
+    bind(mut s, b.at, "#batches" + tag, source.kind, false, true, s.reg)
+
+    if keyType(source.kind) !== ""
+      invoke(mut s, "bl_get", [source.code, "0"])
+
+      keys = s.reg
+
+      invoke(mut s, "bl_get", [source.code, "1"])
+
+      data = s.reg
+    end
+
+    invoke(mut s, "bl_len", [data])
+  end
+
+  const length = s.reg
+
+  b.boundary = s.locals.length
+
+  if number !== ""
+    slot(mut s)
+
+    b.number = s.reg
+
+    store(mut s, b.number, "0")
+    bind(mut s, b.at, number, "int", false, false, b.number)
+  end
+
+  slot(mut s)
+
+  const position = s.reg
+
+  store(mut s, position, "0")
+  jump(mut s, "batchHead" + tag)
+  mark(mut s, "batchHead" + tag)
+  op(mut s, "load", [position])
+
+  const first = s.reg
+
+  op(mut s, "ult", [first, length])
+  branchTo(mut s, s.reg, "batchBody" + tag, "batchDone" + tag)
+  mark(mut s, "batchBody" + tag)
+
+  // Clamp before adding so even the largest valid size can take a tail.
+  invoke(mut s, "bl_sub", ["frame", s.location, length, first])
+
+  const available = s.reg
+
+  op(mut s, "ult", [b.size, available])
+  op(mut s, "select", [s.reg, b.size, available])
+
+  const count = s.reg
+
+  op(mut s, "add", [first, count])
+
+  const stop = s.reg
+
+  store(mut s, position, stop)
+  slot(mut s)
+
+  b.chunk = s.reg
+
+  store(mut s, b.chunk, "0")
+  bind(mut s, b.at, name, chunkKind(source), false, true, b.chunk)
+  fill(mut s, b, data, keys, first, count, stop)
+end
+
+export func endBatches(mut s: State, b: Batches)
+  restore(mut s, b.boundary)
+  jump(mut s, "batchStep" + b.tag)
+  mark(mut s, "batchStep" + b.tag)
+
+  if b.number !== ""
+    op(mut s, "load", [b.number])
+    op(mut s, "add", [s.reg, "1"])
+    store(mut s, b.number, s.reg)
+  end
+
+  jump(mut s, "batchHead" + b.tag)
+  mark(mut s, "batchDone" + b.tag)
+  restore(mut s, b.scope)
+end
+
+export func collectBatches(mut s: State, mut b: Batches)
+  const kind = chunkKind(b.source)
+
+  checkContainer(b.at, kind)
+  invoke(mut s, "bl_new", ["1", "0"])
+
+  const list = s.reg
+
+  slot(mut s)
+
+  const target = s.reg
+
+  store(mut s, target, list)
+  watchSlot(mut s, target)
+  beginBatches(mut s, mut b, "#batch" + b.tag, "")
+  op(mut s, "load", [b.chunk])
+  effect(mut s, "push", ["frame", s.location, target, s.reg])
+  endBatches(mut s, b)
+  forget(mut s, target)
+  op(mut s, "load", [target])
+  take(mut s, kind + "[]", s.reg)
+end

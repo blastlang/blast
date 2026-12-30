@@ -1,0 +1,248 @@
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token }
+import "./builder" {
+  State, Loop, bind, state, finish, stringConstant, site, slot, stack, op, effect,
+  invoke, store, jump, mark, branchTo, exitCode, unreachable, releaseAt, releaseTo
+}
+import "./program" { routine, merge }
+
+// A protected callback returns a control-flow status. The return value
+// and a possible error stay live while the outer frame runs finally.
+export type Handler
+  tag: text
+  escape: text
+  result: text
+  error: text
+  depth: int
+end
+
+export func setup(mut s: State, at: Token, mut h: Handler)
+  h.tag = text(s.serial)
+  h.depth = s.locals.length
+  h.escape = "escape" + h.tag
+
+  stack(mut s, h.escape, 2)
+  op(mut s, "offset", [h.escape, "1"])
+
+  h.result = s.reg
+
+  store(mut s, h.result, "0")
+
+  if s.returns !== "" && managed(s.returns)
+    bind(mut s, at, "#result" + h.tag, s.returns, false, true, h.result)
+  end
+
+  slot(mut s)
+
+  h.error = s.reg
+
+  store(mut s, h.error, "0")
+  bind(mut s, at, "#error" + h.tag, "Error", false, true, h.error)
+end
+
+export func captures(mut parent: State, mut worker: State, at: Token, root: text, name: text)
+  stack(mut parent, name, parent.locals.length + 1)
+
+  worker.known = parent.known
+
+  for i in parent.locals
+    const outer = parent.locals[i]
+
+    let blocked = outer.slot === root || outer.slot === "#borrowed"
+
+    for context of parent.loops
+      blocked = blocked || context.exclusive === outer.slot
+    end
+
+    if blocked
+      bind(mut worker, outer.declaration ?? at, outer.name, outer.kind, false, false, "#borrowed")
+    else
+      op(mut parent, "offset", [name, text(i)])
+      store(mut parent, parent.reg, outer.slot)
+      op(mut worker, "offset", ["captures", text(i)])
+      op(mut worker, "load", [worker.reg])
+
+      bind(
+        mut worker,
+        outer.declaration ?? at,
+        outer.name,
+        outer.kind,
+        worker.protected && outer.editable,
+        false,
+        worker.reg
+      )
+    end
+  end
+end
+
+// The last capture is available for the callback's own input, such as
+// a test assertion counter or the lower bound of a parallel range.
+export func captureInput(mut parent: State, mut worker: State, name: text, input: text)
+  const index = text(parent.locals.length)
+
+  op(mut parent, "offset", [name, index])
+  store(mut parent, parent.reg, input)
+  op(mut worker, "offset", ["captures", index])
+  op(mut worker, "load", [worker.reg])
+end
+
+export func joinWorker(mut s: State, worker: State)
+  s.src.cursor.pos = worker.src.cursor.pos
+  s.src.annotations = worker.src.annotations
+  s.decls = worker.decls
+
+  merge(mut s.unit, worker.unit)
+
+  for item of worker.references
+    mut s.references.push(item)
+  end
+
+  s.threaded = s.threaded || worker.threaded
+  s.measured = s.measured || worker.measured
+  s.crypto = s.crypto || worker.crypto
+  s.effects += worker.effects
+
+  if worker.readers > s.readers
+    s.readers = worker.readers
+  end
+end
+
+export func beginHandler(mut s: State, mut worker: State, at: Token, name: text, binding: Token)
+  worker.protected = true
+  worker.inTest = s.inTest
+  worker.canAwait = s.canAwait
+  worker.returns = s.returns
+  worker.body = routine(name, ["parent", "from", "captures", "out", "failure"])
+
+  stack(mut worker, "frame", 6)
+  stringConstant(mut worker, at.raw)
+  effect(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
+  captures(mut s, mut worker, at, "", name + "_captures")
+
+  if worker.inTest
+    captureInput(mut s, mut worker, name + "_captures", s.assertion)
+
+    worker.assertion = worker.reg
+  end
+
+  if binding.raw !== ""
+    slot(mut worker)
+    bind(mut worker, binding, binding.raw, "Error", false, false, worker.reg)
+    store(mut worker, worker.reg, "failure")
+  end
+
+  for loop of s.loops
+    mut worker.loops.push(Loop(
+      isBlock: loop.isBlock,
+      step: loop.isBlock ? "leaveBlock" : "leaveNext",
+      exit: loop.exit === "" ? "" : "leaveLoop",
+      depth: worker.locals.length
+    ))
+  end
+end
+
+export func endHandler(mut s: State, mut worker: State, h: Handler, at: Token)
+  const name = worker.body.name
+
+  exitCode(mut worker, "0")
+  mark(mut worker, "leaveLoop")
+  exitCode(mut worker, "2")
+  mark(mut worker, "leaveNext")
+  exitCode(mut worker, "3")
+  mark(mut worker, "leaveBlock")
+  exitCode(mut worker, "4")
+  finish(mut worker)
+  joinWorker(mut s, worker)
+
+  site(mut s, at)
+  op(mut s, "load", [h.error])
+
+  invoke(
+    mut s,
+    "bl_attempt",
+    ["frame", s.location, "&" + name, name + "_captures", h.escape, s.reg]
+  )
+
+  const error = s.reg
+
+  releaseAt(mut s, h.error)
+  store(mut s, h.error, error)
+end
+
+export func returnValue(mut s: State, word: text)
+  if s.protected
+    store(mut s, "out", word)
+    exitCode(mut s, "1")
+  else
+    exitCode(mut s, word)
+  end
+end
+
+func transfer(mut s: State, status: text, tag: text, code: text, label: text, depth: int)
+  if label !== ""
+    const edge = "transfer" + code + "_" + tag
+
+    op(mut s, "eq", [status, code])
+    branchTo(mut s, s.reg, edge, edge + "Next")
+    mark(mut s, edge)
+    releaseTo(mut s, depth)
+    jump(mut s, label)
+    mark(mut s, edge + "Next")
+  end
+end
+
+export func resume(mut s: State, h: Handler, at: Token)
+  op(mut s, "load", [h.error])
+
+  const error = s.reg
+
+  branchTo(mut s, error, "rethrow" + h.tag, "resume" + h.tag)
+  mark(mut s, "rethrow" + h.tag)
+  site(mut s, at)
+  effect(mut s, "bl_rethrow", ["frame", s.location, error])
+  unreachable(mut s)
+  mark(mut s, "resume" + h.tag)
+  op(mut s, "load", [h.escape])
+
+  const status = s.reg
+
+  if s.returns !== ""
+    op(mut s, "eq", [status, "1"])
+    branchTo(mut s, s.reg, "return" + h.tag, "continue" + h.tag)
+    mark(mut s, "return" + h.tag)
+    op(mut s, "load", [h.result])
+
+    const word = s.reg
+
+    if managed(s.returns)
+      effect(mut s, "bl_keep", [word])
+    end
+
+    releaseTo(mut s, 0)
+    returnValue(mut s, word)
+    mark(mut s, "continue" + h.tag)
+  end
+
+  let i = s.loops.length
+
+  if i > 0
+    const loop = s.loops[i - 1]
+
+    if !loop.isBlock
+      transfer(mut s, status, h.tag, "2", loop.exit, loop.depth)
+      transfer(mut s, status, h.tag, "3", loop.step, loop.depth)
+    end
+  end
+
+  while i > 0
+    i -= 1
+
+    const outer = s.loops[i]
+
+    if outer.isBlock
+      transfer(mut s, status, h.tag, "4", outer.step, outer.depth)
+
+      break
+    end
+  end
+end

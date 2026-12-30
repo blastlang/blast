@@ -7,12 +7,14 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 toolchain="$work/source distribution"
 ./blast dist "$toolchain"
+./blast build tools/guides.blast -o "$work/guides" >/dev/null
+(cd "$toolchain" && "$work/guides" . docs)
 cmp LICENSE "$toolchain/LICENSE"
 grep -Fxq 'MIT License' "$toolchain/LICENSE"
 grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
-for source in compiler/src/main.blast compiler/src/*/*.blast library/llvm/platform/*.ll \
+for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -30,7 +32,7 @@ test ! -s "$work/links"
 find . -type f > "$work/files"
 while IFS= read -r file; do
   case "$file" in
-    ./blast|./LICENSE|./bootstrap/seed/compiler.ll.gz|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|*.ll|*.sh|*.md|*.toml|*.lock|*.txt) ;;
+    ./blast|./LICENSE|./bootstrap/seed/compiler.c.gz|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|./library/native/runtime.c|./library/native/*.h|*.sh|*.md|*.toml|*.lock|*.txt) ;;
     *) printf 'Unexpected distribution file %s\n' "$file" >&2; exit 1 ;;
   esac
 done < "$work/files"
@@ -86,7 +88,10 @@ test ! -e out/blastc
 grep -qF 'recorded digest' "$work/error"
 cp "$work/digest" bootstrap/seed/sha256
 test ! -e out
-native bootstrap --json --check-seed -o out/blastc > "$work/report"
+native bootstrap --json --check-seed -o out/blastc > "$work/report" || {
+  cat "$work/report" >&2
+  exit 1
+}
 test "$(wc -l < "$work/report" | tr -d ' ')" = 1
 grep -qF '"nativeObjectsMatch":true' "$work/report"
 grep -qF '"seedSha256":"'"$(cat "$work/digest")"'"' "$work/report"
@@ -99,4 +104,26 @@ native self-test
 native bench files --json > "$work/result"
 grep -qF '"checkedBatchesPerMode":54' "$work/result"
 grep -qF '"allocations":0,"bufferCopies":0,"liveDelta":0' "$work/result"
+native bench text --json > "$work/series"
+native build tests/oracles/text.blast -o "$work/verify-text" > /dev/null
+verify="$work/verify-text"
+"$verify" < "$work/series"
+reject_series() {
+  sed "$1" "$work/series" > "$work/edited"
+  result=0
+  "$verify" < "$work/edited" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  grep -Fq "$2" "$work/error"
+}
+reject_series 's/"mean":[0-9.]*/"mean":-1/' 'reported mean'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+reject_series 's/"observations":\[/"observations":[0,/' 'four warmups'
+native bench replay --json > "$work/series"
+native build tests/oracles/replay.blast -o "$work/verify-replay" > /dev/null
+verify="$work/verify-replay"
+"$verify" < "$work/series"
+reject_series 's/"workers":[0-9]*/"workers":0/' 'Unexpected group size'
+reject_series 's/"allocations":0/"allocations":1/' 'allocated or copied'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'allocated or copied'
+reject_series 's/"rows":4096/"rows":4095/' 'Unexpected replay workload'
 printf '%s\n' 'Clean native source distribution passed.'

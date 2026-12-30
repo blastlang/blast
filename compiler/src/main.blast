@@ -1,60 +1,91 @@
-import { fail } from "std:io";
-import { compile } from "./driver/compile";
-import { Options } from "./ir/builder";
-import { severity } from "./lower/logging";
-import { readSource } from "./project/input";
-import { child } from "./project/manifest";
-import { projectAt, lock, newProject, standalone } from "./project/workspace";
-import { quoted } from "./syntax/diagnostics";
-import { scan } from "./syntax/lexer";
+import "std:io" { fail }
 
-if (args.length === 2 && args[0] === "--tokens")
-  const tokens = scan(readSource(args[1], args[1]), args[1]);
-  for (const t of tokens)
-    print(string(t.line) + ":" + string(t.column) + ":" + t.raw);
+import "./codegen/native" { Emission }
+import "./driver/compile" { compile }
+import "./driver/editor" { runEditor }
+import "./driver/format" { formatFiles }
+import "./ir/builder" { Options }
+import "./lower/logging" { severity }
+import "./project/input" { readSource }
+import "./project/manifest" { child }
+import "./project/workspace" { projectAt, lock, newProject, standalone }
+import "./syntax/lexer" { scan }
+
+if args.length === 1 && args[0] === "--lsp"
+  runEditor()
+else if args.length > 0 && args[0] === "--format"
+  formatFiles(args)
+else if args.length === 2 && args[0] === "--tokens"
+  const tokens = scan(readSource(args[1], args[1]), args[1])
+
+  for t of tokens
+    print(text(t.line) + ":" + text(t.column) + ":" + t.raw)
   end
-else if ((args.length === 5 || args.length === 8) && args[0] === "--driver")
-  const level = severity(args[2]);
-  if (level < 0)
-    fail("Choose trace, debug, info, warn, error or off.");
+else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0] === "--driver"
+  const level = severity(args[2])
+
+  if level < 0
+    fail("Choose trace, debug, info, warn, error or off.")
   end
-  const action = args[1];
-  const input = args[4];
-  const member = args.length > 5 ? args[5] : "";
-  const frozen = args.length > 5 && args[6] === "yes";
-  const json = args.length > 5 && args[7] === "yes";
-  if (action === "new")
-    newProject(input);
-    if (json)
-      print(`{"schema":1,"ok":true,"stage":"new","dir":${quoted(input)}}`);
+
+  const action = args[1]
+  const input = args[4]
+  const member = args.length > 5 ? args[5] : ""
+  const frozen = args.length > 5 && args[6] === "yes"
+  const json = args.length > 5 && args[7] === "yes"
+
+  if action === "new"
+    newProject(input)
+
+    if json
+      printJSON({schema: 1, ok: true, stage: action, dir: input})
     else
-      print("Created " + input);
+      print("Created " + input)
     end
   else
-    const project = projectAt(input, member, action === "lock");
-    if (action === "lock")
-      const changed = lock(project, frozen);
-      const path = child(project.root, "dependencies.lock");
-      if (json)
-        print(`{"schema":1,"ok":true,"stage":"lock","path":${quoted(path)},"changed":${changed}}`);
+    const project = projectAt(input, member, action === "lock")
+
+    if action === "lock"
+      const changed = lock(project, frozen)
+      const path = child(project.root, "dependencies.lock")
+
+      if json
+        printJSON({schema: 1, ok: true, stage: action, path, changed})
       else
-        print((changed ? "Updated " : "Verified ") + path);
+        print((changed ? "Updated " : "Verified ") + path)
       end
     else
-      if (frozen)
-        lock(project, true);
+      if frozen
+        lock(project, true)
       end
-      const testing = action === "test" || action === "challenge";
-      const config = Options(core: false, testing: testing, challenge: action === "challenge", source: "", minimum: level);
-      compile(config, project, args[3], action, json);
+
+      const testing = action === "test" || action === "challenge"
+
+      const config = Options(
+        core: false,
+        testing: testing,
+        challenge: action === "challenge",
+        source: "",
+        minimum: level
+      )
+
+      const output = args.length === 10 ? Emission(format: args[8], target: args[9]) : Emission()
+
+      compile(config, project, args[3], action, json, output)
     end
   end
-else if (args.length === 1 || (args.length === 2 && (args[0] === "--core" || args[0] === "--test")))
-  const core = args.length === 2 && args[0] === "--core";
-  const testing = args.length === 2 && args[0] === "--test";
-  const config = Options(core: core, testing: testing, challenge: false, source: "", minimum: 2);
-  const input = args[args.length - 1];
-  compile(config, core ? standalone(input) : projectAt(input, "", false), "", "", false);
+else if args.length === 5 && args[0] === "--core"
+  const config = Options(core: true, testing: false, challenge: false, source: "", minimum: 2)
+  const output = Emission(format: args[3], target: args[4])
+
+  compile(config, standalone(args[1]), args[2], "", false, output)
+else if args.length === 1 || (args.length === 2 && (args[0] === "--core" || args[0] === "--test"))
+  const core = args.length === 2 && args[0] === "--core"
+  const testing = args.length === 2 && args[0] === "--test"
+  const config = Options(core: core, testing: testing, challenge: false, source: "", minimum: 2)
+  const input = args[args.length - 1]
+
+  compile(config, core ? standalone(input) : projectAt(input, "", false), "", "", false, Emission())
 else
-  fail("Usage: blastc [--tokens|--core|--test] file.blast");
+  fail("Usage: blastc [--tokens|--core|--test] file.blast")
 end

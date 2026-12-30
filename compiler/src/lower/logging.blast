@@ -1,120 +1,188 @@
-import { exact, literalRatio } from "../check/numbers";
-import { indexOf } from "../check/symbols";
-import { State, local, slot, emit, site, line, drop, display, stringConstant } from "../ir/builder";
-import { token, advance, need, identifier, peek } from "../syntax/cursor";
-import { Token, complain, quoted } from "../syntax/diagnostics";
-import { decoded } from "../syntax/lexer";
-import { expression } from "./expressions";
+import "std:text" { sliceBytes }
 
-export func severity(level: string): int
-  return indexOf(["trace", "debug", "info", "warn", "error", "off"], level);
+import "../check/optional" { payload }
+import "../ir/json" { encode, jsonText }
+import "../check/numbers" { exact, literalRatio, literalFloat }
+import "../check/symbols" { indexOf }
+import "../ir/builder" {
+  watchSlot, forget, State,
+  local,
+  slot,
+  op as instruction,
+  site,
+  effect as perform,
+  store,
+  drop,
+  stringConstant
+}
+import "../syntax/cursor" { token, advance, need, identifier, peek }
+import "../syntax/diagnostics" { Token, complain, quoted }
+import "../syntax/lexer" { decoded }
+import "./expressions" { expression }
+
+export func severity(level: text): int
+  return indexOf(["trace", "debug", "info", "warn", "error", "off"], level)
 end
 
-func append(mut s: State, addr: string, word: string)
-  line(mut s, "call void @bl_append(ptr " + addr + ", i64 " + word + ")");
-end
+func field(mut s: State, addr: text, enabled: bool)
+  const masked = peek(s.src.cursor) === "secret" &&
+    s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "("
 
-func literal(mut s: State, addr: string, text: string)
-  stringConstant(mut s, text);
-  append(mut s, addr, s.reg);
-end
-
-func field(mut s: State, addr: string, enabled: bool)
-  const masked = peek(s.src.cursor) === "secret" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "(";
-  if (masked)
-    advance(mut s.src.cursor);
-    advance(mut s.src.cursor);
+  if masked
+    advance(mut s.src.cursor)
+    advance(mut s.src.cursor)
   end
-  const t = token(s.src.cursor);
-  const id = local(s, t.raw);
-  const scalar = id >= 0 && (s.locals[id].kind === "string" || s.locals[id].kind === "int" || s.locals[id].kind === "bool" || exact(s.locals[id].kind));
-  if (t.kind !== "number" && t.kind !== "decimalLiteral" && t.kind !== "string" && t.raw !== "false" && t.raw !== "true" && !scalar)
-    complain(t, "Log a scalar literal or local. Compute calls separately.");
+
+  const t = token(s.src.cursor)
+  const id = local(s, t.raw)
+  const kind = id >= 0 ? payload(s.locals[id].kind) : ""
+
+  const scalar = kind === "text" ||
+    kind === "int" ||
+    kind === "bool" ||
+    kind === "float" ||
+    exact(kind)
+
+  if (
+    t.kind !== "number" &&
+    t.kind !== "decimalLiteral" &&
+    t.kind !== "floatLiteral" &&
+    t.kind !== "string" &&
+    t.raw !== "false" &&
+    t.raw !== "true" &&
+    !scalar
+  )
+    complain(t, "Log a scalar literal or local. Compute calls separately.")
   end
-  if (masked || !enabled)
-    if (t.kind === "string")
-      decoded(t);
+
+  if masked || !enabled
+    if t.kind === "string"
+      decoded(t)
     end
-    if (t.kind === "number" || t.kind === "decimalLiteral")
-      literalRatio(t, false);
+
+    if t.kind === "number" || t.kind === "decimalLiteral"
+      literalRatio(t, false)
+    else if t.kind === "floatLiteral"
+      literalFloat(t, false)
     end
-    advance(mut s.src.cursor);
-    if (masked)
-      need(mut s.src.cursor, ")");
-      if (enabled)
-        literal(mut s, addr, "\"[redacted]\"");
+
+    advance(mut s.src.cursor)
+
+    if masked
+      need(mut s.src.cursor, ")")
+
+      if enabled
+        jsonText(mut s, addr, quoted("[redacted]"))
       end
     end
-    return;
+
+    return
   end
-  const position = s.src.cursor.pos;
-  expression(mut s, 1, "");
-  if (s.src.cursor.pos !== position + 1)
-    complain(t, "Compute log values separately.");
+
+  const position = s.src.cursor.pos
+
+  expression(mut s, 1, "")
+
+  if s.src.cursor.pos !== position + 1
+    complain(t, "Compute log values separately.")
   end
-  const quote = s.result.kind === "string" || exact(s.result.kind);
-  display(mut s, t, s.result);
-  if (quote)
-    emit(mut s, "call i64 @bl_json(ptr null, ptr null, i64 " + s.result.code + ")");
-    append(mut s, addr, s.reg);
-    line(mut s, "call void @bl_drop(i64 " + s.reg + ")");
-  else
-    append(mut s, addr, s.result.code);
-  end
-  drop(mut s, s.result);
+
+  const input = s.result
+
+  encode(mut s, t, addr, input)
+  drop(mut s, input)
 end
 
 export func logStatement(mut s: State)
-  const t = token(s.src.cursor);
-  advance(mut s.src.cursor);
-  need(mut s.src.cursor, ".");
-  const name = identifier(s.src.cursor);
-  const level = severity(name);
-  if (level < 0 || level > 4)
-    complain(t, "Use log.trace, debug, info, warn or error.");
+  const t = token(s.src.cursor)
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, ".")
+
+  const name = identifier(s.src.cursor)
+  const level = severity(name)
+
+  if level < 0 || level > 4
+    complain(t, "Use log.trace, debug, info, warn or error.")
   end
-  advance(mut s.src.cursor);
-  need(mut s.src.cursor, "(");
-  const event = decoded(token(s.src.cursor));
-  advance(mut s.src.cursor);
-  const enabled = level >= s.options.minimum;
-  let addr = "";
-  if (enabled)
-    slot(mut s);
-    addr = s.reg;
-    const prefix = `{"level":${quoted(name)},"event":${quoted(event)},"file":${quoted(t.file)},"line":${t.line},"source":"`;
-    stringConstant(mut s, prefix);
-    line(mut s, "store i64 " + s.reg + ", ptr " + addr);
-    emit(mut s, "load i64, ptr @bl_source");
-    append(mut s, addr, s.reg);
-    literal(mut s, addr, "\"");
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "(")
+
+  const event = decoded(token(s.src.cursor))
+
+  advance(mut s.src.cursor)
+
+  const enabled = level >= s.options.minimum
+
+  let addr = ""
+
+  if enabled
+    slot(mut s)
+
+    addr = s.reg
+
+    const prefix = toJSON({
+      level: name,
+      event,
+      file: t.file,
+      line: t.line,
+      source: s.options.source
+    })
+
+    stringConstant(mut s, sliceBytes(prefix, 0, prefix.byteLength - 1))
+    store(mut s, addr, s.reg)
+    watchSlot(mut s, addr)
   end
-  let names = ["level", "event", "file", "line", "source"];
-  while (peek(s.src.cursor) !== ")")
-    need(mut s.src.cursor, ",");
-    if (peek(s.src.cursor) === ")")
-      break;
+
+  let names = ["level", "event", "file", "line", "source"]
+
+  while peek(s.src.cursor) !== ")"
+    need(mut s.src.cursor, ",")
+
+    if peek(s.src.cursor) === ")"
+      break
     end
-    const key = identifier(s.src.cursor);
-    if (indexOf(names, key) >= 0)
-      complain(token(s.src.cursor), "Repeated or reserved field " + key + ".");
+
+    const key = identifier(s.src.cursor)
+
+    if indexOf(names, key) >= 0
+      complain(token(s.src.cursor), "Repeated or reserved field " + key + ".")
     end
-    mut names.push(key);
-    advance(mut s.src.cursor);
-    need(mut s.src.cursor, ":");
-    if (enabled)
-      literal(mut s, addr, "," + quoted(key) + ":");
+
+    mut names.push(key)
+
+    const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+
+    if next !== "," && next !== ")"
+      advance(mut s.src.cursor)
+      need(mut s.src.cursor, ":")
+    else if local(s, key) < 0
+      complain(
+        token(s.src.cursor),
+        "BLAST_NAME No local named " + key + ". Supply a log value after the colon."
+      )
     end
-    field(mut s, addr, enabled);
+
+    if enabled
+      jsonText(mut s, addr, "," + quoted(key) + ":")
+    end
+
+    field(mut s, addr, enabled)
   end
-  need(mut s.src.cursor, ")");
-  need(mut s.src.cursor, ";");
-  if (enabled)
-    literal(mut s, addr, "}");
-    site(mut s, t);
-    emit(mut s, "load i64, ptr " + addr);
-    const text = s.reg;
-    line(mut s, "call i64 @rt_warn(" + s.location + ", i64 " + text + ")");
-    line(mut s, "call void @bl_drop(i64 " + text + ")");
+
+  need(mut s.src.cursor, ")")
+  need(mut s.src.cursor, ";")
+
+  if enabled
+    jsonText(mut s, addr, "}")
+    site(mut s, t)
+    instruction(mut s, "load", [addr])
+
+    const text = s.reg
+
+    perform(mut s, "rt_warn", ["frame", s.location, text])
+    forget(mut s, addr)
+    perform(mut s, "bl_drop", [text])
   end
 end

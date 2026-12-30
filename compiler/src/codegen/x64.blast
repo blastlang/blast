@@ -1,0 +1,748 @@
+// System V AMD64. Keep rax, rcx and rdx available for instruction
+// selection. Arguments are copied out of their ABI locations on entry.
+import "std:bits" { bitAnd, bitXor }
+import "std:io" { fail }
+import "std:text" { byteLength, sliceBytes, startsWith }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./allocation" { intrinsic, fuses }
+import "./encoding" { wide, word }
+import "./image" { Machine, symbol, label, line, reference, mark, branch }
+
+func reg(n: int): text
+  const names = ["%rax", "%rcx", "%rdx", "%rbx", "%rsp", "%rbp", "%rsi", "%rdi"]
+
+  return n >= 8 ? "%r" + text(n) : names[n]
+end
+
+func shortReg(n: int): text
+  const names = ["%eax", "%ecx", "%edx", "%ebx", "%esp", "%ebp", "%esi", "%edi"]
+
+  return n >= 8 ? "%r" + text(n) + "d" : names[n]
+end
+
+func byte(mut m: Machine, value: int)
+  mut m.image.code.push(value)
+end
+
+func rex(mut m: Machine, operand: int, index: int, base: int)
+  byte(mut m, 0x48 + (operand >= 8 ? 4 : 0) + (index >= 8 ? 2 : 0) + (base >= 8 ? 1 : 0))
+end
+
+func pair(mut m: Machine, opcode: int, op: text, dst: int, src: int)
+  rex(mut m, src, 0, dst)
+  byte(mut m, opcode)
+  byte(mut m, 0xc0 + (src % 8) * 8 + dst % 8)
+
+  if m.listing
+    line(mut m, `${op} ${reg(src)}, ${reg(dst)}`)
+  end
+end
+
+func move(mut m: Machine, dst: int, src: int)
+  if dst !== src
+    pair(mut m, 0x89, "movq", dst, src)
+  end
+end
+
+func literal(mut m: Machine, dst: int, value: int)
+  if value >= 0 && value <= 0xffffffff
+    if dst >= 8
+      byte(mut m, 0x41)
+    end
+
+    byte(mut m, 0xb8 + dst % 8)
+    word(mut m.image.code, value)
+
+    if m.listing
+      line(mut m, `movl $${value}, ${shortReg(dst)}`)
+    end
+  else if value < 0 && value >= -2147483648
+    rex(mut m, 0, 0, dst)
+    byte(mut m, 0xc7)
+    byte(mut m, 0xc0 + dst % 8)
+    word(mut m.image.code, value)
+
+    if m.listing
+      line(mut m, `movq $${value}, ${reg(dst)}`)
+    end
+  else
+    rex(mut m, 0, 0, dst)
+    byte(mut m, 0xb8 + dst % 8)
+    wide(mut m.image.code, value)
+
+    if m.listing
+      line(mut m, `movabsq $${value}, ${reg(dst)}`)
+    end
+  end
+end
+
+// Encode reg, disp(base,index,8). Register number 5 in mod 0 means
+// RIP-relative addressing, so rbp and r13 always carry a displacement.
+func memory(mut m: Machine, op: int, data: int, base: int, index: int, disp: int)
+  const sib = index >= 0 || base % 8 === 4
+  const mode = disp === 0 && base % 8 !== 5 ? 0 : (disp >= -128 && disp < 128 ? 1 : 2)
+
+  rex(mut m, data, index, base)
+  byte(mut m, op)
+  byte(mut m, mode * 64 + data % 8 * 8 + (sib ? 4 : base % 8))
+
+  if sib
+    byte(mut m, (index < 0 ? 32 : 0xc0 + index % 8 * 8) + base % 8)
+  end
+
+  if mode === 1
+    byte(mut m, bitAnd(disp, 255))
+  else if mode === 2
+    word(mut m.image.code, disp)
+  end
+
+  if m.listing
+    const at = text(disp) + "(" + reg(base) + (index < 0 ? "" : ", " + reg(index) + ", 8") + ")"
+
+    if op === 0x89
+      line(mut m, `movq ${reg(data)}, ${at}`)
+    else
+      line(mut m, `${op === 0x8d ? "leaq" : "movq"} ${at}, ${reg(data)}`)
+    end
+  end
+end
+
+func read(mut m: Machine, name: text, tmp: int): int
+  if immediate(name)
+    literal(mut m, tmp, int(name))
+  else if startsWith(name, "&")
+    const target = sliceBytes(name, 1, byteLength(name))
+
+    rex(mut m, tmp, 0, 0)
+    byte(mut m, 0x8d)
+    byte(mut m, tmp % 8 * 8 + 5)
+    reference(mut m, "rip", target)
+    word(mut m.image.code, 0)
+
+    if m.listing
+      line(mut m, `leaq ${symbol(m.image.target, target)}(%rip), ${reg(tmp)}`)
+    end
+  else if m.frame.slots.has?(name)
+    memory(mut m, 0x8d, tmp, 4, -1, m.frame.slots[name])
+  else
+    const loc = m.frame.locations[name]
+
+    if loc >= 0
+      return loc
+    end
+
+    memory(mut m, 0x8b, tmp, 4, -1, -loc - 8)
+  end
+
+  return tmp
+end
+
+func loadInto(mut m: Machine, name: text, dst: int)
+  const src = read(mut m, name, dst)
+
+  move(mut m, dst, src)
+end
+
+func save(mut m: Machine, name: text, src: int)
+  if m.frame.locations.has?(name)
+    const loc = m.frame.locations[name]
+
+    if loc < 0
+      memory(mut m, 0x89, src, 4, -1, -loc - 8)
+    else
+      move(mut m, loc, src)
+    end
+  end
+end
+
+func inputs(): int[]
+  return [7, 6, 2, 1, 8, 9]
+end
+
+func framed(m: Machine): bool
+  return m.frame.calls || m.frame.size !== 0
+end
+
+func reserve(mut m: Machine, size: int)
+  byte(mut m, 0x48)
+  byte(mut m, size < 128 ? 0x83 : 0x81)
+  byte(mut m, 0xec)
+
+  if size < 128
+    byte(mut m, size)
+  else
+    word(mut m.image.code, size)
+  end
+
+  if m.listing
+    line(mut m, `subq $${size}, %rsp`)
+  end
+end
+
+func prologue(mut m: Machine, fn: Routine)
+  if framed(m)
+    byte(mut m, 0x55)
+
+    if m.listing
+      line(mut m, "pushq %rbp")
+    end
+
+    move(mut m, 5, 4)
+
+    let left = m.frame.size
+
+    while left >= 4096
+      reserve(mut m, 4096)
+      memory(mut m, 0x89, 0, 4, -1, 0)
+
+      left -= 4096
+    end
+
+    if left > 0
+      reserve(mut m, left)
+    end
+
+    for i in m.frame.saved
+      memory(mut m, 0x89, m.frame.saved[i], 4, -1, m.frame.saveOffset + i * 8)
+    end
+  end
+
+  const params = inputs()
+
+  for i in fn.parameters
+    const name = fn.parameters[i]
+
+    if m.frame.locations.has?(name)
+      if i < params.length
+        save(mut m, name, params[i])
+      else
+        memory(mut m, 0x8b, 0, framed(m) ? 5 : 4, -1, (i - 6) * 8 + (framed(m) ? 16 : 8))
+        save(mut m, name, 0)
+      end
+    end
+  end
+end
+
+func ret(mut m: Machine)
+  byte(mut m, 0xc3)
+
+  if m.listing
+    line(mut m, "retq")
+  end
+end
+
+func epilogue(mut m: Machine)
+  mark(mut m, "__return")
+
+  for i in m.frame.saved
+    memory(mut m, 0x8b, m.frame.saved[i], 4, -1, m.frame.saveOffset + i * 8)
+  end
+
+  byte(mut m, 0xc9)
+
+  if m.listing
+    line(mut m, "leave")
+  end
+
+  ret(mut m)
+end
+
+func jump(mut m: Machine, name: text)
+  byte(mut m, 0xe9)
+  branch(mut m, name, 32, 0)
+
+  if m.listing
+    line(mut m, "jmp " + label(m, name))
+  end
+end
+
+func leave(mut m: Machine)
+  if framed(m)
+    jump(mut m, "__return")
+  else
+    ret(mut m)
+  end
+end
+
+func ccName(code: int): text
+  const codes = [
+    "o",
+    "no",
+    "b",
+    "ae",
+    "e",
+    "ne",
+    "be",
+    "a",
+    "s",
+    "ns",
+    "p",
+    "np",
+    "l",
+    "ge",
+    "le",
+    "g"
+  ]
+
+  return codes[code]
+end
+
+func condition(mut m: Machine, code: int, name: text)
+  byte(mut m, 0x0f)
+  byte(mut m, 0x80 + code)
+  branch(mut m, name, 32, 0)
+
+  if m.listing
+    line(mut m, "j" + ccName(code) + " " + label(m, name))
+  end
+end
+
+func inlineCall(mut m: Machine, step: Instruction)
+  const name = step.target
+  const args = step.args
+
+  if name === "bl_len" || name === "rt_byteLength"
+    const src = read(mut m, args[name === "bl_len" ? 0 : 2], 0)
+
+    memory(mut m, 0x8b, 0, src, -1, 8)
+  else if name === "rt_floatBits"
+    loadInto(mut m, args[2], 0)
+  else if startsWith(name, "rt_bit")
+    loadInto(mut m, args[2], 0)
+
+    const b = read(mut m, args[3], 1)
+
+    if name === "rt_bitAnd"
+      pair(mut m, 0x21, "andq", 0, b)
+    else if name === "rt_bitOr"
+      pair(mut m, 0x09, "orq", 0, b)
+    else
+      pair(mut m, 0x31, "xorq", 0, b)
+    end
+  else
+    const base = read(mut m, args[0], 0)
+
+    let index = -1
+    let disp = 32
+
+    if immediate(args[1]) && int(args[1]) >= 0 && int(args[1]) < 0x0ffffff0
+      disp += int(args[1]) * 8
+    else
+      const src = read(mut m, args[1], 1)
+
+      index = src
+    end
+
+    if name === "bl_put"
+      const value = read(mut m, args[2], 2)
+
+      memory(mut m, 0x89, value, base, index, disp)
+
+      if step.result !== ""
+        literal(mut m, 0, 0)
+      end
+    else
+      memory(mut m, name === "bl_slot" ? 0x8d : 0x8b, 0, base, index, disp)
+    end
+  end
+end
+
+func call(mut m: Machine, step: Instruction)
+  const params = inputs()
+
+  for (let i = params.length; i < step.args.length; i += 1)
+    const src = read(mut m, step.args[i], 0)
+
+    memory(mut m, 0x89, src, 4, -1, (i - 6) * 8)
+  end
+
+  for (let i = 0; i < params.length && i < step.args.length; i += 1)
+    loadInto(mut m, step.args[i], params[i])
+  end
+
+  byte(mut m, 0xe8)
+  reference(mut m, "call", step.target)
+  word(mut m.image.code, 0)
+
+  if m.listing
+    line(mut m, "callq " + symbol(m.image.target, step.target))
+  end
+end
+
+func comparison(op: text): int
+  if op === "eq"
+    return 4
+  else if op === "ne"
+    return 5
+  else if op === "ult"
+    return 2
+  else if op === "ugt"
+    return 7
+  else if op === "sge"
+    return 13
+  else if op === "slt"
+    return 12
+  else if op === "sgt"
+    return 15
+  else if op === "sle"
+    return 14
+  end
+
+  fail("BLAST_CODEGEN Unknown x86-64 operation " + op + ".")
+
+  return -1
+end
+
+func remainder(mut m: Machine, b: int, failure: text)
+  // idiv would trap on INT64_MIN / -1. Every remainder by -1 is zero.
+  m.zero = m.zero || failure === ""
+
+  pair(mut m, 0x85, "testq", b, b)
+  condition(mut m, 4, failure === "" ? "__zero" : failure)
+  literal(mut m, 2, 0)
+  rex(mut m, 0, 0, b)
+  byte(mut m, 0x83)
+  byte(mut m, 0xf8 + b % 8)
+  byte(mut m, 0xff)
+
+  if m.listing
+    line(mut m, `cmpq $-1, ${reg(b)}`)
+  end
+
+  const done = "__remainder" + text(m.image.code.length)
+
+  condition(mut m, 4, done)
+  byte(mut m, 0x48)
+  byte(mut m, 0x99)
+  rex(mut m, 0, 0, b)
+  byte(mut m, 0xf7)
+  byte(mut m, 0xf8 + b % 8)
+
+  if m.listing
+    line(mut m, "cqto")
+    line(mut m, "idivq " + reg(b))
+  end
+
+  mark(mut m, done)
+  move(mut m, 0, 2)
+end
+
+func bytesOf(mut m: Machine, data: int[])
+  for value of data
+    byte(mut m, value)
+  end
+end
+
+// Use scalar SSE2 with the same word inputs and result as the portable
+// renderer. Test the divisor before executing the division instruction.
+func floating(mut m: Machine, step: Instruction, b: int)
+  const op = step.op
+
+  if op === "floatDiv"
+    pair(mut m, 0x85, "testq", b, b)
+    condition(mut m, 4, step.otherwise)
+  end
+
+  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x6e, 0xc0])
+  byte(mut m, 0x66)
+  rex(mut m, 1, 0, b)
+  bytesOf(mut m, [0x0f, 0x6e, 0xc8 + b % 8])
+
+  if m.listing
+    line(mut m, "movq %rax, %xmm0")
+    line(mut m, `movq ${reg(b)}, %xmm1`)
+  end
+
+  if op === "floatOrder"
+    bytesOf(mut m, [0x66, 0x0f, 0x2e, 0xc1])
+    bytesOf(mut m, [0x0f, 0x97, 0xc0, 0x48, 0x19, 0xd2])
+    bytesOf(mut m, [0x0f, 0xb6, 0xc0, 0x48, 0x09, 0xd0])
+
+    if m.listing
+      line(mut m, "ucomisd %xmm1, %xmm0")
+      line(mut m, "seta %al")
+      line(mut m, "sbbq %rdx, %rdx")
+      line(mut m, "movzbl %al, %eax")
+      line(mut m, "orq %rdx, %rax")
+    end
+
+    return
+  end
+
+  let opcode = 0
+
+  if op === "floatAdd"
+    opcode = 0x58
+  else if op === "floatSub"
+    opcode = 0x5c
+  else if op === "floatMul"
+    opcode = 0x59
+  else if op === "floatDiv"
+    opcode = 0x5e
+  else
+    fail("BLAST_CODEGEN Unknown x86-64 float instruction.")
+  end
+
+  bytesOf(mut m, [0xf2, 0x0f, opcode, 0xc1, 0x66, 0x48, 0x0f, 0x7e, 0xc0])
+
+  if m.listing
+    const name = op === "floatAdd" ? "addsd" : op === "floatSub" ? "subsd" :
+      op === "floatMul" ? "mulsd" : "divsd"
+
+    line(mut m, name + " %xmm1, %xmm0")
+    line(mut m, "movq %xmm0, %rax")
+  end
+
+  // Shift off the sign bit, clear negative zero and test all exponent bits.
+  move(mut m, 2, 0)
+  pair(mut m, 0x01, "addq", 2, 2)
+  bytesOf(mut m, [0x48, 0x0f, 0x44, 0xc2, 0x48, 0xc1, 0xea, 53])
+  bytesOf(mut m, [0x48, 0x81, 0xfa, 0xff, 0x07, 0, 0])
+
+  if m.listing
+    line(mut m, "cmovzq %rdx, %rax")
+    line(mut m, "shrq $53, %rdx")
+    line(mut m, "cmpq $2047, %rdx")
+  end
+
+  condition(mut m, 4, step.target)
+end
+
+func binary(mut m: Machine, op: text, b: int, failure: text)
+  if op === "add"
+    pair(mut m, 0x01, "addq", 0, b)
+  else if op === "xor"
+    pair(mut m, 0x31, "xorq", 0, b)
+  else if op === "offset"
+    memory(mut m, 0x8d, 0, 0, b, 0)
+  else if op === "checkedItem" || op === "checkedByte"
+    memory(mut m, 0x8b, 2, 0, -1, 8)
+    pair(mut m, 0x39, "cmpq", b, 2)
+    condition(mut m, 3, failure)
+
+    if op === "checkedByte"
+      pair(mut m, 0x01, "addq", 0, b)
+      byte(mut m, 0x48)
+      byte(mut m, 0x0f)
+      byte(mut m, 0xb6)
+      byte(mut m, 0x40)
+      byte(mut m, 32)
+
+      if m.listing
+        line(mut m, "movzbq 32(%rax), %rax")
+      end
+    else
+      memory(mut m, 0x8b, 0, 0, b, 32)
+    end
+  else if op === "checkedAdd" || op === "checkedSub" || op === "checkedMul"
+    m.overflow = m.overflow || failure === ""
+
+    if op === "checkedAdd"
+      pair(mut m, 0x01, "addq", 0, b)
+    else if op === "checkedSub"
+      pair(mut m, 0x29, "subq", 0, b)
+    else
+      rex(mut m, 0, 0, b)
+      byte(mut m, 0x0f)
+      byte(mut m, 0xaf)
+      byte(mut m, 0xc0 + b % 8)
+
+      if m.listing
+        line(mut m, `imulq ${reg(b)}, %rax`)
+      end
+    end
+
+    condition(mut m, 0, failure === "" ? "__overflow" : failure)
+  else if op === "remainder"
+    remainder(mut m, b, failure)
+  else
+    const code = comparison(op)
+
+    pair(mut m, 0x39, "cmpq", 0, b)
+    byte(mut m, 0x0f)
+    byte(mut m, 0x90 + code)
+    byte(mut m, 0xc0)
+    byte(mut m, 0x0f)
+    byte(mut m, 0xb6)
+    byte(mut m, 0xc0)
+
+    if m.listing
+      line(mut m, "set" + ccName(code) + " %al")
+      line(mut m, "movzbl %al, %eax")
+    end
+  end
+end
+
+func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
+  const a = read(mut m, step.args[0], 0)
+  const right = step.args[1]
+
+  if immediate(right) && int(right) >= -2147483648 && int(right) <= 2147483647
+    const n = int(right)
+    const small = n >= -128 && n < 128
+
+    rex(mut m, 0, 0, a)
+    byte(mut m, small ? 0x83 : 0x81)
+    byte(mut m, 0xf8 + a % 8)
+
+    if small
+      byte(mut m, bitAnd(n, 255))
+    else
+      word(mut m.image.code, n)
+    end
+
+    if m.listing
+      line(mut m, `cmpq $${n}, ${reg(a)}`)
+    end
+  else
+    const b = read(mut m, right, 1)
+
+    pair(mut m, 0x39, "cmpq", a, b)
+  end
+
+  const code = comparison(step.op)
+
+  if next === edge.target
+    condition(mut m, bitXor(code, 1), edge.otherwise)
+  else
+    condition(mut m, code, edge.target)
+
+    if next !== edge.otherwise
+      jump(mut m, edge.otherwise)
+    end
+  end
+end
+
+func instruction(mut m: Machine, step: Instruction, next: text)
+  const op = step.op
+  const args = step.args
+
+  if op === "call"
+    if intrinsic(step.target)
+      inlineCall(mut m, step)
+    else
+      call(mut m, step)
+    end
+  else if op === "label"
+    mark(mut m, step.target)
+  else if op === "stop"
+    byte(mut m, 0x0f)
+    byte(mut m, 0x0b)
+
+    if m.listing
+      line(mut m, "ud2")
+    end
+  else if op === "return"
+    loadInto(mut m, args[0], 0)
+    leave(mut m)
+  else if op === "jump"
+    if step.target !== next
+      jump(mut m, step.target)
+    end
+  else if op === "branch"
+    const cond = read(mut m, args[0], 0)
+
+    pair(mut m, 0x85, "testq", cond, cond)
+
+    if next === step.target
+      condition(mut m, 4, step.otherwise)
+    else
+      condition(mut m, 5, step.target)
+
+      if next !== step.otherwise
+        jump(mut m, step.otherwise)
+      end
+    end
+  else if op === "select"
+    loadInto(mut m, args[2], 0)
+
+    const test = read(mut m, args[0], 1)
+    const yes = read(mut m, args[1], 2)
+
+    pair(mut m, 0x85, "testq", test, test)
+    rex(mut m, 0, 0, yes)
+    byte(mut m, 0x0f)
+    byte(mut m, 0x45)
+    byte(mut m, 0xc0 + yes % 8)
+
+    if m.listing
+      line(mut m, `cmovneq ${reg(yes)}, %rax`)
+    end
+  else if op === "load" || op === "store" || op === "publish"
+    let base = 4
+    let at = 0
+
+    if m.frame.slots.has?(args[0])
+      at = m.frame.slots[args[0]]
+    else
+      const address = read(mut m, args[0], 1)
+
+      base = address
+    end
+
+    if op === "load"
+      memory(mut m, 0x8b, 0, base, -1, at)
+    else
+      const src = read(mut m, args[1], 0)
+
+      memory(mut m, 0x89, src, base, -1, at)
+    end
+  else
+    loadInto(mut m, args[0], 0)
+
+    const b = read(mut m, args[1], 1)
+
+    if startsWith(op, "float")
+      floating(mut m, step, b)
+    else
+      binary(mut m, op, b, step.target)
+    end
+  end
+
+  if step.result !== ""
+    save(mut m, step.result, 0)
+  end
+end
+
+export func x64(mut m: Machine, fn: Routine)
+  prologue(mut m, fn)
+
+  let i = 0
+
+  while i < fn.steps.length
+    const fused = fuses(m.frame, fn.steps, i)
+    const after = i + (fused ? 2 : 1)
+
+    let next = ""
+
+    if after < fn.steps.length && fn.steps[after].op === "label"
+      next = fn.steps[after].target
+    end
+
+    if fused
+      decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+    else
+      instruction(mut m, fn.steps[i], next)
+    end
+
+    i = after
+  end
+
+  if m.overflow
+    mark(mut m, "__overflow")
+    literal(mut m, 0, 2)
+    leave(mut m)
+  end
+
+  if m.zero
+    mark(mut m, "__zero")
+    literal(mut m, 0, 3)
+    leave(mut m)
+  end
+
+  if framed(m)
+    epilogue(mut m)
+  end
+end

@@ -1,86 +1,217 @@
-import { fromText } from "std:bytes";
-import { sha256 } from "std:crypto";
-import { write, writeText } from "std:io";
-import { byteLength, join } from "std:text";
-import { Decl, collect, validateImports, validateDecls } from "../check/symbols";
-import { Options } from "../ir/builder";
-import { bounded, exportsOf } from "../lower/bounded";
-import { generate } from "../lower/hosted";
-import { Source, sources } from "../project/modules";
-import { Project } from "../project/workspace";
-import { quoted } from "../syntax/diagnostics";
-import { graph } from "./graph";
+import "std:bytes" { fromText }
+import "std:crypto" { sha256 }
+import "std:io" { writeText }
+import "std:json" { parseJSON }
+import "std:text" { byteLength, join }
 
-func inputBytes(files: Source[]): string
-  if (files.length === 1)
-    return files[0].text;
+import "../check/instances" { validateDecls }
+import "../check/members" { Member }
+import "../check/symbols" { Decl, collect }
+import "../codegen/native" { Emission, emit }
+import "../ir/builder" { Options }
+import "../ir/simplify" { simplify }
+import "../lower/bounded" { bounded, exportsOf }
+import "../lower/hosted" { generate }
+import "../project/manifest" { child }
+import "../project/modules" { Source, sources, standardFile }
+import "../project/workspace" { Project }
+import "./graph" { graph }
+import "./navigation" { Navigation, navigation }
+
+func inputBytes(files: Source[]): text
+  if files.length === 1
+    return files[0].text
   end
-  let bytes = "Blast modules v1\n";
-  for (const unit of files)
-    bytes += string(byteLength(unit.file)) + ":" + unit.file;
-    bytes += string(byteLength(unit.text)) + ":" + unit.text;
+
+  let bytes = "Blast modules v1\n"
+
+  for unit of files
+    bytes += text(byteLength(unit.file)) + ":" + unit.file
+    bytes += text(byteLength(unit.text)) + ":" + unit.text
   end
-  return bytes;
+
+  return bytes
 end
 
-export func compile(options: Options, project: Project, destination: string, action: string, json: bool)
-  let config = options;
-  let files = sources(project);
-  let decls: Decl[] = [];
-  let i = 0;
-  while (i < files.length)
-    let src = files[i];
-    collect(mut src, mut decls, i === files.length - 1);
-    validateImports(src, decls);
-    mut files.setAt(i, src);
-    i += 1;
-  end
-  validateDecls(decls);
-  config.source = sha256(fromText(inputBytes(files)));
-  if (action === "bounded")
-    config.bounded = true;
-    const module = bounded(files, decls, config);
-    if (destination !== "")
-      writeText(destination, config.source);
-      writeText(destination + ".file", quoted(files[files.length - 1].file));
-      writeText(destination + ".exports", exportsOf(decls));
+func declarations(mut files: Source[], mut config: Options): Decl[]
+  config.unwind = config.core
+
+  let decls: Decl[] = []
+  let i = 0
+
+  while i < files.length
+    let src = files[i]
+
+    src.indexed = config.indexed && i === files.length - 1
+
+    if src.settled
+      config.unwind = true
     end
-    write(module);
-    return;
-  end
-  config.suggest = action === "check";
-  config.json = json;
-  const result = generate(files, decls, config);
-  if (action === "graph")
-    graph(project, files, decls, config.source, json);
-    return;
-  end
-  if (destination !== "")
-    writeText(destination, config.source);
-    writeText(destination + ".file", quoted(files[files.length - 1].file));
-    if (result.crypto)
-      writeText(destination + ".crypto", "OpenSSL");
+
+    for word of src.cursor.tokens
+      if word.raw === "try" || word.raw === "lazy"
+        config.unwind = true
+
+        break
+      end
     end
-    if (config.suggest)
-      const items = json ? "[" + join(result.advice, ",") + "]" : join(result.advice, "\n");
-      writeText(destination + ".hints", items);
+
+    collect(mut src, mut decls, i === files.length - 1, config.core)
+    mut files.setAt(i, src)
+
+    i += 1
+  end
+
+  validateDecls(mut decls)
+
+  config.source = sha256(fromText(inputBytes(files)))
+
+  return decls
+end
+
+// Editor requests stop after type checking and lowering. They never emit
+// code, write a manifest or run a user program.
+export func inspect(project: Project, mut dependencies: text[], indexed: bool): Navigation?
+  let files = sources(project)
+
+  dependencies = files.select { |file| !file.standard }.map { |file| child(project.root, file.file) }
+
+  let config = Options(
+    core: false,
+    testing: false,
+    challenge: false,
+    source: "",
+    minimum: 2,
+    indexed
+  )
+
+  const decls = declarations(mut files, mut config)
+  const result = generate(files, decls, config)
+
+  if indexed
+    return navigation(project.root, files[files.length - 1], decls, result.references)
+  end
+
+  return nil
+end
+
+type Suggestions
+  members: Member[]
+end
+
+export func complete(project: Project, offset: int): Member[]
+  try
+    let files = sources(project)
+    let config = Options(core: false, testing: false, challenge: false, source: "", minimum: 2)
+
+    const entry = files.length - 1
+    const decls = declarations(mut files, mut config)
+
+    files[entry].memberOffset = offset
+
+    generate(files, decls, config)
+  catch error
+    if error.code === "BLAST_FAILURE" && error.message.startsWith?("{\"members\":")
+      return parseJSON<Suggestions>(error.message).members
     end
-    if (config.testing)
-      let variants = "";
-      let count = 0;
-      let names: string[] = [];
-      for (const id in decls)
-        const item = decls[id];
-        if (item.role === "test")
-          count += 1;
-          mut names.push(quoted(item.name));
-        else if (config.challenge && item.role === "func" && item.result === "bool")
-          variants += `${id * 2 + 1} ${item.name} true\n${id * 2 + 2} ${item.name} false\n`;
+
+    if error.code !== "BLAST_FAILURE"
+      throw error
+    end
+  end
+
+  return []
+end
+
+export func compile(
+  options: Options,
+  project: Project,
+  destination: text,
+  action: text,
+  json: bool,
+  output: Emission
+)
+  let config = options
+  let files = sources(project)
+
+  const decls = declarations(mut files, mut config)
+
+  if action === "bounded"
+    config.bounded = true
+
+    const module = bounded(files, decls, config)
+
+    if destination !== ""
+      writeText(destination, config.source)
+      writeText(destination + ".file", toJSON(files[files.length - 1].file))
+      writeText(destination + ".exports", exportsOf(decls))
+    end
+
+    emit(simplify(module), output, destination)
+
+    return
+  end
+
+  config.suggest = action === "check"
+  config.json = json
+
+  const result = generate(files, decls, config)
+
+  if action === "graph"
+    graph(project, files, decls, config.source, json)
+
+    return
+  end
+
+  if destination !== ""
+    writeText(destination, config.source)
+    writeText(destination + ".file", toJSON(files[files.length - 1].file))
+
+    if result.crypto
+      writeText(destination + ".crypto", "OpenSSL")
+    end
+
+    if files.any? { |file| file.standard && file.file === "std:http" }
+      writeText(destination + ".http", "loopback")
+    end
+
+    if result.readers > 0
+      const libraries = ["core", "json", "structured", "files"]
+
+      writeText(destination + ".library", libraries[result.readers])
+    end
+
+    if config.suggest
+      const items = json ? "[" + join(result.advice, ",") + "]" : join(result.advice, "\n")
+
+      writeText(destination + ".hints", items)
+    end
+
+    if config.testing
+      let variants = ""
+      let count = 0
+      let names: text[] = []
+
+      for id in decls
+        const item = decls[id]
+
+        if item.role === "test"
+          count += 1
+
+          mut names.push(item.name)
+        else if config.challenge &&
+          item.role === "func" &&
+          (item.params?.origin ?? -1) < 0 &&
+          item.result === "bool" &&
+          standardFile(item.token.file) === ""
+          variants += `${id * 2 + 1} ${item.name} true\n${id * 2 + 2} ${item.name} false\n`
         end
       end
-      writeText(destination + ".names", "[" + join(names, ",") + "]");
-      writeText(destination + ".tests", string(count) + "\n" + variants);
+
+      writeText(destination + ".names", toJSON(names))
+      writeText(destination + ".tests", text(count) + "\n" + variants)
     end
   end
-  write(result.code);
+
+  emit(simplify(result.unit), output, destination)
 end

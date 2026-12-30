@@ -1,0 +1,513 @@
+import "std:text" { byteAt, countScalars, findText, scalarAtByte, sliceBytes }
+
+import "./regex/compile" { Action, Program, CharacterSet, compile, word? }
+
+// A match reports a half-open span in Unicode scalars. Captures are in
+// opening-parenthesis order. A group that did not participate is nil.
+export type Match
+  value: text
+  start: int
+  stop: int
+  captures: text?[]
+  named: text?[by text]
+
+  func capture(name: text): text?
+    return this.named.get(name)
+  end
+end
+
+export func escapeRegex(literal: text): text
+  let result = ""
+
+  for ch of literal.chars()
+    if "\\.^$|?*+()[]{}".contains?(ch)
+      result += "\\"
+    end
+
+    result += ch
+  end
+
+  return result
+end
+
+// Parallel lists let us recycle the storage for the live states. A fork
+// shares its capture offsets until one branch changes a slot.
+type Queue
+  states: int[]
+  starts: int[]
+  offsets: int[]
+  captures: int[][]
+  count: int = 0
+
+  mut func add(state: int, start: int, offset: int, saved: int[])
+    const i = this.count
+
+    if i === this.states.length
+      mut this.states.push(state)
+      mut this.starts.push(start)
+      mut this.offsets.push(offset)
+      mut this.captures.push(saved)
+    else
+      this.states[i] = state
+      this.starts[i] = start
+      this.offsets[i] = offset
+      this.captures[i] = saved
+    end
+
+    this.count += 1
+  end
+end
+
+func queue(): Queue
+  return Queue(states: [], starts: [], offsets: [], captures: [])
+end
+
+type Hit
+  start: int = 0
+  stop: int = 0
+  fromByte: int = 0
+  toByte: int = 0
+  saved: int[]
+end
+
+type Search
+  code: Program
+  input: text
+  current: Queue
+  later: Queue
+  pending: Queue
+  blank: int[]
+  visited: int[]
+  hit: Hit
+  cycle: int = 0
+  remaining: int = 8388608
+  offset: int = 0
+  index: int = 0
+end
+
+func search(code: Program, input: text): Search
+  let saved: int[] = []
+  let visited: int[] = []
+
+  for i of 0..<(code.groups * 2)
+    mut saved.push(-1)
+  end
+
+  for i in code.steps
+    mut visited.push(0)
+  end
+
+  return Search(
+    code: code,
+    input: input,
+    current: queue(),
+    later: queue(),
+    pending: queue(),
+    blank: saved,
+    visited: visited,
+    hit: Hit(saved: [])
+  )
+end
+
+func width(point: int): int
+  if point < 0x80
+    return 1
+  else if point < 0x800
+    return 2
+  else if point < 0x10000
+    return 3
+  end
+
+  return 4
+end
+
+func accepts?(set: CharacterSet, point: int)
+  let i = 0
+
+  while i < set.intervals.length
+    if set.intervals[i] <= point && point <= set.intervals[i + 1]
+      return !set.negated
+    end
+
+    i += 2
+  end
+
+  return set.negated
+end
+
+func checkSize(size: int)
+  if size > 134_217_728
+    throw "Regular expression output exceeds 128 MiB."
+  end
+end
+
+func extractedSize(hit: Hit): int
+  let size = hit.toByte - hit.fromByte
+  let i = 0
+
+  while i < hit.saved.length
+    if hit.saved[i] >= 0
+      size += hit.saved[i + 1] - hit.saved[i]
+    end
+
+    i += 2
+  end
+
+  return size
+end
+
+func matched(run: Search): Match
+  const hit = run.hit
+  const value = sliceBytes(run.input, hit.fromByte, hit.toByte)
+
+  let captures: text?[] = []
+  let named: text?[by text] = []
+
+  for i of 0..<run.code.groups
+    const first = hit.saved[i * 2]
+    const stop = hit.saved[i * 2 + 1]
+
+    if first < 0 || stop < first
+      mut captures.push(nil)
+    else
+      mut captures.push(sliceBytes(run.input, first, stop))
+    end
+  end
+
+  for name in run.code.names
+    mut named.setAt(name, captures[run.code.names[name]])
+  end
+
+  return Match(value: value, start: hit.start, stop: hit.stop, captures: captures, named: named)
+end
+
+func resume(mut run: Search)
+  run.offset = run.hit.toByte
+  run.index = run.hit.stop
+
+  // Report an empty match only once per scalar boundary, including EOF.
+  if run.hit.start === run.hit.stop
+    if run.offset < run.input.byteLength
+      run.offset += width(scalarAtByte(run.input, run.offset))
+    else
+      run.offset += 1
+    end
+
+    run.index += 1
+  end
+end
+
+// Follow splits in source order. At a given position, the first visit to
+// an instruction wins. All later paths from there would see the same input.
+func advance(mut run: Search, point: int, pos: int, index: int, whole: bool, capture: bool): bool
+  run.cycle += 1
+  run.later.count = 0
+
+  for k of 0..<run.current.count
+    const start = run.current.starts[k]
+    const offset = run.current.offsets[k]
+
+    let state = run.current.states[k]
+    let saved = run.current.captures[k]
+
+    run.pending.count = 0
+
+    while true
+      while run.visited[state] !== run.cycle
+        run.visited[state] = run.cycle
+        run.remaining -= 1
+
+        if run.remaining < 0
+          throw "Regular expression work limit exceeded."
+        end
+
+        const step = run.code.steps[state]
+        const op = step.op
+
+        if op === Action.split
+          mut run.pending.add(step.other, start, offset, saved)
+        else if op === Action.save
+          if capture
+            saved[step.argument] = pos
+          end
+        else if op === Action.accept
+          if !whole || point < 0
+            run.hit = Hit(
+              start: start,
+              stop: index,
+              fromByte: offset,
+              toByte: pos,
+              saved: saved
+            )
+
+            return true
+          end
+
+          break
+        else if op === Action.start
+          if pos !== 0
+            break
+          end
+        else if op === Action.stop
+          if point >= 0
+            break
+          end
+        else if op === Action.boundary || op === Action.inside
+          const previous = pos === 0 ? -1 : byteAt(run.input, pos - 1)
+          const boundary = word?(previous) !== word?(point)
+
+          if boundary !== (op === Action.boundary)
+            break
+          end
+        else if op !== Action.jump
+          if point < 0
+            break
+          end
+
+          let consumes = false
+
+          if op === Action.literal
+            consumes = point === step.argument
+          else if op === Action.any
+            consumes = point !== 10
+          else
+            const set = run.code.sets[step.argument]
+
+            run.remaining -= set.intervals.length
+
+            if run.remaining < 0
+              throw "Regular expression work limit exceeded."
+            end
+
+            consumes = accepts?(set, point)
+          end
+
+          if consumes
+            mut run.later.add(step.next, start, offset, saved)
+          end
+
+          break
+        end
+
+        state = step.next
+      end
+
+      if run.pending.count === 0
+        break
+      end
+
+      run.pending.count -= 1
+      state = run.pending.states[run.pending.count]
+      saved = run.pending.captures[run.pending.count]
+    end
+  end
+
+  return false
+end
+
+// ASCII can never occur inside a multibyte scalar. A required ASCII
+// class can skip the preceding input without decoding it character by
+// character. Other sets use the ordinary scalar matcher.
+func candidate(input: text, start: int, code: Program): int
+  if code.initialSet < 0
+    return findText(input, code.prefix, start)
+  end
+
+  const set = code.sets[code.initialSet]
+
+  if set.intervals.length === 2
+    const low = set.intervals[0]
+    const high = set.intervals[1]
+
+    for i of start..<input.byteLength
+      const byte = byteAt(input, i)
+
+      if low <= byte && byte <= high
+        return i
+      end
+    end
+  else
+    for i of start..<input.byteLength
+      const byte = byteAt(input, i)
+
+      if byte < 128 && accepts?(set, byte)
+        return i
+      end
+    end
+  end
+
+  return -1
+end
+
+func find(mut run: Search, whole: bool, capture: bool): bool
+  const anchored = whole || run.code.anchored
+  const skip = !anchored && (run.code.initialSet >= 0 || !run.code.prefix.empty?)
+
+  let pos = run.offset
+  let index = run.index
+  let found = false
+
+  run.current.count = 0
+
+  while pos <= run.input.byteLength
+    if !found && (!anchored || pos === 0)
+      if skip && run.current.count === 0
+        const first = candidate(run.input, pos, run.code)
+
+        if first < 0
+          return false
+        end
+
+        if first > pos
+          if capture
+            index += countScalars(run.input, pos, first)
+          end
+
+          pos = first
+        end
+      end
+
+      mut run.current.add(run.code.entry, index, pos, run.blank)
+    end
+
+    const lead = pos === run.input.byteLength ? -1 : byteAt(run.input, pos)
+    const point = lead < 128 ? lead : scalarAtByte(run.input, pos)
+    const accepted = advance(mut run, point, pos, index, whole, capture)
+
+    // Only higher-priority paths can still improve the selected match.
+    if accepted
+      found = true
+
+      if !capture
+        return true
+      end
+    end
+
+    if point < 0 || (run.later.count === 0 && (found || anchored))
+      break
+    end
+
+    const previous = run.current
+
+    run.current = run.later
+    run.later = previous
+    pos += width(point)
+    index += 1
+  end
+
+  return found
+end
+
+export type Regex
+  private program: Program
+
+  func matches?(input: text)
+    if this.program.literal
+      if this.program.anchored && this.program.atEnd
+        return input === this.program.prefix
+      else if this.program.anchored
+        return input.startsWith?(this.program.prefix)
+      else if this.program.atEnd
+        return input.endsWith?(this.program.prefix)
+      end
+
+      return input.contains?(this.program.prefix)
+    end
+
+    let run = search(this.program, input)
+
+    return find(mut run, false, false)
+  end
+
+  func match(input: text): Match?
+    let run = search(this.program, input)
+
+    const found = find(mut run, false, true)
+
+    if !found
+      return nil
+    end
+
+    checkSize(extractedSize(run.hit))
+
+    return matched(run)
+  end
+
+  func fullMatch(input: text): Match?
+    let run = search(this.program, input)
+
+    const found = find(mut run, true, true)
+
+    if !found
+      return nil
+    end
+
+    checkSize(extractedSize(run.hit))
+
+    return matched(run)
+  end
+
+  func findAll(input: text): Match[]
+    let run = search(this.program, input)
+    let results: Match[] = []
+    let size = 0
+
+    while true
+      const found = find(mut run, false, true)
+
+      if !found
+        break
+      end
+
+      if results.length >= 65536
+        throw "A regular expression can return at most 65536 matches."
+      end
+
+      size += extractedSize(run.hit)
+
+      checkSize(size)
+      mut results.push(matched(run))
+      resume(mut run)
+    end
+
+    return results
+  end
+
+  func replaceAll(input: text, replacement: text): text
+    let run = search(this.program, input)
+    let pieces: text[] = []
+    let start = 0
+    let size = 0
+
+    while true
+      const found = find(mut run, false, true)
+
+      if !found
+        break
+      end
+
+      if pieces.length >= 131072
+        throw "A regular expression can replace at most 65536 matches."
+      end
+
+      size += run.hit.fromByte - start + replacement.byteLength
+
+      checkSize(size)
+      mut pieces.push(sliceBytes(input, start, run.hit.fromByte))
+      mut pieces.push(replacement)
+
+      start = run.hit.toByte
+
+      resume(mut run)
+    end
+
+    checkSize(size + input.byteLength - start)
+    mut pieces.push(sliceBytes(input, start, input.byteLength))
+
+    return pieces.join("")
+  end
+end
+
+export func regex(pattern: text): Regex
+  return Regex(program: compile(pattern))
+end

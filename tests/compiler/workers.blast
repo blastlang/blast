@@ -1,49 +1,170 @@
-import { fail } from "std:io";
-import { threadId } from "std:thread";
+import "./operations" { current }
+
+import "std:io" { fail }
+import "std:thread" { threadId }
 
 type Row
-  id: int;
-  label: string;
-  values: int[];
-  thread: int = 0;
-  audit: int = 0;
+  id: int
+  label: text
+  values: int[]
+  thread: int = 0
+  audit: int = 0
 end
 
 func add(mut values: int[], amount: int)
-  const owner = threadId();
-  parallel for (mut n of values)
-    if (threadId() !== owner)
-      fail("A nested loop started another worker.");
+  const owner = threadId()
+
+  parallel for mut n of values
+    if threadId() !== owner
+      fail("A nested loop started another worker.")
     end
-    n += amount;
+
+    n += amount
   end
 end
 
-func update(mut items: Row[], label: string, change: int)
-  parallel for (mut item of items)
-    item.thread = threadId();
-    item.label += label;
-    if (item.id % 7 === 0)
-      continue;
+func update(mut items: Row[], label: text, change: int)
+  parallel for mut item of items
+    item.thread = threadId()
+    item.label += label
+
+    if item.id % 7 === 0
+      continue
     end
-    const increment = item.id * change;
-    add(mut item.values, increment);
-    item.audit = threadId();
+
+    const increment = item.id * change
+
+    add(mut item.values, increment)
+
+    item.audit = threadId()
   end
 end
 
-const count = int(args[0]);
-const pattern = Row(id: 0, label: "🚀", values: [3, 5]);
-let rows: Row[] = [];
+func participants(size: int): int[]
+  let ids = (0..<size).map { |i| 0 }
+  let active: int[] = []
+
+  parallel for mut id of ids
+    id = threadId()
+  end
+
+  for id of ids
+    if !active.contains?(id)
+      mut active.push(id)
+    end
+  end
+
+  return active
+end
+
+test "workers stay available as a group grows and shrinks" do
+  const parent = threadId()
+  const first = participants(2)
+  const largest = participants(64)
+
+  expect(first[0]).toEqual(parent)
+  expect(largest[0]).toEqual(parent)
+  expect(participants(0).length).toEqual(0)
+  expect(participants(1)).toEqual([parent])
+  expect(participants(2)).toEqual(first)
+  expect(participants(65)).toEqual(largest)
+
+  const pair = await parallel(current(), current())
+
+  expect(pair[0]).toEqual(parent)
+  expect(first.last).toEqual(pair[1])
+end
+
+test "a failed group releases all workers before the next group" do
+  const expected = participants(17)
+
+  let caught = 0
+
+  6.times do |round|
+    try
+      parallel for i of 0..<17
+        if i === round + 2 || i === 16
+          throw `bad ${i}`
+        end
+      end
+    catch error
+      expect(error.task).toEqual(round + 2)
+      expect(error.message).toEqual(`bad ${round + 2}`)
+
+      caught += 1
+    end
+
+    expect(participants(17)).toEqual(expected)
+  end
+
+  expect(caught).toEqual(6)
+end
+
+func inspect(span: Range, threshold: int): Error?
+  try
+    parallel for n of span
+      if n < threshold
+        continue
+      end
+
+      throw text(n)
+    end
+  catch error
+    return error
+  end
+
+  return nil
+end
+
+test "parallel ranges report positions even when the first value is negative" do
+  const failure = inspect(-10..<10, -4)
+
+  expect(failure?.code).toEqual("BLAST_FAILURE")
+  expect(failure?.message).toEqual("-4")
+  expect(failure?.task).toEqual(6)
+  expect(inspect(2..<2, 2)).toEqual(nil)
+  expect(inspect(4..2, 2)).toEqual(nil)
+  expect(inspect(1..<4, 4)).toEqual(nil)
+  expect(inspect(1..4, 4)?.task).toEqual(3)
+end
+
+test "splitting a range checks its width before dispatch" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(inspect(low..low, low)?.message).toEqual("-9223372036854775808")
+  expect(inspect(high - 1..high, high)?.message).toEqual("9223372036854775807")
+  expect(inspect(high..low, low)).toEqual(nil)
+  expect(inspect(low..high, low)?.code).toEqual("BLAST_OVERFLOW")
+  expect(inspect(0..high, 0)?.code).toEqual("BLAST_OVERFLOW")
+
+  const tooWide = inspect(low..<0, low)
+
+  expect(tooWide?.code).toEqual("BLAST_OVERFLOW")
+  expect(tooWide?.task).toEqual(nil)
+  expect(inspect(5..5, 5)?.task).toEqual(0)
+end
+
+const count = int(args[0])
+const pattern = Row(id: 0, label: "🚀", values: [3, 5])
+
+let rows: Row[] = []
+
 count.times do |i|
-  let item = pattern;
-  item.id = i;
-  mut rows.push(item);
+  let item = pattern
+
+  item.id = i
+
+  mut rows.push(item)
 end
-const saved = rows;
-update(mut rows, "x", int(args[1]));
-print(threadId());
-for (const i in rows)
-  const row = rows[i];
-  print(`${row.thread} ${row.audit} ${row.id} ${row.label} ${row.values[0]} ${row.values[1]} ${saved[i].values[0]} ${saved[i].label}`);
+
+const saved = rows
+
+update(mut rows, "x", int(args[1]))
+print(threadId())
+
+for i in rows
+  const row = rows[i]
+
+  print(`${row.thread} ${row.audit} ${row.id} ${row.label} ${row.values[0]} ${row.values[1]} ${saved[i].values[0]} ${saved[i].label}`)
 end

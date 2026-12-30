@@ -1,0 +1,231 @@
+import "std:text" { byteLength, findText, sliceBytes, trim }
+
+import "../syntax/cursor" { Cursor }
+import "../syntax/diagnostics" { Token, complain, misspelled, propose }
+
+func queryName(name: text): bool
+  return name === "map" || name === "mapValues" || name === "select" || name === "find" || name === "count" ||
+    name === "groupBy" || name === "flatMap" || name === "compact" || name === "filterMap" ||
+    name === "any?" || name === "all?" || name === "none?" || name === "sum" ||
+    name === "min" || name === "max" || name === "minBy" || name === "maxBy"
+end
+
+export func queryExample(name: text): text
+  if name === "groupBy"
+    return "{ |order| order.customer }"
+  else if name === "filterMap"
+    return "{ |item| item.note }"
+  else if name === "flatMap"
+    return "{ |order| order.lines }"
+  else if name === "map"
+    return "{ |item| item.id }"
+  else if name === "mapValues"
+    return "{ |items| items.length }"
+  else if name === "sum" || name === "minBy" || name === "maxBy"
+    return "{ |item| item.price }"
+  end
+
+  return "{ |item| item.paid? }"
+end
+
+func familiar(name: text): text
+  if name === "filter"
+    return "select"
+  else if name === "some"
+    return "any?"
+  else if name === "every"
+    return "all?"
+  else if name === "group_by"
+    return "groupBy"
+  else if name === "flat_map"
+    return "flatMap"
+  else if name === "filter_map"
+    return "filterMap"
+  else if name === "transform_values"
+    return "mapValues"
+  else if name === "min_by"
+    return "minBy"
+  else if name === "max_by"
+    return "maxBy"
+  end
+
+  return ""
+end
+
+// A single edit can cover the call on one line. Keep the expression
+// verbatim and decline an edit if it would discard a comment. The driver
+// checks the whole program again before offering the edit to the editor.
+func arrow(c: Cursor, name: text, message: text)
+  const tokens = c.tokens
+
+  let at = tokens[c.pos + 1]
+  let i = c.pos + 3
+
+  if at.source === "" || i >= tokens.length
+    return
+  end
+
+  const wrapped = tokens[i].raw === "("
+
+  if wrapped
+    i += 1
+  end
+
+  if i >= tokens.length || tokens[i].kind !== "name"
+    return
+  end
+
+  let args = tokens[i].raw
+
+  i += 1
+
+  if wrapped
+    if i + 1 < tokens.length && tokens[i].raw === "," && tokens[i + 1].kind === "name"
+      args += ", " + tokens[i + 1].raw
+      i += 2
+    end
+
+    if i >= tokens.length || tokens[i].raw !== ")"
+      return
+    end
+
+    i += 1
+  end
+
+  if i >= tokens.length || tokens[i].line !== at.line || tokens[i].raw !== "=>"
+    return
+  end
+
+  const start = tokens[i].offset + 2
+
+  if findText(sliceBytes(at.source, at.offset, start), "/", 0) >= 0
+    return
+  end
+
+  i += 1
+
+  let depth = 1
+
+  while i < tokens.length && tokens[i].line === at.line
+    if tokens[i].raw === "("
+      depth += 1
+    else if tokens[i].raw === ")"
+      depth -= 1
+
+      if depth === 0
+        const body = trim(sliceBytes(at.source, start, tokens[i].offset))
+
+        if body !== ""
+          at.raw = sliceBytes(at.source, at.offset, tokens[i].offset + 1)
+
+          propose(at, "types", "BLAST_QUERY", message, name + " { |" + args + "| " + body + " }")
+        end
+
+        return
+      end
+    end
+
+    i += 1
+  end
+end
+
+export func checkQuery(c: Cursor, table: bool): bool
+  if c.pos + 2 >= c.tokens.length
+    return false
+  end
+
+  const at = c.tokens[c.pos + 1]
+  const next = c.tokens[c.pos + 2].raw
+  const known = queryName(at.raw)
+
+  if at.raw === "mapValues" && !table
+    propose(
+      at,
+      "types",
+      "BLAST_QUERY",
+      "Only tables have keys to keep. Use map for a list or range.",
+      "map"
+    )
+  end
+
+  if next !== "(" && (known || next !== "{")
+    return known
+  end
+
+  if at.raw === "includes" && next === "("
+    if table
+      complain(at, "BLAST_QUERY Use .has?(key) for keys or .values().contains?(item) for values.")
+    end
+
+    propose(at, "types", "BLAST_QUERY", "Use .contains?(item) to check membership.", "contains?")
+  end
+
+  let name = known ? at.raw : familiar(at.raw)
+
+  if name !== ""
+    if next === "{"
+      propose(at, "types", "BLAST_QUERY", "Use ." + name + " for this query.", name)
+    end
+
+    if name !== "min" && name !== "max" && name !== "compact" &&
+      c.pos + 4 < c.tokens.length && c.tokens[c.pos + 3].kind === "name" &&
+      c.tokens[c.pos + 4].raw !== "=>"
+      if !known
+        propose(at, "types", "BLAST_QUERY", "Pass your function to ." + name + ".", name)
+      end
+
+      return true
+    end
+
+    if name === "compact" || name === "min" || name === "max" || name === "sum"
+      const closing = c.pos + 3
+
+      if closing < c.tokens.length && c.tokens[closing].raw === ")"
+        let member = at
+
+        const message = "Use ." + name + " without parentheses."
+        const last = c.tokens[closing]
+
+        if at.source !== "" && last.line === at.line
+          member.raw = sliceBytes(at.source, at.offset, last.offset + 1)
+
+          if findText(member.raw, "/", 0) < 0
+            propose(member, "types", "BLAST_QUERY", message, name)
+          end
+        end
+
+        complain(at, "BLAST_QUERY " + message)
+      end
+
+      if name === "compact"
+        return true
+      else if name === "min" || name === "max"
+        name += "By"
+      end
+    end
+
+    const message = "Use a block such as ." + name + " " + queryExample(name) + "."
+
+    arrow(c, name, message)
+    complain(at, "BLAST_QUERY " + message)
+  end
+
+  if next === "{"
+    misspelled(at, "BLAST_QUERY", "Unknown collection query " + at.raw + ".", [
+      "map", "mapValues", "select", "find", "count", "groupBy", "flatMap", "filterMap",
+      "any?", "all?", "none?", "sum", "minBy", "maxBy"
+    ])
+  end
+
+  return false
+end
+
+test "only collection queries take precedence over ordinary methods" do
+  expect(queryName("compact")).toEqual(true)
+  expect(queryName("mapValues")).toEqual(true)
+  expect(queryName("flatMap")).toEqual(true)
+  expect(queryName("groupBy")).toEqual(true)
+  expect(queryName("filterMap")).toEqual(true)
+  expect(queryName("filter")).toEqual(false)
+  expect(queryName("get")).toEqual(false)
+end

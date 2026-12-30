@@ -1,0 +1,152 @@
+import "std:process" { envOr }
+
+import "../check/references" { Reference, declaration, member }
+import "../check/symbols" { Decl, findDecl }
+import "../project/manifest" { child }
+import "../project/modules" { Source, standardFile }
+import "../syntax/diagnostics" { Token }
+import "./documents" { Document, byteOffset, fileURI, relatedURI, tokenSpan }
+
+type Symbol
+  at: Token
+  name: text
+  kind: int
+end
+
+export type Navigation
+  root: text
+  entry: text
+  symbols: Symbol[]
+  references: Reference[]
+
+  func uri(doc: Document, target: Token, open: Document[by text]): text
+    if target.file === this.entry
+      return doc.uri
+    end
+
+    const library = standardFile(target.file)
+
+    if !library.empty?
+      return fileURI(child(envOr("BLAST_LIBRARY", ""), library))
+    end
+
+    const path = child(this.root, target.file)
+
+    for item of open.values()
+      if item.path === path
+        return item.uri
+      end
+    end
+
+    return relatedURI(doc.uri, this.root, this.entry, target.file)
+  end
+
+  func find(doc: Document, position: JSON): Reference?
+    const offset = byteOffset(doc.source, position)
+
+    return this.references.find { |item|
+      item.at.offset <= offset && offset < item.at.offset + item.at.raw.byteLength
+    }
+  end
+
+  func outline(uri: text): JSON[]
+    let items: JSON[] = []
+
+    for symbol of this.symbols
+      const location: JSON = {uri, range: tokenSpan(symbol.at)}
+
+      mut items.push({name: symbol.name, kind: symbol.kind, location})
+    end
+
+    return items
+  end
+end
+
+func symbolKind(decl: Decl): int
+  if decl.role === "enum"
+    return 10
+  else if decl.role === "type"
+    return 23
+  else if decl.role === "func" && decl.name.contains?(".")
+    return 6
+  end
+
+  return 12
+end
+
+// Declarations of methods precede the enclosing type in the checker's
+// list. Walk the original tokens once to restore source order.
+export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]): Navigation
+  let symbols: Symbol[by int] = []
+  let items: Symbol[] = []
+  let references = uses
+
+  for decl of decls
+    if decl.token.file !== src.file
+      continue
+    end
+
+    const symbol = Symbol(at: decl.token, name: decl.name, kind: symbolKind(decl))
+
+    mut symbols.setAt(decl.token.offset, symbol)
+    mut references.push(declaration(decl.token, decl))
+
+    if decl.role === "type" || decl.role === "enum"
+      for i in decl.sites
+        mut references.push(member(decl.sites[i], decl, i))
+      end
+    end
+  end
+
+  for binding of src.bindings
+    const index = findDecl(decls, binding.key)
+
+    if index >= 0
+      mut references.push(declaration(binding.token, decls[index]))
+
+      if const alias = binding.alias
+        mut references.push(declaration(alias, decls[index]))
+      end
+    end
+  end
+
+  for at of src.cursor.tokens
+    if const symbol = symbols.get(at.offset)
+      mut items.push(symbol)
+    end
+  end
+
+  return Navigation(root, entry: src.file, symbols: items, references)
+end
+
+export func navigate(
+  doc: Document,
+  index: Navigation?,
+  open: Document[by text],
+  method: text,
+  params: JSON
+): JSON
+  if index.nil?
+    return null
+  end
+
+  if method === "textDocument/documentSymbol"
+    return JSON(index.outline(doc.uri))
+  end
+
+  const item = index.find(doc, params.position)
+
+  if item.nil?
+    return null
+  end
+
+  if method === "textDocument/hover"
+    return {contents: {kind: "plaintext", value: item.detail}, range: tokenSpan(item.at)}
+  end
+
+  if const target = item.target
+    return {uri: index.uri(doc, target, open), range: tokenSpan(target)}
+  end
+
+  return null
+end

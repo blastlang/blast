@@ -1,0 +1,57 @@
+import "std:async" { Outcome }
+import "std:thread" { threadId }
+
+async func identify(): int
+  return threadId()
+end
+
+async func nested(): int
+  const owner = threadId()
+  const inner = await parallel.settled(0..2, limit: 2) { |n| identify() }
+
+  for item of inner
+    if result(item) !== owner
+      throw "Nested work left its worker."
+    end
+  end
+
+  return owner
+end
+
+func result(item: Outcome<int>): int
+  return match item
+    success(value) => value
+    failure(error) => throw error
+  end
+end
+
+const limit = int(args[0])
+const size = int(args[1])
+const jobs = (0..<size).map { |n| n }
+const ids = await parallel(jobs, limit: limit) { |n| identify() }
+const outcomes = await parallel.settled(0..<size, limit: limit) { |n| nested() }
+const small = await parallel(identify(), identify(), identify(), limit: limit)
+const [a, b, c] = await parallel.settled(identify(), identify(), identify(), limit: limit)
+const after = await parallel(0..<size) { |n| identify() }
+
+print(threadId())
+
+for id of ids
+  print(`mapped ${id}`)
+end
+
+for item of outcomes
+  print(`settled ${result(item)}`)
+end
+
+for id of small
+  print(`fixed ${id}`)
+end
+
+for id of [result(a), result(b), result(c)]
+  print(`bindings ${id}`)
+end
+
+for id of after
+  print(`after ${id}`)
+end

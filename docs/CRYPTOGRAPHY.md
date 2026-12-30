@@ -1,6 +1,6 @@
 # Verify a signature with Blast
 
-[Blast verifier](../tools/crypto.blast) · [Provider binding](../library/llvm/crypto.ll) · [Interoperability tests](../tests/check-crypto.sh)
+[Blast verifier](../tools/crypto.blast) · [Provider binding](../library/native/crypto.h) · [Interoperability tests](../tests/check-crypto.sh)
 
 ## Verify a file
 
@@ -13,13 +13,14 @@
 The first command creates disposable test material. The other two need your own trusted public key in DER SubjectPublicKeyInfo format, a detached signature and the exact signed bytes. Choose the expected algorithm and key from a trusted source. A public key delivered only alongside an untrusted download cannot establish who signed it. A valid signature verifies the supplied bytes. Artifact identity, version and rollback policy still need separate checks.
 
 ```blast
-import { readBytes } from "std:io";
-import { verifyMlDsa65 } from "std:crypto";
+import "std:io" { readBytes }
+import "std:crypto" { verifyMlDsa65 }
 
-const publicKey = readBytes("trusted.der");
-const message = readBytes("artifact");
-const signature = readBytes("artifact.sig");
-print(verifyMlDsa65(publicKey, message, signature));
+const publicKey = readBytes("trusted.der")
+const message = readBytes("artifact")
+const signature = readBytes("artifact.sig")
+
+print(verifyMlDsa65(publicKey, message, signature))
 ```
 
 `verifyMlDsa65` and `verifySlhDsaSha2_128s` take the public key, message and signature as `bytes`. They use the selected algorithm's pure, one-shot signature mode with an empty context. The binding checks key type, full input consumption, re-encoding and signature length before calling [OpenSSL EVP verification](https://docs.openssl.org/4.0/man3/EVP_DigestVerifyInit/). Only a successful verification returns `true`. The CLI exits unsuccessfully on rejection, input errors and provider failures.

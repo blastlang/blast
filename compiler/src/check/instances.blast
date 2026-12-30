@@ -1,0 +1,391 @@
+import "std:text" { byteLength, endsWith }
+
+import "../syntax/diagnostics" { Token, complain, misspelled }
+import "./collections" { checkContainer, element }
+import "./numbers" { exact }
+import "./optional" { payload }
+import "./parameters" {
+  Parameters, applied, arity, baseName, callable, jsonParameter, label, opaque, substitute, typeInputs
+}
+import "./symbols" { Decl, enumIndex, findDecl, indexOf, nativeType, tagged }
+
+export func template(decl: Decl): bool
+  return (decl.params?.origin ?? 0) < 0
+end
+
+// A stored value must support both directions. An encodable record with
+// private fields would otherwise lose its hidden state on the next load.
+func checkData(decls: Decl[], kind: text, at: Token, mut seen: bool[by text])
+  let base = payload(kind)
+
+  while element(base) !== ""
+    base = payload(element(base))
+  end
+
+  if base === "JSON" || base === "text" || base === "int" || base === "bool" ||
+    base === "decimal" || base === "float" || jsonParameter(base) || seen.has?(base)
+    return
+  end
+
+  const i = findDecl(decls, base)
+
+  if opaque(base)
+    complain(at, "BLAST_GENERIC Declare " + label(base) + ": JSONData to read and write JSON.")
+  end
+
+  if i < 0 || (decls[i].role !== "type" && decls[i].role !== "enum") ||
+    !decls[i].privateFields.empty?
+    complain(at, "BLAST_GENERIC " + label(base) + " does not satisfy JSONData.")
+  end
+
+  mut seen.setAt(base, true)
+
+  for field of decls[i].types
+    checkData(decls, field, at, mut seen)
+  end
+end
+
+export func requireData(decls: Decl[], kind: text, at: Token)
+  let seen: bool[by text] = []
+
+  checkData(decls, kind, at, mut seen)
+end
+
+// Records, enums and functions share a declaration index. Reuse an
+// existing specialization and publish its signature before following
+// any recursive references in its fields.
+func instantiate(
+  mut decls: Decl[],
+  index: int,
+  args: text[],
+  key: text,
+  at: Token,
+  depth: int
+)
+  const decl = decls[index]
+  const params = decl.params
+
+  if params === nil
+    complain(at, "BLAST_GENERIC " + decl.name + " does not take type arguments.")
+
+    return
+  end
+
+  arity(at, decl.name, params.names.length, args.length)
+
+  if depth > 64 || byteLength(key) > 16384
+    complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+  end
+
+  for i in args
+    ensure(mut decls, args[i], at, depth + 1)
+
+    if jsonParameter(params.kinds[i])
+      requireData(decls, args[i], at)
+    end
+  end
+
+  if findDecl(decls, key) >= 0
+    return
+  end
+
+  let count = 0
+  let total = 0
+
+  for other of decls
+    const origin = other.params?.origin ?? -1
+
+    if origin >= 0
+      total += 1
+
+      if origin === index
+        count += 1
+      end
+    end
+  end
+
+  if count >= 256 || total >= 4096
+    complain(
+      at,
+      "BLAST_GENERIC Too many specializations. Check recursive uses of " + decl.name + "."
+    )
+  end
+
+  let instance = decl
+
+  instance.key = key
+  instance.exposed = false
+  instance.primary = false
+  instance.params = Parameters(names: params.names, kinds: args, origin: index)
+  instance.types = decl.types.map { |kind| substitute(kind, params.kinds, args) }
+  instance.result = substitute(decl.result, params.kinds, args)
+
+  mut decls.push(instance)
+
+  for kind of instance.types
+    ensure(mut decls, kind, at, depth + 1)
+  end
+
+  if instance.result !== "void"
+    ensure(mut decls, instance.result, at, depth + 1)
+  end
+end
+
+func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
+  if depth > 128
+    complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+  end
+
+  const base = payload(kind)
+
+  if baseName(base) === "Lazy"
+    const parts = typeInputs(base)
+
+    arity(at, "Lazy", 1, parts.length)
+    ensure(mut decls, parts[0], at, depth + 1)
+
+    return
+  end
+
+  if callable(base)
+    const parts = typeInputs(base)
+
+    for i in parts
+      if i !== parts.length - 1 || parts[i] !== "void"
+        ensure(mut decls, parts[i], at, depth + 1)
+      end
+    end
+
+    return
+  end
+
+  if base === "int" || base === "float" || base === "text" || base === "bool" ||
+    nativeType(base) || exact(base) || opaque(base)
+    return
+  end
+
+  const item = element(base)
+
+  if item !== ""
+    checkContainer(at, item)
+    ensure(mut decls, item, at, depth + 1)
+
+    return
+  end
+
+  const index = findDecl(decls, base)
+
+  if index >= 0 && (decls[index].role === "type" || decls[index].role === "enum")
+    if template(decls[index])
+      complain(at, "BLAST_GENERIC Supply type arguments for " + decls[index].name + ".")
+    end
+
+    return
+  end
+
+  if endsWith(base, ">")
+    const generic = findDecl(decls, baseName(base))
+
+    if generic >= 0 && (decls[generic].role === "type" || decls[generic].role === "enum")
+      instantiate(mut decls, generic, typeInputs(base), base, at, depth + 1)
+
+      return
+    end
+  end
+
+  complain(at, "Unknown type " + label(base) + ".")
+end
+
+export func validateType(mut decls: Decl[], kind: text, at: Token)
+  ensure(mut decls, kind, at, 0)
+end
+
+// Settled calls transfer either a worker's result or its original Error
+// directly into a case. Check the library layout before emitting stores.
+export func outcome(mut decls: Decl[], kind: text, at: Token): int
+  const empty = kind === "void"
+  const key = empty ? "std:async::Completion" : applied("std:async::Outcome", [kind])
+
+  validateType(mut decls, key, at)
+
+  const index = enumIndex(decls, key)
+  const fields = empty ? ["Error"] : [kind, "Error"]
+  const names: text[] = empty ? [] : ["value"]
+
+  if index < 0 || decls[index].names !== ["success", "failure"] ||
+    decls[index].types !== fields || decls[index].variants[0].names !== names ||
+    decls[index].variants[1].names !== ["error"]
+    complain(at, "BLAST_PROVIDER The std:async result types do not match this compiler.")
+  end
+
+  return index
+end
+
+export func specialize(mut decls: Decl[], index: int, args: text[], at: Token)
+  const key = applied(decls[index].key, args)
+
+  if findDecl(decls, key) < 0
+    instantiate(mut decls, index, args, key, at, 0)
+  end
+end
+
+export func specializeMethod(mut decls: Decl[], kind: text, name: text, at: Token)
+  const owner = findDecl(decls, kind)
+
+  if owner < 0 || (decls[owner].role !== "type" && decls[owner].role !== "enum")
+    return
+  end
+
+  const params = decls[owner].params
+
+  if params === nil || params.origin < 0
+    return
+  end
+
+  const prototype = findDecl(decls, decls[params.origin].key + "." + name)
+
+  if prototype >= 0 && decls[prototype].role === "func"
+    instantiate(mut decls, prototype, params.kinds, kind + "." + name, at, 0)
+  end
+end
+
+func checkLayout(decls: Decl[], mut sizes: int[], mut heights: int[], index: int, depth: int)
+  const record = decls[index]
+
+  if sizes[index] === -1
+    complain(record.token, "BLAST_LAYOUT Cyclic layouts are forbidden.")
+  end
+
+  if sizes[index] > 0
+    return
+  end
+
+  if depth > 64
+    complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.")
+  end
+
+  mut sizes.setAt(index, -1)
+
+  let size = 1
+  let height = 0
+  let width = 1
+  let member = 0
+
+  for i in record.types
+    // Only one case is stored. Start a new width at each case boundary.
+    while member < record.variants.length && record.variants[member].start === i
+      width = 1
+      member += 1
+    end
+
+    let base = payload(record.types[i])
+    let layers = 0
+
+    while element(base) !== ""
+      base = payload(element(base))
+      layers += 1
+    end
+
+    const named = findDecl(decls, base)
+    const child = named >= 0 && (decls[named].role === "type" || tagged(decls[named])) ? named : -1
+
+    if child >= 0
+      checkLayout(decls, mut sizes, mut heights, child, depth + 1)
+    end
+
+    const path = layers + (child >= 0 ? heights[child] + 1 : 0)
+
+    if path > 64
+      complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.")
+    end
+
+    if path > height
+      height = path
+    end
+
+    width += child >= 0 && layers === 0 ? sizes[child] : 1
+
+    if width > size
+      size = width
+    end
+
+    if size > 4096
+      complain(record.token, "BLAST_LAYOUT Record layout is too large.")
+    end
+  end
+
+  mut sizes.setAt(index, size)
+  mut heights.setAt(index, height)
+end
+
+func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
+  const i = enumIndex(decls, payload(kind))
+
+  if i < 0
+    complain(initial, "BLAST_ENUM Only an enum field accepts a case as its default.")
+  end
+
+  const decl = decls[i]
+  const member = indexOf(decl.names, initial.raw)
+
+  if member < 0
+    misspelled(
+      initial,
+      "BLAST_ENUM",
+      "Unknown case " + decl.name + "." + initial.raw + ".",
+      decl.names
+    )
+  else if !decl.variants[member].names.empty?
+    complain(initial, "BLAST_ENUM A default case must have no fields.")
+  end
+end
+
+export func validateLayouts(decls: Decl[])
+  let sizes: int[] = []
+  let heights: int[] = []
+
+  for decl of decls
+    mut sizes.push(0)
+    mut heights.push(0)
+  end
+
+  for index in decls
+    const decl = decls[index]
+
+    if decl.role === "type" || tagged(decl)
+      checkLayout(decls, mut sizes, mut heights, index, 0)
+    end
+
+    if decl.role === "type"
+      for name of decl.names
+        if findDecl(decls, decl.key + "." + name) >= 0
+          complain(decl.token, "BLAST_NAME A field and method cannot share the name " + name + ".")
+        end
+      end
+    end
+  end
+end
+
+export func validateDecls(mut decls: Decl[])
+  const original = decls.length
+
+  for index of 0..<original
+    const decl = decls[index]
+
+    for kind of decl.types
+      validateType(mut decls, kind, decl.token)
+    end
+
+    for i in decl.defaults
+      if decl.defaults[i].kind === "case"
+        checkCaseDefault(decls, decl.types[i], decl.defaults[i])
+      end
+    end
+
+    if decl.result !== "void"
+      validateType(mut decls, decl.result, decl.token)
+    end
+  end
+
+  validateLayouts(decls)
+end

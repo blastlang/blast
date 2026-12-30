@@ -1,0 +1,107 @@
+type Item
+  name: text
+  count: int
+end
+
+test "table snapshots preserve insertion order and separate later writes" do
+  let counts = ["red": 2, "green": 0, "blue": 1]
+
+  const saved = counts
+  const keys = counts.keys()
+  const values = counts.values()
+
+  mut counts.setAt("red", 7)
+  mut counts.remove("green")
+  mut counts.remove("unknown")
+  mut counts.setAt("green", 4)
+
+  expect(saved["red"]).toEqual(2)
+  expect(saved.has?("green")).toEqual(true)
+  expect(counts.length).toEqual(3)
+  expect(keys).toEqual(["red", "green", "blue"])
+  expect(values).toEqual([2, 0, 1])
+  expect(counts.keys()).toEqual(["red", "blue", "green"])
+  expect(counts.values()).toEqual([7, 1, 4])
+  expect(counts.getOr("absent", -1)).toEqual(-1)
+end
+
+test "table keys use all bytes and the full signed integer range" do
+  const words = ["": 0, "a": 1, "a\u0000b": 2, "🚀": 3]
+  const limits = [-9223372036854775808: "low", 9223372036854775807: "high"]
+
+  expect(words[""]).toEqual(0)
+  expect(words["a"]).toEqual(1)
+  expect(words["a\u0000b"]).toEqual(2)
+  expect(words["🚀"]).toEqual(3)
+  expect(limits[-9223372036854775808]).toEqual("low")
+  expect(limits[9223372036854775807]).toEqual("high")
+end
+
+test "a growing table keeps the value and key paired across distinct snapshots" do
+  let stock: Item[by int] = []
+
+  4097.times do |i|
+    mut stock.setAt(i - 2048, Item(name: "part-" + text(i), count: i))
+  end
+
+  const saved = stock
+
+  for mut item of stock
+    item.count += 10
+  end
+
+  mut stock.remove(-2048)
+  mut stock.remove(2048)
+  mut stock.remove(0)
+
+  expect(saved.length).toEqual(4097)
+  expect(stock.length).toEqual(4094)
+  expect(saved[0].count).toEqual(2048)
+  expect(stock.get(0)).toEqual(nil)
+  expect(stock[-2047].name).toEqual("part-1")
+  expect(stock[2047].count).toEqual(4105)
+  expect(saved[2047].count).toEqual(4095)
+end
+
+test "strict indexing and duplicate literals report different failures" do
+  let failures: text[] = []
+
+  try
+    const table = ["x": "value"]
+
+    print(table["y"])
+  catch error
+    mut failures.push(error.code)
+  end
+
+  try
+    const duplicate = ["x": 1, "x": 2]
+
+    printJSON(duplicate)
+  catch error
+    mut failures.push(error.code)
+  end
+
+  expect(failures).toEqual(["BLAST_KEY", "BLAST_DUPLICATE_KEY"])
+end
+
+test "integer keys and record values survive parallel updates and snapshot iteration" do
+  let parts = [-1: Item(name: "paper", count: 2), 4: Item(name: "ink", count: 1)]
+
+  const before = parts
+
+  parallel for mut part of parts
+    part.count += 3
+  end
+
+  let ids: int[] = []
+
+  for id in parts
+    mut ids.push(id)
+    mut parts.remove(id)
+  end
+
+  expect(ids).toEqual([-1, 4])
+  expect(parts.empty?).toEqual(true)
+  expect(before[-1].count).toEqual(2)
+end

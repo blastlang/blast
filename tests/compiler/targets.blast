@@ -1,0 +1,259 @@
+import "std:collections" { Queue, queue, stack }
+import "std:math" { min, max, clamp, abs, quotient }
+import "std:perf" { liveObjects }
+import "std:text" { byteAt }
+
+func score(
+  a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int,
+  i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int
+): int
+  return a * 16 + b * 15 + c * 14 + d * 13 +
+    e * 12 + f * 11 + g * 10 + h * 9 +
+    i * 8 + j * 7 + k * 6 + l * 5 +
+    m * 4 + n * 3 + o * 2 + p
+end
+
+func selected(n: int, d: int): bool
+  const present = d !== 0 && n % d === 0
+
+  if n < 0 || (present && d > 0) || (d !== 0 && 11 % d === 0)
+    return true
+  end
+
+  return false
+end
+
+func attempt(op: int, a: int, b: int): text
+  try
+    if op === 0
+      return text(a + b)
+    else if op === 1
+      return text(a - b)
+    else if op === 2
+      return text(a * b)
+    else if op === 3
+      return text(a % b)
+    else if op === 4
+      return text([a, a + 1][b])
+    end
+
+    return text(byteAt("🚀", b))
+  catch error
+    return error.code
+  end
+end
+
+func retain(seed: int): int
+  const word = "row " + text(seed)
+  const limit = seed + 6
+
+  let total = 0
+
+  for (let i = seed; i < limit; i += 1)
+    if i % 2 === 0
+      total += i
+    else
+      total -= i
+    end
+
+    if word !== "row " + text(seed)
+      throw "Changed an invariant"
+    end
+  end
+
+  return total
+end
+
+func compute(a: float, b: float): text
+  try
+    const value = (a - 1f) * (b + 2f) / b
+
+    return text(value)
+  catch error
+    return error.code
+  end
+end
+
+func compare(a: float, b: float): int
+  if a < b
+    return -1
+  else if a > b
+    return 1
+  end
+
+  return 0
+end
+
+enum Stage
+  waiting
+  done
+end
+
+type Entry<T>
+  state: Stage
+  item: T
+end
+
+func describe<T>(entry: Entry<T>, fallback: T): T
+  return match entry.state
+    waiting => fallback
+    done => entry.item
+  end
+end
+
+func take(mut inbox: Queue<Entry<text>>): text
+  return mut inbox.dequeue()?.item ?? "empty"
+end
+
+func consume(): text[]
+  let inbox = queue([
+    Entry(state: Stage.done, item: "first"),
+    Entry(state: Stage.done, item: "last")
+  ])
+
+  const saved = inbox
+  const a = take(mut inbox)
+  const b = take(mut inbox)
+  const c = take(mut inbox)
+
+  return [a, b, c, saved.peek()?.item ?? "missing"]
+end
+
+func resolved(): text[]
+  let input = queue(["done", "waiting", "unknown"])
+  let output = stack<text>([])
+
+  while const name = mut input.dequeue()
+    if const stage = Stage.parse(name)
+      mut output.push(describe(Entry(state: stage, item: name), "later"))
+    else
+      mut output.push("skip")
+    end
+  end
+
+  return output.values()
+end
+
+func replay(first: int): JSON
+  const item = [first]
+  const state = Stage.done
+  const start = Entry(item, state)
+
+  let rows = [start, start, start]
+
+  const saved = rows
+
+  parallel for mut row of rows
+    row.item[0] += 5
+  end
+
+  try
+    parallel for n of first..<first + 9
+      if n < 0
+        continue
+      end
+
+      throw text(n)
+    end
+  catch error
+    return {
+      before: saved[0].item,
+      after: rows.map { |row| row.item[0] },
+      at: error.task,
+      value: error.message
+    }
+  end
+
+  throw "Expected a nonnegative value"
+end
+
+enum Update<T>
+  pending
+  done(value: T)
+  skipped(reason: text)
+end
+
+async func convert(input: text): Update<int>
+  if input === "later"
+    return Update.pending
+  end
+
+  if input === ""
+    return Update.skipped(reason: "blank")
+  end
+
+  return Update.done(value: int(input))
+end
+
+async func collect(rows: text[]): Update<int>[]
+  let changes: Update<int>[] = []
+
+  rows.eachBatch(3) do |batch|
+    const jobs = await parallel.settled(batch, limit: 2) { |row| convert(row) }
+
+    for result of jobs
+      const change = match result
+        success(value) => value
+        failure(error) => Update<int>.skipped(reason: error.code)
+      end
+
+      mut changes.push(change)
+    end
+  end
+
+  return changes
+end
+
+func reportQueries()
+  const choices: int?[] = [nil, 0, -1, 2, nil, 4]
+  const grouped = choices.compact.groupBy { |n| n < 0 ? "debit" : "credit" }
+
+  printJSON(grouped)
+  printJSON(grouped.mapValues { |rows| rows.sum })
+  printJSON(grouped.flatMap { |rows| rows })
+  printJSON(choices.batches(2).filterMap { |batch| batch.first })
+  printJSON((-2..2).flatMap { |n| n < 0 ? [] : [n] })
+end
+
+const low = -0x8000_0000_0000_0000
+const high = 0x7fff_ffff_ffff_ffff
+
+print(score(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16))
+printJSON([selected(0, 0), selected(-2, 0), selected(8, 4), selected(9, 11), selected(5, 3)])
+printJSON([retain(3), retain(4), retain(55)])
+printJSON([attempt(0, high, 1), attempt(1, low, 1), attempt(2, low, -1), attempt(3, low, -1)])
+printJSON([attempt(3, 88, 0), attempt(4, 1, -1), attempt(4, 5, 2), attempt(5, 0, 4)])
+printJSON([attempt(4, 9, 0), attempt(4, 9, 1), attempt(5, 0, 0), attempt(5, 0, 3)])
+
+printJSON([compute(6f, 4f), compute(1f, -3f), compute(-1e308f, 2f), compute(1f, -0f)])
+printJSON([compare(-0.5f, 0f), compare(-0f, 0f), compare(-1f, -2f), compare(5e-324f, 0f)])
+
+printJSON([min(low, high), max(low, high), clamp(30, -5, 10), abs(-5.25f)])
+printJSON([min(-2.5, 7.25), max(1.s, 5.ms), clamp(1.5f, 0f, 1f)])
+printJSON([[0, 1, 2].max, [-3f, -2f, -5f].min, (3..8).minBy { |n| abs(n - 5) }])
+
+const interval = 1 / 144.hz
+
+printJSON([quotient(1.s, interval), quotient(3.25, 0.75), quotient(-9.m, 25.cm)])
+printJSON([text(15.us % 4.us), text(-7.cm % 5.cm), text(2.5 % 1.25)])
+
+printJSON(consume())
+printJSON(resolved())
+printJSON(describe(Entry(state: Stage.done, item: 0), 7))
+
+const before = liveObjects()
+
+printJSON(replay(-3))
+printJSON(await collect(["3", "", "bad", "0", "later"]))
+printJSON((-2..2).batches(2))
+reportQueries()
+
+128.times do |i|
+  const result = attempt(4, i, -1)
+
+  if result !== "BLAST_INDEX"
+    throw result
+  end
+end
+
+print(liveObjects() - before)

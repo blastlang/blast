@@ -1,0 +1,95 @@
+import "std:http" { Request, Response, html, json, plain, redirect, serve }
+import "std:store" { Store }
+
+import "./board" { Board, Change, sampleBoard }
+import "./commands" { parsePriority, parseStage }
+import "./page" { page, message, boardPath }
+
+func conflict(): Response
+  return html(message(
+    "The board changed",
+    "Your edit was not saved. Reload the board to see the latest version before trying again."
+  )).withStatus(409)
+end
+
+func action(fields: text[by text]): Change
+  const name = fields["action"]
+
+  if name === "add"
+    return Change.add(title: fields["title"], priority: parsePriority(fields["priority"]))
+  end
+
+  const id = int(fields["id"])
+
+  if name === "move"
+    return Change.move(id, stage: parseStage(fields["stage"]))
+  else if name === "edit"
+    return Change.edit(id, title: fields["title"], priority: parsePriority(fields["priority"]))
+  else if name === "archive"
+    return Change.archive(id)
+  else if name === "restore"
+    return Change.restore(id)
+  end
+
+  throw "Unknown task action."
+end
+
+func submit(request: Request, storage: Store<Board>, board: Board): Response
+  try
+    const fields = request.form()
+
+    if int(fields["revision"]) !== board.revision
+      return conflict()
+    end
+
+    const demo = fields["action"] === "demo"
+
+    if demo && (!board.tasks.empty? || board.revision !== 0)
+      return conflict()
+    end
+
+    const updated = demo ? sampleBoard().with(revision: 1) : board.apply(action(fields))
+
+    if !storage.compareAndSet(board, updated)
+      return conflict()
+    end
+
+    const search = request.query.getOr("q", "")
+
+    return redirect(boardPath(search, request.path === "/archive"))
+  catch error
+    if error.code === "BLAST_FAILURE"
+      return html(message("Check the task", error.message)).withStatus(422)
+    else if error.code === "BLAST_KEY" ||
+      error.code === "BLAST_INPUT" ||
+      error.code === "BLAST_UNICODE"
+      return html(message("Invalid form", "Return to the board and try again.")).withStatus(400)
+    end
+
+    throw error
+  end
+end
+
+export func route(request: Request, storage: Store<Board>): Response
+  if request.path === "/board.json" && request.method !== "POST"
+    return json(storage.read().checked())
+  end
+
+  if request.path !== "/" && request.path !== "/archive"
+    return plain("Not found").withStatus(404)
+  end
+
+  const board = storage.read().checked()
+
+  if request.method === "POST"
+    return submit(request, storage, board)
+  end
+
+  const search = request.query.getOr("q", "")
+
+  return html(page(board, search, request.path === "/archive"))
+end
+
+export default func start(port: int, storage: Store<Board>)
+  serve(port) { |request| route(request, storage) }
+end

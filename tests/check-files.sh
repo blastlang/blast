@@ -51,11 +51,13 @@ status=0
 test "$status" = 1 && test ! -s actual && grep -q '^BLAST_IO ' error || exit 1
 printf Alpha > a
 printf Bravo > b
+printf Delta > d
+printf Xray > x
 printf Echo > e
 printf India > i
 printf Quebec > q
 printf '\000\377ok\377\200' > blob
-# a, i and q share their low three hash bits in this eight-slot table.
+# a, b, d and x share their low three hash bits in this eight-slot table.
 compare_result() {
   printf '%b' "$1" > expected
   shift
@@ -74,6 +76,7 @@ reject_input() {
     return 1
   }
 }
+compare_result 'Xray\nBravo\nAlpha\nDelta\n' collisions
 compare_result '4\nQuebec\nAlpha\nIndia\nEcho\nfalse\ntrue\nfalse\nBravo\nEcho\nBravo\n0\n' snapshot
 compare_result 'true\nfalse\n6\n128\n255\n0\n4\n-1\nok\n128\n' binary
 cmp blob copy

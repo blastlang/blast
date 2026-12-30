@@ -7,7 +7,7 @@ Follow a small program through the compiler, change one behavior and check both 
 | Directory | Start here |
 |---|---|
 | [compiler](compiler/README.md) | [main.blast](compiler/src/main.blast) selects a command. The [compiler driver](compiler/src/driver/compile.blast) checks declarations and selects hosted or bounded lowering. |
-| [library](library/README.md) | [Blast functions](library/core.blast), [native runtime](library/llvm) and [host bindings](library/llvm/platform) |
+| [library](library/README.md) | [Blast functions](library/core.blast), [format readers](library/formats) and [native runtime](library/native) |
 | [bootstrap](bootstrap) | [native.sh](bootstrap/native.sh) verifies the seed and rebuilds the compiler. [driver.sh](bootstrap/driver.sh) runs the toolchain. |
 | [tests](tests/README.md) | [Compiler programs](tests/compiler), [diagnostic pairs](tests/ui), [runtime fixtures](tests/runtime) and [independent expectations](tests/oracles/README.md) |
 | [bench](bench) | [File access](bench/files.blast) and [telemetry](bench/telemetry.blast) workloads, with a [measurement guide](docs/PERFORMANCE.md) |
@@ -58,6 +58,8 @@ A feature needs a working program and a failure case that distinguishes the inte
 | `/bin/sh tests/check-distribution.sh` | Build from a fresh native source distribution, reject a damaged seed and run the native suite |
 | `/bin/sh tests/check-ui.sh` | Check each rejected program against its expected diagnostic in both normal and test builds |
 | `/bin/sh tests/check-language.sh` | Check library behavior, runtime locations, fixes and hints |
+| `/bin/sh tests/check-core.sh` | Check collection queries, text, arithmetic, binary values and error recovery |
+| `/bin/sh tests/check-documents.sh` | Generate local fixtures and check extracted values and errors across file formats |
 | `/bin/sh tests/check-source.sh` | Check compiler imports and examples, validate the guides and reject damaged fixtures |
 | `/bin/sh tests/check-laps.sh --all` | Check 3.6 billion inputs against an independent scoring rule and challenge six deliberate faults |
 

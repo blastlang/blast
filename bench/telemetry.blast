@@ -1,150 +1,263 @@
-import { fail } from "std:io";
-import { join } from "std:text";
-import { monotonicNanos } from "std:time";
-import { blackBox, heapAllocs, bufferCopies, liveObjects } from "std:perf";
-import { classify } from "./sensor";
-import { samples, Inputs } from "./samples";
-import { describe, report, percentile, tailOf } from "./stats";
+import "std:io" { fail }
+import "std:time" { monotonicNanos, clockResolutionNanos }
+import "std:perf" { blackBox, heapAllocs, bufferCopies, liveObjects }
 
-func rawTimings(durations: int[], controls: int[]): string
-  let rows: string[] = [];
-  for (const i in durations)
-    mut rows.push(`[${durations[i]},${controls[i]}]`);
+import "./sensor" { classify }
+import "./samples" { samples, Inputs }
+import "./stats" { describe, measurements, report, percentile, meanOf, tailOf }
+
+func rawTimings(durations: int[], controls: int[]): JSON
+  let rows: int[][] = []
+
+  for i in durations
+    mut rows.push([durations[i], controls[i]])
   end
-  return ",\"sampleAndControlNs\":[" + join(rows, ",") + "]";
+
+  return JSON(rows)
 end
 
 func timedBatch(data: Inputs, mut output: int[], chained: bool, count: int)
-  let i = 0;
-  let previous = 0;
-  for (mut result of output)
-    const j = blackBox(chained ? (i + 17 * previous) % count : i);
-    const value = classify(data.previous[j], data.current[j], data.age[j], data.expected[j], data.received[j]);
-    previous = value;
-    result = value;
-    i += 1;
+  let i = 0
+  let previous = 0
+
+  for mut result of output
+    const j = blackBox(chained ? (i + 17 * previous) % count : i)
+
+    const value = classify(
+      data.previous[j],
+      data.current[j],
+      data.age[j],
+      data.expected[j],
+      data.received[j]
+    )
+
+    previous = value
+    result = value
+    i += 1
   end
 end
 
 func validate(got: int[], expected: int[])
-  for (const i in expected)
-    if (got[i] !== expected[i])
-      fail(`At row ${i}, expected status ${expected[i]} but got ${got[i]}.`);
+  for i in expected
+    if got[i] !== expected[i]
+      fail(`At row ${i}, expected status ${expected[i]} but got ${got[i]}.`)
     end
   end
 end
 
-const count = 8192;
-const data = samples(count, int(args[0]));
-let output: int[] = [];
-let durations: int[] = [];
-let controls: int[] = [];
-let batches: int[] = [];
-let chains: int[] = [];
-let expectedChain: int[] = [];
-let prior = 0;
-const maximum = args.length > 3 ? int(args[3]) : 0;
-const run = args.length > 5 ? int(args[5]) : 1;
-const selected = args.length > 6 ? int(args[6]) : -1;
-let allocations = 0;
-let copies = 0;
-let live = 0;
+const count = 8192
+const data = samples(count, int(args[0]))
+
+let output: int[] = []
+let durations: int[] = []
+let controls: int[] = []
+let batches: int[] = []
+let chains: int[] = []
+let expectedChain: int[] = []
+let prior = 0
+
+const maximum = args.length > 3 ? int(args[3]) : 0
+const run = args.length > 5 ? int(args[5]) : 1
+const selected = args.length > 6 ? int(args[6]) : -1
+
+let allocations = 0
+let copies = 0
+let live = 0
+
 count.times do |row|
-  mut output.push(-1);
-  mut durations.push(-1);
-  mut controls.push(-1);
-  let index = row + prior * 17;
-  if (index >= count)
-    index -= count;
+  mut output.push(-1)
+  mut durations.push(-1)
+  mut controls.push(-1)
+
+  let index = row + prior * 17
+
+  if index >= count
+    index -= count
   end
-  prior = data.status[index];
-  mut expectedChain.push(prior);
+
+  prior = data.status[index]
+
+  mut expectedChain.push(prior)
 end
+
 108.times do |k|
-  const dependent = k % 2 === 1;
-  const before = heapAllocs();
-  const oldCopies = bufferCopies();
-  const oldLive = liveObjects();
-  const start = monotonicNanos();
-  timedBatch(data, mut output, dependent, count);
-  const elapsed = monotonicNanos() - start;
-  allocations += heapAllocs() - before;
-  copies += bufferCopies() - oldCopies;
-  live += liveObjects() - oldLive;
-  if (dependent)
-    mut chains.push(elapsed);
-    validate(output, expectedChain);
+  const dependent = k % 2 === 1
+  const before = heapAllocs()
+  const oldCopies = bufferCopies()
+  const oldLive = liveObjects()
+  const start = monotonicNanos()
+
+  timedBatch(data, mut output, dependent, count)
+
+  const elapsed = monotonicNanos() - start
+
+  allocations += heapAllocs() - before
+  copies += bufferCopies() - oldCopies
+  live += liveObjects() - oldLive
+
+  if dependent
+    mut chains.push(elapsed)
+    validate(output, expectedChain)
   else
-    mut batches.push(elapsed);
-    validate(output, data.status);
+    mut batches.push(elapsed)
+    validate(output, data.status)
   end
 end
-for (const i in output)
-  const row = selected >= 0 ? selected : i;
-  const a = data.previous[row];
-  const b = data.current[row];
-  const dt = data.age[row];
-  const seq = data.expected[row];
-  const received = data.received[row];
-  const control = monotonicNanos();
-  blackBox(blackBox(a));
-  blackBox(b);
-  blackBox(dt);
-  blackBox(seq);
-  blackBox(received);
-  const timer = monotonicNanos() - control;
-  const begin = monotonicNanos();
-  const code = blackBox(classify(blackBox(a), blackBox(b), blackBox(dt), blackBox(seq), blackBox(received)));
-  const duration = monotonicNanos() - begin;
-  if (code !== data.status[row])
-    fail(`Invalid single-call status at row ${row}.`);
+
+for i in output
+  const row = selected >= 0 ? selected : i
+  const a = data.previous[row]
+  const b = data.current[row]
+  const dt = data.age[row]
+  const seq = data.expected[row]
+  const received = data.received[row]
+  const control = monotonicNanos()
+
+  blackBox(blackBox(a))
+  blackBox(b)
+  blackBox(dt)
+  blackBox(seq)
+  blackBox(received)
+
+  const timer = monotonicNanos() - control
+  const begin = monotonicNanos()
+
+  const code = blackBox(classify(
+    blackBox(a),
+    blackBox(b),
+    blackBox(dt),
+    blackBox(seq),
+    blackBox(received)
+  ))
+
+  const duration = monotonicNanos() - begin
+
+  if code !== data.status[row]
+    fail(`Invalid single-call status at row ${row}.`)
   end
-  mut durations.setAt(i, duration);
-  mut controls.setAt(i, timer);
+
+  mut durations.setAt(i, duration)
+  mut controls.setAt(i, timer)
 end
-if (allocations !== 0 || copies !== 0 || live !== 0)
-  fail(`Timed allocations ${allocations}, copies ${copies}, live change ${live}.`);
+
+if allocations !== 0 || copies !== 0 || live !== 0
+  fail(`Timed allocations ${allocations}, copies ${copies}, live change ${live}.`)
 end
-const batch = describe(batches, 3, count);
-const dependent = describe(chains, 3, count);
-const median = percentile(durations, 50);
-const p95 = percentile(durations, 95);
-const p99 = percentile(durations, 99);
-const tail = tailOf(durations, maximum);
-const timerTail = tailOf(controls, maximum);
-const worst = durations[tail.row];
-const worstRow = selected >= 0 ? selected : tail.row;
-const clock = percentile(controls, 95);
-const worstControl = controls[timerTail.row];
-const tailPassed = tail.misses === 0;
-const throughputPassed = p95 > 0 && p95 <= 100 && p99 <= 250 && batch.p95Total > 0 && batch.p95Total <= count * 25 && dependent.p95Total > 0 && dependent.p95Total <= count * 50;
-const passed = throughputPassed && tailPassed;
-if (args[1] === "json")
-  const raw = args.length > 4 && args[4] === "yes" ? rawTimings(durations, controls) : "";
-  const singleRow = selected >= 0 ? string(selected) : "null";
-  const input = `{"previousMc":${data.previous[worstRow]},"currentMc":${data.current[worstRow]},"elapsedMs":${data.age[worstRow]},"expected":${data.expected[worstRow]},"received":${data.received[worstRow]}}`;
-  const p50 = median === 0 ? "null" : string(median);
-  const limit = maximum === 0 ? "null" : string(maximum);
-  print(`{"schema":2,"operation":"sensor.classify","run":${run},"seed":${int(args[0])},"rows":${count},"warmupsPerMode":3,"measuredBatchesPerMode":51,"checkedResults":${count * 109},"replayRow":${singleRow},"singleCallNs":{"median":${p50},"p95":${p95},"p99":${p99},"max":${worst},"worstRow":${worstRow},"worstObservation":${tail.row},"worstInput":${input},"worstStatus":${data.status[worstRow]},"pairedTimerNs":${controls[tail.row]},"belowClockResolution":${tail.zeroes},"over500":${tail.over500},"over1500":${tail.over1500},"misses":${tail.misses}},"timerControlP95Ns":${clock},"timerControlMaxNs":${worstControl},"timerControlOver500":${timerTail.over500},"timerControlOver1500":${timerTail.over1500},"batchNsPerOp":${report(batch,true)},"dependentNsPerOp":${report(dependent,true)},"allocations":${allocations},"bufferCopies":${copies},"liveDelta":${live},"budget":{"singleP95Ns":100,"singleP99Ns":250,"singleMaxNs":${limit},"batchP95NsPerOp":25,"dependentP95NsPerOp":50},"passed":${passed}${raw}}`);
+
+const batch = describe(batches, 3, count)
+const dependent = describe(chains, 3, count)
+const median = percentile(durations, 50)
+const p95 = percentile(durations, 95)
+const p99 = percentile(durations, 99)
+const tail = tailOf(durations, maximum)
+const timerTail = tailOf(controls, maximum)
+const worst = durations[tail.row]
+const worstRow = selected >= 0 ? selected : tail.row
+const clock = percentile(controls, 95)
+const worstControl = controls[timerTail.row]
+const tailPassed = tail.misses === 0
+
+const throughputPassed = p95 > 0 &&
+  p95 <= 100 &&
+  p99 <= 250 &&
+  batch.p95Total > 0 &&
+  batch.p95Total <= count * 25 &&
+  dependent.p95Total > 0 &&
+  dependent.p95Total <= count * 50
+
+const passed = throughputPassed && tailPassed
+const mean = meanOf(durations)
+const resolution = clockResolutionNanos()
+
+if args[1] === "json"
+  const result = JSON({
+    schema: 3,
+    operation: "sensor.classify",
+    run,
+    seed: int(args[0]),
+    rows: count,
+    warmupsPerMode: 3,
+    measuredBatchesPerMode: 51,
+    checkedResults: count * 109,
+    replayRow: selected >= 0 ? selected : nil,
+    clockResolutionNs: resolution,
+    singleCallNs: {
+      mean,
+      median: median === 0 ? nil : median,
+      p95,
+      p99,
+      max: worst,
+      worstRow,
+      worstObservation: tail.row,
+      worstInput: {
+        previousMc: data.previous[worstRow],
+        currentMc: data.current[worstRow],
+        elapsedMs: data.age[worstRow],
+        expected: data.expected[worstRow],
+        received: data.received[worstRow]
+      },
+      worstStatus: data.status[worstRow],
+      pairedTimerNs: controls[tail.row],
+      belowClockResolution: tail.zeroes,
+      over500: tail.over500,
+      over1500: tail.over1500,
+      misses: tail.misses
+    },
+    timerControlP95Ns: clock,
+    timerControlMaxNs: worstControl,
+    timerControlOver500: timerTail.over500,
+    timerControlOver1500: timerTail.over1500,
+    batchNsPerOp: measurements(batch),
+    dependentNsPerOp: measurements(dependent),
+    allocations,
+    bufferCopies: copies,
+    liveDelta: live,
+    budget: {
+      singleP95Ns: 100,
+      singleP99Ns: 250,
+      singleMaxNs: maximum === 0 ? nil : maximum,
+      batchP95NsPerOp: 25,
+      dependentP95NsPerOp: 50
+    },
+    passed
+  })
+
+  if args.length > 4 && args[4] === "yes"
+    let fields = result.fields()
+
+    mut fields.setAt("batchNs", JSON(batches))
+    mut fields.setAt("dependentNs", JSON(chains))
+    mut fields.setAt("sampleAndControlNs", rawTimings(durations, controls))
+    printJSON(fields)
+  else
+    printJSON(result)
+  end
 else
-  const p50 = median === 0 ? "below resolution" : string(median) + " ns";
-  print(`Sensor classification · ${count * 109} checked results · seed ${int(args[0])} · run ${run}`);
-  if (selected >= 0)
-    print(`  Replaying row ${selected} for individual timings only. Batches still use the full data set.`);
+  const p50 = median === 0 ? "below resolution" : text(median) + " ns"
+
+  print(`Sensor classification · ${count * 109} checked results · seed ${int(args[0])} · run ${run}`)
+
+  if selected >= 0
+    print(`  Replaying row ${selected} for individual timings only. Batches still use the full data set.`)
   end
-  print(`  Single call + timer   p50 ${p50}   p95 ${p95} ns   p99 ${p99} ns   max ${worst} ns`);
-  print(`  Over 500 ns   ${tail.over500}/${count}   over 1500 ns   ${tail.over1500}/${count}   worst row ${worstRow}`);
-  print(`  Below resolution   ${tail.zeroes}/${count}   timer control p95 ${clock} ns   max ${worstControl} ns`);
-  if (maximum !== 0)
-    print(`  Single call limit ${maximum} ns   misses ${tail.misses}`);
+
+  print(`  Single call + timer   mean ${mean} ns   p50 ${p50}   p95 ${p95} ns   p99 ${p99} ns   max ${worst} ns`)
+  print(`  Over 500 ns   ${tail.over500}/${count}   over 1500 ns   ${tail.over1500}/${count}   worst row ${worstRow}`)
+  print(`  Below ${resolution} ns resolution   ${tail.zeroes}/${count}   timer control p95 ${clock} ns   max ${worstControl} ns`)
+
+  if maximum !== 0
+    print(`  Single call limit ${maximum} ns   misses ${tail.misses}`)
   end
-  print("  Batch average         " + report(batch, false));
-  print("  Dependent sequence    " + report(dependent, false));
-  print(`  Timed allocations ${allocations}   copies ${copies}   budget passed ${passed}`);
+
+  print("  Batch average         " + report(batch))
+  print("  Dependent sequence    " + report(dependent))
+  print(`  Timed allocations ${allocations}   copies ${copies}   budget passed ${passed}`)
 end
-if (!tailPassed)
-  fail(`${tail.misses} individual timings exceeded ${maximum} ns. The slowest was ${worst} ns at row ${worstRow}. Replay with ./blast bench telemetry --seed ${args[0]} --row ${worstRow} --max-ns ${maximum}.`);
+
+if !tailPassed
+  fail(`${tail.misses} individual timings exceeded ${maximum} ns. The slowest was ${worst} ns at row ${worstRow}. Replay with ./blast bench telemetry --seed ${args[0]} --row ${worstRow} --max-ns ${maximum}.`)
 end
-if (!throughputPassed && args[2] === "enforce")
-  fail("The telemetry timing budget was missed.");
+
+if !throughputPassed && args[2] === "enforce"
+  fail("The telemetry timing budget was missed.")
 end

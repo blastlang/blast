@@ -1,0 +1,85 @@
+// The platform boundary for Blast programs. Values and addresses use one
+// machine word. Only the compiler supplies raw addresses to these routines.
+#define _GNU_SOURCE 1
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sched.h>
+#include <setjmp.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef int64_t Word;
+typedef uint64_t UWord;
+typedef unsigned char Byte;
+typedef __int128 Wide;
+
+_Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
+
+#define SITE Word frame, Word site
+#define HERE frame, site
+#define FAIL(kind) bl_error(HERE, (kind), 0)
+#define WORD(p) ((Word)(intptr_t)(p))
+#define PTR(w) ((Word *)(intptr_t)(w))
+#define TEXT(w) ((char *)(intptr_t)bl_data(w))
+
+// Implemented in library/core.blast. Keep diagnostic formatting and the
+// worker policy in the language itself.
+extern Word bl_issue(SITE, Word, Word);
+extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
+extern Word bl_diagnostic(SITE, Word, Word, Word, Word);
+extern Word bl_worker_count(SITE, Word, Word);
+extern Word bl_kind(SITE, Word);
+extern Word bl_split(SITE, Word, Word);
+extern Word bl_replace(SITE, Word, Word, Word);
+
+_Noreturn Word bl_error(SITE, Word kind, Word message);
+Word bl_drop(Word value);
+Word bl_text(const void *p, size_t size);
+Word bl_append(Word slot, Word tail);
+static void stop_workers(void);
+static bool send_all(int fd, Word data);
+static bool valid_utf8(const Byte *p, size_t size);
+static bool audit, threaded, testing;
+static Word source_id;
+static _Thread_local Word item_index = -1;
+
+#include "values.h"
+#include "control.h"
+#include "utf8.h"
+#include "text.h"
+#include "numbers.h"
+#include "floats.h"
+#include "tables.h"
+#include "files.h"
+#include "threads.h"
+#include "lazy.h"
+
+#ifdef BLAST_HTTP
+#include "local.h"
+#endif
+
+#ifdef BLAST_CRYPTO
+#include "crypto.h"
+#endif
+
+#ifdef BLAST_DOCUMENTS
+#include "documents.h"
+#endif
+
+extern Word blast_main(Word argc, Word argv);
+
+int main(int argc, char **argv) {
+  return (int)blast_main(argc, WORD(argv));
+}

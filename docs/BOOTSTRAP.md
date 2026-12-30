@@ -14,7 +14,7 @@ The default `./blast` command uses the native compiler. The first run installs `
 ./blast self-test
 ```
 
-The launcher, build driver and test supervisor are POSIX shell. Blast handles source loading, packages, checking, diagnostics and LLVM IR generation. Clang invokes LLVM and the platform linker. The runtime combines [Blast](../library/core.blast) with [low-level LLVM IR](../library/llvm). Applications are native executables.
+The launcher, build driver and test supervisor are POSIX shell. Blast handles source loading, packages, checking and diagnostics. Its [native backend](../compiler/src/codegen/native.blast) allocates registers, encodes instructions and writes object files. The system C toolchain builds the [platform runtime](../library/native/runtime.c) and links it with the [core](../library/core.blast) and program objects.
 
 ## A source tree without JavaScript
 
@@ -31,10 +31,10 @@ The [distribution builder](../bootstrap/dist.sh) copies an explicit set of compi
 
 ## What bootstrapping checks
 
-1. Check the SHA-256 digest of the decompressed [compiler seed](../bootstrap/seed/compiler.ll.gz). Combine it with the host declarations and compile it as LLVM IR. Both the source and the seed must come from a trusted copy. The adjacent digest detects accidental changes. Authenticate the source separately.
+1. Check the SHA-256 digest of the decompressed [compiler seed](../bootstrap/seed/compiler.c.gz). Compile its portable C source with the current runtime headers. Both the source and the seed must come from a trusted copy. The adjacent digest detects accidental changes. Authenticate the source separately.
 2. Use the seed compiler once to build the current [compiler package](../compiler/dependencies.toml). This allows changes to the compiler itself. The first seed must already understand the syntax and runtime calls that are used to implement the next version.
-3. Generate three more compilers from the same sources. Compare the emitted IR and native object bytes across all three. Linked executable metadata can differ. Each generation must run an [application](../tests/compiler/application.blast) with known output and reject an invalid return type before emitting code.
-4. With `--check-seed`, remove the host declarations and require the final IR to match the archived seed byte for byte. A stale seed is a failure. Reproducibility alone cannot establish correctness. The [native tests](../tests/check-native.sh) check independent expected outputs, rejected programs, faulty implementations, provider behavior and mutation results.
+3. Generate three more compilers from the same sources. Compare their generated seed source, compiler objects and core library objects byte for byte. Linked executable metadata can differ. Each generation must run an [application](../tests/compiler/application.blast) with known output and reject an invalid return type before emitting code.
+4. With `--check-seed`, require the final generated seed to match the archived seed byte for byte. A stale seed is a failure. Reproducibility alone cannot establish correctness. The [native tests](../tests/check-native.sh) check independent expected outputs, rejected programs, faulty implementations, provider behavior and mutation results.
 
 To check a new compiler before selecting it, use a fresh output path. Ordinary `bootstrap` with no output flag leaves your installed compiler unchanged.
 
@@ -48,14 +48,14 @@ When the compiler changes, `--from` accepts a trusted intermediate compiler. `--
 
 ## What the checkout requires
 
-The compiler, standard library entry points, examples, benchmarks and [guide checker](../tools/guides.blast) use Blast. A POSIX shell starts the compiler, runs external tools and supervises tests. The platform runtime uses LLVM IR. A compressed LLVM module starts the first compiler. Neither a JavaScript engine nor a package manager is part of the build or test path.
+The compiler, standard library entry points, examples, benchmarks and [guide checker](../tools/guides.blast) use Blast. A POSIX shell starts the compiler, runs external tools and supervises tests. A C11 toolchain with 128-bit integers and overflow builtins builds the runtime and the portable seed. Neither a JavaScript engine nor a package manager is part of the build or test path.
 
 Use `/bin/sh tests/check-source.sh` for the development checkout. The [distribution test](../tests/check-distribution.sh) builds in a fresh directory and checks for missing or unexpected files. It checks that the builder rejects a linked source directory, that the launcher rejects symbolic links in the default compiler path and that a damaged seed cannot install a compiler.
 
-This development build remains unversioned. This bootstrap has been exercised on macOS arm64. Check the system requirements in the [native guide](NATIVE.md) before trying another host.
+This development build remains unversioned. The bootstrap has run on macOS arm64 and in Alpine Linux guests for AArch64 and x86-64. Check the system requirements in the [native guide](NATIVE.md) before trying another host.
 
 ## Diagnostics and performance
 
 The [lexer](../compiler/src/syntax/lexer.blast) tracks byte positions. `tokens` reports one-based UTF-8 byte columns. The [diagnostic renderer](../compiler/src/syntax/diagnostics.blast) converts compiler ranges to zero-based UTF-16 offsets and one-based line and column numbers. A proposed edit from `check --json` appears as a verified fix only after a second check of the program with the edit applied in a temporary overlay. The source file stays untouched. Native runtime frames report one-based UTF-8 byte columns.
 
-A named script may reuse a linked executable in a private `out/runs` directory. Blast still loads and checks the source graph. The cache checks the complete emitted module, host toolchain identity, build settings and binary digest. A changed import, diagnostic configuration that changes generated code or damaged artifact causes a fresh build. Up to 256 path slots are shared by the checkout. Use `./blast run --no-cache file.blast` or `BLAST_NO_CACHE=1` to avoid retaining binaries. Standard input, native tests, programs using the optional OpenSSL provider and release builds bypass the cache. Set `BLAST_MEMORY_AUDIT=1` to count runtime allocations, check reserved capacity before writes and fail on live managed objects at normal process exit.
+A named script may reuse a linked executable in a private `out/runs` directory. Blast still loads and checks the source graph. The cache checks the program object, core object, runtime sources, host toolchain identity, build settings and binary digest. A changed import, diagnostic configuration that changes generated code or damaged artifact causes a fresh build. Up to 256 path slots are shared by the checkout. Use `./blast run --no-cache file.blast` or `BLAST_NO_CACHE=1` to avoid retaining binaries. Standard input, native tests, programs using the optional OpenSSL provider and release builds bypass the cache. Set `BLAST_MEMORY_AUDIT=1` to count runtime allocations, check reserved capacity before writes and fail on live managed objects at normal process exit.

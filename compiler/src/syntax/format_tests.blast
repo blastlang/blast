@@ -1,0 +1,172 @@
+import "std:text" { join, replaceAll }
+
+import "./cursor" { Cursor, endsStatement, startsMatch }
+import "./format" { formatSource }
+import "./lexer" { scan }
+
+func formatted(source: text): text
+  return formatSource(source, "sample.blast")
+end
+
+test "a state change and the operation that follows it have separate lines" do
+  const input = [
+    "table = key(parts[i + 1])",
+    "require(parts[i + 2], \"]\")",
+    "require(parts[i + 3], \"[\")",
+    "index += 2",
+    "entries[index].key = table",
+    "mut entries.push(next)"
+  ]
+
+  const expected = `table = key(parts[i + 1])
+
+require(parts[i + 2], "]")
+require(parts[i + 3], "[")
+
+index += 2
+entries[index].key = table
+
+mut entries.push(next)
+`
+
+  expect(formatted(join(input, "\n"))).toEqual(expected)
+  expect(formatted(expected)).toEqual(expected)
+  expect(formatted(join(input, "\r\n"))).toEqual(replaceAll(expected, "\n", "\r\n"))
+end
+
+test "assertions stay together and comments travel with the next operation" do
+  const before = `test "advance" do
+step()
+expect(x).toEqual(1)
+expect(y).toEqual(2)
+// second step
+step()
+expect(y).toEqual(4)
+end
+`
+
+  const after = `test "advance" do
+  step()
+  expect(x).toEqual(1)
+  expect(y).toEqual(2)
+
+  // second step
+  step()
+  expect(y).toEqual(4)
+end
+`
+
+  expect(formatted(before)).toEqual(after)
+  expect(formatted(after)).toEqual(after)
+end
+
+test "a multiline call stays together and keeps its distance from other calls" do
+  const before = `if ready
+begin()
+printJSON({
+first: 1,
+items: [
+2,
+3
+]
+})
+finish()
+return
+end
+`
+
+  const after = `if ready
+  begin()
+
+  printJSON({
+    first: 1,
+    items: [
+      2,
+      3
+    ]
+  })
+
+  finish()
+
+  return
+end
+`
+
+  expect(formatted(before)).toEqual(after)
+  expect(formatted(after)).toEqual(after)
+  expect(formatted(replaceAll(before, "\n", "\r\n"))).toEqual(replaceAll(after, "\n", "\r\n"))
+end
+
+test "a closing line and the first statement in each branch stay attached" do
+  const before = "for item of rows\nif item\nput(item)\ncontinue\nelse\nclose()\nbreak\nend\nend"
+
+  const after = `for item of rows
+  if item
+    put(item)
+
+    continue
+  else
+    close()
+
+    break
+  end
+end
+`
+
+  expect(formatted(before)).toEqual(after)
+
+  expect(formatted("func stop()\nclose()\nthrow \"done\"\nend")).toEqual(
+    "func stop()\n  close()\n\n  throw \"done\"\nend\n"
+  )
+end
+
+test "formatting each edit produces the same body as pasting all the statements" do
+  const lines = [
+    "let points = 0",
+    "points += 1",
+    "standard()",
+    "relative()",
+    "points *= 2",
+    "expect(points).toEqual(2)",
+    "endRound()",
+    "points = 0"
+  ]
+
+  let typed = "test \"round\" do\nend\n"
+
+  for line of lines
+    typed = formatted(replaceAll(typed, "\nend\n", "\n" + line + "\nend\n"))
+  end
+
+  const pasted = formatted("test \"round\" do\n" + join(lines, "\n") + "\nend\n")
+
+  expect(typed).toEqual(pasted)
+  expect(typed.contains?("standard()\n  relative()")).toEqual(true)
+end
+
+test "a generic type can touch the assignment without changing comparisons" do
+  const before = "let item: Box<Box<int>>=Box(value: Box(value: 4))\nprint(item.value.value>=3)"
+  const after = "let item: Box<Box<int>> = Box(value: Box(value: 4))\n\nprint(item.value.value>=3)\n"
+
+  expect(formatted(before)).toEqual(after)
+  expect(formatted(after)).toEqual(after)
+  expect(formatted("const xs: Pair<int, text[]>=Pair(first: 2, last: [])")).toEqual("const xs: Pair<int, text[]> = Pair(first: 2, last: [])\n")
+end
+
+test "newlines and explicit separators finish complete statements" do
+  const tokens = scan("first()\nsecond(); third()", "lines.blast")
+
+  expect(endsStatement(Cursor(tokens, pos: 1))).toEqual(false)
+  expect(endsStatement(Cursor(tokens, pos: 3))).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: 6))).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: tokens.length - 1))).toEqual(true)
+end
+
+test "a match expression opens a block while a call keeps its own parentheses" do
+  const subject = scan("match (status)", "subject.blast")
+  const call = scan("match(status)", "call.blast")
+
+  expect(startsMatch(subject, 0)).toEqual(true)
+  expect(startsMatch(call, 0)).toEqual(false)
+  expect(formatted("return match status\ndone => 1\nend")).toEqual("return match status\n  done => 1\nend\n")
+end

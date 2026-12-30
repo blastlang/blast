@@ -1,0 +1,167 @@
+import "../check/optional" { maybe, optional }
+import "../check/symbols" { Decl, managed, tagged }
+import "../syntax/diagnostics" { Token }
+import "./builder" {
+  State, Value, value, take, drop, keep, invoke, effect, op, mark, jump, store, requireType, slot, branchTo
+}
+import "./optional" { promote }
+import "./program" { Data, Unit }
+
+// Every module refers to the same immutable spelling of a case. Parsing
+// returns that address, never the caller's string, so matching is a word
+// comparison and displaying the value needs no allocation.
+func caseSymbol(core: bool, index: int, member: int): text
+  return (core ? "core_case" : "user_case") + text(index) + "_" + text(member)
+end
+
+export func caseAddress(s: State, index: int, member: int): text
+  return "&" + caseSymbol(s.options.core, index, member)
+end
+
+// Plain enums use the name directly. When any case carries fields,
+// every value has a tag in slot zero followed by just that case's data.
+// Test the tag before comparing or reading fields with distinct layouts.
+export func emitCases(mut unit: Unit, decl: Decl, core: bool, index: int)
+  for member in decl.names
+    const name = caseSymbol(core, index, member)
+
+    mut unit.data.push(Data(name, kind: "text", text: decl.names[member]))
+
+    if tagged(decl)
+      const variant = decl.variants[member]
+
+      if variant.names.empty?
+        mut unit.data.push(Data(name: name + "_value", kind: "case", text: "&" + name))
+
+        continue
+      end
+
+      let fields = "0"
+
+      for i in variant.names
+        fields += managed(decl.types[variant.start + i]) ? "1" : "0"
+      end
+
+      mut unit.data.push(Data(name: name + "_layout", kind: "layout", text: fields))
+    end
+  end
+end
+
+export func newCase(mut s: State, index: int, member: int)
+  const decl = s.decls[index]
+  const name = caseAddress(s, index, member)
+
+  if !tagged(decl)
+    s.result = value(decl.key, name)
+
+    return
+  end
+
+  const count = decl.variants[member].names.length
+
+  if count === 0
+    s.result = value(decl.key, name + "_value")
+
+    return
+  end
+
+  invoke(mut s, "bl_new", [name + "_layout", text(1 + count)])
+  effect(mut s, "bl_put", [s.reg, "0", name])
+  take(mut s, decl.key, s.reg)
+end
+
+export func matchTag(mut s: State, decl: Decl, subject: Value)
+  if !tagged(decl)
+    s.reg = subject.code
+
+    return
+  end
+
+  if !optional(subject.kind)
+    invoke(mut s, "bl_get", [subject.code, "0"])
+
+    return
+  end
+
+  const id = text(s.serial)
+
+  slot(mut s)
+
+  const tag = s.reg
+
+  store(mut s, tag, "0")
+  branchTo(mut s, subject.code, "tagRead" + id, "tagReady" + id)
+  mark(mut s, "tagRead" + id)
+  invoke(mut s, "bl_get", [subject.code, "0"])
+  store(mut s, tag, s.reg)
+  jump(mut s, "tagReady" + id)
+  mark(mut s, "tagReady" + id)
+  op(mut s, "load", [tag])
+end
+
+export func enumValues(mut s: State, index: int)
+  const decl = s.decls[index]
+
+  invoke(mut s, "bl_new", ["1", text(decl.names.length)])
+
+  const list = s.reg
+
+  for member in decl.names
+    effect(mut s, "bl_put", [list, text(member), caseAddress(s, index, member)])
+  end
+
+  take(mut s, decl.key + "[]", list)
+end
+
+export func parseCase(mut s: State, index: int, input: Value)
+  const decl = s.decls[index]
+
+  let result = "0"
+
+  for member in decl.names
+    const name = caseAddress(s, index, member)
+
+    invoke(mut s, "bl_equal", [input.code, name])
+    op(mut s, "select", [s.reg, name, result])
+
+    result = s.reg
+  end
+
+  drop(mut s, input)
+
+  s.result = value(maybe(decl.key), result)
+end
+
+export type Arm
+  at: Token
+  result: Value
+  finish: text
+end
+
+// Delay boxing until the last arm is known. A trailing nil can change
+// the representation of every preceding integer or Boolean result.
+export func finishMatch(
+  mut s: State,
+  subject: Value,
+  arms: Arm[],
+  kind: text,
+  place: text,
+  done: text
+)
+  for arm of arms
+    mark(mut s, arm.finish)
+
+    s.result = arm.result
+
+    promote(mut s, kind)
+    requireType(arm.at, s.result.kind, kind)
+    keep(mut s, s.result)
+    store(mut s, place, s.result.code)
+    jump(mut s, done)
+  end
+
+  mark(mut s, done)
+  drop(mut s, subject)
+  op(mut s, "load", [place])
+  take(mut s, kind, s.reg)
+end

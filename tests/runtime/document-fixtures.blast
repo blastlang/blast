@@ -1,0 +1,140 @@
+import "std:io" { writeBytes, writeText }
+import "std:text" { byteLength }
+
+import "./office-fixtures" { excelFile, officeZIP, wordFile }
+
+func pdfStream(body: text): text
+  return `<< /Length ${byteLength(body)} >>\nstream\n${body}\nendstream`
+end
+
+func pdf(text: text, cycle: bool, encrypted: bool): text
+  const map = "1 beginbfchar <01> <D83DDE80> endbfchar\n1 beginbfrange <02> <04> <0041> endbfrange"
+  const kid = cycle ? 2 : 3
+
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Kids [${kid} 0 R] /Count 1 /Resources << /Font << /F 4 0 R /U 6 0 R >> >> >>`,
+    "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    pdfStream(text),
+    "<< /Type /Font /Subtype /TrueType /ToUnicode 7 0 R >>",
+    pdfStream(map),
+    "<< /Subject (Do not include in the page) >>"
+  ]
+
+  let data = "%PDF-1.4\n"
+  let index = "xref\n0 9\n0000000000 65535 f \n"
+
+  for i in objects
+    let offset = text(byteLength(data))
+
+    while byteLength(offset) < 10
+      offset = "0" + offset
+    end
+
+    index += `${offset} 00000 n \n`
+    data += `${i + 1} 0 obj\n${objects[i]}\nendobj\n`
+  end
+
+  const protection = encrypted ? "/Encrypt 8 0 R " : ""
+
+  return `${data}${index}trailer\n<< /Size 9 /Root 1 0 R /Info 8 0 R ${protection}>>\nstartxref\n${byteLength(data)}\n%%EOF\n`
+end
+
+func workbook(external: bool, ref: text): bytes
+  const destination = external ?
+    `TargetMode="External" Target="https://example.invalid/"` :
+    `Target="worksheets/part.xml"`
+
+  const parts = [
+    "xl/workbook.xml": `<workbook><sheets><sheet name="Stock" r:id="r2" /></sheets></workbook>`,
+    "xl/_rels/workbook.xml.rels": `<Relationships>
+      <Relationship Id="r2" Type="office/worksheet" ${destination}/>
+      <Relationship Id="r3" Type="office/sharedStrings" Target="/xl/strings.xml"/>
+    </Relationships>`,
+    "xl/strings.xml": `<sst><si><r><t>T</t></r><r><t>ea</t></r></si></sst>`,
+    "xl/worksheets/part.xml": `<worksheet><sheetData>
+      <row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="b"><v>1</v></c></row>
+      <row r="3">
+        <c r="${ref}"><f>2+2</f><v>4</v></c>
+        <c t="inlineStr"><is><t>_xD83D__xDE80_</t></is></c>
+        <c><f>1+2</f></c>
+      </row>
+    </sheetData></worksheet>`
+  ]
+
+  return officeZIP(parts, false)
+end
+
+func documents()
+  const word = `<w:document><w:body>
+    <w:p><w:r><w:t>One &amp; </w:t><w:t>two</w:t><w:tab/><w:t>🚀</w:t></w:r></w:p>
+    <w:p><w:del><w:t>old</w:t></w:del><w:r><w:t>Three</w:t></w:r></w:p>
+  </w:body></w:document>`
+
+  const parts = ["word/document.xml": word]
+  const body = "BT /F 12 Tf [(Hi) -200 (\\(Blast\\) \\101)] TJ T* /U 14 Tf <01020304> Tj ET"
+
+  writeBytes("word.docx", officeZIP(parts, false))
+  writeBytes("crc.docx", officeZIP(parts, true))
+  writeBytes("path.docx", officeZIP(["../word/document.xml": word], false))
+  writeBytes("stock.xlsx", workbook(false, "A3"))
+  writeBytes("external.xlsx", workbook(true, "A3"))
+  writeBytes("wrong-row.xlsx", workbook(false, "A2"))
+  writeBytes("far.xlsx", workbook(false, "XFE3"))
+  writeBytes("items.xls", excelFile(false))
+  writeBytes("cycle.xls", excelFile(true))
+  writeBytes("old.doc", wordFile(false))
+  writeBytes("protected.doc", wordFile(true))
+  writeText("text.PDF", pdf(body, false, false))
+  writeText("empty.pdf", pdf("q Q", false, false))
+  writeText("cycle.pdf", pdf(body, true, false))
+  writeText("protected.pdf", pdf(body, false, true))
+  writeText("unclosed.pdf", pdf("BT /F 12 Tf (oops) Tj", false, false))
+end
+
+documents()
+writeText("status.JsOn", "\ufeff{\"ok\":true,\"value\":42}")
+writeText("rows.ndjson", "{\"v\":1}\r\n{\"v\":2}\n")
+writeText("invalid-row.ndjson", "{\"v\":1}\n{\"v\":false}\n")
+writeText("bad.jsonl", "{\"v\":1}\n\n{\"v\":2}\n")
+writeText("items.csv", "name,qty\r\n\"Tea, green\",3\r\n\"multi\nline\",5")
+writeText("items.tsv", "id\tlabel\n1\t\"A\tB\"\n")
+writeText("data.TXT", "\ufeffone\ntwo\n")
+writeText("shop.toml", "title = \"book\"\n[[rows]]\nid = 5\n[[rows]]\nid = 6\n")
+writeText("record.xml", "<order id=\"7\"><item>A &amp; B</item><![CDATA[ <raw> ]]></order>")
+writeText("head.yml", "--- [one, two]\n...")
+
+writeText("flow.yaml", `---
+title: "Report #1"
+rows:
+  - id: 001
+    link: https://example.com/#entry
+    flags: [1.25, true, null, {k: 'it''s'}]
+  - id: -1e2
+    flags: []
+body: |
+  first
+
+  second
+summary: >-
+  one
+  two
+list:
+- plain
+- text
+...
+`)
+
+writeText("duplicate.yaml", "key: 1\n'key': 2")
+writeText("anchor.yml", "key: &a [1, 2]\nsecond: *a")
+writeText("tag.yml", "value: !!str 1")
+writeText("indent.yaml", "key:\n\t- item")
+writeText("unclosed.yaml", "key: [1, 2")
+writeText("multiple.yml", "---\nkey: one\n---\nkey: two")
+writeText("duplicate.csv", "a,a\nb,c\n")
+writeText("quote.tsv", "name\t\"bad\n")
+writeText("invalid.toml", "[shop]\na = 1\n[shop]\nb = 2\n")
+writeText("entity.xml", "<!DOCTYPE root [<!ENTITY bogus 'abc'>]><root>&bogus;</root>")
+writeText("malformed.json", "{\"a\":1,\"a\":2}")
+writeText("binary.data", "raw")

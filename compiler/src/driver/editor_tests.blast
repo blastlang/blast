@@ -1,0 +1,38 @@
+import "../syntax/diagnostics" { Position, endpoint }
+import "./documents" { byteOffset, document, fileURI, replace }
+
+test "a position counts UTF-16 units and treats CRLF as a single line break" do
+  const source = "café 🪐\r\nabc\nend"
+
+  expect(byteOffset(source, {line: 0, character: 5})).toEqual(6)
+  expect(byteOffset(source, {line: 0, character: 7})).toEqual(10)
+  expect(byteOffset(source, {line: 0, character: 100})).toEqual(10)
+  expect(byteOffset(source, {line: 1, character: 0})).toEqual(12)
+  expect(byteOffset(source, {line: 2, character: 3})).toEqual(19)
+  expect(endpoint(source, 0, 0)).toEqual(Position(line: 2, character: 3))
+  expect(endpoint("π😀", 4, 2)).toEqual(Position(line: 4, character: 5))
+
+  let problem = ""
+
+  try
+    print(byteOffset(source, {line: 0, character: 6}))
+  catch error
+    problem = error.message
+  end
+
+  expect(problem).toEqual("An edit cannot split a Unicode scalar.")
+end
+
+test "edits in one change apply in order to the current buffer" do
+  const initial = document({uri: "untitled:Example", version: 2, text: "a🌎\r\nbeta"})
+  const first: JSON = {start: {line: 0, character: 1}, end: {line: 1, character: 2}}
+  const second: JSON = {start: {line: 0, character: 2}, end: {line: 0, character: 4}}
+  const updated = initial.changed(4, [{range: first, text: "s"}, {range: second, text: "k"}])
+
+  expect(updated.source).toEqual("ask")
+  expect(initial.source).toEqual("a🌎\r\nbeta")
+  expect(updated.version).toEqual(4)
+  expect(updated.changed(5, [{text: ""}]).source).toEqual("")
+  expect(replace("🪐x", second, "done")).toEqual("🪐done")
+  expect(fileURI("/path with space/π.blast")).toEqual("file:///path%20with%20space/%CF%80.blast")
+end

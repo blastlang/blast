@@ -1,0 +1,273 @@
+import "../check/collections" { element, keyType }
+import "../check/optional" { optional }
+import "../check/parameters" { baseName, jsonParameter, label as typeName }
+import "../check/numbers" { exact }
+import "../check/symbols" { enumIndex, errorNames, errorTypes, findDecl, indexOf, tagged, Variant }
+import "../syntax/diagnostics" { Token, complain, quoted }
+import "./builder" {
+  State,
+  Value,
+  value,
+  op,
+  invoke,
+  effect as perform,
+  branchTo,
+  unreachable,
+  jump,
+  mark,
+  store,
+  stack,
+  exitCode,
+  drop,
+  display,
+  stringConstant
+}
+import "./enums" { caseAddress }
+import "./optional" { unwrap }
+import "./program" { routine }
+
+func append(mut s: State, buffer: text, word: text)
+  perform(mut s, "bl_append", [buffer, word])
+end
+
+export func jsonText(mut s: State, buffer: text, text: text)
+  stringConstant(mut s, text)
+  append(mut s, buffer, s.reg)
+end
+
+// Borrow the input. Display consumes temporaries, so pass it a borrowed
+// view and release only the text it creates. Units keep their suffix.
+func scalar(mut s: State, at: Token, buffer: text, x: Value, asKey: bool)
+  display(mut s, at, value(x.kind, x.code))
+
+  if asKey || x.kind === "text" || (exact(x.kind) && x.kind !== "decimal")
+    invoke(mut s, "bl_json", ["0", "0", s.result.code])
+    append(mut s, buffer, s.reg)
+    perform(mut s, "bl_drop", [s.reg])
+  else
+    append(mut s, buffer, s.result.code)
+  end
+
+  drop(mut s, s.result)
+end
+
+func recordBody(mut s: State, at: Token, kind: text)
+  let names: text[] = []
+  let types: text[] = []
+  let hidden: text[] = []
+
+  if kind === "Range"
+    names = ["start", "stop", "inclusive"]
+    types = ["int", "int", "bool"]
+  else if kind === "Error"
+    names = errorNames()
+    types = errorTypes()
+  else
+    const index = findDecl(s.decls, kind)
+
+    if index < 0 || s.decls[index].role !== "type"
+      complain(
+        at,
+        "BLAST_JSON Cannot encode " + typeName(kind) + " as JSON. Choose text, a number, a Boolean or a structured value."
+      )
+    end
+
+    names = s.decls[index].names
+    types = s.decls[index].types
+    hidden = s.decls[index].privateFields
+  end
+
+  fields(mut s, at, Variant(names, start: 0), types, hidden, 0)
+end
+
+func fields(mut s: State, at: Token, shape: Variant, types: text[], hidden: text[], offset: int)
+  jsonText(mut s, "buffer", "{")
+
+  let prefix = ""
+
+  for i in shape.names
+    if hidden.contains?(shape.names[i])
+      continue
+    end
+
+    jsonText(mut s, "buffer", prefix + quoted(shape.names[i]) + ":")
+
+    prefix = ","
+
+    invoke(mut s, "bl_get", ["input", text(offset + i)])
+    encode(mut s, at, "buffer", value(types[shape.start + i], s.reg))
+  end
+
+  jsonText(mut s, "buffer", "}")
+end
+
+func enumBody(mut s: State, at: Token, index: int)
+  const decl = s.decls[index]
+
+  invoke(mut s, "bl_get", ["input", "0"])
+
+  const tag = s.reg
+
+  for i in decl.names
+    const name = quoted(decl.names[i])
+    const variant = decl.variants[i]
+
+    op(mut s, "eq", [tag, caseAddress(s, index, i)])
+    branchTo(mut s, s.reg, "case" + text(i), "next" + text(i))
+    mark(mut s, "case" + text(i))
+
+    if variant.names.empty?
+      jsonText(mut s, "buffer", name)
+    else
+      jsonText(mut s, "buffer", "{" + name + ":")
+      fields(mut s, at, variant, decl.types, [], 1)
+      jsonText(mut s, "buffer", "}")
+    end
+
+    jump(mut s, "done")
+    mark(mut s, "next" + text(i))
+  end
+
+  unreachable(mut s)
+  mark(mut s, "done")
+end
+
+func collectionBody(mut s: State, at: Token, kind: text)
+  const key = keyType(kind)
+  const table = key !== ""
+
+  let items = "input"
+  let keys = ""
+
+  if table
+    invoke(mut s, "bl_get", ["input", "0"])
+
+    keys = s.reg
+
+    invoke(mut s, "bl_get", ["input", "1"])
+
+    items = s.reg
+  end
+
+  jsonText(mut s, "buffer", table ? "{" : "[")
+  invoke(mut s, "bl_len", [items])
+
+  const count = s.reg
+
+  stack(mut s, "index", 1)
+  store(mut s, "index", "0")
+  jump(mut s, "loop")
+  mark(mut s, "loop")
+  op(mut s, "load", ["index"])
+
+  const i = s.reg
+
+  op(mut s, "eq", [i, count])
+  branchTo(mut s, s.reg, "finish", "entryStart")
+  mark(mut s, "entryStart")
+  branchTo(mut s, i, "comma", "write")
+  mark(mut s, "comma")
+  jsonText(mut s, "buffer", ",")
+  jump(mut s, "write")
+  mark(mut s, "write")
+
+  if table
+    invoke(mut s, "bl_get", [keys, i])
+    scalar(mut s, at, "buffer", value(key, s.reg), true)
+    jsonText(mut s, "buffer", ":")
+  end
+
+  invoke(mut s, "bl_get", [items, i])
+  encode(mut s, at, "buffer", value(element(kind), s.reg))
+  op(mut s, "add", [i, "1"])
+  store(mut s, "index", s.reg)
+  jump(mut s, "loop")
+  mark(mut s, "finish")
+  jsonText(mut s, "buffer", table ? "}" : "]")
+end
+
+// Each module emits at most one writer for a concrete record, list or
+// table type. Nested fields share the caller's output buffer.
+export func encode(mut s: State, at: Token, buffer: text, x: Value)
+  const kind = x.kind
+
+  if jsonParameter(kind)
+    // This template is checked again with a concrete representation.
+    return
+  end
+
+  if kind === "nil"
+    jsonText(mut s, buffer, "null")
+
+    return
+  end
+
+  if optional(kind)
+    const tag = text(s.serial)
+
+    s.serial += 1
+
+    branchTo(mut s, x.code, "some" + tag, "none" + tag)
+    mark(mut s, "some" + tag)
+    unwrap(mut s, x)
+    encode(mut s, at, buffer, s.result)
+    jump(mut s, "encoded" + tag)
+    mark(mut s, "none" + tag)
+    jsonText(mut s, buffer, "null")
+    jump(mut s, "encoded" + tag)
+    mark(mut s, "encoded" + tag)
+
+    return
+  end
+
+  if kind === "JSON"
+    append(mut s, buffer, x.code)
+
+    return
+  end
+
+  if baseName(kind) === "Lazy"
+    complain(at, "BLAST_LAZY Read .value before encoding a lazy value as JSON.")
+  end
+
+  if kind === "text" || kind === "int" || kind === "float" || kind === "bool" || exact(kind)
+    scalar(mut s, at, buffer, x, false)
+
+    return
+  end
+
+  const enumeration = enumIndex(s.decls, kind)
+
+  if enumeration >= 0 && !tagged(s.decls[enumeration])
+    scalar(mut s, at, buffer, value("text", x.code), false)
+
+    return
+  end
+
+  let id = indexOf(s.encoders, kind)
+
+  if id < 0
+    id = s.encoders.length
+
+    mut s.encoders.push(kind)
+
+    const saved = s.body
+
+    s.body = routine(s.prefix + "json" + text(id), ["buffer", "input"])
+
+    if enumeration >= 0
+      enumBody(mut s, at, enumeration)
+    else if element(kind) !== ""
+      collectionBody(mut s, at, kind)
+    else
+      recordBody(mut s, at, kind)
+    end
+
+    exitCode(mut s, "0")
+    mut s.unit.routines.push(s.body)
+
+    s.body = saved
+  end
+
+  perform(mut s, s.prefix + "json" + text(id), [buffer, x.code])
+end

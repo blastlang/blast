@@ -1,0 +1,123 @@
+// These readers see validated JSON. Only schema errors refer to paths.
+// Never include the original document or the offending value in an error.
+export func bl_decode_text(input: JSON, path: text): text
+  if !input.text?
+    throw `Expected text at ${path}.`
+  end
+
+  return input.text()
+end
+
+export func bl_decode_bool(input: JSON, path: text): bool
+  if !input.bool?
+    throw `Expected bool at ${path}.`
+  end
+
+  return input.bool()
+end
+
+export func bl_decode_int(input: JSON, path: text): int
+  try
+    return input.int()
+  catch
+    throw `Expected int at ${path}.`
+  end
+end
+
+export func bl_decode_decimal(input: JSON, path: text): decimal
+  try
+    return input.decimal()
+  catch
+    throw `Expected decimal at ${path}.`
+  end
+end
+
+export func bl_decode_float(input: JSON, path: text): float
+  try
+    return input.float()
+  catch
+    throw `Expected float at ${path}.`
+  end
+end
+
+export func bl_decode_array(input: JSON, path: text): JSON[]
+  if !input.array?
+    throw `Expected an array at ${path}.`
+  end
+
+  return input.values()
+end
+
+export func bl_decode_fields(input: JSON, path: text, schema: text): JSON[by text]
+  if !input.object?
+    throw `Expected an object at ${path}.`
+  end
+
+  const fields = input.fields()
+
+  if schema !== "*"
+    const names = schema.split(",")
+
+    for key in fields
+      if schema.empty? || !names.contains?(key)
+        throw `Unexpected field ${toJSON(key)} at ${path}.`
+      end
+    end
+  end
+
+  return fields
+end
+
+export func bl_decode_field(fields: JSON[by text], name: text, path: text, required: bool): JSON?
+  const part = fields.get(name)
+
+  if required && part.nil?
+    throw `Missing field at ${path}.`
+  end
+
+  return part
+end
+
+export func bl_index_path(path: text, position: int): text
+  return `${path}[${position}]`
+end
+
+export func bl_key_path(path: text, key: text): text
+  return `${path}[${toJSON(key)}]`
+end
+
+export func bl_decode_key(key: text, path: text): int
+  try
+    const number = int(key)
+
+    if text(number) === key
+      return number
+    end
+  catch
+    throw `Expected an int key at ${path}.`
+  end
+
+  throw `Expected an int key at ${path}.`
+end
+
+// A case without data is its name. A case with fields is an object
+// containing just the case name and its record of fields.
+export func bl_decode_case(input: JSON, path: text, schema: text): int
+  let tag = ""
+
+  if input.text?
+    tag = "." + input.text()
+  else if input.object? && input.length === 1
+    tag = ":" + input.keys()[0]
+  end
+
+  const cases = schema.split(",")
+
+  for i in cases
+    if cases[i] === tag
+      return i
+    end
+  end
+
+  throw `Expected a declared enum case at ${path}.`
+end

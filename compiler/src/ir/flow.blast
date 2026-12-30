@@ -1,0 +1,248 @@
+import "std:io" { fail }
+
+import "./program" { Routine }
+
+type Block
+  first: int
+  stop: int
+  incoming: int[]
+  outgoing: int[]
+  visited: bool = false
+  order: int = -1
+  parent: int = -1
+end
+
+func graph(fn: Routine): Block[]
+  let blocks: Block[] = []
+  let labels: int[by text] = []
+  let first = 0
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if step.op === "label"
+      mut labels.setAt(step.target, blocks.length)
+    end
+
+    if step.op === "return" || step.op === "stop" || step.op === "branch" || step.op === "jump"
+      mut blocks.push(Block(first: first, stop: i + 1, incoming: [], outgoing: []))
+
+      first = i + 1
+    end
+  end
+
+  for i in blocks
+    const endStep = fn.steps[blocks[i].stop - 1]
+
+    if endStep.op === "branch" || endStep.op === "jump"
+      const yes = labels[endStep.target]
+
+      mut blocks[i].outgoing.push(yes)
+      mut blocks[yes].incoming.push(i)
+
+      if endStep.op === "branch" && endStep.otherwise !== endStep.target
+        const no = labels[endStep.otherwise]
+
+        mut blocks[i].outgoing.push(no)
+        mut blocks[no].incoming.push(i)
+      end
+    end
+  end
+
+  return blocks
+end
+
+// A long function can have more blocks than the compiler's call depth.
+// Number a block when its depth-first traversal finishes.
+func postorder(mut blocks: Block[]): int[]
+  let pending = [0]
+  let order: int[] = []
+
+  while !pending.empty?
+    const id = pending[pending.length - 1]
+
+    if blocks[id].visited
+      mut pending.dropLast()
+
+      if blocks[id].order < 0
+        blocks[id].order = order.length
+
+        mut order.push(id)
+      end
+    else
+      blocks[id].visited = true
+
+      for target of blocks[id].outgoing
+        if !blocks[target].visited
+          mut pending.push(target)
+        end
+      end
+    end
+  end
+
+  return order
+end
+
+func common(blocks: Block[], left: int, right: int): int
+  let a = left
+  let b = right
+
+  while a !== b
+    if blocks[a].order < blocks[b].order
+      a = blocks[a].parent
+    else
+      b = blocks[b].parent
+    end
+  end
+
+  return a
+end
+
+// Meet the reachable predecessors in reverse postorder. Back edges may
+// change the answer after the first traversal, so iterate to a fixed point.
+func dominators(mut blocks: Block[])
+  const order = postorder(mut blocks)
+
+  blocks[0].parent = 0
+
+  let changed = true
+
+  while changed
+    changed = false
+
+    let i = order.length - 2
+
+    while i >= 0
+      const id = order[i]
+
+      let parent = -1
+
+      for from of blocks[id].incoming
+        if blocks[from].parent >= 0
+          parent = parent < 0 ? from : common(blocks, parent, from)
+        end
+      end
+
+      if parent !== blocks[id].parent
+        blocks[id].parent = parent
+        changed = true
+      end
+
+      i -= 1
+    end
+  end
+end
+
+func dominates?(blocks: Block[], definition: int, use: int)
+  let block = use
+
+  while blocks[block].order < blocks[definition].order
+    block = blocks[block].parent
+  end
+
+  return block === definition
+end
+
+type Access
+  writes: bool[by int]
+  reads: int[]
+  escaped: bool = false
+end
+
+// Reads before a block's first store need a write on every incoming
+// path. Walk back only to the nearest stores. Visiting each predecessor
+// once also handles a loop that can read a slot on its first iteration.
+func initialized?(blocks: Block[], access: Access)
+  let pending: int[] = []
+  let seen: bool[by int] = []
+
+  for use of access.reads
+    if use === 0
+      return false
+    end
+
+    for from of blocks[use].incoming
+      mut pending.push(from)
+    end
+  end
+
+  while !pending.empty?
+    const id = pending[pending.length - 1]
+
+    mut pending.dropLast()
+
+    if !blocks[id].visited || access.writes.has?(id) || seen.has?(id)
+      continue
+    end
+
+    if id === 0
+      return false
+    end
+
+    mut seen.setAt(id, true)
+
+    for from of blocks[id].incoming
+      mut pending.push(from)
+    end
+  end
+
+  return true
+end
+
+export func verifyFlow(fn: Routine, locals: int[by text])
+  let blocks = graph(fn)
+
+  dominators(mut blocks)
+
+  let access: Access[by text] = []
+
+  for slot of fn.slots
+    if slot.words === 1
+      mut access.setAt(slot.name, Access(writes: [], reads: []))
+    end
+  end
+
+  for id in blocks
+    if !blocks[id].visited
+      continue
+    end
+
+    for i of blocks[id].first..<blocks[id].stop
+      const step = fn.steps[i]
+
+      if fn.bounded && step.op === "stop"
+        fail(`BLAST_IR Invalid instruction stream in ${fn.name}. Reachable bounded path has no result.`)
+      end
+
+      for j in step.args
+        const arg = step.args[j]
+        const origin = locals.getOr(arg, 0)
+
+        if origin < 0
+          if !dominates?(blocks, -origin - 1, id)
+            fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${arg} is unavailable on an incoming path.`)
+          end
+        else if origin === 1
+          if j === 0 && step.op === "store"
+            mut access[arg].writes.setAt(id, true)
+          else if j === 0 && step.op === "load"
+            if !access[arg].writes.has?(id)
+              mut access[arg].reads.push(id)
+            end
+          else
+            // A callee or an indirect store can initialize this address.
+            access[arg].escaped = true
+          end
+        end
+      end
+    end
+  end
+
+  for name in access
+    const uses = access[name]
+
+    if !uses.escaped && !uses.reads.empty? && !initialized?(blocks, uses)
+      fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${name} may be read before initialization.`)
+    end
+  end
+end

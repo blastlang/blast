@@ -1,0 +1,69 @@
+import "std:text" { join }
+
+import "../ir/program" { Instruction, Unit }
+
+func render(step: Instruction): text
+  if step.op === "label"
+    return step.target + ":"
+  end
+
+  let row = "  "
+
+  if step.result !== ""
+    row += step.result + " = "
+  end
+
+  row += step.op
+
+  if step.op === "call"
+    return row + " " + step.target + "(" + join(step.args, ", ") + ")"
+  end
+
+  if step.args.length > 0
+    row += " " + join(step.args, ", ")
+  end
+
+  if step.target !== ""
+    row += " " + step.target
+  end
+
+  if step.otherwise !== ""
+    row += ", " + step.otherwise
+  end
+
+  return row
+end
+
+export func listing(unit: Unit, target: text): text
+  let out = "target " + target + "\n"
+
+  for item of unit.data
+    out += item.kind + " " + item.name + " "
+
+    if item.kind === "case"
+      out += item.text
+    else if item.kind === "site"
+      out += `${item.text} ${item.line} ${item.column}`
+    else
+      out += toJSON(item.text)
+    end
+
+    out += "\n"
+  end
+
+  for fn of unit.routines
+    out += `\nfunc ${fn.name}(${join(fn.parameters, ", ")})\n`
+
+    for slot of fn.slots
+      out += `  slot ${slot.name} ${slot.words}\n`
+    end
+
+    for step of fn.steps
+      out += render(step) + "\n"
+    end
+
+    out += "end\n"
+  end
+
+  return out
+end

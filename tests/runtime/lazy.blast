@@ -1,0 +1,112 @@
+import "std:fs" { pathKind }
+import "std:io" { readText, writeText }
+import "std:thread" { threadId }
+import "std:time" { sleep }
+
+type Payload
+  creator: int
+  data: text[]
+end
+
+type Reply
+  reader: int
+  value: Payload
+end
+
+func fetch(path: text, succeed: bool): Payload
+  // writeText requires a fresh path. A second invocation would fail
+  // with a different error, including on the deliberately failing path.
+  writeText(path, "once")
+  sleep(5.ms)
+
+  const content = readText(path)
+
+  if !succeed
+    throw "refused " + content
+  end
+
+  return Payload(creator: threadId(), data: [content, "🍒"])
+end
+
+async func access(source: Lazy<Payload>): Reply
+  const result = source.value
+
+  return Reply(reader: threadId(), value: result)
+end
+
+async func shared(n: int, items: Lazy<text>[]): text
+  return items[n % items.length].value
+end
+
+func checkFailure(source: Lazy<Payload>, index: int)
+  try
+    const item = source.value
+
+    throw "Unexpected value " + item.data[0]
+  catch error
+    if error.code !== "BLAST_FAILURE" ||
+      error.message !== "refused once" ||
+      (error.task ?? -1) !== index
+      throw error
+    end
+  end
+end
+
+const path = args[0]
+const success = lazy { fetch(path + "/first", true) }
+const failure = lazy { fetch(path + "/second", false) }
+const unused = lazy { fetch(path + "/unused", true) }
+
+if success.loaded? || success.failed? || failure.loaded? || failure.failed? || unused.loaded?
+  throw "An unforced handle already had an outcome."
+end
+
+if pathKind(path + "/first") !== "missing" || pathKind(path + "/second") !== "missing"
+  throw "Checking the state started the loader."
+end
+
+const results = await parallel(0..<257) { |i| access(success) }
+
+let readers: bool[by int] = []
+
+for row of results
+  if row.value.data !== ["once", "🍒"] || row.value.creator !== success.value.creator
+    throw "A reader received a different result."
+  end
+
+  mut readers.setAt(row.reader, true)
+end
+
+if !success.loaded? || success.failed? || !readers.has?(success.value.creator)
+  throw "A result was published incorrectly."
+end
+
+const errors = await parallel.settled(0..<257) { |i| access(failure) }
+const index = errors[0].error()?.task ?? -1
+
+if index < 0 || index >= 257 || !failure.failed? || failure.loaded?
+  throw "Expected a failure from one of the readers."
+end
+
+for row of errors
+  const error = row.error() ?? throw "A failing loader succeeded."
+
+  if error.code !== "BLAST_FAILURE" ||
+    error.message !== "refused once" ||
+    (error.task ?? -1) !== index
+    throw error
+  end
+end
+
+checkFailure(failure, index)
+
+const items = (0..<17).map { |n| lazy { "item " + text(n) } }
+const values = await parallel(0..<1025) { |n| shared(n, items) }
+
+for i in values
+  if values[i] !== "item " + text(i % 17)
+    throw "Unrelated lazy values interfered."
+  end
+end
+
+print(`${readers.length} readers ${results.length} successes ${errors.length} failures ${values.length} lookups`)

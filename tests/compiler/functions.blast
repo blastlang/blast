@@ -1,0 +1,186 @@
+import "std:perf" { liveObjects }
+
+type Action
+  label: text
+  run: (text) => text
+end
+
+func double(n: int): int
+  return n * 2
+end
+
+func positive?(value: int)
+  return value > 0
+end
+
+func identity<T>(item: T): T
+  return item
+end
+
+func project<A, B>(input: A, transform: (A) => B): B
+  return transform(input)
+end
+
+func times(factor: int): (int) => int
+  return { |n| n * factor }
+end
+
+func withAnswer(calculate: (int) => int): int
+  return calculate(42)
+end
+
+type Sample
+  number: int
+
+  func apply(change: (int) => int): int
+    return change(this.number)
+  end
+end
+
+test "a single block argument can follow a name directly" do
+  const run = withAnswer
+  const sample = Sample(number: 6)
+
+  expect(withAnswer { |n| n + 1 }).toEqual(43)
+  expect(run { |n| n - 15 }).toEqual(27)
+  expect(sample.apply { |n| n * 7 }).toEqual(42)
+end
+
+func annotate(prefix: text): Action
+  return Action(label: "greet", run: { |word| prefix + word })
+end
+
+func combine(first: text): (text) => (int) => text
+  return { |second| { |n| first + second + text(n) } }
+end
+
+func wrap(f: (int) => int): (int) => int
+  return { |n| f(n) }
+end
+
+func failOnZero(n: int): text
+  if n === 0
+    throw "missing reading"
+  end
+
+  return text(n)
+end
+
+async func applyAsync(transform: (int) => text, sample: int): text
+  return transform(sample)
+end
+
+func ignored(input: text)
+  if input !== "sent"
+    throw "unexpected message"
+  end
+end
+
+func notify(value: text, send: (text) => void)
+  send(value)
+end
+
+test "pass, store and return functions with their types intact" do
+  const triple = times(3)
+  const scale: ((int) => int)[] = [double, triple, identity<int>]
+  const add = { |left: int, right: int| left + right }
+
+  expect(triple(7)).toEqual(21)
+  expect(times(4)(6)).toEqual(24)
+  expect(add(3, 9)).toEqual(12)
+  expect(scale.map { |fn| fn(8) }).toEqual([16, 24, 8])
+  expect(scale[1](11)).toEqual(33)
+  expect(annotate("Hi ").run("Oak")).toEqual("Hi Oak")
+  expect(combine("ID-")("red-")(17)).toEqual("ID-red-17")
+  expect(project(9, double)).toEqual(18)
+  expect(project(7) { |n| text(n * 6) }).toEqual("42")
+  expect(project(9, { |n| [n, n + 1] })).toEqual([9, 10])
+end
+
+test "passing a function to a query preserves indices, keys and short circuiting" do
+  const code = { |item: int, key: text| key + text(item) }
+  const offset = { |n: int, index: int| n + index }
+  const matches = { |n: int| failOnZero(n) === "3" }
+  const selected = [-2, 0, 1, 3].select(positive?).map(times(4))
+
+  expect(selected).toEqual([4, 12])
+  expect((3..5).map(offset)).toEqual([3, 5, 7])
+  expect(["a": 1, "b": 2].mapValues(code)).toEqual(["a": "a1", "b": "b2"])
+  expect([3, 0].any?(positive?)).toEqual(true)
+  expect([3, 0].all?(positive?)).toEqual(false)
+  expect([3, 0].sum(double)).toEqual(6)
+  expect([3, 0].find(positive?)).toEqual(3)
+  expect([3, 0].find(matches)).toEqual(3)
+end
+
+test "a closure keeps a read-only snapshot when the original list changes" do
+  let tags = ["before"]
+
+  const inspect = { || tags }
+  const maybe: (() => text[])? = inspect
+
+  mut tags.push("after")
+  expect(inspect()).toEqual(["before"])
+
+  if maybe !== nil
+    expect(maybe()).toEqual(["before"])
+  end
+
+  const factories = ["first", "next"].map { |label| { || label } }
+
+  expect(factories[0]()).toEqual("first")
+  expect(factories[1]()).toEqual("next")
+end
+
+test "void callbacks and an optional result remain distinct" do
+  const send: (text) => void = { |message| ignored(message) }
+  const missing: (int) => int? = { |n| n > 0 ? n : nil }
+
+  notify("sent", send)
+  notify("sent", ignored)
+  expect([0, 4, 0].filterMap(missing)).toEqual([4])
+  expect(missing(0)).toEqual(nil)
+end
+
+test "a captured function can run on workers and propagate an error" do
+  const prefix = "row "
+  const format = { |n: int| prefix + failOnZero(n) }
+  const rows = await parallel.settled([1, 0, 3]) { |n| applyAsync(format, n) }
+
+  expect(rows[0].value()).toEqual("row 1")
+  expect(rows[1].error()?.message).toEqual("missing reading")
+  expect(rows[1].error()?.task).toEqual(1)
+  expect(rows[2].value()).toEqual("row 3")
+end
+
+test "a failing temporary function releases its captures and partial output" do
+  const before = liveObjects()
+
+  let reason = ""
+
+  try
+    const format = { |n: int| annotate("Item ").run(failOnZero(n)) }
+
+    printJSON([1, 0, 3].map(format))
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("missing reading")
+  expect(liveObjects() - before).toEqual(0)
+end
+
+func chain(count: int)
+  let next = identity<int>
+
+  count.times do |i|
+    next = wrap(next)
+  end
+end
+
+test "discarding a long closure chain does not grow the native stack" do
+  const before = liveObjects()
+
+  chain(100000)
+  expect(liveObjects() - before).toEqual(0)
+end

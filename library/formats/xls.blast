@@ -1,0 +1,285 @@
+import "std:bits" { bitAnd, floatFromBits, shiftLeft }
+import "std:io" { fail }
+import "std:math" { quotient }
+
+import "./biff" {
+  BIFF, BIFFStrings, biffRecord, biffString, sheetName, stringTable, substream
+}
+import "./compound" { hasStream, openCompound, readStream }
+import "./sheets" { Sheet, Workbook, finishSheet, startRow, startSheet, writeCell }
+
+type Index
+  name: text
+  offset: int
+end
+
+func rk(raw: int): JSON
+  const scaled = bitAnd(raw, 1) !== 0
+
+  if bitAnd(raw, 2) !== 0
+    let number = quotient(raw, 4)
+
+    if number >= 0x20000000
+      number -= 0x40000000
+    end
+
+    return scaled ? JSON(number / 100) : JSON(number)
+  end
+
+  const value = floatFromBits(shiftLeft(bitAnd(raw, 0xfffffffc), 32))
+
+  return scaled ? JSON(value / 100f) : JSON(value)
+end
+
+func booleanOrError(code: int, error: bool): JSON
+  if !error
+    if code > 1
+      fail("Invalid Excel Boolean cell.")
+    end
+
+    return JSON(code === 1)
+  end
+
+  const errors = [
+    0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?",
+    36: "#NUM!", 42: "#N/A", 43: "#GETTING_DATA"
+  ]
+
+  if !errors.has?(code)
+    fail("Unknown Excel cell error.")
+  end
+
+  return JSON(errors[code])
+end
+
+func exactSize(record: BIFF, expected: int)
+  if record.stop - record.start !== expected
+    fail("Invalid Excel cell record size.")
+  end
+end
+
+// A saved formula result can be a number, a tagged value or a string in
+// the immediately following record. Formula tokens are never evaluated.
+func formula(data: bytes, record: BIFF, mut pos: int): JSON
+  const at = record.start + 6
+
+  if record.stop < record.start + 22
+    fail("Truncated Excel formula.")
+  end
+
+  if data.u16LE(at + 6) !== 0xffff
+    return JSON(data.f64LE(at))
+  end
+
+  const kind = data[at]
+
+  if kind === 0
+    const next = biffRecord(data, pos)
+
+    if next.tag !== 0x0207
+      fail("Expected a stored Excel formula string.")
+    end
+
+    let input = BIFFStrings(data: data, pos: next.start, stop: next.stop)
+
+    const value = biffString(mut input)
+
+    pos = input.stop
+
+    return JSON(value)
+  else if kind === 1 || kind === 2
+    return booleanOrError(data[at + 2], kind === 2)
+  else if kind !== 3
+    fail("Invalid saved Excel formula result.")
+  end
+
+  return JSON("")
+end
+
+func cell(data: bytes, record: BIFF, strings: text[], mut pos: int): JSON
+  const at = record.start + 6
+
+  if record.tag === 0x00fd
+    exactSize(record, 10)
+
+    const index = data.u32LE(at)
+
+    if index >= strings.length
+      fail("Invalid Excel shared string index.")
+    end
+
+    return JSON(strings[index])
+  else if record.tag === 0x0203
+    exactSize(record, 14)
+
+    return JSON(data.f64LE(at))
+  else if record.tag === 0x027e
+    exactSize(record, 10)
+
+    return rk(data.u32LE(at))
+  else if record.tag === 0x0205
+    exactSize(record, 8)
+
+    if data[at + 1] > 1
+      fail("Invalid Excel Boolean or error flag.")
+    end
+
+    return booleanOrError(data[at], data[at + 1] === 1)
+  else if record.tag === 0x0006
+    return formula(data, record, mut pos)
+  else if record.tag === 0x0204 || record.tag === 0x00d6
+    let input = BIFFStrings(data: data, pos: at, stop: record.stop)
+
+    const value = biffString(mut input)
+
+    pos = input.stop
+
+    return JSON(value)
+  end
+
+  exactSize(record, 6)
+
+  return JSON(null)
+end
+
+func multiple(data: bytes, record: BIFF, column: int, mut book: Workbook, mut sheet: Sheet)
+  const last = data.u16LE(record.stop - 2)
+  const values = record.tag === 0x00bd
+  const width = values ? 6 : 2
+
+  if last < column || last > 255
+    fail("Invalid Excel column span.")
+  end
+
+  exactSize(record, 6 + (last - column + 1) * width)
+
+  for index of column..last
+    const at = record.start + 6 + (index - column) * width
+    const value = values ? rk(data.u32LE(at)) : JSON(null)
+
+    writeCell(mut book, mut sheet, index, value)
+  end
+end
+
+func worksheet(data: bytes, entry: Index, strings: text[], mut book: Workbook)
+  let pos = substream(data, entry.offset, 0x0010)
+  let sheet = startSheet(book, entry.name)
+  let embedded = 0
+
+  while true
+    const record = biffRecord(data, pos)
+    const tag = record.tag
+
+    pos = record.stop
+
+    if tag === 0x000a
+      if embedded === 0
+        break
+      end
+
+      embedded -= 1
+
+      continue
+    else if tag === 0x0809
+      embedded += 1
+
+      continue
+    end
+
+    if embedded > 0 || (
+      tag !== 0x00fd && tag !== 0x0203 && tag !== 0x027e && tag !== 0x0205 &&
+      tag !== 0x0006 && tag !== 0x0204 && tag !== 0x00d6 && tag !== 0x0201 &&
+      tag !== 0x00bd && tag !== 0x00be
+    )
+      continue
+    end
+
+    if record.stop - record.start < 6
+      fail("Truncated Excel cell.")
+    end
+
+    const row = data.u16LE(record.start)
+    const column = data.u16LE(record.start + 2)
+
+    if column > 255
+      fail("Invalid Excel column.")
+    end
+
+    if row !== sheet.index
+      startRow(mut book, mut sheet, row)
+    end
+
+    if tag === 0x00bd || tag === 0x00be
+      multiple(data, record, column, mut book, mut sheet)
+    else
+      const value = cell(data, record, strings, mut pos)
+
+      writeCell(mut book, mut sheet, column, value)
+    end
+  end
+
+  finishSheet(mut book, mut sheet)
+end
+
+export func xlsData(input: bytes): JSON
+  const file = openCompound(input)
+  const data = readStream(file, hasStream(file, "Workbook") ? "Workbook" : "Book")
+
+  let pos = substream(data, 0, 0x0005)
+  let sheets: Index[] = []
+  let offsets: bool[by int] = []
+  let strings: text[] = []
+  let seenStrings = false
+
+  while true
+    const record = biffRecord(data, pos)
+
+    pos = record.stop
+
+    if record.tag === 0x000a
+      break
+    else if record.tag === 0x002f
+      fail("Encrypted Excel files are unsupported.")
+    else if record.tag === 0x0085
+      if record.stop - record.start < 8
+        fail("Truncated worksheet entry.")
+      end
+
+      if data[record.start + 5] === 0
+        const offset = data.u32LE(record.start)
+
+        if offsets.has?(offset) || sheets.length >= 1024
+          fail("Repeated Excel sheet offset or too many worksheets.")
+        end
+
+        mut offsets.setAt(offset, true)
+        mut sheets.push(Index(name: sheetName(data, record), offset: offset))
+      end
+    else if record.tag === 0x00fc
+      if seenStrings
+        fail("Duplicate Excel string table.")
+      end
+
+      const stop = stringTable(data, record, mut strings)
+
+      pos = stop
+      seenStrings = true
+    end
+  end
+
+  if sheets.empty?
+    fail("The workbook contains no worksheets.")
+  end
+
+  let book = Workbook(sheets: [])
+
+  for entry of sheets
+    if entry.offset < pos
+      fail("Invalid Excel worksheet offset.")
+    end
+
+    worksheet(data, entry, strings, mut book)
+  end
+
+  return JSON(book.sheets)
+end

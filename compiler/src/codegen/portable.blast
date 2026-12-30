@@ -1,0 +1,210 @@
+// A portable rendering of the word IR for the bootstrap seed and
+// instrumented builds. Only generated identifiers can reach C syntax.
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
+
+import "../ir/program" { Unit, Routine, Instruction, Data }
+
+func operand(name: text): text
+  if startsWith(name, "&")
+    return "(W)(intptr_t)" + name
+  else if name === "-9223372036854775808"
+    return "INT64_MIN"
+  end
+
+  return name
+end
+
+func constant(item: Data): text
+  const name = item.name
+  const n = byteLength(item.text)
+
+  if item.kind === "case"
+    return `static const W ${name}[] = {-1,1,1,0,${operand(item.text)}};\n`
+  else if item.kind === "site"
+    return `static const W ${name}[] = {${operand(item.text)},${item.line},${item.column}};\n`
+  end
+
+  let out = ""
+
+  if item.kind === "layout"
+    out = `static const unsigned char ${name}[] = {`
+  else
+    out = `static const struct { W h[4]; unsigned char t[${n + 1}]; } ${name} = {{-1,${n},${n},-1},{`
+  end
+
+  for (let i = 0; i < n; i += 1)
+    out += text(byteAt(item.text, i) - (item.kind === "layout" ? 48 : 0))
+    out += ","
+
+    if i % 32 === 31
+      out += "\n"
+    end
+  end
+
+  return out + (item.kind === "layout" ? "};\n" : "0}};\n")
+end
+
+func parameters(count: int): text
+  if count === 0
+    return "void"
+  end
+
+  let types = "W"
+
+  for (let i = 1; i < count; i += 1)
+    types += ",W"
+  end
+
+  return types
+end
+
+func declarations(unit: Unit): text
+  let functions: int[by text] = []
+
+  for fn of unit.routines
+    if !fn.bounded
+      mut functions.setAt(fn.name, fn.parameters.length)
+    end
+
+    for step of fn.steps
+      if step.op === "call"
+        mut functions.setAt(step.target, step.args.length)
+      end
+    end
+  end
+
+  let out = "#include <stdint.h>\ntypedef int64_t W;\n"
+
+  for name in functions
+    out += `W ${name}(${parameters(functions[name])});\n`
+  end
+
+  return out
+end
+
+func binary(op: text): text
+  if op === "eq"
+    return "=="
+  else if op === "ne"
+    return "!="
+  else if op === "slt" || op === "ult"
+    return "<"
+  else if op === "sle"
+    return "<="
+  else if op === "sgt" || op === "ugt"
+    return ">"
+  else if op === "sge"
+    return ">="
+  else if op === "add"
+    return "+"
+  else if op === "xor"
+    return "^"
+  end
+
+  fail("Unknown instruction " + op)
+
+  return ""
+end
+
+func statement(step: Instruction): text
+  const op = step.op
+  const dest = step.result
+  const lhs = dest === "" ? "" : dest + " = "
+  const target = step.target
+  const args = step.args
+
+  if op === "call"
+    let inputs: text[] = []
+
+    for input of args
+      mut inputs.push(operand(input))
+    end
+
+    return lhs + target + "(" + join(inputs, ",") + ");"
+  else if op === "label"
+    return "L_" + target + ":"
+  else if op === "jump"
+    return "goto L_" + target + ";"
+  else if op === "stop"
+    return "__builtin_trap();"
+  end
+
+  const a = operand(args[0])
+
+  if op === "branch"
+    return `if (${a}) goto L_${target}; else goto L_${step.otherwise};`
+  else if op === "return"
+    return "return " + a + ";"
+  else if op === "load"
+    return lhs + "*(W *)(intptr_t)" + a + ";"
+  end
+
+  const b = operand(args[1])
+
+  if op === "select"
+    return `${lhs}${a} ? ${b} : ${operand(args[2])};`
+  else if op === "store"
+    return `*(W *)(intptr_t)${a} = ${b};`
+  else if op === "publish"
+    return `{ W value = ${b}; __builtin_memcpy((void *)(intptr_t)${a}, &value, 8); }`
+  else if op === "offset"
+    return `${lhs}${a} + 8 * (W)${b};`
+  else if op === "remainder"
+    return `if (!${b}) return 3;\n  ${lhs}${a} % (${b} == -1 ? 1 : ${b});`
+  else if startsWith(op, "checked")
+    let name = op === "checkedAdd" ? "add" : (op === "checkedSub" ? "sub" : "mul")
+
+    return `if (__builtin_${name}_overflow((W)${a}, (W)${b}, &${dest})) return 2;`
+  else if op === "ult" || op === "ugt"
+    return `${lhs}(uint64_t)${a} ${binary(op)} (uint64_t)${b};`
+  end
+
+  return `${lhs}${a} ${binary(op)} ${b};`
+end
+
+func definition(fn: Routine): text
+  let params: text[] = []
+
+  for name of fn.parameters
+    mut params.push(fn.bounded && name === "out" ? "void *address" : "W " + name)
+  end
+
+  let out = (fn.bounded ? "int " : "W ") + fn.name + "("
+
+  out += (params.length === 0 ? "void" : join(params, ", ")) + ") {\n"
+
+  if fn.bounded
+    out += "  W out = (W)(intptr_t)address;\n"
+  end
+
+  for slot of fn.slots
+    out += `  W s_${slot.name}[${slot.words}], ${slot.name} = (W)(intptr_t)s_${slot.name};\n`
+  end
+
+  for step of fn.steps
+    if step.result !== ""
+      out += "  W " + step.result + ";\n"
+    end
+  end
+
+  for step of fn.steps
+    out += "  " + statement(step) + "\n"
+  end
+
+  return out + "}\n"
+end
+
+export func portable(unit: Unit): text
+  let out = declarations(unit)
+
+  for item of unit.data
+    out += constant(item)
+  end
+
+  for fn of unit.routines
+    out += definition(fn)
+  end
+
+  return out
+end

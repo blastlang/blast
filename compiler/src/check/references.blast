@@ -1,0 +1,90 @@
+import "../project/modules" { Source }
+import "../syntax/diagnostics" { Token }
+import "./parameters" { jsonParameter, label }
+import "./symbols" { Decl, findDecl }
+
+// Each reference records the resolution the checker actually chose.
+// Leave the target empty for language and runtime primitives.
+export type Reference
+  at: Token
+  target: Token?
+  detail: text
+end
+
+func arguments(decl: Decl): text
+  let args: text[] = []
+
+  for i in decl.names
+    if i === 0 && decl.name.contains?(".")
+      continue
+    end
+
+    const prefix = decl.modes[i] ? "mut " : ""
+
+    mut args.push(prefix + decl.names[i] + ": " + label(decl.types[i]))
+  end
+
+  return "(" + args.join(", ") + ")"
+end
+
+func parameters(decl: Decl): text
+  const params = decl.params
+
+  if params.nil? || decl.name.contains?(".")
+    return ""
+  end
+
+  let kinds: text[] = []
+
+  for kind of params.kinds
+    mut kinds.push(label(kind) + (jsonParameter(kind) ? ": JSONData" : ""))
+  end
+
+  return "<" + kinds.join(", ") + ">"
+end
+
+export func describe(decl: Decl): text
+  if decl.role === "test"
+    return "test " + toJSON(decl.name)
+  end
+
+  const name = decl.name + parameters(decl)
+
+  const access = decl.exposed ? "export " : decl.primary ? "export default " :
+    decl.hidden ? "private " : ""
+
+  if decl.role !== "func"
+    return access + decl.role + " " + name
+  end
+
+  const writes = decl.name.contains?(".") && decl.modes[0]
+  const prefix = decl.asynchronous ? "async " : writes ? "mut " : ""
+  const result = decl.result === "void" ? "" : ": " + label(decl.result)
+
+  return access + prefix + "func " + name + arguments(decl) + result
+end
+
+export func declaration(at: Token, decl: Decl): Reference
+  return Reference(at, target: decl.token, detail: describe(decl))
+end
+
+export func member(at: Token, decl: Decl, i: int): Reference
+  const name = decl.name + "." + decl.names[i]
+  const detail = decl.role === "enum" ? name : name + ": " + label(decl.types[i])
+
+  return Reference(at, target: decl.sites[i], detail)
+end
+
+export func variable(at: Token, target: Token?, kind: text): Reference
+  return Reference(at, target, detail: at.raw + ": " + label(kind))
+end
+
+export func annotations(src: Source, decls: Decl[], mut references: Reference[])
+  for item of src.annotations
+    const i = findDecl(decls, item.key)
+
+    if i >= 0
+      mut references.push(declaration(item.token, decls[i]))
+    end
+  end
+end

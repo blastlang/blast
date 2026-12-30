@@ -16,6 +16,77 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1
 . ./tests/async-results.sh
+./blast build tests/compiler/group-workers.blast -o "$work/groups"
+check_groups() {
+  BLAST_THREADS=$1 "$work/groups" "$2" "$3" > "$work/rows" 2> "$work/error" || {
+    cat "$work/error" >&2
+    exit 1
+  }
+  test ! -s "$work/error"
+  awk -v workers="$1" -v limit="$2" -v size="$3" '
+    NR == 1 { if (NF != 1 || $1 <= 0) exit 1; parent=$1; next }
+    {
+      if (NF != 2 || $2 <= 0) exit 1
+      rows[$1]++
+      if (!seen[$1,$2]++) ids[$1]++
+    }
+    END {
+      if (NR != 7+size*3) exit 1
+      split("mapped settled fixed bindings after", groups)
+      for (g in groups) {
+        name=groups[g]
+        expected=(name=="fixed" || name=="bindings") ? 3 : size
+        active=workers < expected ? workers : expected
+        if (name!="after" && limit < active) active=limit
+        if (rows[name]+0 != expected || ids[name]+0 != active) exit 1
+        if (active && !seen[name,parent]) exit 1
+      }
+    }
+  ' "$work/rows"
+}
+check_groups 1 5 17
+check_groups 3 1 31
+check_groups 4 2 0
+check_groups 4 2 39
+check_groups 8 64 3
+check_groups 8 3 513
+check_groups 64 11 129
+
+for workers in 1 2 8; do
+  BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/batches.blast
+done
+BLAST_THREADS=3 ./blast test --mutate --json tests/compiler/settled.blast > "$work/report"
+for name in 'saved?' 'Box.contains?' positive; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+
+./blast examples/settled.blast > "$work/actual"
+cat > "$work/expected" <<'RESULT'
+{"value":12}
+{"task":1,"message":"The input is not a signed 64-bit whole number."}
+{"value":0}
+{"task":3,"message":"Quantity must be positive or zero."}
+RESULT
+cmp "$work/expected" "$work/actual"
+./blast graph --json examples/settled.blast > "$work/graph"
+grep -qF '"path":"std:async","package":null' "$work/graph"
+grep -qF '"from":"std:async","bindings":[]' "$work/graph"
+
+./blast examples/batches.blast > "$work/actual"
+cat > "$work/expected" <<'RESULT'
+{"batch":0,"summary":{"subtotal":12}}
+{"batch":0,"summary":{"code":"BLAST_FAILURE","task":1}}
+{"batch":0,"summary":{"subtotal":8}}
+{"batch":1,"summary":{"subtotal":20}}
+{"batch":1,"summary":{"code":"BLAST_INPUT","task":1}}
+{"batch":1,"summary":{"subtotal":0}}
+{"batch":2,"summary":{"subtotal":32}}
+RESULT
+cmp "$work/expected" "$work/actual"
+
 ./blast build tests/compiler/async.blast -o "$work/async"
 for workers in 1 2 3 4 64; do
   BLAST_THREADS=$workers "$work/async" '🚀' 57 > "$work/rows" 2> "$work/error" || {
@@ -35,11 +106,23 @@ printf '%s · 5 bytes\n%s · 9 bytes\nChange · 4 bytes\n' "$work/before" "$work
 BLAST_THREADS=2 ./blast examples/async.blast "$work/before" "$work/after" > "$work/actual"
 cmp "$work/expected" "$work/actual"
 
+for index in 0 1; do
+  if [ "$index" = 0 ]; then set -- "$work/missing" "$work/after"
+  else set -- "$work/before" "$work/missing"
+  fi
+  result=0
+  BLAST_THREADS=2 ./blast examples/async.blast "$@" > "$work/actual" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/error"
+  printf '{"code":"BLAST_IO","message":"Could not read the input.","task":%s}\n' "$index" > "$work/expected"
+  cmp "$work/expected" "$work/actual"
+done
+
 # Both readers must open before either can receive a byte. Serial execution
 # would block until the test runner's alarm fires.
 mkfifo "$work/first" "$work/second"
 cat > "$work/overlap.blast" <<'BLAST'
-import { readText } from "std:io";
+import "std:io" { readText };
 async func load(path: string): string
   return readText(path);
 end
@@ -49,22 +132,38 @@ test "the second file can finish before the first" do
   expect(b).toEqual("beta");
 end
 BLAST
-(
-  cd "$work"
-  exec 3>first
-  exec 4>second
-  printf beta >&4
-  exec 4>&-
-  printf alpha >&3
-  exec 3>&-
-) &
-writer=$!
-(cd "$work" && BLAST_THREADS=2 "$base/blast" test overlap.blast)
-wait "$writer"
-writer=
+cat > "$work/settled-overlap.blast" <<'BLAST'
+import "std:io" { readText }
+
+async func load(path: text): text
+  return readText(path)
+end
+
+test "settled workers can overlap and still return in source order" do
+  const paths = ["first", "second"]
+  const jobs = await parallel.settled(paths, limit: 2) { |path| load(path) }
+
+  expect(jobs.map { |job| job.value() }).toEqual(["alpha", "beta"])
+end
+BLAST
+for program in overlap settled-overlap; do
+  (
+    cd "$work"
+    exec 3>first
+    exec 4>second
+    printf beta >&4
+    exec 4>&-
+    printf alpha >&3
+    exec 3>&-
+  ) &
+  writer=$!
+  (cd "$work" && BLAST_THREADS=2 "$base/blast" test "$program.blast")
+  wait "$writer"
+  writer=
+done
 
 cat > "$work/small.blast" <<'BLAST'
-import { heapAllocs, bufferCopies } from "std:perf";
+import "std:perf" { heapAllocs, bufferCopies };
 async func next(n: int): int
   return n + 1;
 end
@@ -90,14 +189,20 @@ awk 'BEGIN {
   print "async func tag(n:int):string return \"tag\" + string(n); end"
   for (i=0; i<65; i++) {
     names=names "v" i ","
+    outcomes=outcomes "o" i ","
     tasks=tasks "tag(" (i*7+1) "),"
   }
   print "const [" names "] = await parallel(" tasks ");"
   print "const group = await parallel(" tasks ");"
-  for (i=0; i<65; i++) print "print(v" i "); print(group[" i "]);"
+  print "const [" outcomes "] = await parallel.settled(" tasks "limit: 2);"
+  print "const jobs = await parallel.settled(" tasks ");"
+  for (i=0; i<65; i++) {
+    print "print(v" i "); print(group[" i "]);"
+    print "print(o" i ".value()); print(jobs[" i "].value());"
+  }
 }' > "$work/wide.blast"
 BLAST_THREADS=3 ./blast "$work/wide.blast" > "$work/actual"
-awk 'BEGIN { for (i=0; i<65; i++) { print "tag" (i*7+1); print "tag" (i*7+1) } }' > "$work/expected"
+awk 'BEGIN { for (i=0; i<65; i++) for (j=0; j<4; j++) print "tag" (i*7+1) }' > "$work/expected"
 cmp "$work/expected" "$work/actual"
 
 failed_run() {
@@ -123,7 +228,7 @@ failed_run BLAST_INPUT
 grep -qF '"function":"parse","file":"failure.blast","line":2' "$work/error"
 grep -qF '"function":"<script>","file":"failure.blast","line":6' "$work/error"
 cat > "$work/failure.blast" <<'BLAST'
-import { exit } from "std:process";
+import "std:process" { exit };
 async func stop(done: bool)
   if (done)
     exit(0);
@@ -166,7 +271,7 @@ reject BLAST_ASYNC 'async func work() end const [a]=await parallel(work());'
 reject BLAST_ASYNC "$one const [x]=await parallel(f(1), f(2));"
 reject BLAST_ASYNC "$one async func other():bool return true; end const x=await parallel(f(1),other());"
 reject BLAST_ASYNC "$one async func other() end await parallel(other(),f(1));"
-reject BLAST_ASYNC 'async func nested():int[] return [3]; end const xs=await parallel(nested());'
+reject BLAST_ASYNC 'async func ints():int[] return [3]; end async func words():text[] return ["text"]; end const xs=await parallel(ints(),words());'
 reject BLAST_NAME "$one const [x,x]=await parallel(f(1),f(2));"
 reject BLAST_MUT "$one let x=1; await parallel(f(mut x));"
 reject BLAST_IMMUTABLE "$one const [x]=await parallel(f(1)); x+=1;"
@@ -175,4 +280,18 @@ reject BLAST_TYPE "$one await parallel(f(false));"
 result=0
 printf 'export %s\n' "$one" | ./blast check --profile bounded --json - > "$work/out" 2> "$work/error" || result=$?
 test "$result" = 1 && test ! -s "$work/out" && grep -qF '"code":"BLAST_BOUNDED"' "$work/error" || exit 1
-printf '%s\n' 'Async calls, overlapping reads, ordered results, ownership and diagnostics passed.'
+reject BLAST_AWAIT "$one const x=parallel.settled(f(1));"
+grep -qF '"text":"await parallel","verified":"types"' "$work/error"
+reject BLAST_AWAIT "$one parallel.settled(f(1));"
+reject BLAST_AWAIT "$one const x=await parallel.settled([1]) { |i| await f(i) };"
+reject BLAST_AWAIT "$one const x=await parallel([1]) { |i| missing(i) };"
+reject BLAST_ASYNC "$one const x=await parallel.settled();"
+reject BLAST_ASYNC "$one const x=await parallel.settled(1) { |i| f(i) };"
+reject BLAST_ASYNC "$one const [x]=await parallel([1]) { |i| f(i) };"
+reject BLAST_ASYNC "$one const x=await parallel(f(1), limit: 2, f(2));"
+reject BLAST_TYPE "$one const x=await parallel(f(1), limit: false);"
+reject BLAST_TYPE "$one const x=await parallel([1], limit: true) { |i| f(i) };"
+reject BLAST_TYPE "$one const x=await parallel([false]) { |i| f(i) };"
+reject BLAST_TYPE "$one const x=await parallel([1]) { |i| f(i) }; const y=x.batches(false);"
+reject BLAST_NAME "$one const x=await parallel([1]) { |i,i| f(i) };"
+printf '%s\n' 'Async calls, settled outcomes, per-group limits, batches, ownership and diagnostics passed.'

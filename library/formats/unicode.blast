@@ -1,0 +1,111 @@
+import "std:io" { fail }
+import "std:text" { byteLength, codePoint, findText, sliceBytes }
+
+import "./text" { dataByte, digitValue }
+
+// A surrogate pair can straddle two records in a legacy string table.
+export type Units
+  value: text = ""
+  high: int = 0
+end
+
+export func appendUnit(mut out: Units, unit: int)
+  if out.high !== 0
+    if unit < 0xdc00 || unit > 0xdfff
+      fail("Invalid UTF-16 surrogate pair.")
+    end
+
+    out.value += codePoint(0x10000 + (out.high - 0xd800) * 1024 + unit - 0xdc00)
+    out.high = 0
+  else if unit >= 0xd800 && unit <= 0xdbff
+    out.high = unit
+  else if unit >= 0xdc00 && unit <= 0xdfff
+    fail("Unexpected UTF-16 low surrogate.")
+  else
+    out.value += codePoint(unit)
+  end
+end
+
+export func finishUnits(out: Units): text
+  if out.high !== 0
+    fail("Missing UTF-16 low surrogate.")
+  end
+
+  return out.value
+end
+
+export func utf16(data: bytes, start: int, count: int): text
+  if start < 0 || count < 0 || start + count * 2 > data.length
+    fail("The UTF-16 string exceeds its record.")
+  end
+
+  let out = Units()
+
+  for i of 0..<count
+    appendUnit(mut out, data.u16LE(start + i * 2))
+  end
+
+  return finishUnits(out)
+end
+
+func escapedUnit(s: text, at: int): int
+  if dataByte(s, at + 6) !== 95
+    return -1
+  end
+
+  let unit = 0
+
+  for i of 2..5
+    const digit = digitValue(dataByte(s, at + i))
+
+    if digit < 0
+      return -1
+    end
+
+    unit = unit * 16 + digit
+  end
+
+  return unit
+end
+
+// Decode SpreadsheetML escapes once. A literal _xHHHH_ with an escaped
+// leading underscore must survive as text.
+export func spreadsheetText(s: text): text
+  let pos = findText(s, "_x", 0)
+
+  if pos < 0
+    return s
+  end
+
+  let start = 0
+  let out = Units()
+
+  while pos >= 0
+    const unit = escapedUnit(s, pos)
+
+    if unit < 0
+      pos = findText(s, "_x", pos + 2)
+
+      continue
+    end
+
+    if pos > start
+      if out.high !== 0
+        fail("Incomplete UTF-16 spreadsheet escape.")
+      end
+
+      out.value += sliceBytes(s, start, pos)
+    end
+
+    appendUnit(mut out, unit)
+
+    start = pos + 7
+    pos = findText(s, "_x", start)
+  end
+
+  if start < byteLength(s)
+    out.value += sliceBytes(s, start, byteLength(s))
+  end
+
+  return finishUnits(out)
+end

@@ -1,0 +1,230 @@
+import "std:collections" { stack }
+import "std:text" { startsWith }
+
+import "./program" { Instruction, Routine, Unit, emptyUnit, routine }
+import "./verify" { verify }
+import "./branches" { directBranches }
+
+// Return and break leave a new block for checking the remaining source.
+// Retain only the blocks that execution can reach.
+func reachable(steps: Instruction[]): Instruction[]
+  let labels: int[by text] = []
+  let edges: Instruction[] = []
+
+  for step of steps
+    if step.op === "label"
+      mut labels.setAt(step.target, edges.length)
+    else if (
+      step.op === "jump" ||
+      step.op === "branch" ||
+      step.op === "return" ||
+      step.op === "stop"
+    )
+      mut edges.push(step)
+    end
+  end
+
+  let work = [0]
+  let seen: bool[by int] = []
+
+  while work.length > 0
+    const id = work[work.length - 1]
+
+    mut work.dropLast()
+
+    if !seen.has(id)
+      mut seen.setAt(id, true)
+
+      const endStep = edges[id]
+
+      if endStep.op === "jump" || endStep.op === "branch"
+        mut work.push(labels[endStep.target])
+
+        if endStep.op === "branch"
+          mut work.push(labels[endStep.otherwise])
+        end
+      end
+    end
+  end
+
+  if seen.length === edges.length
+    return steps
+  end
+
+  let out: Instruction[] = []
+  let block = 0
+
+  for step of steps
+    if step.op === "label"
+      block += 1
+    end
+
+    if seen.has(block)
+      mut out.push(step)
+    end
+  end
+
+  return out
+end
+
+// A stack slot can disappear when a single definition precedes all its
+// reads and its address never escapes. Multiple writes keep a real slot.
+func promotable(fn: Routine, steps: Instruction[]): int[by text]
+  let writes: int[by text] = []
+
+  for slot of fn.slots
+    if slot.words === 1
+      mut writes.setAt(slot.name, 0)
+    end
+  end
+
+  for step of steps
+    for i in step.args
+      const arg = step.args[i]
+
+      if writes.has(arg)
+        if step.op === "store" && i === 0 && writes[arg] === 0
+          mut writes.setAt(arg, 1)
+        else if step.op !== "load" || writes[arg] !== 1
+          mut writes.remove(arg)
+        end
+      end
+    end
+  end
+
+  return writes
+end
+
+func rewrite(fn: Routine): Routine
+  const steps = directBranches(reachable(fn.steps), fn.slots)
+  const promoted = promotable(fn, steps)
+
+  let aliases: text[by text] = []
+  let result = routine(fn.name, fn.parameters)
+
+  result.bounded = fn.bounded
+
+  for slot of fn.slots
+    if !promoted.has(slot.name)
+      mut result.slots.push(slot)
+    end
+  end
+
+  for original of steps
+    let step = original
+
+    if step.op === "store" && promoted.has(step.args[0])
+      const source = step.args[1]
+
+      mut aliases.setAt(step.args[0], aliases.getOr(source, source))
+
+      continue
+    else if step.op === "load" && promoted.has(step.args[0])
+      mut aliases.setAt(step.result, aliases[step.args[0]])
+
+      continue
+    end
+
+    for i in original.args
+      const arg = original.args[i]
+
+      if aliases.has(arg)
+        mut step.args.setAt(i, aliases[arg])
+      end
+    end
+
+    if (
+      step.op === "call" &&
+      step.result === "" &&
+      (step.target === "bl_drop" || step.target === "bl_keep") &&
+      (step.args[0] === "0" || startsWith(step.args[0], "&"))
+    )
+      continue
+    end
+
+    mut result.steps.push(step)
+  end
+
+  return result
+end
+
+func referenced(unit: Unit): bool[by text]
+  let used: bool[by text] = []
+  let functions: int[by text] = []
+  let work = stack<text>([])
+
+  for i in unit.routines
+    const fn = unit.routines[i]
+
+    mut functions.setAt("&" + fn.name, i)
+
+    if (
+      fn.bounded ||
+      fn.name === "blast_main" ||
+      startsWith(fn.name, "bl_") ||
+      startsWith(fn.name, "rt_")
+    )
+      mut work.push("&" + fn.name)
+    end
+  end
+
+  while const name = mut work.pop()
+    if used.has(name)
+      continue
+    end
+
+    mut used.setAt(name, true)
+
+    if functions.has(name)
+      const fn = unit.routines[functions[name]]
+
+      for step of fn.steps
+        if step.op === "call"
+          const call = "&" + step.target
+
+          if functions.has(call) && !used.has(call)
+            mut work.push(call)
+          end
+        end
+
+        for arg of step.args
+          if startsWith(arg, "&")
+            mut work.push(arg)
+          end
+        end
+      end
+    end
+  end
+
+  for item of unit.data
+    if (item.kind === "site" || item.kind === "case") && used.has("&" + item.name)
+      mut used.setAt(item.text, true)
+    end
+  end
+
+  return used
+end
+
+export func simplify(input: Unit): Unit
+  verify(input)
+
+  const used = referenced(input)
+
+  let out = emptyUnit()
+
+  for fn of input.routines
+    if used.has("&" + fn.name)
+      mut out.routines.push(rewrite(fn))
+    end
+  end
+
+  for item of input.data
+    if used.has("&" + item.name)
+      mut out.data.push(item)
+    end
+  end
+
+  verify(out)
+
+  return out
+end

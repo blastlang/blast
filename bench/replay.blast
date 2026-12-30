@@ -1,0 +1,173 @@
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:perf" { heapAllocs, bufferCopies }
+import "std:thread" { threadId }
+import "std:time" { clockResolutionNanos, monotonicNanos }
+
+import "./stats" { Stats, describe, measurements, report }
+
+type Body
+  id: int
+  x: float
+  velocity: int
+end
+
+func make(count: int): Body[]
+  return (0..<count).map { |id| Body(id, x: float(id), velocity: id % 17 - 8) }
+end
+
+func apply(mut bodies: Body[], impulse: int)
+  parallel for mut body of bodies
+    body.velocity += impulse
+    body.x += float(body.velocity) * 0.25f
+  end
+end
+
+func check(bodies: Body[], size: int, step: int)
+  // The impulses repeat every five updates. Check against their exact
+  // cumulative effects in quarter units, independently of the update loop.
+  const speeds = [0, -2, -3, -3, -2]
+  const positions = [0, -2, -5, -8, -10]
+  const bias = speeds[step % 5]
+  const drift = positions[step % 5] - 10 * quotient(step, 5)
+
+  if bodies.length !== size
+    throw "A step changed the number of elements"
+  end
+
+  for i in bodies
+    const body = bodies[i]
+    const initial = i % 17 - 8
+    const distance = 4 * i + step * initial + drift
+
+    if body.id !== i || body.velocity !== initial + bias || body.x * 4f !== float(distance)
+      throw `Divergence at step ${step} and index ${i}`
+    end
+  end
+end
+
+test "restore a snapshot and reproduce every update" do
+  let bodies = make(257)
+
+  const saved = bodies
+
+  apply(mut bodies, -2)
+  check(bodies, 257, 1)
+  check(saved, 257, 0)
+
+  const allocations = heapAllocs()
+  const copies = bufferCopies()
+
+  for step of 1..<61
+    apply(mut bodies, step % 5 - 2)
+  end
+
+  const allocated = heapAllocs() - allocations
+  const copied = bufferCopies() - copies
+
+  expect(allocated).toEqual(0)
+  expect(copied).toEqual(0)
+
+  let replay = saved
+
+  for step of 0..<61
+    apply(mut replay, step % 5 - 2)
+    check(replay, 257, step + 1)
+  end
+
+  check(saved, 257, 0)
+  expect(replay).toEqual(bodies)
+end
+
+type Series
+  rows: int
+  ns: Stats
+  observations: int[]
+  allocations: int
+  copies: int
+end
+
+func measure(rows: int, updates: int): Series
+  let bodies = make(rows)
+  let times: int[] = []
+  let allocations = 0
+  let copies = 0
+  let step = 0
+
+  55.times do |sample|
+    const before = heapAllocs()
+    const initial = bufferCopies()
+    const start = monotonicNanos()
+
+    updates.times do
+      apply(mut bodies, step % 5 - 2)
+
+      step += 1
+    end
+
+    const elapsed = monotonicNanos() - start
+
+    if sample >= 4
+      allocations += heapAllocs() - before
+      copies += bufferCopies() - initial
+    end
+
+    check(bodies, rows, step)
+    mut times.push(elapsed)
+  end
+
+  return Series(rows, ns: describe(times, 4, 1), observations: times, allocations, copies)
+end
+
+func result(row: Series): JSON
+  return JSON({
+    rows: row.rows,
+    ns: measurements(row.ns),
+    observations: row.observations,
+    allocations: row.allocations,
+    bufferCopies: row.copies
+  })
+end
+
+func participants(): int
+  let ids = (0..<64).map { |i| 0 }
+  let seen: int[] = []
+
+  parallel for mut id of ids
+    id = threadId()
+  end
+
+  for id of ids
+    if !seen.contains?(id)
+      mut seen.push(id)
+    end
+  end
+
+  return seen.length
+end
+
+if args.length !== 3
+  fail("Use blast bench replay or blast bench replay --json.")
+end
+
+const host = args[1]
+const compiler = args[2]
+const flags = "Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing"
+const resolution = clockResolutionNanos()
+const updates = 32
+const results = [measure(128, updates), measure(4096, updates)]
+const workers = participants()
+
+if args[0] === "json"
+  printJSON({
+    schema: 1, host, compiler, flags, workers, updates, warmups: 4, samples: 51,
+    clockResolutionNs: resolution, results: results.map { |row| result(row) }
+  })
+else
+  print(`Blast · ${host} · ${compiler} · ${flags}`)
+  print(`${workers} threads · ${updates} updates per sample · 51 samples after 4 warmups · clock resolution ${resolution} ns`)
+
+  for row of results
+    print(`${row.rows} rows · ${report(row.ns)} · ${row.allocations} allocations · ${row.copies} buffer copies`)
+  end
+end

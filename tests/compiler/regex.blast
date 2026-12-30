@@ -1,0 +1,212 @@
+import "std:perf" { liveObjects }
+import "std:regex" { Regex, Match, regex, escapeRegex }
+
+func validCode?(value: text)
+  return regex("^[A-Z]{2}-[0-9]{3}$").matches?(value)
+end
+
+func repeat(value: text, count: int): text
+  let result = ""
+
+  count.times do
+    result += value
+  end
+
+  return result
+end
+
+test "a compiled pattern can be reused for different inputs" do
+  const code: Regex = regex("[A-Z]{2}-\\d{3}")
+  const first: Match? = code.match("🚀 PT-123, US-456")
+
+  expect(first?.value ?? "").toEqual("PT-123")
+  expect(first?.start).toEqual(2)
+  expect(first?.stop).toEqual(8)
+  expect(code.matches?("from US-456")).toEqual(true)
+  expect(code.match("pt-123")).toEqual(nil)
+  expect(code.fullMatch("PT-123 ")).toEqual(nil)
+  expect(code.fullMatch("PT-123")?.value ?? "").toEqual("PT-123")
+  expect(validCode?("BR-899")).toEqual(true)
+  expect(validCode?("BR-899\n")).toEqual(false)
+  expect(validCode?("BR-89")).toEqual(false)
+end
+
+test "return whole matches and captures in opening order" do
+  const tag = regex("(?<key>[a-z]+)=(?<value>\\d+(?:\\.\\d{2})?)")
+  const input = "🍐 pear=1.25 apple=3"
+  const rows: Match[] = tag.findAll(input)
+
+  expect(rows.length).toEqual(2)
+  expect(rows[0].value).toEqual("pear=1.25")
+  expect(rows[0].start).toEqual(2)
+  expect(rows[0].stop).toEqual(11)
+  expect(rows[0].captures[0]).toEqual("pear")
+  expect(rows[0].captures[1]).toEqual("1.25")
+  expect(rows[0].capture("value")).toEqual("1.25")
+  expect(rows[1].named["key"]).toEqual("apple")
+  expect(rows[1].capture("missing")).toEqual(nil)
+  expect(tag.replaceAll(input, "sold")).toEqual("🍐 sold sold")
+end
+
+test "an absent group differs from a matched empty string" do
+  const result = regex("(?<first>a)?(?<last>b*)").findAll("")
+
+  expect(result.length).toEqual(1)
+  expect(result[0].capture("first")).toEqual(nil)
+  expect(result[0].capture("last")).toEqual("")
+  expect(result[0].named.has?("first")).toEqual(true)
+  expect(toJSON(result[0].captures)).toEqual("[null,\"\"]")
+  expect(regex("(?<x>a)?").match("a")?.capture("x")).toEqual("a")
+end
+
+test "keep earlier alternatives while a longer preferred path is still possible" do
+  expect(regex("a|ab").match("ab")?.value).toEqual("a")
+  expect(regex("a|ab").fullMatch("ab")?.value).toEqual("ab")
+  expect(regex("ab|a").match("ab")?.value).toEqual("ab")
+  expect(regex("abc|a").match("abx")?.value).toEqual("a")
+  expect(regex("b+|ab").match("abb")?.value).toEqual("ab")
+  expect(regex("a.*b").match("a1b2b")?.value).toEqual("a1b2b")
+  expect(regex("a.*?b").match("a1b2b")?.value).toEqual("a1b")
+  expect(regex("a.{1,3}?b").match("a1b2b")?.value).toEqual("a1b")
+end
+
+test "bounded and unbounded repetition copy a complete atom" do
+  expect(regex("(ab|c){2,4}").match("abccabz")?.value).toEqual("abccab")
+  expect(regex("(ab|c){2,4}?").match("abccabz")?.value).toEqual("abc")
+  expect(regex("(?:a[bc]){2,}").match("abacab")?.value).toEqual("abacab")
+  expect(regex("x{0}y").match("xy")?.value).toEqual("y")
+  expect(regex("(?:ab{2}){2}").fullMatch("abbabb")?.value).toEqual("abbabb")
+  expect(regex("x{256}").matches?(repeat("x", 255))).toEqual(false)
+  expect(regex("x{256}").matches?(repeat("x", 256))).toEqual(true)
+end
+
+test "repeating empty groups visits each instruction at most once per position" do
+  expect(regex("(?<x>a*)*").match("")?.capture("x")).toEqual("")
+  expect(regex("(?<x>a*)*").match("aaa")?.capture("x")).toEqual("aaa")
+  expect(regex("(?<x>.*?)+").fullMatch("abc")?.capture("x")).toEqual("abc")
+  expect(regex("(?:|a)*").fullMatch("aaaa")?.value).toEqual("aaaa")
+  expect(regex("((a?)*)*").match("")?.value).toEqual("")
+  expect(regex("(a|aa)+b").matches?(repeat("a", 2048))).toEqual(false)
+end
+
+test "empty matches advance by a scalar and include the final position" do
+  const all = regex("").findAll("x🌕e\u0301")
+
+  expect(all.map { |m| m.start }).toEqual([0, 1, 2, 3, 4])
+  expect(all.map { |m| m.stop }).toEqual([0, 1, 2, 3, 4])
+  expect(regex("x?").replaceAll("🚀", "-")).toEqual("-🚀-")
+  expect(regex("^|$").replaceAll("hi", "*")).toEqual("*hi*")
+  expect(regex("a*").replaceAll("aaa", "_")).toEqual("__")
+end
+
+test "Unicode input and ASCII character classes stay on scalar boundaries" do
+  expect(regex("^[東-語]+$").matches?("東語")).toEqual(true)
+  expect(regex("[^a-c]+").match("ab🚀xcy")?.value).toEqual("🚀x")
+  expect(regex("[\\w\\-]+").match("é—b-2_x")?.value).toEqual("b-2_x")
+  expect(regex("\\bcat\\b").match("catfish cat")?.start).toEqual(8)
+  expect(regex("\\B").matches?("_🙂x")).toEqual(false)
+  expect(regex("\\B").match("a_")?.start).toEqual(1)
+  expect(regex("[\\D]+").match("🍓12")?.value).toEqual("🍓")
+  expect(regex("\\s+\\S+").match("\t\nx")?.value).toEqual("\t\nx")
+  expect(regex(".").match("\n\u0000")?.value).toEqual("\u0000")
+  expect(regex("a.b").matches?("a\nb")).toEqual(false)
+end
+
+test "escape user input once and insert replacement text literally" do
+  const value = "a.b*+?.^$(){}[a-z]|\\🚀"
+  const pattern = regex(escapeRegex(value))
+
+  expect(pattern.fullMatch(value)?.value).toEqual(value)
+  expect(regex("x").replaceAll("x x", "$1\\n")).toEqual("$1\\n $1\\n")
+  expect(regex("abc").replaceAll("ab", "-")).toEqual("ab")
+end
+
+test "malformed and unsupported patterns fail at compilation" do
+  const invalid = [
+    "(", ")", "a)", "[", "[]", "[^]", "[z-a]", "[\\s-a]", "[a-\\d]",
+    "?", "*", "+", "a**", "a++", "^*", "a{", "a{,4}", "a{2,1}", "x{257}",
+    "\\", "\\1", "(a)\\1", "(?=a)", "(?<=a)", "(?i:x)", "(?<>x)", "(?<a>b)(?<a>c)",
+    repeat("(", 33) + repeat(")", 33), repeat("()", 33), "(?:a{256}){256}"
+  ]
+
+  const before = liveObjects()
+
+  let count = 0
+
+  for pattern of invalid
+    try
+      print(regex(pattern).matches?(""))
+    catch error
+      expect(error.code).toEqual("BLAST_FAILURE")
+      expect(error.message.startsWith?("Invalid regular expression at scalar ")).toEqual(true)
+
+      count += 1
+    end
+  end
+
+  expect(count).toEqual(invalid.length)
+  expect(liveObjects() - before).toEqual(0)
+end
+
+func limitErrors(): text[]
+  let errors: text[] = []
+
+  try
+    print(regex(repeat("a", 8193)).matches?(""))
+  catch error
+    mut errors.push(error.message)
+  end
+
+  try
+    const many = regex("[" + repeat("a", 4096) + "]")
+
+    print(many.matches?(repeat("z", 1024)))
+  catch error
+    mut errors.push(error.message)
+  end
+
+  try
+    const expanded = regex("a").replaceAll(repeat("a", 2049), repeat("b", 65536))
+
+    print(expanded.length)
+  catch error
+    mut errors.push(error.message)
+  end
+
+  return errors
+end
+
+test "source, search and replacement limits are catchable" do
+  const before = liveObjects()
+
+  expect(limitErrors()).toEqual([
+    "Regular expressions must fit in 8192 UTF-8 bytes.",
+    "Regular expression work limit exceeded.",
+    "Regular expression output exceeds 128 MiB."
+  ])
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "skip literal and ASCII prefixes without discarding alternatives or anchors" do
+  const source = "🙂🚆①…Q1—Z9"
+  const ids = regex("(?<name>[A-Z])\\d").findAll(source)
+
+  expect(ids.map { |item| item.start }).toEqual([4, 7])
+  expect(ids.map { |item| item.value }).toEqual(["Q1", "Z9"])
+  expect(regex("[A-QX-Z]9").match(source)?.start).toEqual(7)
+  expect(regex("[A-Z]?🙂").match(source)?.start).toEqual(0)
+  expect(regex("^[A-Z]").matches?(source)).toEqual(false)
+  expect(regex("🙂🚆").matches?(source)).toEqual(true)
+  expect(regex("^🙂🚆").matches?(source)).toEqual(true)
+  expect(regex("🙂🚆$").matches?(source)).toEqual(false)
+  expect(regex("Z9$").matches?(source)).toEqual(true)
+  expect(regex("^Z9$").matches?(source)).toEqual(false)
+  expect(regex("$a").matches?("a")).toEqual(false)
+  expect(regex("a^").matches?("a")).toEqual(false)
+  expect(regex("a|🙂").match(source)?.value).toEqual("🙂")
+  expect(regex("(?<prefix>Q)1").match(source)?.capture("prefix")).toEqual("Q")
+  expect(regex("Q1—").fullMatch(source)).toEqual(nil)
+  expect(regex("Z9").match(source)?.start).toEqual(7)
+  expect(regex("Z9").replaceAll(source, "A")).toEqual("🙂🚆①…Q1—A")
+end

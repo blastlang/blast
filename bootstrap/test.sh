@@ -19,6 +19,9 @@ report_start() {
   if [ "$action" = verify ]; then printf '"build":"native",'; fi
 }
 status=0
+# Keep file fixtures outside the project and independent across variants.
+export BLAST_TEST_DIR="$dir/fixtures"
+mkdir "$BLAST_TEST_DIR"
 if [ "$json" = yes ]; then
   BLAST_DIAGNOSTICS=json "$program" 3<&- >"$dir/output" 2>"$dir/errors" || status=$?
   if [ "$status" != 0 ]; then
@@ -42,6 +45,8 @@ comma=
 if [ "$mode" = challenge ]; then
   while read -r index name value <&3; do
     status=0
+    export BLAST_TEST_DIR="$dir/fixtures-$index"
+    mkdir "$BLAST_TEST_DIR"
     BLAST_DIAGNOSTICS=json "$program" "$index" 3<&- >"$dir/output" 2>"$dir/errors" || status=$?
     last=$(tail -n 1 "$dir/errors")
     verdict=wrong_failure

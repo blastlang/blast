@@ -1,0 +1,187 @@
+import "std:perf" { liveObjects }
+
+type Catalog
+  titles: text[]
+end
+
+type Page<T>
+  body: Lazy<T>
+end
+
+func answer(): int
+  return 42
+end
+
+func hold<T>(value: T): Lazy<T>
+  return lazy { value }
+end
+
+func read<T>(source: Lazy<T>): T
+  return source.value
+end
+
+func ready?(source: Lazy<int>)
+  return source.loaded?
+end
+
+func broken?(source: Lazy<int>)
+  return source.failed?
+end
+
+func refuse(label: text): int
+  const parts = ["missing", label]
+
+  throw parts.join(" ")
+end
+
+func failure(source: Lazy<int>): Error?
+  try
+    const unexpected = source.value
+
+    print(unexpected)
+  catch error
+    return error
+  end
+
+  return nil
+end
+
+test "a cold handle is inert, its aliases share exactly one outcome" do
+  const result = lazy(answer)
+  const copy = [result][0]
+  const other = lazy { 21 * 2 }
+  const unused = lazy { refuse("unused") }
+
+  expect(ready?(result)).toEqual(false)
+  expect(broken?(result)).toEqual(false)
+  expect(copy === result).toEqual(true)
+  expect(other === result).toEqual(false)
+  expect(result.loaded?).toEqual(false)
+  expect(copy.value).toEqual(42)
+  expect(ready?(result)).toEqual(true)
+  expect(result.failed?()).toEqual(false)
+  expect(other.loaded?).toEqual(false)
+  expect(read(result)).toEqual(42)
+  expect(other.value).toEqual(42)
+  expect(other === result).toEqual(false)
+  expect(unused.failed?).toEqual(false)
+  expect(unused.loaded?).toEqual(false)
+end
+
+test "zero, false, empty and absent results all finish loading" do
+  const missing: Lazy<text?> = lazy { nil }
+  const zero: Lazy<int?> = lazy { 0 }
+  const empty: Lazy<int[]> = lazy { [] }
+  const flag = lazy { false }
+  const absent: Lazy<int>? = nil
+  const present: Lazy<int>? = lazy { 0 }
+
+  expect(missing.value).toEqual(nil)
+  expect(missing.loaded?).toEqual(true)
+  expect(missing.value).toEqual(nil)
+  expect(zero.value ?? 7).toEqual(0)
+  expect(zero.loaded?()).toEqual(true)
+  expect(empty.value.length).toEqual(0)
+  expect(flag.value).toEqual(false)
+  expect(flag.loaded?).toEqual(true)
+  expect(absent?.value).toEqual(nil)
+  expect(present?.loaded? ?? true).toEqual(false)
+  expect(present?.value ?? 7).toEqual(0)
+  expect(present?.loaded? ?? false).toEqual(true)
+  expect(lazy { 2.5f }.value).toEqual(2.5f)
+  expect(lazy { 1.75 }.value).toEqual(1.75)
+end
+
+test "a delayed expression retains the inputs it reads" do
+  let labels = ["before"]
+
+  const page = Page(body: lazy { Catalog(titles: labels) })
+
+  mut labels.push("after")
+
+  let first = page.body.value
+
+  mut first.titles.push("local")
+  expect(first.titles).toEqual(["before", "local"])
+  expect(page.body.value.titles).toEqual(["before"])
+  expect(labels).toEqual(["before", "after"])
+  expect(hold(page).value.body.value.titles).toEqual(["before"])
+  expect(toJSON(page.body.value)).toEqual("{\"titles\":[\"before\"]}")
+end
+
+test "functions, lists and nested loads keep their result types" do
+  const first = lazy { "read" }
+  const next = lazy { first.value + " later" }
+  const upper: Lazy<(text) => text> = lazy { { |name| name.upperASCII() } }
+  const items = [hold(1), hold(2), hold(4)]
+
+  expect(first.loaded?).toEqual(false)
+  expect(next.value).toEqual("read later")
+  expect(first.loaded?).toEqual(true)
+  expect(upper.value("hello")).toEqual("HELLO")
+  expect(items.map { |item| item.value }).toEqual([1, 2, 4])
+  expect(items.all? { |item| item.loaded? }).toEqual(true)
+  expect(read(hold(hold(19))).value).toEqual(19)
+  expect(lazy { lazy { 13 } }.value.value).toEqual(13)
+end
+
+test "a failed load rethrows its original error and never looks ready" do
+  const result = lazy { refuse("catalog") }
+  const other = lazy { result.value + 1 }
+
+  expect(broken?(result)).toEqual(false)
+
+  const cached: int? = 7
+
+  expect(cached ?? result.value).toEqual(7)
+  expect(result.failed?).toEqual(false)
+
+  const first = failure(other)
+  const second = failure(result)
+
+  expect(first?.code).toEqual("BLAST_FAILURE")
+  expect(first?.message).toEqual("missing catalog")
+  expect(first?.file).toEqual("lazy.blast")
+  expect(first?.line).toEqual(34)
+  expect(first?.column).toEqual(3)
+  expect(second?.line).toEqual(34)
+  expect(second?.column).toEqual(3)
+  expect(second?.message).toEqual("missing catalog")
+  expect(result.loaded?).toEqual(false)
+  expect(broken?(result)).toEqual(true)
+  expect(other.failed?).toEqual(true)
+end
+
+func discard(size: int)
+  let previous = lazy { 0 }
+
+  size.times do |i|
+    previous = lazy { previous.value + 1 }
+  end
+end
+
+func repeated(): int
+  const unused = lazy { "unread" }
+  const good = lazy { ["tea", "coffee"] }
+  const bad = lazy { refuse("title") }
+
+  let count = 0
+
+  100.times do |i|
+    if !unused.loaded? &&
+      good.value[1] === "coffee" &&
+      (failure(bad)?.message ?? "") === "missing title"
+      count += 1
+    end
+  end
+
+  return count
+end
+
+test "cold chains, ready values and cached errors release all their memory" do
+  const before = liveObjects()
+
+  discard(10000)
+  expect(repeated()).toEqual(100)
+  expect(liveObjects() - before).toEqual(0)
+end

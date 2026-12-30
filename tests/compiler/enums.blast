@@ -1,0 +1,200 @@
+import "./payment" { Order, Payment as State, action, newOrder, status }
+
+enum Delivery
+  pending
+  sent
+end
+
+func reversible?(state: State)
+  return match state
+    pending, refunded => false
+    paid => true
+  end
+end
+
+test "each case has a name and belongs to one type across modules" do
+  const states = State.values()
+
+  expect(states).toEqual([State.pending, State.paid, State.refunded])
+  expect(states.map { |state| action(state) }).toEqual(["wait", "ship", "cancel"])
+  expect(states.select { |state| reversible?(state) }).toEqual([State.paid])
+  expect(text(State.pending)).toEqual("pending")
+  expect(`before ${State.paid} after`).toEqual("before paid after")
+  expect(Delivery.pending !== Delivery.sent).toEqual(true)
+  expect(action(status("paid") ?? State.pending)).toEqual("ship")
+  expect(status("paid")).toEqual(State.paid)
+  expect(status("Paid")).toEqual(nil)
+  expect(State.parse("ship")).toEqual(nil)
+  expect(State.parse("paid\u0000")).toEqual(nil)
+end
+
+test "a case list is a snapshot and a new parse uses canonical values" do
+  let states = State.values()
+
+  mut states.setAt(1, State.refunded)
+  expect(states).toEqual([State.pending, State.refunded, State.refunded])
+  expect(State.values()[1]).toEqual(State.paid)
+
+  const dynamic = ["pa", "id"].join("")
+
+  expect(State.parse(dynamic)).toEqual(status("paid"))
+  expect(State.values().contains?(State.parse(dynamic) ?? State.pending)).toEqual(true)
+  expect(reversible?(State.parse(dynamic) ?? State.pending)).toEqual(true)
+end
+
+func total(state: State?): int?
+  return match state
+    paid => 90
+    refunded => 0
+    nil, pending => nil
+  end
+end
+
+func route(state: State?, delivery: Delivery): text
+  return match state
+    paid => match delivery
+      sent => "done"
+      pending => "pack"
+    end
+
+    pending, refunded => "hold"
+    nil => "review"
+  end
+end
+
+test "optional states include nil and zero remains distinct from absence" do
+  expect(total(State.pending)).toEqual(nil)
+  expect(total(State.refunded)).toEqual(0)
+  expect(total(State.paid)).toEqual(90)
+  expect(total(status("missing"))).toEqual(nil)
+  expect(route(nil, Delivery.sent)).toEqual("review")
+  expect(route(State.pending, Delivery.sent)).toEqual("hold")
+  expect(route(State.refunded, Delivery.pending)).toEqual("hold")
+  expect(route(status("paid"), Delivery.pending)).toEqual("pack")
+  expect(route(State.paid, Delivery.sent)).toEqual("done")
+end
+
+test "nested records, optionals and collections serialize their names" do
+  let order = newOrder("A")
+
+  const before = order
+
+  order.previous = order.state
+  order.state = State.paid
+
+  expect(before.state).toEqual(State.pending)
+  expect(order.previous).toEqual(State.pending)
+  expect(toJSON(order)).toEqual("{\"id\":\"A\",\"state\":\"paid\",\"previous\":\"pending\"}")
+  expect(toJSON(State.values())).toEqual("[\"pending\",\"paid\",\"refunded\"]")
+  expect(toJSON({state: status("other")})).toEqual("{\"state\":null}")
+
+  let events: State?[by text] = []
+
+  mut events.setAt("a", order.previous)
+  mut events.setAt("b", nil)
+  expect(toJSON(events)).toEqual("{\"a\":\"pending\",\"b\":null}")
+end
+
+func failDelivery(): text
+  throw "unexpected delivery"
+end
+
+func dispatch(order: Order): text
+  return match order.state
+    pending => order.id
+    paid => ["pay", order.id].join("-")
+    refunded => failDelivery()
+  end
+end
+
+test "only the selected expression runs and its value survives the subject" do
+  expect(dispatch(newOrder(["A", "1"].join("")))).toEqual("A1")
+  expect(dispatch(Order(id: "B", state: State.paid))).toEqual("pay-B")
+
+  let message = ""
+
+  try
+    const out = dispatch(Order(id: "C", state: State.refunded))
+
+    message = out
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("unexpected delivery")
+end
+
+func classify(input: text): Order[]
+  return match State.parse(input)
+    nil => []
+    pending, refunded => [newOrder("A")]
+    paid => [{id: "B", state: State.paid}]
+  end
+end
+
+test "each arm receives the outer type and supports literal inference" do
+  expect(classify("missing").length).toEqual(0)
+  expect(classify("refunded").first?.id).toEqual("A")
+  expect(classify("paid").first?.state).toEqual(State.paid)
+
+  const state = match Delivery.pending
+    pending => nil
+    sent => State.paid
+  end
+
+  expect(state).toEqual(nil)
+end
+
+func match(input: text): State?
+  return State.parse(input)
+end
+
+test "a regular name stays available beside a match expression" do
+  const match = match("paid")
+
+  const label = match match
+    paid => "yes"
+    nil, pending, refunded => "no"
+  end
+
+  expect(label).toEqual("yes")
+  expect(toJSON({match})).toEqual("{\"match\":\"paid\"}")
+end
+
+type Preview
+  paid: State = State.paid
+  recovery: State? = State.refunded
+  retry: int? = 0
+  price: decimal = 2.50
+  local: Channel = Channel.mobile
+end
+
+enum Channel
+  web
+  mobile
+end
+
+test "case defaults work through aliases and forward declarations" do
+  const preview = Preview()
+
+  expect(preview.paid).toEqual(State.paid)
+  expect(preview.recovery).toEqual(State.refunded)
+  expect(preview.local).toEqual(Channel.mobile)
+  expect(Preview(recovery: nil).recovery).toEqual(nil)
+  expect(Preview(paid: State.pending).paid).toEqual(State.pending)
+  expect(Order(id: "X").state).toEqual(State.pending)
+end
+
+test "defaulted results have one owner during recovery" do
+  let detail = ""
+
+  try
+    const preview = Preview()
+
+    throw `${preview.paid} at ${preview.price}`
+  catch error
+    detail = error.message
+  end
+
+  expect(detail).toEqual("paid at 2.5")
+end

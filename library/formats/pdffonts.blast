@@ -1,0 +1,218 @@
+import "std:io" { fail }
+import "std:text" { byteLength, codePoint }
+
+import "./pdfobjects" { PDFFile, pdfStream, resolved }
+import "./pdfsyntax" {
+  PDFScan, PDFValue, pdfBytes, pdfDict, pdfInt, pdfList, pdfNeed, pdfToken, pdfValue
+}
+import "./unicode" { Units, appendUnit, finishUnits }
+
+export type Font
+  encoding: text = "StandardEncoding"
+  width: int = 1
+  map: text[by int]
+end
+
+func characterCode(source: bytes, at: int, width: int): int
+  let number = 0
+
+  for i of 0..<width
+    number = number * 256 + source[at + i]
+  end
+
+  return number
+end
+
+func unicodeText(data: bytes, delta: int): text
+  if data.length === 0 || data.length % 2 !== 0 || data.length > 256
+    fail("Invalid UTF-16 mapping in a PDF font.")
+  end
+
+  let units = Units()
+  let pos = 0
+
+  while pos < data.length
+    const offset = pos + 2 === data.length ? delta : 0
+    const value = data.u16BE(pos) + offset
+
+    if value > 0xffff
+      fail("PDF character range exceeds its Unicode mapping.")
+    end
+
+    appendUnit(mut units, value)
+
+    pos += 2
+  end
+
+  return finishUnits(units)
+end
+
+func addMapping(mut font: Font, key: int, value: text)
+  if font.map.length >= 65536 || font.map.has?(key)
+    fail("Repeated or excessive PDF font mapping.")
+  end
+
+  mut font.map.setAt(key, value)
+end
+
+func mapping(mut font: Font, mut scan: PDFScan, range: bool)
+  const source = pdfToken(mut scan)
+  const bytes = pdfBytes(source)
+
+  if bytes.length < 1 || bytes.length > 4 || (font.width > 0 && font.width !== bytes.length)
+    fail("Expected fixed-width PDF character codes.")
+  end
+
+  font.width = bytes.length
+
+  const first = characterCode(bytes, 0, font.width)
+
+  let last = first
+
+  if range
+    const stop = pdfToken(mut scan)
+    const data = pdfBytes(stop)
+
+    if data.length !== font.width
+      fail("PDF character range widths disagree.")
+    end
+
+    last = characterCode(data, 0, font.width)
+  end
+
+  if last < first || last - first >= 65536
+    fail("Invalid PDF character range.")
+  end
+
+  const target = pdfValue(mut scan)
+
+  if target.kind === "array"
+    const items = pdfList(target)
+
+    if items.length !== last - first + 1
+      fail("PDF font range length does not match its mappings.")
+    end
+
+    for i in items
+      addMapping(mut font, first + i, unicodeText(pdfBytes(items[i]), 0))
+    end
+  else
+    const value = pdfBytes(target)
+
+    for key of first..last
+      addMapping(mut font, key, unicodeText(value, key - first))
+    end
+  end
+end
+
+func unicodeFont(data: bytes): Font
+  let scan = PDFScan(data: data)
+  let font = Font(encoding: "Unicode", width: 0, map: [])
+  let previous = PDFValue(data: data)
+
+  while true
+    const t = pdfToken(mut scan)
+
+    if t.kind === "end"
+      break
+    end
+
+    if t.kind === "word" && (t.word === "beginbfchar" || t.word === "beginbfrange")
+      const count = pdfInt(previous)
+      const range = t.word === "beginbfrange"
+
+      if count > 65536
+        fail("Excessive PDF font mapping count.")
+      end
+
+      for i of 0..<count
+        mapping(mut font, mut scan, range)
+      end
+
+      pdfNeed(mut scan, range ? "endbfrange" : "endbfchar")
+    end
+
+    previous = t
+  end
+
+  if font.width === 0
+    fail("Missing Unicode character mappings.")
+  end
+
+  return font
+end
+
+export func pdfFont(mut file: PDFFile, item: PDFValue): Font
+  const info = pdfDict(resolved(file, item))
+
+  if info.has?("ToUnicode")
+    const data = pdfStream(mut file, info["ToUnicode"])
+
+    return unicodeFont(data)
+  end
+
+  let font = Font(map: [])
+
+  if info.has?("Encoding")
+    const encoding = resolved(file, info["Encoding"])
+
+    font.encoding = encoding.kind === "name" ? encoding.word : "custom"
+  end
+
+  if info.has?("Subtype") && info["Subtype"].word === "Type0"
+    font.encoding = "custom"
+  end
+
+  return font
+end
+
+func winAnsi(c: int): int
+  const values = [
+    0x20ac, 0x2022, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+    0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x2022, 0x017d, 0x2022,
+    0x2022, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x2022, 0x017e, 0x0178
+  ]
+
+  return values[c - 128]
+end
+
+export func pdfTextRun(font: Font, token: PDFValue): text
+  const bytes = pdfBytes(token)
+
+  let result = ""
+  let pos = 0
+
+  if bytes.length % font.width !== 0
+    fail("Incomplete character in a PDF text run.")
+  end
+
+  while pos < bytes.length
+    const code = characterCode(bytes, pos, font.width)
+
+    if font.encoding === "Unicode"
+      if !font.map.has?(code)
+        fail("PDF text references an unmapped character.")
+      end
+
+      const scalar = font.map[code]
+
+      result += scalar === "\u0000" ? "\ufffd" : scalar
+    else if font.encoding === "WinAnsiEncoding"
+      result += codePoint(code >= 128 && code <= 159 ? winAnsi(code) : code)
+    else if code < 128 &&
+      (font.encoding === "StandardEncoding" || font.encoding === "MacRomanEncoding")
+      result += codePoint(code)
+    else
+      fail("This PDF font requires a Unicode character map.")
+    end
+
+    pos += font.width
+
+    if byteLength(result) > 8 * 1024 * 1024
+      fail("PDF text run limit exceeded.")
+    end
+  end
+
+  return result
+end

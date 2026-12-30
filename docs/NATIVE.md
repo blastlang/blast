@@ -3,7 +3,7 @@
 Run this one-line program from the [Hello World example](../examples/hello.blast).
 
 ```blast
-print("Hello, World!");
+print("Hello, World!")
 ```
 
 ```sh
@@ -13,6 +13,7 @@ print("Hello, World!");
 ./blast verify --mutate --frozen examples/workspace
 ./blast run examples/workspace 73000 2
 ./blast bench files --json
+BLAST_THREADS=4 ./blast bench replay --json | ./blast tests/oracles/replay.blast
 ./blast bench telemetry --json --seed 2147483646
 work="$(mktemp -d)"
 ./blast bench telemetry --sweep "$work/measurements" --max-ns 500
@@ -24,7 +25,11 @@ The sweep measures 1,048,576 individual sensor classifications across eight seed
 
 ## Requirements
 
-The tested host is Apple silicon with Clang 21, the macOS SDK, gzip, a POSIX shell and system utilities. The Linux path also expects libcrypto. Other hosts remain unverified. No JavaScript runtime, package downloads or network access are needed.
+Use a 64-bit macOS or Linux host with a POSIX shell, a C11 toolchain, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) also need zlib. Once those prerequisites are available, the build works offline.
+
+The compiler has bootstrapped on Apple silicon running macOS and in two Alpine Linux guests, virtualized AArch64 and emulated x86-64. These tests leave physical Linux machines and Intel macOS unverified.
+
+For a complete local application, try the [project board](../examples/board/src/main.blast). Run `./blast run --frozen examples/board serve 0` and open the printed loopback address. The default data file is `~/.blast-board.json`. Set `BLAST_BOARD_FILE` to choose another file. The live loopback tests use curl if available and explicitly report a skip otherwise.
 
 ## Rebuild and check
 
@@ -37,9 +42,11 @@ The tested host is Apple silicon with Clang 21, the macOS SDK, gzip, a POSIX she
 
 Run `./blast bootstrap --check-seed -o out/blastc` in a clean checkout. Blast creates `out/` after the checks pass. Other output directories must already exist. Use a fresh path. The default compiler path rejects symbolic links at `out` and `out/blastc`. Set `BLASTC` to select a trusted alternative.
 
-The [bootstrapper](../bootstrap/native.sh) checks the decompressed [seed](../bootstrap/seed/compiler.ll.gz) against its recorded SHA-256. This detects accidental changes. Trust in the initial source and seed still comes from how you obtained them. The bootstrapper compiles the seed with LLVM, recompiles the [Blast compiler](../compiler/src/main.blast) and requires three generations to produce matching LLVM IR and object files. It runs a separate program and checks a rejected program at every generation. `--check-seed` also compares the final compiler IR with the starting seed.
+The [bootstrapper](../bootstrap/native.sh) checks the decompressed [seed](../bootstrap/seed/compiler.c.gz) against its recorded SHA-256. This detects accidental changes. Trust in the initial source and seed still comes from how you obtained them. The bootstrapper compiles the portable C seed with the system toolchain, recompiles the [Blast compiler](../compiler/src/main.blast) and requires three generations to produce matching seed source, compiler objects and core objects. It runs a separate program and checks a rejected program at every generation. `--check-seed` also compares the final generated C with the starting seed.
 
 ## Write a program
+
+For completion, diagnostics, quick fixes, navigation and formatting, configure your editor to start `./blast lsp` over standard input and output. Give it the absolute path to the launcher and associate `*.blast` with the language ID `blast`.
 
 Use `./blast new myapp` for a private local package. Use `./blast hello.blast` to run a single file, or `./blast build hello.blast -o hello` for a standalone optimized executable. Use a fresh output path. For the local command list, run `./blast --help`.
 
@@ -51,4 +58,4 @@ The compiler and runtime use the [MIT License](../LICENSE). Keep its copyright a
 
 ## Scope
 
-This is an unversioned development build. The distribution includes the compiler, native runtime, seed, tests, examples and benchmarks. Use `./blast check --profile bounded bench/sensor.blast` to check a freestanding calculation or `./blast crypto check` to test the optional OpenSSL provider. The launcher and test scripts use shell. Low-level runtime operations use LLVM IR and host libraries.
+This is an unversioned development build. The distribution includes the compiler, native runtime, seed, tests, examples and benchmarks. Use `./blast check --profile bounded bench/sensor.blast` to check a freestanding calculation or `./blast crypto check` to test the optional OpenSSL provider. The launcher and test scripts use shell. Blast emits machine code directly. Low-level runtime operations use C and host libraries.

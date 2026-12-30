@@ -12,16 +12,20 @@ Blast · native development toolchain
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
   blast check [--profile bounded] [path]
-  blast build [--emit exe|obj|asm|llvm] [path] -o new-output
-  blast build --profile bounded [--target host|aarch64-none-elf|x86_64-none-elf] [--emit obj|asm|llvm] path -o new-output
+  blast build [--emit exe|obj|asm|ir|c] [path] -o new-output
+  blast build --profile bounded [--target host|aarch64-none-elf|x86_64-none-elf] [--emit obj|asm|ir|c] path -o new-output
   blast test [--mutate] [path]
   blast verify [--mutate] [path]
   blast new folder
   blast graph [path]
   blast lock [--frozen] [path]
   blast tokens file.blast
+  blast lsp
+  blast fmt [--check|--stdout] file-or-directory...
   blast emit file.blast
   blast bench files [--json]
+  blast bench text [--json]
+  blast bench replay [--json]
   blast bench telemetry [--seed N] [--repeat N] [--row N] [--json] [--raw] [--enforce] [--max-ns N]
   blast bench telemetry --sweep NEW_DIR [--json] [--enforce] [--max-ns N]
   blast crypto check [--json]
@@ -36,7 +40,7 @@ USAGE
 case "${1:-}" in
   --help|-h|'') usage; exit 0 ;;
   --version) printf '%s\n' 'Blast · unversioned native development build'; exit 0 ;;
-  run|check|emit|build|tokens|test|verify|new|lock|graph) action=$1; shift ;;
+  run|check|emit|build|tokens|fmt|test|verify|new|lock|graph|lsp) action=$1; shift ;;
   *) action=run ;;
 esac
 tool_error() {
@@ -63,6 +67,12 @@ profile=hosted
 target=
 unset BLAST_VERIFY_EDIT BLAST_PROPOSE_EDIT
 export BLAST_DIAGNOSTICS=text
+if [ "$action" = lsp ]; then
+  if [ "$#" != 0 ]; then tool_error 'Use blast lsp with a language client on stdin and stdout.'; fi
+  export BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS=editor
+  exec "$compiler" --lsp
+fi
+if [ "$action" = fmt ]; then exec "$compiler" --format "$@"; fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
@@ -77,7 +87,7 @@ while [ "$#" -gt 0 ]; do
           case "$2" in host|aarch64-none-elf|x86_64-none-elf) target=$2 ;; *) tool_error 'Choose host, aarch64-none-elf or x86_64-none-elf.' ;; esac ;;
         --emit)
           if [ "$action" != build ]; then tool_error 'Use --emit with build.'; fi
-          case "$2" in exe|obj|asm|llvm) emit=$2 ;; *) tool_error 'Choose exe, obj, asm or llvm.' ;; esac ;;
+          case "$2" in exe|obj|asm|ir|c) emit=$2 ;; *) tool_error 'Choose exe, obj, asm, ir or c.' ;; esac ;;
       esac
       shift 2 ;;
     --no-cache)
@@ -95,7 +105,7 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$profile" = bounded ]; then
   case "$action" in build|check|emit) ;; *) tool_error 'Use --profile bounded with check, build or emit.' ;; esac
-  if [ "$emit" = exe ]; then tool_error 'Bounded functions require an external caller. Emit obj, asm or llvm.'; fi
+  if [ "$emit" = exe ]; then tool_error 'Bounded functions require an external caller. Emit obj, asm, ir or c.'; fi
   emit=${emit:-obj}
   target=${target:-host}
 else
@@ -116,19 +126,23 @@ case "$action" in
   new) if [ "$input" = . ] || [ -n "$member" ] || [ "$frozen" = yes ]; then tool_error 'Use blast new folder.'; fi ;;
 esac
 case "$action" in
-  new|lock|graph) exec "$compiler" --driver "$action" "$minimum" "" "$input" "$member" "$frozen" "$json" ;;
+  new|lock|graph) BLAST_LIBRARY="$base/library" exec "$compiler" --driver "$action" "$minimum" "" "$input" "$member" "$frozen" "$json" ;;
 esac
 dir=$(mktemp -d "${TMPDIR:-/tmp}/blast-self.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 1' INT TERM HUP
 if [ "$input" = - ]; then cat > "$dir/stdin"; fi
+machine=$blast_host
+if [ "$profile" = bounded ] && [ "$target" != host ]; then machine=$target; fi
+case "$action" in
+  emit) format=ir ;;
+  check) if [ "$profile" = bounded ]; then format=obj; else format=check; fi ;;
+  build) if [ "$emit" = exe ]; then format=obj; else format=$emit; fi ;;
+  *) format=obj ;;
+esac
+
 compile_source() {
-  # Use the compact protocol when bootstrapping from an earlier seed.
-  if [ -z "$member" ] && [ "$frozen" = no ] && [ "$json" = no ]; then
-    "$compiler" --driver "$1" "$minimum" "$2" "$input"
-  else
-    "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json"
-  fi
+  BLAST_LIBRARY="$base/library" "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json" "$format" "$machine"
 }
 read_source() {
   if [ "$input" = - ]; then
@@ -139,10 +153,11 @@ read_source() {
 }
 module() {
   crypto=no
+  http=no
   if [ "$action" = check ] && [ "$json" = yes ]; then
     result=0
     export BLAST_PROPOSE_EDIT="$dir"
-    read_source "$1" "$2" > "$dir/body.ll" 2> "$dir/error" || result=$?
+    read_source "$1" "$2" > "$dir/body" 2> "$dir/error" || result=$?
     unset BLAST_PROPOSE_EDIT
     if [ "$result" -ne 0 ]; then
       if [ -s "$dir/proposal" ] && BLAST_VERIFY_EDIT="$dir" read_source "$1" "$dir/verify" > /dev/null 2>&1 && [ -f "$dir/applied" ]; then
@@ -153,52 +168,81 @@ module() {
       exit "$result"
     fi
   else
-    read_source "$1" "$2" > "$dir/body.ll"
+    read_source "$1" "$2" > "$dir/body"
   fi
+  unit="$2.o"
   if [ "$profile" = bounded ]; then
-    if [ ! -s "$2.exports" ]; then tool_error 'This compiler does not support the bounded profile. Rebuild it with blast bootstrap.'; fi
-    {
-      printf 'source_filename = "blast-%s"\n' "$(cat "$2")"
-      if [ "$target" != host ]; then printf 'target triple = "%s"\n' "$target"; fi
-      cat "$dir/body.ll"
-    } > "$dir/unit.ll"
+    if [ ! -s "$2.exports" ]; then tool_error 'Missing bounded exports. Rebuild the compiler with blast bootstrap.'; fi
     return
   fi
-  if [ ! -f "$dir/core.ll" ]; then
-    (cd "$base"; "$compiler" --core library/core.blast) > "$dir/core.ll"
+  if [ "$format" = check ] || [ "$format" = ir ]; then return; fi
+
+  library=core
+  if [ -s "$2.http" ]; then http=yes; fi
+  if [ -s "$2.library" ]; then
+    library=$(cat "$2.library")
+    case "$library" in json|structured|files) ;; *) tool_error 'Unknown standard library module.' ;; esac
   fi
-  cat "$base/library/llvm/platform/$os.ll" "$base/library/llvm/values.ll" "$base/library/llvm/control.ll" \
-    "$base/library/llvm/text.ll" "$base/library/llvm/utf8.ll" "$base/library/llvm/io.ll" \
-    "$base/library/llvm/files.ll" "$base/library/llvm/paths.ll" "$base/library/llvm/exact.ll" \
-    "$base/library/llvm/threads.ll" "$dir/core.ll" "$dir/body.ll" > "$dir/unit.ll"
   if [ -s "$2.crypto" ]; then
     crypto=yes
     reuse=no
-    cat "$base/library/llvm/crypto.ll" >> "$dir/unit.ll"
   fi
+  if [ ! -f "$dir/$library.$format" ]; then
+    (cd "$base"; "$compiler" --core "library/$library.blast" "$dir/$library" "$format" "$machine") > "$dir/$library.$format"
+  fi
+  case "$format" in
+    obj)
+      core="$dir/$library.o"
+      if [ ! -s "$core" ] || [ ! -s "$unit" ]; then tool_error 'Missing native object. Rebuild the compiler with blast bootstrap.'; fi ;;
+    asm) cat "$dir/$library.asm" "$dir/body" > "$dir/export" ;;
+    c)
+      {
+        if [ "$library" = files ]; then printf '%s\n' '#define BLAST_DOCUMENTS 1'; fi
+        if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
+        if [ "$http" = yes ]; then printf '%s\n' '#define BLAST_HTTP 1'; fi
+        printf '%s\n' '#include "runtime.c"'
+        cat "$dir/$library.c" "$dir/body"
+      } > "$dir/export" ;;
+  esac
 }
-compile_ir() {
-  if [ "$profile" = bounded ] && [ "$target" != host ]; then set -- -target "$target" "$@"; fi
-  clang -x ir -Wno-override-module - "$@" < "$dir/unit.ll"
+compile_runtime() {
+  if [ "$library" = files ]; then set -- -DBLAST_DOCUMENTS "$@"; fi
+  if [ "$http" = yes ]; then set -- -DBLAST_HTTP "$@"; fi
+  if [ "$crypto" = yes ]; then
+    set -- -DBLAST_CRYPTO "$@"
+    if [ -n "$crypto_folder" ]; then set -- -I"$crypto_folder/include" "$@"; fi
+  fi
+  cc -std=c11 -O2 -fno-strict-aliasing -I"$base/library/native" "$base/library/native/runtime.c" "$@"
 }
 link_program() {
+  if [ "$library" = files ]; then
+    set -- "$@" -lz
+  fi
   if [ "$crypto" = yes ]; then
     . "$base/bootstrap/openssl.sh"
     require_openssl
-    if [ "$os" = linux ]; then set -- "$@" -pthread; fi
+    if [ "$os" = linux ]; then set -- "$@" -pthread -lm; fi
     if [ "$os" = linux ] && [ "$crypto_library" != -lcrypto ]; then
       set -- "$@" -Xlinker -rpath -Xlinker "${crypto_library%/*}"
     fi
-    compile_ir "$@" -x none "$crypto_library"
+    compile_runtime "$unit" "$core" "$@" "$crypto_library"
   else
-    compile_ir "$@" $blast_link
+    compile_runtime "$unit" "$core" "$@" $blast_link
   fi
+}
+combine_objects() {
+  if [ "$crypto" = yes ]; then
+    . "$base/bootstrap/openssl.sh"
+    require_openssl
+  fi
+  compile_runtime -c -o "$dir/runtime.o"
+  cc -nostdlib -r "$unit" "$core" "$dir/runtime.o" -o "$dir/product"
 }
 case "$action" in
   verify|test)
     if [ "$action" = verify ]; then
       module build "$dir/release"
-      link_program -O2 -o "$dir/release-app"
+      link_program -o "$dir/release-app"
     fi
     mode=test
     if [ "$mutate" = yes ]; then mode=challenge; fi
@@ -206,7 +250,7 @@ case "$action" in
     if [ "$action" = verify ] && ! cmp -s "$dir/release" "$dir/input"; then
       tool_error 'Sources changed between building and testing. Retry verification.'
     fi
-    link_program -O0 -o "$dir/program"
+    link_program -o "$dir/program"
     /bin/sh "$base/bootstrap/test.sh" "$dir" "$mode" "$(cat "$dir/input")" "$json" "$action"
     exit 0 ;;
 esac
@@ -218,15 +262,15 @@ if [ "$profile" = bounded ]; then
 fi
 module "$action" "$dir/input"
 case "$action" in
-  emit) cat "$dir/unit.ll"; exit 0 ;;
-  check) compile_ir -S -emit-llvm -o /dev/null ;;
+  emit) cat "$dir/body"; exit 0 ;;
+  check) : ;;
   build)
     permission=600
     case "$emit" in
-      exe) link_program -O2 -o "$dir/product"; permission=700 ;;
-      obj) compile_ir -O2 -c -o "$dir/product" ;;
-      asm) compile_ir -O2 -S -o "$dir/product" ;;
-      llvm) cp "$dir/unit.ll" "$dir/product" ;;
+      exe) link_program -o "$dir/product"; permission=700 ;;
+      obj) combine_objects ;;
+      asm|c) cp "$dir/export" "$dir/product" ;;
+      ir) cp "$dir/body" "$dir/product" ;;
     esac
     blast_publish "$dir/product" "$destination" "$permission" ;;
   run)

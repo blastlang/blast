@@ -1,0 +1,148 @@
+import "../check/collections" { checkContainer, element, keyType }
+import "../check/instances" { outcome }
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  State, Value, value, bind, slot, stack, op, store, invoke, effect, site,
+  stringConstant, keep, drop, take, watch, exitCode, finish
+}
+import "./handlers" { captures, captureInput, joinWorker }
+import "./program" { routine }
+import "./ranges" { Walk, rangeBounds }
+import "./tasks" { settledCases, submit }
+
+export type Group
+  at: Token
+  source: Value
+  name: text
+  settled: bool
+  limit: text
+  count: text = ""
+end
+
+func bindWord(mut worker: State, at: Token, word: text)
+  slot(mut worker)
+  store(mut worker, worker.reg, word)
+  bind(mut worker, at, at.raw, "int", false, false, worker.reg)
+end
+
+// The caller keeps the collection alive until dispatch returns. The
+// callback reads one element and writes only its own result slot.
+export func openGroup(mut s: State, mut worker: State, mut group: Group, item: Token, key: Token)
+  const source = group.source
+  const range = source.kind === "Range"
+  const keys = keyType(source.kind)
+  const kind = range ? "int" : element(source.kind)
+
+  if kind === ""
+    complain(group.at, "BLAST_ASYNC A group with a block needs a list, table or range.")
+  end
+
+  const fn = group.settled ? group.name + "_call" : group.name
+  const inputs = group.name + "_inputs"
+
+  worker.depth = s.depth
+  worker.canAwait = true
+  worker.body = routine(fn, ["parent", "from", "captures", "out", "index"])
+
+  stack(mut worker, "frame", 6)
+  stringConstant(mut worker, group.settled ? "parallel.settled" : "parallel")
+  effect(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
+
+  let walk = Walk()
+
+  if range
+    rangeBounds(mut s, mut walk, source)
+    site(mut s, group.at)
+    invoke(mut s, "rt_rangeCount", ["frame", s.location, walk.first, walk.stop, walk.inclusive])
+  else
+    let items = source.code
+
+    if keys !== ""
+      invoke(mut s, "bl_get", [source.code, "1"])
+
+      items = s.reg
+    end
+
+    invoke(mut s, "bl_len", [items])
+  end
+
+  group.count = s.reg
+
+  captures(mut s, mut worker, item, "", inputs)
+  captureInput(mut s, mut worker, inputs, range ? walk.first : source.code)
+
+  const input = worker.reg
+
+  if range
+    op(mut worker, "add", [input, "index"])
+    bindWord(mut worker, item, worker.reg)
+  else
+    if keys !== ""
+      invoke(mut worker, "bl_get", [input, "1"])
+    end
+
+    invoke(mut worker, "bl_slot", [worker.reg, "index"])
+    bind(mut worker, item, item.raw, kind, false, false, worker.reg)
+  end
+
+  if key.raw !== ""
+    if keys === ""
+      bindWord(mut worker, key, "index")
+    else
+      invoke(mut worker, "bl_get", [input, "0"])
+      invoke(mut worker, "bl_slot", [worker.reg, "index"])
+      bind(mut worker, key, key.raw, keys, false, false, worker.reg)
+    end
+  end
+end
+
+export func closeGroup(mut s: State, mut worker: State, group: Group)
+  let kind = worker.result.kind
+
+  if kind !== "void"
+    keep(mut worker, worker.result)
+    store(mut worker, "out", worker.result.code)
+  end
+
+  exitCode(mut worker, "0")
+  finish(mut worker)
+  joinWorker(mut s, worker)
+
+  if group.settled
+    const index = outcome(mut s.decls, kind, group.at)
+
+    kind = s.decls[index].key
+
+    settledCases(mut s, [index], group.name, false)
+  end
+
+  let result = "0"
+  let output = "0"
+
+  if kind !== "void"
+    checkContainer(group.at, kind)
+    invoke(mut s, "bl_new", [managed(kind) ? "1" : "0", group.count])
+
+    result = s.reg
+
+    watch(mut s, result)
+    invoke(mut s, "bl_data", [result])
+
+    output = s.reg
+  end
+
+  submit(
+    mut s, group.at, group.name, group.name + "_inputs", output, group.count, "0", group.limit
+  )
+
+  if group.source.kind !== "Range"
+    drop(mut s, group.source)
+  end
+
+  if kind === "void"
+    s.result = value("void", "0")
+  else
+    take(mut s, kind + "[]", result)
+  end
+end

@@ -1,0 +1,335 @@
+import "std:bytes" { fromText, joinBytes, pack }
+import "std:internal" { inflatePDF }
+import "std:io" { fail }
+import "std:math" { min, quotient }
+
+import "./pdfsyntax" {
+  PDFScan, PDFValue, pdfDict, pdfInt, pdfList, pdfNeed, pdfNumber, pdfSpace, pdfToken, pdfValue
+}
+import "./text" { digitValue }
+
+type Location
+  offset: int
+  generation: int
+end
+
+export type PDFFile
+  data: bytes
+  index: Location[by int]
+  root: PDFValue
+  remaining: int = 67108864
+end
+
+func crossReference(data: bytes): int
+  let last = data.length
+
+  while last > 0 && pdfSpace(data[last - 1])
+    last -= 1
+  end
+
+  if last < 20 || data.slice(0, 5) !== fromText("%PDF-") ||
+    data.slice(last - 5, last) !== fromText("%%EOF")
+    fail("Expected a complete PDF file.")
+  end
+
+  const marker = fromText("startxref")
+
+  let at = last - 14
+
+  while at >= 0 && at >= last - 1024
+    if data[at] === 115 && data.slice(at, at + 9) === marker
+      let scan = PDFScan(data: data, pos: at + 9)
+
+      const offset = pdfNumber(mut scan)
+
+      if offset >= at
+        fail("Invalid PDF cross-reference position.")
+      end
+
+      return offset
+    end
+
+    at -= 1
+  end
+
+  fail("Missing PDF cross-reference table.")
+
+  return 0
+end
+
+export func pdfOpen(data: bytes): PDFFile
+  const at = crossReference(data)
+
+  let scan = PDFScan(data: data, pos: at)
+
+  const header = pdfToken(mut scan)
+
+  if header.kind !== "word" || header.word !== "xref"
+    fail("Expected a classic PDF cross-reference table.")
+  end
+
+  let index: Location[by int] = []
+  let entries = 0
+
+  while true
+    const token = pdfToken(mut scan)
+
+    if token.kind === "word" && token.word === "trailer"
+      break
+    end
+
+    const start = pdfInt(token)
+    const count = pdfNumber(mut scan)
+
+    entries += count
+
+    if count === 0 || entries > 262144
+      fail("Invalid or excessive PDF reference count.")
+    end
+
+    for i of 0..<count
+      const offset = pdfNumber(mut scan)
+      const generation = pdfNumber(mut scan)
+      const state = pdfToken(mut scan)
+
+      if state.kind !== "word" || (state.word !== "f" && state.word !== "n") || generation > 65535
+        fail("Invalid PDF reference entry.")
+      end
+
+      if state.word === "n"
+        if index.has?(start + i) || offset >= at
+          fail("Duplicate or invalid PDF object position.")
+        end
+
+        mut index.setAt(start + i, Location(offset: offset, generation: generation))
+      end
+    end
+  end
+
+  const trailer = pdfValue(mut scan)
+  const fields = pdfDict(trailer)
+
+  if fields.has?("Encrypt")
+    fail("Encrypted PDFs are unsupported.")
+  end
+
+  if fields.has?("Prev") || fields.has?("XRefStm")
+    fail("Incremental or hybrid PDF references are unsupported.")
+  end
+
+  if !fields.has?("Root")
+    fail("Missing PDF catalog.")
+  end
+
+  return PDFFile(data: data, index: index, root: fields["Root"])
+end
+
+export func resolved(file: PDFFile, value: PDFValue): PDFValue
+  if value.kind !== "ref"
+    return value
+  end
+
+  if !file.index.has?(value.id)
+    fail("Missing PDF object.")
+  end
+
+  const location = file.index[value.id]
+
+  let input = PDFScan(data: file.data, pos: location.offset)
+
+  const id = pdfNumber(mut input)
+  const generation = pdfNumber(mut input)
+
+  if id !== value.id || generation !== value.generation || generation !== location.generation
+    fail("PDF object number or generation disagrees with the reference.")
+  end
+
+  pdfNeed(mut input, "obj")
+
+  const item = pdfValue(mut input)
+  const next = pdfToken(mut input)
+
+  if next.kind !== "word" || (next.word !== "endobj" && next.word !== "stream")
+    fail("Unexpected data after a PDF object.")
+  end
+
+  return item
+end
+
+func byteGroup(mut values: int[], n: int, bytes: int)
+  if n > 0xffffffff
+    fail("Invalid ASCII85 group.")
+  end
+
+  mut values.push(quotient(n, 0x1000000))
+
+  if bytes > 1
+    mut values.push(quotient(n, 0x10000) % 256)
+  end
+
+  if bytes > 2
+    mut values.push(quotient(n, 256) % 256)
+  end
+
+  if bytes > 3
+    mut values.push(n % 256)
+  end
+end
+
+func asciiStream(data: bytes, hex: bool): bytes
+  let parts: bytes[] = []
+  let values: int[] = []
+  let count = 0
+  let value = 0
+
+  for i of 0..<data.length
+    const c = data[i]
+
+    if pdfSpace(c)
+      continue
+    end
+
+    if values.length >= 8192
+      mut parts.push(pack(values))
+
+      values = []
+    end
+
+    if hex
+      if c === 62
+        if count > 0
+          mut values.push(value * 16)
+        end
+
+        mut parts.push(pack(values))
+
+        return joinBytes(parts)
+      end
+
+      const digit = digitValue(c)
+
+      if digit < 0
+        fail("Invalid ASCIIHex stream.")
+      end
+
+      if count === 0
+        value = digit
+        count = 1
+      else
+        mut values.push(value * 16 + digit)
+
+        count = 0
+      end
+    else if c === 126 && i + 1 < data.length && data[i + 1] === 62
+      if count === 1
+        fail("Incomplete ASCII85 group.")
+      end
+
+      if count > 0
+        for j of count..<5
+          value = value * 85 + 84
+        end
+
+        byteGroup(mut values, value, count - 1)
+      end
+
+      mut parts.push(pack(values))
+
+      return joinBytes(parts)
+    else if c === 122 && count === 0
+      byteGroup(mut values, 0, 4)
+    else if c >= 33 && c <= 117
+      value = value * 85 + c - 33
+      count += 1
+
+      if count === 5
+        byteGroup(mut values, value, 4)
+
+        count = 0
+        value = 0
+      end
+    else
+      fail("Invalid ASCII85 stream.")
+    end
+  end
+
+  fail("Missing PDF stream end marker.")
+
+  return data
+end
+
+export func pdfStream(mut file: PDFFile, value: PDFValue): bytes
+  const object = resolved(file, value)
+  const fields = pdfDict(object)
+
+  if fields.has?("F") || !fields.has?("Length")
+    fail("Expected a self-contained PDF stream with a declared length.")
+  end
+
+  const length = pdfInt(resolved(file, fields["Length"]))
+
+  let input = PDFScan(data: file.data, pos: object.stop)
+
+  pdfNeed(mut input, "stream")
+
+  if input.pos < file.data.length && file.data[input.pos] === 13
+    input.pos += 1
+  end
+
+  if input.pos >= file.data.length || file.data[input.pos] !== 10
+    fail("Expected a PDF stream line break.")
+  end
+
+  const start = input.pos + 1
+  const stop = start + length
+
+  if length > 16777216 || length > file.remaining || stop > file.data.length
+    fail("Invalid PDF stream size or extraction limit exceeded.")
+  end
+
+  input.pos = stop
+
+  pdfNeed(mut input, "endstream")
+  pdfNeed(mut input, "endobj")
+
+  let data = file.data.slice(start, stop)
+  let filters: PDFValue[] = []
+
+  if fields.has?("Filter")
+    const filter = resolved(file, fields["Filter"])
+
+    if filter.kind === "array"
+      filters = pdfList(filter)
+    else
+      mut filters.push(filter)
+    end
+  end
+
+  if filters.length > 4 || fields.has?("DecodeParms")
+    fail("Unsupported PDF filter options.")
+  end
+
+  file.remaining -= data.length
+
+  for filter of filters
+    if filter.kind !== "name"
+      fail("Expected a PDF filter name.")
+    end
+
+    if filter.word === "FlateDecode"
+      data = inflatePDF(data, min(file.remaining, 16777216))
+    else if filter.word === "ASCII85Decode" || filter.word === "ASCIIHexDecode"
+      data = asciiStream(data, filter.word === "ASCIIHexDecode")
+    else
+      fail("Unsupported PDF text compression.")
+    end
+
+    file.remaining -= data.length
+
+    if file.remaining < 0
+      fail("PDF stream extraction limit exceeded.")
+    end
+  end
+
+  return data
+end

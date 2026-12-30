@@ -1,0 +1,127 @@
+import "std:fs" { listDir, pathKind, rewriteTextFile }
+import "std:io" { fail, readText, write }
+import "std:process" { exit }
+import "std:text" { endsWith, startsWith }
+
+import "../project/input" { readSource }
+import "../project/manifest" { child, insert }
+import "../syntax/format" { formatSource }
+
+type Edit
+  path: text
+  before: text
+  after: text
+end
+
+func collectFiles(path: text, level: int, mut paths: text[])
+  const kind = pathKind(path)
+
+  if kind === "file" && endsWith(path, ".blast")
+    mut paths.push(path)
+
+    return
+  end
+
+  if kind !== "directory"
+    if level === 0
+      fail("Choose a regular .blast file or a source directory.")
+    end
+
+    return
+  end
+
+  if level >= 48
+    fail("Directory nesting limit reached during formatting.")
+  end
+
+  let names: text[] = []
+
+  for name of listDir(path)
+    if !startsWith(name, ".") && name !== "out" && name !== "node_modules"
+      insert(mut names, name)
+    end
+  end
+
+  for name of names
+    collectFiles(child(path, name), level + 1, mut paths)
+  end
+end
+
+export func formatFiles(args: text[])
+  const usage = "Use blast fmt [--check|--stdout] file-or-directory... or blast fmt -."
+  const option = args.length > 1 ? args[1] : ""
+
+  if option === "--help" || option === "-h"
+    print(usage)
+
+    return
+  end
+
+  const preview = option === "--stdout" || option === "-"
+  const check = option === "--check"
+  const first = check || option === "--stdout" ? 2 : 1
+
+  if first >= args.length || (preview && args.length !== first + 1)
+    fail(usage)
+  end
+
+  if preview
+    const path = args[first]
+
+    if path !== "-" && pathKind(path) !== "file"
+      fail("Choose one regular source file or - for standard input.")
+    end
+
+    write(formatSource(readSource(path, path), path))
+
+    return
+  end
+
+  let paths: text[] = []
+  let i = first
+
+  while i < args.length
+    collectFiles(args[i], 0, mut paths)
+
+    i += 1
+  end
+
+  if paths.length === 0
+    fail("No Blast source files found.")
+  end
+
+  // Finish scanning every input before changing any file.
+  let edits: Edit[] = []
+  let seen: bool[by text] = []
+
+  for path of paths
+    if seen.has(path)
+      continue
+    end
+
+    mut seen.setAt(path, true)
+
+    const before = readSource(path, path)
+    const after = formatSource(before, path)
+
+    if before !== after
+      mut edits.push(Edit(path: path, before: before, after: after))
+    end
+  end
+
+  for edit of edits
+    if !check
+      if pathKind(edit.path) !== "file" || readText(edit.path) !== edit.before
+        fail("Source changed during formatting. Review the file and retry.")
+      end
+
+      rewriteTextFile(edit.path, edit.after)
+    end
+
+    print(edit.path)
+  end
+
+  if check && edits.length > 0
+    exit(1)
+  end
+end

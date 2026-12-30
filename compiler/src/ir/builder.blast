@@ -1,259 +1,506 @@
-import { byteLength, split } from "std:text";
-import { Calculation } from "../check/hints";
-import { exact, suffix } from "../check/numbers";
-import { Decl, managed } from "../check/symbols";
-import { Source } from "../project/modules";
-import { Token, complain } from "../syntax/diagnostics";
-import { escaped } from "../syntax/lexer";
+import "std:text" { byteAt, split, startsWith }
+
+import "../check/hints" { Calculation }
+import "../check/numbers" { exact, suffix }
+import "../check/parameters" { label as typeName }
+import "../check/presence" { Presence }
+import "../check/references" { Reference, variable }
+import "../check/symbols" { Decl, enumIndex, managed, tagged }
+import "../project/modules" { Source }
+import "../syntax/diagnostics" { Token, complain }
+import "./program" { Data, Instruction, Routine, Slot, Unit, emptyUnit, routine }
 
 export type Value
-  kind: string;
-  code: string;
-  place: string;
-  owned: bool;
-  numerator: int;
-  denominator: int;
+  kind: text
+  code: text
+  place: text = ""
+  owned: bool = false
+  numerator: int = 0
+  denominator: int = 0
+  optionalLocal: int = -1
+  proof: Presence? = nil
 end
 
 export type Local
-  name: string;
-  kind: string;
-  slot: string;
-  editable: bool;
-  release: bool;
-  original: string;
+  name: text
+  kind: text
+  declaration: Token?
+  slot: text
+  editable: bool
+  release: bool
+  original: text
 end
 
 export type Loop
-  isBlock: bool;
-  step: string;
-  exit: string;
-  depth: int;
-  exclusive: string = "";
+  isBlock: bool
+  step: text
+  exit: text
+  depth: int
+  exclusive: text = ""
 end
 
 export type Options
-  core: bool;
-  testing: bool;
-  challenge: bool;
-  source: string;
-  minimum: int;
-  bounded: bool = false;
-  suggest: bool = false;
-  json: bool = false;
+  core: bool
+  testing: bool
+  challenge: bool
+  source: text
+  minimum: int
+  unwind: bool = false
+  bounded: bool = false
+  suggest: bool = false
+  indexed: bool = false
+  json: bool = false
 end
 
 export type State
-  src: Source;
-  decls: Decl[];
-  locals: Local[];
-  loops: Loop[];
-  serial: int;
-  result: Value;
-  prefix: string;
-  options: Options;
-  globals: string;
-  constants: string[];
-  slots: string;
-  output: string;
-  returns: string;
-  depth: int;
-  exits: bool;
-  here: string;
-  reg: string;
-  location: string;
-  mutableCall: bool;
-  receiver: bool;
-  inTest: bool;
-  effects: int;
-  analyze: int;
-  calculations: Calculation[];
-  threaded: bool = false;
-  measured: bool = false;
-  crypto: bool = false;
-  canAwait: bool = false;
-  taskWords: int = 0;
+  src: Source
+  decls: Decl[]
+  locals: Local[]
+  known: int[]
+  loops: Loop[]
+  serial: int = 0
+  result: Value
+  prefix: text
+  options: Options
+  unit: Unit
+  body: Routine
+  constants: int[by text]
+  encoders: text[]
+  decoders: text[]
+  returns: text = ""
+  depth: int = 0
+  exits: bool = false
+  reg: text = ""
+  location: text = ""
+  mutableCall: bool = false
+  receiver: bool = false
+  inTest: bool = false
+  effects: int = 0
+  analyze: int = -1
+  calculations: Calculation[]
+  references: Reference[]
+  threaded: bool = false
+  measured: bool = false
+  crypto: bool = false
+  readers: int = 0
+  canAwait: bool = false
+  taskWords: int = 0
+  roots: int[by text]
+  protected: bool = false
+  assertion: text = "asserted"
 end
 
-export func value(kind: string, code: string): Value
-  return Value(kind: kind, code: code, place: "", owned: false, numerator: 0, denominator: 0);
+export func value(kind: text, code: text): Value
+  return Value(kind, code)
 end
 
-export func produced(kind: string, code: string): Value
-  return Value(kind: kind, code: code, place: "", owned: managed(kind), numerator: 0, denominator: 0);
+export func produced(kind: text, code: text): Value
+  return Value(kind, code, owned: managed(kind))
 end
 
-export func state(src: Source, decls: Decl[], prefix: string, options: Options): State
-  let locals: Local[] = [];
-  let loops: Loop[] = [];
-  let constants: string[] = [];
-  let calculations: Calculation[] = [];
-  return State(analyze: -1, calculations: calculations, src: src, decls: decls, locals: locals, loops: loops, serial: 0, result: value("", ""), prefix: prefix, options: options, globals: "", constants: constants, slots: "", output: "", returns: "", depth: 0, exits: false, here: "entry", reg: "", location: "", mutableCall: false, receiver: false, inTest: false, effects: 0);
+export func state(src: Source, decls: Decl[], prefix: text, options: Options): State
+  return State(
+    src,
+    decls,
+    prefix,
+    options,
+    result: value("", ""),
+    unit: emptyUnit(),
+    body: routine("", []),
+    locals: [],
+    known: [],
+    loops: [],
+    constants: [],
+    encoders: [],
+    decoders: [],
+    calculations: [],
+    references: [],
+    roots: []
+  )
 end
 
-export func requireType(t: Token, actual: string, expected: string)
-  if (actual !== expected)
-    complain(t, "Expected " + expected + ". Got " + actual + ".");
-  end
-end
-
-export func local(s: State, name: string): int
-  let i = s.locals.length - 1;
-  while (i >= 0)
-    if (s.locals[i].name === name)
-      return i;
+export func requireType(t: Token, actual: text, expected: text)
+  if actual !== expected
+    if actual === expected + "?"
+      complain(
+        t,
+        "BLAST_OPTIONAL Expected " + typeName(expected) + ". Handle the missing value or supply a fallback with ??."
+      )
     end
-    i -= 1;
+
+    if typeName(actual) !== typeName(expected)
+      complain(t, "Expected " + typeName(expected) + ". Got " + typeName(actual) + ".")
+    end
+
+    complain(t, "Expected " + expected + ". Got " + actual + ".")
   end
-  return -1;
 end
 
-export func line(mut s: State, instruction: string)
-  s.output += "  ";
-  s.output += instruction;
-  s.output += "\n";
+export func local(s: State, name: text): int
+  let i = s.locals.length - 1
+
+  while i >= 0
+    if s.locals[i].name === name
+      return i
+    end
+
+    i -= 1
+  end
+
+  return -1
 end
 
-export func emit(mut s: State, instruction: string)
-  s.reg = "%t" + string(s.serial);
-  s.serial += 1;
-  line(mut s, s.reg + " = " + instruction);
+export func op(mut s: State, name: text, args: text[])
+  s.reg = "r" + text(s.serial)
+  s.serial += 1
+
+  mut s.body.steps.push(Instruction(op: name, result: s.reg, args))
+end
+
+export func invoke(mut s: State, name: text, args: text[])
+  s.reg = "r" + text(s.serial)
+  s.serial += 1
+
+  mut s.body.steps.push(Instruction(op: "call", target: name, result: s.reg, args))
+end
+
+export func effect(mut s: State, name: text, args: text[])
+  mut s.body.steps.push(Instruction(op: "call", target: name, args))
+end
+
+export func store(mut s: State, address: text, word: text)
+  mut s.body.steps.push(Instruction(op: "store", args: [address, word]))
+end
+
+export func stack(mut s: State, name: text, count: int)
+  mut s.body.slots.push(Slot(name, words: count))
 end
 
 export func slot(mut s: State)
-  s.reg = "%v" + string(s.serial);
-  s.serial += 1;
-  s.slots += "  " + s.reg + " = alloca i64\n";
+  s.reg = "v" + text(s.serial)
+  s.serial += 1
+
+  stack(mut s, s.reg, 1)
 end
 
-export func bind(mut s: State, t: Token, name: string, kind: string, editable: bool, release: bool, address: string)
-  if (local(s, name) >= 0)
-    complain(t, "BLAST_NAME The local name " + name + " is already bound.");
+// Values referenced by a suspended caller must survive. Only owners in
+// the unwound frames are released. A tagged root follows a writable slot.
+func updateRoot(mut s: State, name: text, word: text, address: bool)
+  if !s.options.unwind || s.body.slots.length === 0 || s.body.slots[0].name !== "frame"
+    return
   end
-  mut s.locals.push(Local(name: name, kind: kind, slot: address, editable: editable, release: release && managed(kind), original: name));
+
+  if name === "0" || startsWith(name, "&")
+    return
+  end
+
+  if !s.roots.has(name)
+    if word === "0"
+      return
+    end
+
+    mut s.roots.setAt(name, s.roots.length)
+  end
+
+  const saved = s.reg
+
+  op(mut s, "offset", ["roots", text(s.roots[name])])
+
+  const entry = s.reg
+
+  if address
+    op(mut s, "add", [word, "1"])
+    store(mut s, entry, s.reg)
+  else
+    store(mut s, entry, word)
+  end
+
+  s.reg = saved
+end
+
+export func watch(mut s: State, name: text)
+  updateRoot(mut s, name, name, false)
+end
+
+export func watchSlot(mut s: State, name: text)
+  updateRoot(mut s, name, name, true)
+end
+
+export func forget(mut s: State, name: text)
+  updateRoot(mut s, name, "0", false)
+end
+
+export func take(mut s: State, kind: text, code: text)
+  s.result = produced(kind, code)
+
+  if s.result.owned
+    watch(mut s, code)
+  end
+end
+
+export func finish(mut s: State)
+  if s.roots.length > 0
+    let enter = s.body.steps[0]
+
+    enter.target = "bl_enter_protected"
+
+    mut enter.args.push("roots")
+    mut enter.args.push(text(s.roots.length))
+    mut s.body.steps.setAt(0, enter)
+    stack(mut s, "roots", s.roots.length)
+
+    s.roots = []
+  end
+
+  if s.taskWords > 0
+    stack(mut s, "taskScratch", s.taskWords)
+
+    s.taskWords = 0
+  end
+
+  mut s.unit.routines.push(s.body)
+end
+
+export func exitCode(mut s: State, code: text)
+  mut s.body.steps.push(Instruction(op: "return", args: [code]))
+end
+
+export func unreachable(mut s: State)
+  mut s.body.steps.push(Instruction(op: "stop", args: []))
+end
+
+export func bind(
+  mut s: State,
+  t: Token,
+  name: text,
+  kind: text,
+  editable: bool,
+  release: bool,
+  address: text
+)
+  if local(s, name) >= 0
+    complain(t, "BLAST_NAME The local name " + name + " is already bound.")
+  end
+
+  if release && managed(kind)
+    watchSlot(mut s, address)
+  end
+
+  let declaration: Token? = nil
+
+  if s.options.indexed && name === t.raw
+    declaration = t
+
+    mut s.references.push(variable(t, t, kind))
+  end
+
+  mut s.locals.push(Local(
+    name,
+    kind,
+    declaration,
+    slot: address,
+    editable,
+    release: release && managed(kind),
+    original: name
+  ))
 end
 
 export func keep(mut s: State, x: Value)
-  if (managed(x.kind) && !x.owned)
-    line(mut s, "call void @bl_keep(i64 " + x.code + ")");
+  if x.owned
+    forget(mut s, x.code)
+  else if managed(x.kind)
+    effect(mut s, "bl_keep", [x.code])
   end
 end
 
 export func drop(mut s: State, x: Value)
-  if (x.owned)
-    line(mut s, "call void @bl_drop(i64 " + x.code + ")");
+  if x.owned
+    forget(mut s, x.code)
+    effect(mut s, "bl_drop", [x.code])
   end
 end
 
-export func releaseAt(mut s: State, p: string)
-  emit(mut s, "load i64, ptr " + p);
-  line(mut s, "call void @bl_drop(i64 " + s.reg + ")");
+export func releaseAt(mut s: State, p: text)
+  op(mut s, "load", [p])
+  effect(mut s, "bl_drop", [s.reg])
 end
 
 export func releaseTo(mut s: State, depth: int)
-  let i = s.locals.length;
-  while (i > depth)
-    i -= 1;
-    if (s.locals[i].release)
-      releaseAt(mut s, s.locals[i].slot);
+  let i = s.locals.length
+
+  while i > depth
+    i -= 1
+
+    if s.locals[i].release
+      forget(mut s, s.locals[i].slot)
+      releaseAt(mut s, s.locals[i].slot)
     end
   end
 end
 
 export func restore(mut s: State, depth: int)
-  releaseTo(mut s, depth);
-  while (s.locals.length > depth)
-    mut s.locals.dropLast();
+  releaseTo(mut s, depth)
+
+  if s.locals.length > depth && !s.known.empty?
+    s.known = s.known.select { |id| id < depth }
+  end
+
+  while s.locals.length > depth
+    mut s.locals.dropLast()
   end
 end
 
-export func writable(mut s: State, place: string)
-  const parts = split(place, ".");
-  s.reg = parts[0];
-  let i = 1;
-  while (i < parts.length)
-    emit(mut s, "call ptr @bl_field(ptr " + s.reg + ", i64 " + parts[i] + ")");
-    i += 1;
+export func writable(mut s: State, place: text)
+  const parts = split(place, ".")
+
+  s.reg = parts[0]
+
+  let i = 1
+
+  while i < parts.length
+    invoke(mut s, "bl_writable_at", ["frame", s.location, s.reg, parts[i]])
+
+    i += 1
   end
 end
 
-export func stringConstant(mut s: State, text: string)
-  let i = 0;
-  while (i < s.constants.length && s.constants[i] !== text)
-    i += 1;
-  end
-  const name = s.prefix + "str" + string(i);
-  if (i === s.constants.length)
-    mut s.constants.push(text);
-    const n = byteLength(text);
-    const shape = "[" + string(n + 1) + " x i8]";
-    const length = string(n);
-    s.globals += name + " = private unnamed_addr constant {i64,i64,i64,i64," + shape + "} {i64 -1,i64 " + length + ",i64 " + length + ",i64 -1," + shape + " c\"" + escaped(text) + "\\00\"}, align 8\n";
-  end
-  s.reg = "ptrtoint (ptr " + name + " to i64)";
-end
+export func stringConstant(mut s: State, text: text)
+  let i = s.constants.getOr(text, -1)
 
-export func frameSlots(s: State): string
-  if (s.taskWords === 0)
-    return s.slots;
-  end
-  return s.slots + "  %taskScratch = alloca [" + string(s.taskWords) + " x i64]\n";
-end
+  if i < 0
+    i = s.constants.length
 
-export func siteIn(mut s: State, t: Token, frame: string)
-  const label = s.prefix + "site" + string(s.serial);
-  s.serial += 1;
-  stringConstant(mut s, t.file);
-  s.globals += label + " = private constant %Site {i64 " + s.reg + ",i64 " + string(t.line) + ",i64 " + string(t.column) + "}\n";
-  s.location = "ptr " + frame + ", ptr " + label;
+    mut s.constants.setAt(text, i)
+    mut s.unit.data.push(Data(name: s.prefix + "str" + text(i), kind: "text", text))
+  end
+
+  s.reg = "&" + s.prefix + "str" + text(i)
 end
 
 export func site(mut s: State, t: Token)
-  siteIn(mut s, t, "%frame");
+  const label = s.prefix + "site" + text(s.serial)
+
+  s.serial += 1
+
+  stringConstant(mut s, t.file)
+
+  mut s.unit.data.push(Data(
+    name: label,
+    kind: "site",
+    text: s.reg,
+    line: t.line,
+    column: t.column
+  ))
+
+  s.location = "&" + label
 end
 
-export func jump(mut s: State, label: string)
-  line(mut s, "br label %" + label);
+export func jump(mut s: State, label: text)
+  mut s.body.steps.push(Instruction(op: "jump", target: label, args: []))
 end
 
-export func mark(mut s: State, label: string)
-  s.output += label + ":\n";
-  s.here = label;
+export func mark(mut s: State, label: text)
+  mut s.body.steps.push(Instruction(op: "label", target: label, args: []))
 end
 
-export func branchTo(mut s: State, condition: string, yes: string, no: string)
-  emit(mut s, "icmp ne i64 " + condition + ", 0");
-  line(mut s, "br i1 " + s.reg + ", label %" + yes + ", label %" + no);
+export func branchTo(mut s: State, condition: text, yes: text, no: text)
+  mut s.body.steps.push(Instruction(op: "branch", args: [condition], target: yes, otherwise: no))
 end
 
-export func target(s: State, index: int): string
-  if (s.options.core)
-    return "@" + s.decls[index].name;
+// Check counts before allocating a result or starting any worker. Only
+// positive integer literals have a canonical operand starting in 1..9.
+export func requirePositive(mut s: State, at: Token, word: text, error: text)
+  site(mut s, at)
+
+  const first = byteAt(word, 0)
+
+  if first >= 49 && first <= 57
+    return
   end
-  return "@blast.f" + string(index);
+
+  const tag = text(s.serial)
+
+  op(mut s, "slt", ["0", word])
+  branchTo(mut s, s.reg, "positive" + tag, "invalidCount" + tag)
+  mark(mut s, "invalidCount" + tag)
+  effect(mut s, "bl_error", ["frame", s.location, error, "0"])
+  unreachable(mut s)
+  mark(mut s, "positive" + tag)
+end
+
+export func target(s: State, index: int): text
+  if s.options.core
+    const name = s.decls[index].name
+
+    if startsWith(name, "rt_") || startsWith(name, "bl_")
+      return name
+    end
+
+    return "core_f" + text(index)
+  end
+
+  return "blast_f" + text(index)
+end
+
+export func recordLayout(core: bool, index: int): text
+  return (core ? "core_layout" : "layout") + text(index)
+end
+
+export func includeReaders(mut s: State, level: int)
+  if s.readers < level
+    s.readers = level
+  end
 end
 
 export func display(mut s: State, t: Token, x: Value)
-  if (x.kind === "string")
-    s.result = x;
-    return;
+  const enumeration = enumIndex(s.decls, x.kind)
+
+  if enumeration >= 0 && tagged(s.decls[enumeration])
+    invoke(mut s, "bl_get", [x.code, "0"])
+    drop(mut s, x)
+
+    s.result = value("text", s.reg)
+
+    return
   end
-  if (x.kind === "int")
-    emit(mut s, "call i64 @bl_int_text(i64 " + x.code + ")");
-  else if (x.kind === "bool")
-    emit(mut s, "call i64 @bl_bool(ptr null, ptr null, i64 " + x.code + ")");
-  else if (exact(x.kind))
-    emit(mut s, "call i64 @bl_decimal_text(i64 " + x.code + ")");
-    drop(mut s, x);
-    const label = suffix(x.kind);
-    if (label !== "")
-      const out = s.reg;
-      stringConstant(mut s, label);
-      emit(mut s, "call i64 @bl_concat(i64 " + out + ", i64 " + s.reg + ")");
-      line(mut s, "call void @bl_drop(i64 " + out + ")");
+
+  if x.kind === "text" || enumeration >= 0
+    s.result = x
+    s.result.kind = "text"
+    s.result.place = ""
+
+    return
+  end
+
+  if x.kind === "Range"
+    invoke(mut s, "rt_rangeText", ["0", "0", x.code])
+    drop(mut s, x)
+  else if x.kind === "Error"
+    invoke(mut s, "bl_get", [x.code, "1"])
+    invoke(mut s, "bl_keep", [s.reg])
+    drop(mut s, x)
+  else if x.kind === "int"
+    invoke(mut s, "bl_int_text", [x.code])
+  else if x.kind === "float"
+    invoke(mut s, "bl_show_float", [x.code])
+  else if x.kind === "bool"
+    invoke(mut s, "bl_bool", ["0", "0", x.code])
+  else if exact(x.kind)
+    invoke(mut s, "bl_decimal_text", [x.code])
+    drop(mut s, x)
+
+    const label = suffix(x.kind)
+
+    if label !== ""
+      const out = s.reg
+
+      stringConstant(mut s, label)
+      invoke(mut s, "bl_concat", [out, s.reg])
+      effect(mut s, "bl_drop", [out])
     end
   else
-    complain(t, "Expected an integer, string, decimal, metric quantity or boolean.");
+    complain(t, "Expected a printable value such as text, int, decimal, float or bool.")
   end
-  s.result = produced("string", s.reg);
+
+  take(mut s, "text", s.reg)
 end

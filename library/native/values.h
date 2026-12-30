@@ -1,0 +1,270 @@
+// Layout -1 and -2 hold UTF-8 and raw bytes. Layouts 0 and 1 hold
+// unowned and owned words. Records carry a per-field ownership bitmap.
+typedef struct {
+  Word owners, length, capacity, layout;
+} Buffer;
+
+static _Atomic Word allocations, copies, live;
+
+static inline Buffer *buffer(Word value) {
+  return (Buffer *)(intptr_t)value;
+}
+
+static inline void count(_Atomic Word *counter, Word change) {
+  if (audit) atomic_fetch_add_explicit(counter, change, memory_order_relaxed);
+}
+
+Word rt_heapAllocs(SITE) { return atomic_load_explicit(&allocations, memory_order_relaxed); }
+Word rt_bufferCopies(SITE) { return atomic_load_explicit(&copies, memory_order_relaxed); }
+Word rt_liveObjects(SITE) { return atomic_load_explicit(&live, memory_order_relaxed); }
+
+Word rt_blackBox(SITE, Word input) {
+  __asm__ volatile ("" : "+r"(input) :: "memory");
+  return input;
+}
+
+static _Noreturn void no_memory(void) {
+  static const char error[] = "BLAST_MEMORY allocation\n";
+
+  (void)write(2, error, sizeof(error) - 1);
+  _Exit(70);
+}
+
+Word bl_finish(void) {
+  stop_workers();
+
+  if (audit && atomic_load(&live) != 0) {
+    static const char error[] = "BLAST_MEMORY live objects\n";
+
+    (void)write(2, error, sizeof(error) - 1);
+    return 70;
+  }
+
+  return 0;
+}
+
+Word bl_data(Word value) { return WORD(buffer(value) + 1); }
+Word bl_len(Word value) { return buffer(value)->length; }
+Word bl_slot(Word value, Word index) { return bl_data(value) + index * 8; }
+Word bl_get(Word value, Word index) { return PTR(bl_data(value))[index]; }
+
+Word bl_put(Word value, Word index, Word item) {
+  PTR(bl_data(value))[index] = item;
+  return 0;
+}
+
+static size_t byte_count(Word layout, Word length) {
+  if ((UWord)length > (INT64_MAX - sizeof(Buffer) - 1) / sizeof(Word)) no_memory();
+  return (size_t)length * (layout < 0 ? 1 : sizeof(Word));
+}
+
+Word bl_new(Word layout, Word length) {
+  size_t n = byte_count(layout, length);
+  Buffer *b = layout > 0 ? calloc(1, sizeof(*b) + n + 1) : malloc(sizeof(*b) + n + 1);
+
+  if (!b) no_memory();
+
+  count(&live, 1);
+  count(&allocations, 1);
+  *b = (Buffer){1, length, length, layout};
+  ((Byte *)(b + 1))[n] = 0;
+  return WORD(b);
+}
+
+static bool owned(Word layout, Word index) {
+  return layout == 1 || (layout > 1 && ((const Byte *)(intptr_t)layout)[index]);
+}
+
+static inline Word owners(Buffer *b) {
+  return threaded ? __atomic_load_n(&b->owners, __ATOMIC_ACQUIRE) : b->owners;
+}
+
+Word bl_keep(Word value) {
+  Buffer *b = buffer(value);
+
+  if (!b || owners(b) < 0) return value;
+
+  if (threaded) __atomic_fetch_add(&b->owners, 1, __ATOMIC_RELAXED);
+  else ++b->owners;
+
+  return value;
+}
+
+// A closure can capture another closure of the very same type. Release
+// arbitrary chains without recursion or a second allocation. Only the
+// last owner can reuse a dead buffer's capacity as a link.
+static Buffer *release_to(Buffer *pending, Word value) {
+  Buffer *b = buffer(value);
+
+  if (!b || owners(b) < 0) return pending;
+
+  Word prior = threaded ? __atomic_fetch_sub(&b->owners, 1, __ATOMIC_ACQ_REL) : b->owners--;
+
+  if (prior != 1) return pending;
+
+  b->capacity = WORD(pending);
+  return b;
+}
+
+Word bl_drop(Word value) {
+  Buffer *pending = release_to(NULL, value);
+
+  while (pending) {
+    Buffer *b = pending;
+    pending = buffer(b->capacity);
+
+    if (b->layout > 0) {
+      for (Word i = 0; i < b->length; ++i) {
+        if (owned(b->layout, i)) pending = release_to(pending, bl_get(WORD(b), i));
+      }
+    }
+
+    count(&live, -1);
+    free(b);
+  }
+
+  return 0;
+}
+
+// Growth preserves exclusively owned storage. A copy must retain all
+// managed children before the old owner's reference is released.
+Word bl_reserve(Word address, Word extra) {
+  Word *slot = PTR(address);
+  Word value = *slot;
+  Buffer *b = buffer(value);
+  Word n = b->length;
+  Word capacity = b->capacity;
+  Word layout = b->layout;
+
+  if (extra < 0 || n < 0 || n > capacity || extra > INT64_MAX - n) no_memory();
+
+  Word need = n + extra;
+  Word next = capacity * 2 + 8;
+
+  if (next < need) next = need;
+
+  if (owners(b) == 1) {
+    if (need <= capacity) return value;
+
+    size_t size = sizeof(*b) + byte_count(layout, next) + 1;
+
+    b = realloc(b, size);
+
+    if (!b) no_memory();
+
+    count(&allocations, 1);
+    b->capacity = next;
+    *slot = WORD(b);
+    return *slot;
+  }
+
+  Word copy = bl_new(layout, need > capacity ? next : need);
+  size_t size = byte_count(layout, n);
+
+  count(&copies, 1);
+  buffer(copy)->length = n;
+  memcpy(TEXT(copy), TEXT(value), size);
+  TEXT(copy)[size] = 0;
+  if (layout > 0) {
+    for (Word i = 0; i < n; ++i) {
+      if (owned(layout, i)) bl_keep(bl_get(copy, i));
+    }
+  }
+  *slot = copy;
+  bl_drop(value);
+  return copy;
+}
+
+Word bl_writable_at(SITE, Word address, Word index) {
+  if ((UWord)index >= (UWord)bl_len(*PTR(address))) FAIL(1);
+
+  return bl_slot(bl_reserve(address, 0), index);
+}
+
+Word bl_find_index(Word list, Word index) {
+  return (UWord)index < (UWord)bl_len(list) ? bl_slot(list, index) : 0;
+}
+
+Word bl_last(Word list) {
+  return bl_find_index(list, bl_len(list) - 1);
+}
+
+Word bl_at(SITE, Word list, Word index) {
+  if ((UWord)index >= (UWord)bl_len(list)) FAIL(1);
+
+  return bl_get(list, index);
+}
+
+Word push(SITE, Word address, Word item) {
+  Word list = bl_reserve(address, 1);
+
+  if (buffer(list)->layout == 1) bl_keep(item);
+
+  bl_put(list, buffer(list)->length++, item);
+  return 0;
+}
+
+Word setAt(SITE, Word address, Word index, Word item) {
+  Word list = bl_reserve(address, 0);
+  Word previous = bl_at(HERE, list, index);
+
+  if (buffer(list)->layout == 1) {
+    bl_keep(item);
+    bl_drop(previous);
+  }
+
+  bl_put(list, index, item);
+  return 0;
+}
+
+Word dropLast(SITE, Word address) {
+  Word list = bl_reserve(address, 0);
+  Word item = bl_at(HERE, list, bl_len(list) - 1);
+
+  --buffer(list)->length;
+
+  if (buffer(list)->layout == 1) bl_drop(item);
+
+  return 0;
+}
+
+// Every closure entry has the same calling convention. The managed
+// environment transfers to the closure, while inputs stay with the caller.
+static const Byte function_layout[] = {0, 1};
+// Loader, cached value, failure and state. The loader is cleared when
+// either outcome is published. Identity comparisons never inspect them.
+static const Byte lazy_scalar_layout[] = {1, 0, 1, 0};
+static const Byte lazy_managed_layout[] = {1, 1, 1, 0};
+typedef Word (*FunctionEntry)(Word, Word, Word, Word);
+
+Word bl_function(Word entry, Word environment) {
+  Word function = bl_new(WORD(function_layout), 2);
+  bl_put(function, 0, entry);
+  bl_put(function, 1, environment);
+  return function;
+}
+
+Word bl_invoke(SITE, Word function, Word inputs) {
+  FunctionEntry run = (FunctionEntry)(intptr_t)bl_get(function, 0);
+  return run(HERE, bl_get(function, 1), inputs);
+}
+
+Word bl_equal(Word a, Word b) {
+  if (a == b) return 1;
+  if (!a || !b || bl_len(a) != bl_len(b)) return 0;
+
+  Word layout = buffer(a)->layout;
+
+  if (layout == WORD(function_layout) || layout == WORD(lazy_scalar_layout) ||
+      layout == WORD(lazy_managed_layout)) return 0;
+  if (layout <= 0) return memcmp(TEXT(a), TEXT(b), byte_count(layout, bl_len(a))) == 0;
+
+  for (Word i = 0; i < bl_len(a); ++i) {
+    Word left = bl_get(a, i);
+    Word right = bl_get(b, i);
+
+    if (left != right && (!owned(layout, i) || !bl_equal(left, right))) return 0;
+  }
+
+  return 1;
+}

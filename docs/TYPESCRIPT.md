@@ -1,0 +1,124 @@
+# Writing Blast after TypeScript
+
+Start with `const`, `let`, `name: Type`, `===`, `?.`, `??` and `await`. A newline ends a complete statement. Use `end` to close a function, type, loop or conditional. A short expression in braces can tell a collection what to do with each item.
+
+## Total the paid invoices
+
+Run [invoices.blast](../examples/invoices.blast) from the repository root.
+
+```sh
+./blast examples/invoices.blast
+./blast test --mutate examples/invoices.blast
+```
+
+```blast
+type Invoice
+  customer: text
+  amount: decimal
+  paidOn: text?
+
+  func paid?
+    return this.paidOn.present?
+  end
+end
+
+func paidTotals(invoices: Invoice[]): decimal[by text]
+  return invoices
+    .select { |invoice| invoice.paid? }
+    .groupBy { |invoice| invoice.customer }
+    .mapValues { |items| items.sum { |item| item.amount } }
+end
+
+const invoices: Invoice[] = [
+  {customer: "Oak", amount: 12.50, paidOn: "2026-05-01"},
+  {customer: "Pine", amount: 9.00},
+  {customer: "Elm", amount: 0.00, paidOn: "2026-05-02"},
+  {customer: "Oak", amount: 7.45, paidOn: "2026-05-03"}
+]
+
+printJSON(paidTotals(invoices))
+```
+
+The result is `{"Oak":19.95,"Elm":0}`. Oak paid twice. Pine has no payment date, so it has no entry. Elm paid an invoice for zero.
+
+Read `{ |invoice| invoice.paid? }` as “for each invoice, ask whether it was paid.” The name between the bars belongs to this block. The compiler knows its type from `invoices`. The question mark in `paid?` is part of a method name. The one in `text?` makes a value optional. An omitted optional field starts as `nil`.
+
+The leading dots continue the expression across lines. `groupBy` creates a list for each customer. `mapValues` keeps each customer name and replaces the list with its total. The result type `decimal[by text]` reads as “decimal by text key.” `decimal` keeps these amounts exact. Change the last payment to `7.46` and Oak's total becomes `19.96`.
+
+## Translate a familiar expression
+
+| TypeScript habit | Blast |
+|---|---|
+| `const twice = (n: number) => n * 2` | `const twice = { \|n: int\| n * 2 }` |
+| `values.map(twice)` | `values.map(twice)` |
+| `{ ...task, done: true }` | `task.with(done: true)` |
+| `JSON.parse(raw) as Task` | `parseJSON<Task>(raw)` |
+| `name !== undefined` | `name.present?` |
+| `name === undefined` | `name.nil?` |
+| `Array.isArray(data)` | `data.array?` |
+| `items.filter(x => x.active)` | `items.select { \|x\| x.active }` |
+| `items.map((x, i) => x.price * i)` | `items.map { \|x, i\| x.price * i }` |
+| `orders.flatMap(x => x.lines)` | `orders.flatMap { \|x\| x.lines }` |
+| `items.some(x => x.active)` | `items.any? { \|x\| x.active }` |
+| `items.every(x => x.active)` | `items.all? { \|x\| x.active }` |
+| `items.includes(value)` | `items.contains?(value)` |
+| `items.find(x => x.id === id)?.name ?? "Unknown"` | `items.find { \|x\| x.id === id }?.name ?? "Unknown"` |
+| `const ids: string[] = []` | `const ids: text[] = []` |
+| `import Foo from "./bar"` | `import "./bar" Foo` |
+| `import Card, { label as title } from "./bar"` | `import "./bar" Card, { label as title }` |
+| `import { total as count } from "./orders"` | `import "./orders" { total as count }` |
+| `import { total } from "./orders"` | `import "./orders" { total }` |
+
+The quoted path comes first. If `bar.blast` declares `export default type Widget`, the importer chooses a local name like `Foo` and constructs `Foo(...)`. Unexported declarations stay private. The [module rules](SYNTAX.md#modules-and-comments) keep default and named exports independent.
+
+Import `parseJSON` from `"std:json"`. A [typed read](FILES.md#read-a-typed-value) checks each field at runtime and identifies the path to invalid input. Pass a function to a query by name, as in `values.map(twice)`. A [closure](SYNTAX.md#functions-as-values) can also keep a snapshot of values from its enclosing scope.
+
+Blast uses `nil` for absence. The `name` examples use `text?` and `data` is a JSON value. Missing a key and finding [a JSON `null`](FILES.md#query-a-value) give different answers. Use `const title = user?.name ?? "Guest"` for a fallback or `if const title = user?.name` to use a present name inside a branch.
+
+For a list of optional values, `items.compact` keeps every present value, including `false`, `0` and `""`. Use `orders.filterMap { |order| order.paidOn }` to collect only the dates that exist. [More queries](SYNTAX.md#collections-and-missing-values) work on lists, tables and ranges.
+
+To see a correction, run `./blast check --json tests/ui/queries/filter-arrow.blast`. The [input](../tests/ui/queries/filter-arrow.blast) deliberately uses `filter(n => n > 2)`. The check exits with status 1 and suggests `select { |n| n > 2 }`. An editor gets a fix only when the candidate passes a fresh type check. The source file stays unchanged.
+
+## Keep the values that worked
+
+`await parallel(a(), b())` runs a group and returns results in input order. Use `await parallel.settled(...)` to keep each success or failure. A block lets you work with a collection whose length you learn at runtime.
+
+```blast
+async func quantity(raw: text): int
+  return int(raw)
+end
+
+const input = ["4", "oops", "0", "7"]
+
+input.eachBatch(3) do |batch, index|
+  const jobs = await parallel.settled(batch, limit: 2) { |raw| quantity(raw) }
+
+  const values = jobs
+    .select { |job| job.success? }
+    .map { |job| job.value() }
+
+  const failed = jobs.length - values.length
+
+  printJSON({index, values, failed})
+end
+```
+
+The first batch prints `{"index":0,"values":[4,0],"failed":1}`. The second prints `{"index":1,"values":[7],"failed":0}`. The batch size controls how many items you handle together. The limit caps how many workers run at once, including the caller.
+
+Selecting successes first keeps zero and even a successful `nil` for functions with optional results. Use [match](../examples/settled.blast) to see each error and its position. A group waits for all its workers. Blast has no standalone Promise objects. See [async calls and errors](SYNTAX.md#async-calls-and-errors) for `try`, `catch` and `finally`.
+
+## Change a copy
+
+Use [record updates](SYNTAX.md#update-a-record) to replace selected fields. Use `let` for a value you intend to change. A method that writes to a value requires `mut` at the call site. Lists and records have value semantics.
+
+```blast
+let draft = ["tea", "rice"]
+
+const submitted = draft
+
+mut draft.push("milk")
+
+printJSON({submitted, draft})
+```
+
+The submitted list still contains just tea and rice. Try editing a [record](../examples/player.blast) or walking [one batch at a time](../examples/batches.blast). The [language guide](SYNTAX.md) covers type inference, missing values, methods and modules.

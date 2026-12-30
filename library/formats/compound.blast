@@ -1,0 +1,279 @@
+import "std:bytes" { joinBytes }
+import "std:io" { fail }
+import "std:math" { quotient }
+
+import "./unicode" { utf16 }
+
+// A CFB file addresses ordinary sectors after the header. Small streams
+// instead address 64-byte sectors inside the root storage's mini stream.
+type Allocation
+  table: bytes
+  reserved: int[by int]
+end
+
+type Chain
+  data: bytes
+  reserved: int[by int]
+  table: bytes
+  base: int
+  size: int
+end
+
+type Stream
+  first: int
+  size: int
+end
+
+export type Compound
+  regular: Chain
+  mini: Chain
+  streams: Stream[by text]
+end
+
+func sectorOffset(data: bytes, sector: int, size: int): int
+  const at = (sector + 1) * size
+
+  if at + size > data.length
+    fail("Compound document sector is out of bounds.")
+  end
+
+  return at
+end
+
+func readAllocation(data: bytes, size: int): Allocation
+  const count = data.u32LE(44)
+  const extra = data.u32LE(72)
+  const maximum = quotient(data.length, size) - 1
+  const perSector = quotient(size, 4)
+
+  if count === 0 || count > maximum || count * perSector < maximum ||
+    count + extra > maximum || count > 109 + extra * (perSector - 1)
+    fail("Invalid compound document allocation sizes.")
+  end
+
+  let sectors: int[] = []
+  let reserved: int[by int] = []
+  let next = data.u32LE(68)
+  let at = 76
+  let capacity = 109
+
+  for group of 0..extra
+    if group > 0
+      if reserved.has?(next)
+        fail("Repeated compound document allocation sector.")
+      end
+
+      mut reserved.setAt(next, 0xfffffffc)
+
+      at = sectorOffset(data, next, size)
+      capacity = perSector - 1
+      next = data.u32LE(at + size - 4)
+    end
+
+    for i of 0..<capacity
+      if sectors.length === count
+        break
+      end
+
+      const id = data.u32LE(at + 4 * i)
+
+      if id >= maximum || reserved.has?(id)
+        fail("Invalid or repeated compound document FAT sector.")
+      end
+
+      mut reserved.setAt(id, 0xfffffffd)
+      mut sectors.push(id)
+    end
+  end
+
+  if sectors.length !== count || (extra > 0 && next !== 0xfffffffe)
+    fail("Incomplete compound document allocation table.")
+  end
+
+  let blocks: bytes[] = []
+
+  for id of sectors
+    const start = sectorOffset(data, id, size)
+
+    mut blocks.push(data.slice(start, start + size))
+  end
+
+  const table = joinBytes(blocks)
+
+  for id in reserved
+    const marker = table.u32LE(id * 4)
+
+    // Some Word writers mark a FAT sector as the end of a chain.
+    // Reserve its ID independently so data streams still cannot read it.
+    if marker !== reserved[id] && !(reserved[id] === 0xfffffffd && marker === 0xfffffffe)
+      fail("Compound document allocation marker is inconsistent.")
+    end
+  end
+
+  return Allocation(table: table, reserved: reserved)
+end
+
+// A version 3 directory is the only chain without an explicit byte count.
+// Stop it at the directory budget and reject cycles before copying again.
+func readChain(chain: Chain, first: int, size: int): bytes
+  if size === 0
+    return chain.data.slice(0, 0)
+  end
+
+  if size < -1 || size > chain.data.length - chain.base
+    fail("Compound document stream is larger than its container.")
+  end
+
+  let seen: bool[by int] = []
+  let blocks: bytes[] = []
+  let sector = first
+  let total = 0
+
+  while sector !== 0xfffffffe
+    const offset = chain.base + sector * chain.size
+
+    if offset + chain.size > chain.data.length || sector * 4 + 4 > chain.table.length ||
+      chain.reserved.has?(sector) || seen.has?(sector) || (size >= 0 && total >= size) || (size < 0 && total >= 8 * 1024 * 1024)
+      fail("Invalid, cyclic or oversized compound document chain.")
+    end
+
+    const length = size >= 0 && size - total < chain.size ? size - total : chain.size
+
+    mut seen.setAt(sector, true)
+    mut blocks.push(chain.data.slice(offset, offset + length))
+
+    total += length
+    sector = chain.table.u32LE(sector * 4)
+  end
+
+  if size >= 0 && total !== size
+    fail("Truncated compound document chain.")
+  end
+
+  return joinBytes(blocks)
+end
+
+func entry(directory: bytes, offset: int, version: int): Stream
+  const size = version === 3 ?
+    directory.u32LE(offset + 120) : directory.i64LE(offset + 120)
+
+  if size < 0 || size > 128 * 1024 * 1024
+    fail("Invalid compound document stream size.")
+  end
+
+  return Stream(first: directory.u32LE(offset + 116), size: size)
+end
+
+// Only root-level streams are candidates for the main workbook or text.
+// Walk sibling links iteratively, leaving embedded documents untouched.
+func streamIndex(directory: bytes, version: int): Stream[by text]
+  let streams: Stream[by text] = []
+  let visited: bool[by int] = []
+  let pending = [directory.u32LE(76)]
+
+  while !pending.empty?
+    const id = pending[pending.length - 1]
+
+    mut pending.dropLast()
+
+    if id === 0xffffffff
+      continue
+    end
+
+    const at = id * 128
+
+    if id === 0 || at + 128 > directory.length || visited.has?(id)
+      fail("Invalid or cyclic compound document directory.")
+    end
+
+    mut visited.setAt(id, true)
+    mut pending.push(directory.u32LE(at + 68))
+    mut pending.push(directory.u32LE(at + 72))
+
+    const kind = directory[at + 66]
+
+    if kind === 1
+      continue
+    end
+
+    const length = directory.u16LE(at + 64)
+
+    if kind !== 2 || length < 4 || length > 64 || length % 2 !== 0 ||
+      directory.u16LE(at + length - 2) !== 0
+      fail("Invalid compound document stream entry.")
+    end
+
+    const name = utf16(directory, at, quotient(length, 2) - 1).lowerASCII()
+
+    if streams.has?(name) || name.contains?("\u0000")
+      fail("Duplicate or invalid compound document stream name.")
+    end
+
+    mut streams.setAt(name, entry(directory, at, version))
+  end
+
+  return streams
+end
+
+export func openCompound(data: bytes): Compound
+  if data.length < 512 || data.u32LE(0) !== 0xe011cfd0 || data.u32LE(4) !== 0xe11ab1a1
+    fail("Expected an Office compound document.")
+  end
+
+  const version = data.u16LE(26)
+  const size = version === 3 ? 512 : 4096
+
+  if (version !== 3 && version !== 4) || data.u16LE(28) !== 0xfffe ||
+    data.u16LE(30) !== (version === 3 ? 9 : 12) || data.u16LE(32) !== 6 ||
+    data.u32LE(56) !== 4096 || data.length % size !== 0
+    fail("Unsupported compound document header or sector size.")
+  end
+
+  const allocation = readAllocation(data, size)
+
+  const main = Chain(
+    data: data,
+    table: allocation.table,
+    reserved: allocation.reserved,
+    base: size,
+    size: size
+  )
+
+  const dirSize = version === 3 ? -1 : data.u32LE(40) * size
+
+  if dirSize > 8 * 1024 * 1024
+    fail("The compound document directory exceeds 8 MiB.")
+  end
+
+  const directory = readChain(main, data.u32LE(48), dirSize)
+
+  if directory.length < 128 || directory[66] !== 5
+    fail("Missing root entry in the compound document.")
+  end
+
+  const root = entry(directory, 0, version)
+  const streams = streamIndex(directory, version)
+  const miniData = readChain(main, root.first, root.size)
+  const miniTable = readChain(main, data.u32LE(60), data.u32LE(64) * size)
+  const mini = Chain(data: miniData, table: miniTable, reserved: [], base: 0, size: 64)
+
+  return Compound(regular: main, mini: mini, streams: streams)
+end
+
+export func hasStream(file: Compound, name: text): bool
+  return file.streams.has?(name.lowerASCII())
+end
+
+export func readStream(file: Compound, name: text): bytes
+  if !hasStream(file, name)
+    fail("A required compound document stream is missing.")
+  end
+
+  const part = file.streams[name.lowerASCII()]
+
+  if part.size < 4096
+    return readChain(file.mini, part.first, part.size)
+  end
+
+  return readChain(file.regular, part.first, part.size)
+end

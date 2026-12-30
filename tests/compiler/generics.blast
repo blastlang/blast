@@ -1,0 +1,236 @@
+import "./generic-data" {
+  Pair as Tuple, Box as Parcel, wrap, unbox, pair, swap, firstOr, lookup, deliver
+}
+
+enum Color
+  red
+  blue
+end
+
+type Order
+  id: text
+  total: decimal
+end
+
+type Bundle
+  order: Parcel<Order>
+  detail: Tuple<bool, text>
+  note: Parcel<text>?
+end
+
+test "constructors infer fields and reversing a pair swaps both types" do
+  const packed = Parcel(value: Tuple(first: "id", last: 42))
+  const reversed: Tuple<int, text> = unbox(packed).reversed()
+
+  expect(reversed.first).toEqual(42)
+  expect(reversed.last).toEqual("id")
+  expect(reversed.reversed()).toEqual(packed.value)
+  expect(pair(true, 7).reversed()).toEqual(Tuple<int, bool>(last: true, first: 7))
+  expect(toJSON(packed)).toEqual("{\"value\":{\"first\":\"id\",\"last\":42}}")
+end
+
+test "field names determine generic arguments independent of order" do
+  const last = 19
+  const first = "id"
+  const value = Tuple(last, first)
+  const parcel: Parcel<Tuple<text, int>> = Parcel(value)
+  const typed: Tuple<text, int> = {first, last}
+
+  expect(typed).toEqual(parcel.value)
+  expect(value.first).toEqual("id")
+  expect(value.last).toEqual(19)
+end
+
+test "instances preserve snapshots for different storage layouts" do
+  let names = wrap(["A", "B"])
+  let amount = wrap(12.50)
+  let count = Parcel(value: 19)
+
+  const copy = names
+  const initial = mut names.replace(["C"])
+  const price = mut amount.replace(8.25)
+  const before = mut count.replace(23)
+
+  mut names.value.push("D")
+  expect(copy.value).toEqual(["A", "B"])
+  expect(initial).toEqual(copy.value)
+  expect(names.value).toEqual(["C", "D"])
+  expect(price).toEqual(12.50)
+  expect(before).toEqual(19)
+  expect(count.contains?(23)).toEqual(true)
+  expect(count.contains?(19)).toEqual(false)
+  expect(amount.contains?(8.25)).toEqual(true)
+  expect(names.contains?(["a"])).toEqual(false)
+end
+
+test "aliases work inside a record and signatures can refer to other templates" do
+  const order = Order(id: "a", total: 5.75)
+  const bundle = Bundle(order: wrap(order), detail: pair(true, "new"))
+
+  expect(bundle.order.value).toEqual(order)
+  expect(bundle.detail.reversed().first).toEqual("new")
+  expect(bundle.note).toEqual(nil)
+  expect(unbox(wrap(pair(Color.blue, order))).first).toEqual(Color.blue)
+  expect(wrap<text?>(nil).value).toEqual(nil)
+  expect(wrap<int?>(0).value).toEqual(0)
+  expect(firstOr<int>([], 13)).toEqual(13)
+  expect(firstOr([false], true)).toEqual(false)
+  expect(lookup(["a": order], "a")?.total).toEqual(5.75)
+  expect(lookup<int>([], "a")).toEqual(nil)
+end
+
+test "generic writes retain the existing borrowing rules" do
+  let box = pair(wrap("a"), wrap("b"))
+
+  const before = box
+
+  swap(mut box.first, mut box.last)
+  expect(before).toEqual(pair(wrap("a"), wrap("b")))
+  expect(box.first.value).toEqual("b")
+
+  swap<text>(mut box.first.value, mut box.last.value)
+  expect(box).toEqual(before)
+end
+
+test "parallel tasks specialize the same function for different results" do
+  const [a, b, c] = await parallel(deliver(0), deliver<text>("A"), deliver(wrap(Color.blue)))
+  const next = await deliver(pair(a.value, b.value))
+
+  expect(a.value).toEqual(0)
+  expect(b.value).toEqual("A")
+  expect(c.value.value).toEqual(Color.blue)
+  expect(next.value).toEqual(pair(0, "A"))
+end
+
+func findOrder(id: text): Order?
+  try
+    const indexed = ["a": wrap(Order(id: "a", total: 3.75))]
+
+    return lookup(indexed, id)?.value
+  catch
+    return nil
+  end
+end
+
+test "a specialization requested by a protected block remains available" do
+  expect(findOrder("a")?.total).toEqual(3.75)
+  expect(findOrder("b")).toEqual(nil)
+end
+
+func same?<T>(left: T, right: T)
+  return left === right
+end
+
+func identity<T>(value: T): T
+  return value
+end
+
+func missing<T>(): T?
+  return nil
+end
+
+test "optional arguments and predicate names have separate question marks" do
+  const first = Tuple<int, text?>(first: 3, last: nil)
+  const second = Tuple<text?, bool>(first: "ok", last: true)
+  const optional: Parcel<Tuple<int, text?>>? = missing()
+
+  expect(first.last).toEqual(nil)
+  expect(second.first).toEqual("ok")
+  expect(optional).toEqual(nil)
+  expect(same?<int>(2, 3)).toEqual(false)
+  expect(same?(first, first)).toEqual(true)
+  expect(same?<text?>(nil, "")).toEqual(false)
+  expect(same?(identity("x"), "x")).toEqual(true)
+end
+
+func choose<T>(x: T?, fallback: T): T
+  return x ?? fallback
+end
+
+test "a later argument can provide the element type for a missing first value" do
+  expect(choose(nil, false)).toEqual(false)
+  expect(choose(0, 1)).toEqual(0)
+  expect(choose(nil, "fallback")).toEqual("fallback")
+  expect(choose(["a"].get(0), "fallback")).toEqual("a")
+end
+
+func first<T>(values: T[]): T?
+  return values.first
+end
+
+async func receive<T>(values: T[]): T[]
+  return values
+end
+
+test "result types supply context to empty lists, tables and records" do
+  const items: int[] = identity([])
+  const labels: text[by int] = identity(identity([]))
+  const mixed: int?[] = identity([nil, 0, 2])
+  const grouped: Parcel<text[]> = identity(Parcel(value: []))
+  const value: Order = identity({id: "b", total: 5.25})
+  const skipped: int? = first([])
+  const names: text[] = await receive([])
+
+  expect(items.length).toEqual(0)
+  expect(labels.get(1)).toEqual(nil)
+  expect(mixed.get(1)).toEqual(0)
+  expect(grouped.value.empty?).toEqual(true)
+  expect(value.id).toEqual("b")
+  expect(value.total).toEqual(5.25)
+  expect(skipped).toEqual(nil)
+  expect(names.empty?).toEqual(true)
+end
+
+type Reading<T>
+  value: T
+
+  func measured(): Reading<int>
+    return Reading(value: 42)
+  end
+end
+
+func reading<T>(value: T): Reading<T>
+  return Reading(value: value)
+end
+
+test "a final annotation belongs to the result of the chain" do
+  const fromCall: Reading<int> = reading("ok").measured()
+  const fromType: Reading<int> = Reading(value: true).measured()
+  const widths: int[] = (identity(["a", "bc"])).map { |item| item.length }
+  const sizes: int[] = ["x", "abc"].map { |item| item.length }
+  const retry: int = missing() ?? 5
+  const fallback: int = identity(nil) ?? 8
+
+  expect(fromCall.value).toEqual(42)
+  expect(fromType.value).toEqual(42)
+  expect(widths).toEqual([1, 2])
+  expect(sizes).toEqual([1, 3])
+  expect(retry).toEqual(5)
+  expect(fallback).toEqual(8)
+end
+
+test "a result annotation reaches just the last map in a chain" do
+  const inputs = ["one", "two"]
+  const rows: Order[] = inputs.map { |id| {id, total: 2.50} }
+  const values: int[][] = rows.map { |order| identity([]) }
+  const extras: int[] = rows.flatMap { |order| [] }
+  const labels: text?[] = inputs.map { |name| nil }
+  const notes: text[] = inputs.filterMap { |name| nil }
+  const maybeRows: text[]? = inputs
+  const nested: text[][]? = maybeRows?.map { |item| [] }
+  const prices: decimal[] = rows.map { |order| [order.total] }.flatMap { |items| items }
+
+  expect(rows[0]).toEqual(Order(id: "one", total: 2.50))
+  expect(values).toEqual([[], []])
+  expect(extras).toEqual([])
+  expect(labels).toEqual([nil, nil])
+  expect(notes).toEqual([])
+  expect(nested).toEqual([[], []])
+  expect(prices).toEqual([2.50, 2.50])
+
+  const names: text[] = rows.map { |row| `code-${row.id}` }.map { |name| name + "!" }
+  const lengths: int[] = rows.map { |row| `id-${row.id}` }.map { |name| name.length }
+
+  expect(names).toEqual(["code-one!", "code-two!"])
+  expect(lengths).toEqual([6, 6])
+end

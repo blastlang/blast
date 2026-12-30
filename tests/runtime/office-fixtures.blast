@@ -1,0 +1,275 @@
+// Synthetic records with no document metadata. The values and offsets
+// here come from the file layouts and never call the document readers.
+import "std:bits" { bitAnd, bitXor, shiftRight }
+import "std:bytes" { fromText, joinBytes, pack }
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:text" { byteAt, byteLength }
+
+func put(mut out: int[], value: int, count: int)
+  let n = value
+
+  for i of 0..<count
+    mut out.push(n % 256)
+
+    n = quotient(n, 256)
+  end
+end
+
+func fill(mut out: int[], size: int, value: int)
+  if out.length > size
+    fail("Fixture exceeded its declared size.")
+  end
+
+  while out.length < size
+    mut out.push(value)
+  end
+end
+
+func crc(data: bytes): int
+  let state = 0xffffffff
+
+  for i of 0..<data.length
+    state = bitXor(state, data[i])
+
+    8.times do
+      const mask = bitAnd(state, 1) === 0 ? 0 : 0xedb88320
+
+      state = bitXor(shiftRight(state, 1), mask)
+    end
+  end
+
+  return bitXor(state, 0xffffffff)
+end
+
+// A single uncompressed DEFLATE block exercises the raw inflater. The
+// second part uses a ZIP stored entry, which needs no DEFLATE stream.
+export func officeZIP(parts: text[by text], damaged: bool): bytes
+  let files: bytes[] = []
+  let directory: bytes[] = []
+  let offset = 0
+  let size = 0
+
+  for path in parts
+    const name = fromText(path)
+    const data = fromText(parts[path])
+    const compressed = offset === 0
+    const extra = compressed ? 5 : 0
+    const check = crc(data)
+
+    let local: int[] = []
+
+    put(mut local, 0x04034b50, 4)
+    put(mut local, 20, 2)
+    put(mut local, 0, 2)
+    put(mut local, compressed ? 8 : 0, 2)
+    put(mut local, 0, 4)
+    put(mut local, damaged ? bitXor(check, 1) : check, 4)
+    put(mut local, data.length + extra, 4)
+    put(mut local, data.length, 4)
+    put(mut local, name.length, 2)
+    put(mut local, 0, 2)
+    mut files.push(pack(local))
+    mut files.push(name)
+
+    if compressed
+      let block = [1]
+
+      put(mut block, data.length, 2)
+      put(mut block, 65535 - data.length, 2)
+      mut files.push(pack(block))
+    end
+
+    mut files.push(data)
+
+    let entry: int[] = []
+
+    put(mut entry, 0x02014b50, 4)
+    put(mut entry, 20, 2)
+
+    for i of 4..<30
+      mut entry.push(local[i])
+    end
+
+    fill(mut entry, 42, 0)
+    put(mut entry, offset, 4)
+    mut directory.push(pack(entry))
+    mut directory.push(name)
+
+    size += entry.length + name.length
+    offset += local.length + name.length + extra + data.length
+  end
+
+  let trailer: int[] = []
+
+  put(mut trailer, 0x06054b50, 4)
+  put(mut trailer, 0, 4)
+  put(mut trailer, parts.length, 2)
+  put(mut trailer, parts.length, 2)
+  put(mut trailer, size, 4)
+  put(mut trailer, offset, 4)
+  put(mut trailer, 0, 2)
+
+  return joinBytes([joinBytes(files), joinBytes(directory), pack(trailer)])
+end
+
+func directoryEntry(name: text, role: int, right: int, child: int, sector: int, size: int): bytes
+  let data: int[] = []
+
+  for i of 0..<byteLength(name)
+    put(mut data, byteAt(name, i), 2)
+  end
+
+  fill(mut data, 64, 0)
+  put(mut data, (byteLength(name) + 1) * 2, 2)
+  mut data.push(role)
+  mut data.push(1)
+  put(mut data, 0xffffffff, 4)
+  put(mut data, right, 4)
+  put(mut data, child, 4)
+  fill(mut data, 116, 0)
+  put(mut data, sector, 4)
+  put(mut data, size, 8)
+
+  return pack(data)
+end
+
+func compound(main: bytes, word: bool, cycle: bool): bytes
+  const endOfChain = 0xfffffffe
+  const unused = 0xffffffff
+
+  let header = [208, 207, 17, 224, 161, 177, 26, 225]
+
+  fill(mut header, 24, 0)
+  put(mut header, 62, 2)
+  put(mut header, 3, 2)
+  put(mut header, 0xfffe, 2)
+  put(mut header, 9, 2)
+  put(mut header, 6, 2)
+  fill(mut header, 44, 0)
+  put(mut header, 1, 4)
+  put(mut header, 1, 4)
+  put(mut header, 0, 4)
+  put(mut header, 4096, 4)
+  put(mut header, word ? 11 : endOfChain, 4)
+  put(mut header, word ? 1 : 0, 4)
+  put(mut header, endOfChain, 4)
+  put(mut header, 0, 4)
+  put(mut header, 0, 4)
+  fill(mut header, 512, 255)
+
+  let fat: int[] = []
+
+  put(mut fat, word ? endOfChain : 0xfffffffd, 4)
+  put(mut fat, endOfChain, 4)
+
+  for n of 3..9
+    put(mut fat, n, 4)
+  end
+
+  put(mut fat, cycle ? 2 : endOfChain, 4)
+
+  if word
+    put(mut fat, endOfChain, 4)
+    put(mut fat, endOfChain, 4)
+  end
+
+  fill(mut fat, 512, 255)
+
+  const root = directoryEntry("Root Entry", 5, unused, 1, word ? 10 : endOfChain, word ? 64 : 0)
+
+  const primary = directoryEntry(
+    word ? "WordDocument" : "Workbook",
+    2,
+    word ? 2 : unused,
+    unused,
+    2,
+    4096
+  )
+
+  let empty: int[] = []
+
+  fill(mut empty, 128, 0)
+
+  const second = word ? directoryEntry("1Table", 2, unused, unused, 0, 21) : pack(empty)
+
+  let parts = [pack(header), pack(fat), root, primary, second, pack(empty), main]
+
+  if word
+    let piece = [2]
+
+    put(mut piece, 16, 4)
+    put(mut piece, 0, 4)
+    put(mut piece, 9, 4)
+    put(mut piece, 0, 2)
+    put(mut piece, 1024, 4)
+    fill(mut piece, 512, 0)
+    mut parts.push(pack(piece))
+
+    let mini: int[] = []
+
+    put(mut mini, endOfChain, 4)
+    fill(mut mini, 512, 255)
+    mut parts.push(pack(mini))
+  end
+
+  return joinBytes(parts)
+end
+
+export func wordFile(encrypted: bool): bytes
+  let doc: int[] = []
+
+  put(mut doc, 0xa5ec, 2)
+  put(mut doc, 0xc1, 2)
+  fill(mut doc, 10, 0)
+  put(mut doc, encrypted ? 0x300 : 0x200, 2)
+  fill(mut doc, 32, 0)
+  put(mut doc, 14, 2)
+  fill(mut doc, 62, 0)
+  put(mut doc, 22, 2)
+  fill(mut doc, 76, 0)
+  put(mut doc, 9, 4)
+  fill(mut doc, 152, 0)
+  put(mut doc, 93, 2)
+  fill(mut doc, 422, 0)
+  put(mut doc, 21, 4)
+  fill(mut doc, 1024, 0)
+
+  for c of [66, 108, 97, 115, 116, 32, 0xd83d, 0xde80, 13]
+    put(mut doc, c, 2)
+  end
+
+  fill(mut doc, 4096, 0)
+
+  return compound(pack(doc), true, false)
+end
+
+func record(mut out: int[], tag: int, data: int[])
+  put(mut out, tag, 2)
+  put(mut out, data.length, 2)
+
+  for byte of data
+    mut out.push(byte)
+  end
+end
+
+export func excelFile(cycle: bool): bytes
+  let data: int[] = []
+
+  record(mut data, 0x0809, [0, 6, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  record(mut data, 0x00fc, [1, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 110, 97])
+  record(mut data, 0x003c, [1, 109, 0, 101, 0])
+
+  const sheet = data.length + 17 + 4
+
+  record(mut data, 0x0085, [sheet, 0, 0, 0, 0, 0, 5, 0, 73, 116, 101, 109, 115])
+  record(mut data, 10, [])
+  record(mut data, 0x0809, [0, 6, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  record(mut data, 0xfd, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+  record(mut data, 0x27e, [1, 0, 0, 0, 0, 0, 0xf7, 1, 0, 0])
+  record(mut data, 0x205, [1, 0, 2, 0, 0, 0, 1, 0])
+  record(mut data, 10, [])
+  fill(mut data, 4096, 0)
+
+  return compound(pack(data), false, cycle)
+end

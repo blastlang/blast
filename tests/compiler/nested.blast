@@ -1,0 +1,168 @@
+import "std:perf" { liveObjects }
+
+type Node
+  label: text
+  weights: int[]
+end
+
+func add(mut row: int[], item: int)
+  mut row.push(item)
+end
+
+func shift(mut a: int, mut b: int)
+  a += 2
+  b -= 2
+end
+
+func move(mut group: int[], snapshot: int[])
+  group[0] = 10
+  group[1] = snapshot[0]
+end
+
+async func readings(index: int): int[]
+  if index < 0
+    throw "unknown"
+  end
+
+  return [index, index + 1]
+end
+
+test "each write isolates only its path through the matrix" do
+  const row = [1, 2]
+
+  let grid = [row, row]
+
+  const saved = grid
+
+  grid[0][1] += 8
+
+  mut grid[0].push(12)
+  add(mut grid[1], 7)
+  shift(mut grid[1][0], mut grid[1][1])
+  expect(grid).toEqual([[1, 10, 12], [3, 0, 7]])
+  expect(saved).toEqual([[1, 2], [1, 2]])
+  expect(row).toEqual([1, 2])
+
+  move(mut grid[0], grid[0])
+  expect(grid[0]).toEqual([10, 1, 12])
+end
+
+test "keys, indexes and fields compose across shared copies" do
+  const entries = [Node(label: "A", weights: [1])]
+
+  let groups: Node[][by text] = ["left": entries, "right": entries]
+
+  const saved = groups
+  const snapshot = groups.values()
+  const key = "le" + "ft"
+
+  groups[key][0].label += "!"
+
+  mut groups[key][0].weights.push(3)
+
+  groups["right"][0].weights[0] = 10
+
+  expect(groups["left"][0].label).toEqual("A!")
+  expect(groups["left"][0].weights).toEqual([1, 3])
+  expect(groups["right"][0].weights).toEqual([10])
+  expect(entries[0].label).toEqual("A")
+  expect(saved["left"][0].weights).toEqual([1])
+  expect(snapshot[1][0].weights).toEqual([1])
+end
+
+test "tables nested in lists retain their key and value types" do
+  let rows: text[by int][] = [[], [10: "ten"]]
+
+  mut rows[0].setAt(0, "zero")
+
+  rows[1][10] += "!"
+
+  expect(rows.first?.get(0) ?? "absent").toEqual("zero")
+  expect(rows.get(2)?.get(10) ?? "absent").toEqual("absent")
+  expect(toJSON(rows)).toEqual(`[{"0":"zero"},{"10":"ten!"}]`)
+end
+
+test "queries can return collections or keep an empty row" do
+  const rows: int[][] = [[], [1], [2, 3]]
+  const doubled = rows.map { |row| row.map { |n| n * 2 } }
+
+  expect(doubled.map { |row| row.sum }).toEqual([0, 2, 10])
+  expect(doubled.find { |row| row.length > 1 }?.first ?? -1).toEqual(4)
+  expect(rows.contains?([2, 3])).toEqual(true)
+  expect(rows.contains?([3, 2])).toEqual(false)
+end
+
+test "an optional row and a missing cell are distinct" do
+  const rows: int?[]?[] = [nil, [], [0, nil, 4]]
+
+  expect(rows[0] === nil).toEqual(true)
+  expect(rows[1]?.length ?? -1).toEqual(0)
+  expect(rows[2]?.get(0) ?? -1).toEqual(0)
+  expect(rows[2]?.get(1) ?? -1).toEqual(-1)
+  expect(toJSON(rows)).toEqual("[null,[],[0,null,4]]")
+end
+
+test "writes validate the position before changing shared data" do
+  let table = ["a": [1, 2]]
+
+  const before = table
+
+  let problems: text[] = []
+
+  try
+    table["b"][0] = 20
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    table["a"][-1] += 10
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    table["a"][2] = 10
+  catch error
+    mut problems.push(error.code)
+  end
+
+  expect(problems).toEqual(["BLAST_KEY", "BLAST_INDEX", "BLAST_INDEX"])
+  expect(table).toEqual(before)
+end
+
+test "parallel workers detach rows and return typed collections in order" do
+  const data = await parallel(readings(4), readings(0), readings(7))
+
+  let rows = data
+
+  parallel for mut row of rows
+    row[0] += 10
+
+    mut row.push(row.sum)
+  end
+
+  expect(data).toEqual([[4, 5], [0, 1], [7, 8]])
+  expect(rows).toEqual([[14, 5, 19], [10, 1, 11], [17, 8, 25]])
+end
+
+test "a failed worker releases other rows before propagation" do
+  const before = liveObjects()
+
+  let failures = 0
+
+  20.times do
+    try
+      const rows = await parallel(readings(1), readings(-1), readings(2))
+
+      printJSON(rows)
+    catch error
+      expect(error.task ?? -1).toEqual(1)
+
+      failures += 1
+    end
+  end
+
+  expect(failures).toEqual(20)
+  expect(liveObjects() - before).toEqual(0)
+end

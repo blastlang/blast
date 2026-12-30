@@ -1,0 +1,135 @@
+import "std:bytes" { fromText, joinBytes }
+import "std:io" { readChunk, write }
+
+func bodySize(header: text): int
+  let size = -1
+
+  for line of header.lines()
+    const pair = line.split(":")
+
+    if pair.length !== 2
+      throw "Expected an editor header."
+    end
+
+    if pair[0].lowerASCII() === "content-length"
+      if size !== -1
+        throw "Duplicate Content-Length."
+      end
+
+      const digits = pair[1].trim()
+
+      if digits.empty? || !digits.codePoints().all? { |n| n >= 48 && n <= 57 }
+        throw "Invalid Content-Length."
+      end
+
+      size = int(digits)
+    end
+  end
+
+  if size < 0 || size > 16_777_216
+    throw "Expected an editor message of at most 16 MiB."
+  end
+
+  return size
+end
+
+// The editor may send part of one header or several messages per read.
+// Keep the unused suffix for the next request and count UTF-8 bytes.
+export type Stream
+  pending: bytes
+
+  mut func receive(): bytes?
+    const delimiter = [13, 10, 13, 10]
+
+    let data = this.pending
+    let matched = 0
+    let offset = 0
+    let header: bytes[] = []
+
+    while matched < 4
+      if data.length === 0
+        data = readChunk(8192)
+
+        if data.length === 0
+          if offset === 0 && header.empty?
+            return nil
+          end
+
+          throw "Incomplete editor message header."
+        end
+      end
+
+      for i of 0..<data.length
+        offset += 1
+
+        if offset > 8192
+          throw "Editor message header exceeds 8 KiB."
+        end
+
+        if data[i] === delimiter[matched]
+          matched += 1
+        else
+          matched = data[i] === 13 ? 1 : 0
+        end
+
+        if matched === 4
+          mut header.push(data.slice(0, i + 1))
+
+          this.pending = data.slice(i + 1, data.length)
+
+          break
+        end
+      end
+
+      if matched < 4
+        mut header.push(data)
+
+        data = fromText("")
+      end
+    end
+
+    const bytesIn = joinBytes(header)
+    const size = bodySize(bytesIn.slice(0, offset - 4).text())
+
+    if this.pending.length >= size
+      const result = this.pending.slice(0, size)
+
+      this.pending = this.pending.slice(size, this.pending.length)
+
+      return result
+    end
+
+    let parts = [this.pending]
+    let left = size - this.pending.length
+
+    this.pending = fromText("")
+
+    while left > 0
+      const part = readChunk(left)
+
+      if part.length === 0
+        throw "Incomplete editor message body."
+      end
+
+      mut parts.push(part)
+
+      left -= part.length
+    end
+
+    return joinBytes(parts)
+  end
+end
+
+export func send(value: JSON)
+  const body = toJSON(value)
+
+  write(`Content-Length: ${body.byteLength}\r\n\r\n` + body)
+end
+
+export func answer(id: JSON, result: JSON)
+  send({jsonrpc: "2.0", id, result})
+end
+
+export func reject(id: JSON, code: int, message: text)
+  send({jsonrpc: "2.0", id, error: {code, message}})
+end

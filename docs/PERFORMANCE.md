@@ -23,11 +23,26 @@ work="$(mktemp -d)"
 ./blast bench/sweep.blast "$work/samples" 500
 ```
 
-Choose a new directory. The first command builds one optimized executable and runs it 16 times per seed for eight seeds. It saves the raw pairs in per-seed JSON Lines files, stderr, process outcomes, source and binary digests, platform and toolchain details, and `summary.json`. With `--json` the command also prints that summary on stdout. A missed limit still produces the complete data and a failing status. The [report reader](../bench/sweep.blast) checks the timing counts, percentiles, maxima, corresponding inputs, control readings and exit statuses. Missing or inconsistent runs fail the check. The second command reads the saved measurements again. Supply the original limit and append `enforce` if the run used `--enforce`. This checks consistency, without authenticating a report from an untrusted source.
+Choose a new directory. The first command builds one optimized executable and runs it 16 times per seed for eight seeds. It saves the raw pairs in per-seed JSON Lines files, stderr, process outcomes, source and binary digests, platform and toolchain details, and `summary.json`. With `--json` the command also prints that summary on stdout. A missed limit still produces the complete data and a failing status. The [report reader](../bench/sweep.blast) checks the timing counts, percentiles, maxima, corresponding inputs, control readings and exit statuses. Missing or inconsistent runs fail the check. Each schema 3 report includes the clock resolution and the measured mean and maximum for each mode. Raw `batchNs` and `dependentNs` contain 54 durations each, with the first three serving as warmups. The reader recomputes the batch means, percentiles and maxima from those totals, and checks the verdict against the unrounded p95 totals. It still accepts schema 2 reports, which lack the raw batch timings needed for that check. The second command reads the saved measurements again. Supply the original limit and append `enforce` if the run used `--enforce`. This checks consistency, without authenticating a report from an untrusted source.
 
-### Local measurements
+### Native measurements
 
-On macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/llvm/platform/darwin.ll), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
+One run of the eight-seed sweep used an Apple M4 Max on macOS 27.2.1 arm64. Blast generated the machine code. Apple Clang 21 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. The [monotonic clock](../library/native/control.h) reported 42 ns resolution. The seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Each seed ran 16 times.
+
+| Measurement | Samples | Mean | p95 | Slowest | Below resolution |
+|---|---:|---:|---:|---:|---:|
+| Individual call including timer | 1,048,576 | 10.80 ns | 42 ns | 5,000 ns | 777,442 |
+| Paired timer control | 1,048,576 | 9.87 ns | 42 ns | 209 ns | 800,444 |
+| Independent batch, per operation | 6,528 | 5.22 ns | 5.49 ns | 40.80 ns | 0 |
+| Dependent batch, per operation | 6,528 | 5.47 ns | 5.85 ns | 48.04 ns | 0 |
+
+Individual means include every zero. A zero indicates that the two clock reads were indistinguishable. A batch divides one measured interval by 8,192. This gives a throughput estimate even when most individual readings fall below the clock resolution.
+
+**The sweep missed its budget.** On seed 2147483646, run 1, the independent batch p95 reached 29.73 ns/op against a 25 ns/op budget. The other 127 runs passed. The slowest single call occurred on seed 12345, run 1, row 0. The paired control was below resolution. A separate 16-run replay of seed 2147483646 passed, with a mean of 5.02 ns/op and a slowest batch average of 6.27 ns/op across 816 independent batches. Replaying an input leaves the original observation in the result.
+
+### Earlier observations
+
+For the previous backend on macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/native/control.h), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
 
 Each row covers **1,048,576 individual calls** and as many controls. All four sets had a 42 ns classifier p99. The last two used the same executable digest. The requested limit only affects how a result is judged.
 
@@ -43,6 +58,37 @@ The 500 ns sweep failed on seed 12345, run 15, row 3941. Repeating that row 8,19
 The original 6,792 ns observation predates row tracking. Its exact input is unknown. The initial eight-seed run recorded 4,083 ns on seed 8192, row 4832 and 6,709 ns on seed 2147483646, row 4229. Repeating each row separately yielded a 42 ns maximum for each. Replays leave the original misses in the results.
 
 In separate comparisons of compiler changes, the unchanged build had three readings over 500 ns across 3,932,160 calls. One reached 11,500 ns on seed 2147483646, row 2479. That input reached 83 ns in an 8,192-call replay. Neither the controls nor a replay can establish the cause of a particular delay. The [bounded build](BOUNDED.md) restricts the work in the source. Neither build guarantees a wall-clock deadline.
+
+## Parallel updates
+
+```sh
+BLAST_THREADS=1 ./blast bench replay
+BLAST_THREADS=4 ./blast bench replay --json | ./blast tests/oracles/replay.blast
+BLAST_THREADS=12 ./blast test bench/replay.blast
+```
+
+The [replay workload](../bench/replay.blast) updates velocity and position for 128 or 4,096 records. Each sample covers 32 complete `parallel for mut` loops. Each update adds the next of five repeating impulses, from −2 through 2. A separate calculation checks every row in exact quarter units after each timed batch. The test restores a saved list and checks all 61 updates individually. It also checks the original snapshot after both runs.
+
+Each process keeps all four warmups and 51 samples per input. The [report checker](../tests/oracles/replay.blast) verifies the dimensions and memory counters and [recomputes the statistics](../tests/oracles/series.blast). Times include coordination and the updates themselves. They exclude setup, validation and reporting. A zero clock reading could be below resolution.
+
+This comparison used one native program object and the same core library with three builds of the [runtime](../library/native/threads.h). The original started and joined helpers for every group. The first revision reused them and read the thread limit once. The current revision also keeps the bounds and stride local while running the callbacks.
+
+The host was an Apple M4 Max, macOS 27.2.1 arm64, Apple Clang 21.0.0, `-std=c11 -O2 -fno-strict-aliasing`, reported clock resolution 42 ns. Linux emulation ran on the same host. Four processes per build ran in interleaved order, giving **204 measured batches per cell**. Every cell shows **mean / slowest**, in microseconds per batch of 32 updates. No measured samples were removed.
+
+| Rows | Threads including caller | Original | Reused helpers | Current |
+|---:|---:|---:|---:|---:|
+| 128 | 1 | 38.75 / 44.25 | 30.02 / 45.54 | 28.71 / 32.21 |
+| 128 | 4 | 899.61 / 1,205.75 | 247.46 / 372.58 | 245.23 / 368.04 |
+| 128 | 12 | 2,020.47 / 2,973.92 | 855.39 / 1,032.21 | 841.55 / 937.21 |
+| 4,096 | 1 | 950.35 / 982.75 | 977.81 / 1,043.46 | 933.00 / 1,117.54 |
+| 4,096 | 4 | 1,120.33 / 1,385.75 | 669.19 / 804.00 | 620.89 / 763.58 |
+| 4,096 | 12 | 2,423.30 / 3,109.54 | 995.86 / 1,274.04 | 977.90 / 1,066.12 |
+
+One thread was fastest on 128 rows. Four threads were fastest on 4,096. In the single-threaded 4,096-row case the current mean fell slightly and the slowest batch took longer. These measurements give no latency guarantee.
+
+An earlier comparison on this host, also with 204 samples per cell, prompted the second change. On 4,096 rows with one thread the mean rose from 954.77 to 972.19 µs, with maxima of 1,586.63 and 1,008.00 µs. With four threads the mean fell from 1,129.10 to 659.39 µs, with maxima of 2,529.17 and 783.50 µs.
+
+With an explicit thread count the original runtime allocated one managed string per loop. Both revisions recorded zero managed allocations and zero buffer copies in the measured loops. The counters exclude OS thread resources. The first write to a saved list can still copy shared records.
 
 ## File access
 
@@ -63,18 +109,30 @@ The [driver](../bench/run.sh) creates private temporary data, builds an optimize
 The input files were just written. These numbers do not predict uncached disk latency. A snapshot retains its initial bytes until the program releases it. An ordinary read observes later edits. Choose a snapshot explicitly when that behavior is useful.
 
 ```blast
-import { loadTextFiles } from "std:fs";
+import "std:fs" { loadTextFiles }
 
-const files = loadTextFiles(["examples/hello.blast", "examples/laps.blast"]);
-print(files["examples/hello.blast"]);
-print(files[1]);
+const files = loadTextFiles(["examples/hello.blast", "examples/laps.blast"])
+
+print(files["examples/hello.blast"])
+print(files[1])
 ```
 
 A path lookup hashes the full key and may visit multiple occupied slots. A known integer index has constant-time addressing. Reading a whole file scales with its byte count. Scanning can return early with `fileContains`. Use `readRange(path, offset, count)` for an exact byte window.
 
-### One local run
+### Native file measurements
 
-On a Darwin arm64 development host with Apple Clang 21 and `-O2`, one run with the native Blast compiler gave the following observations. These are local samples. Rerun the command on the target workload and hardware before setting a budget.
+Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produced 204 samples per input per build. Each pair alternated the two executables. The [reader](../library/native/files.h) checks all the bytes with a [UTF-8 validator](../library/native/utf8.h) that skips complete ASCII blocks and uses 16-byte comparisons where available. Both paths have tests for [truncated and invalid input](../tests/compiler/utf8.blast).
+
+| Input | Earlier mean | Earlier maximum | Updated mean | Updated maximum |
+|---|---:|---:|---:|---:|
+| 4 MiB ASCII | 1.305 ms | 3.622 ms | 0.178 ms | 0.240 ms |
+| 4 MiB mixed UTF-8 | 2.302 ms | 2.409 ms | 0.729 ms | 0.780 ms |
+
+A separate comparison measured [path lookup](../library/native/tables.h) using the same host and build settings. Each sample covered 65,536 operations on 256 preloaded files. With 204 samples per build, direct comparison of short keys lowered the mean from 19.66 to 13.50 ns/op. The slowest batches averaged 20.48 and 15.77 ns/op respectively. Indexed lookups on the latter build averaged 4.08 ns/op and peaked at a batch average of 4.50 ns/op.
+
+### Earlier file observations
+
+For the previous backend on a Darwin arm64 development host with Apple Clang 21 and `-O2`, one run with the native Blast compiler gave the following observations. These are local samples. Rerun the command on the target workload and hardware before setting a budget.
 
 | Operation | Median | p95 |
 |---|---:|---:|
@@ -84,7 +142,7 @@ On a Darwin arm64 development host with Apple Clang 21 and `-O2`, one run with t
 | Snapshot by path, batch average | 5.84 ns/op | 6.15 ns/op |
 | Snapshot by index, batch average | 1.73 ns/op | 1.80 ns/op |
 
-Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index](../library/llvm/files.ll) reads complete eight-byte chunks and verifies candidate names byte for byte. For short keys it stays within the supplied bytes. [Independent filename checks](../tests/path-inputs.sh) include 200 names and 18,528 one-byte changes. Each lookup figure is the [median or nearest-rank p95](../bench/stats.blast) of 51 batch averages. Each batch runs 65,536 operations. This measures throughput with a hot working set. An individual call can take longer than these averages. Time is recorded in nanoseconds. The monotonic clock has platform-specific resolution.
+Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index](../library/native/tables.h) reads complete eight-byte chunks and verifies candidate names byte for byte. For short keys it stays within the supplied bytes. [Independent filename checks](../tests/path-inputs.sh) include 200 names and 18,528 one-byte changes. Each lookup figure is the [median or nearest-rank p95](../bench/stats.blast) of 51 batch averages. Each batch runs 65,536 operations. This measures throughput with a hot working set. An individual call can take longer than these averages. Time is recorded in nanoseconds. The monotonic clock has platform-specific resolution.
 
 ### What keeps a broken reader from winning
 
@@ -92,3 +150,26 @@ Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index]
 - Before timing, compare all 256 preloaded files against their original contents using both key types. For each of the three warm-ups and 51 timed batches per mode, compute an independent expected sum from the original pages with a different address recurrence. A substituted constant file index must fail.
 - [The timed loop](../bench/lookup.blast) passes changing indexes through an optimization barrier. The control write to a shared list must produce one measured allocation and one copy. The lookup loop must leave the tracked allocation, copy and live-object counters unchanged. These counters cover the Blast runtime. They cannot observe every OS or third-party allocation.
 - [File contract tests](../tests/check-files.sh) cover key collisions, invalid bytes, exact ranges, updates after preload and searches that straddle chunk boundaries.
+
+## Text and pattern matching
+
+```sh
+./blast bench text
+./blast bench text --json | ./blast tests/oracles/text.blast
+```
+
+The [benchmark](../bench/text.blast) counts Unicode scalars in one MiB of ASCII, mixed UTF-8 and four-byte scalars. It also tests three searches that must fail and a named capture at the end of a mixed input. The pattern is compiled once before the clock starts. Each workload checks all 55 answers. The first four are warmups. The [independent checker](../tests/oracles/text.blast) verifies the remaining 51 observations against the reported mean, median, p95 and maximum without calling the benchmark’s statistics code. A reading of zero can be below the resolution of the clock.
+
+Two alternating comparisons used an Apple M4 Max running Darwin 27.2.0 arm64. Both used Blast native code with Apple Clang 21.0.0 and `-std=c11 -O2 -fno-strict-aliasing` for the runtime. The clock reported 42 ns resolution. Each comparison ran the earlier build, the changed build twice, then the earlier build again. There were 102 measured observations per build per workload. A Linux guest was running concurrently. These measurements include interruptions.
+
+| Workload | Earlier mean | Earlier maximum | Changed mean | Changed maximum |
+|---|---:|---:|---:|---:|
+| ASCII scalar count | 1,851.33 µs | 1,874.88 µs | 35.06 µs | 36.04 µs |
+| Mixed scalar count | 1,213.45 µs | 1,228.92 µs | 34.99 µs | 35.46 µs |
+| Four-byte scalar count | 606.10 µs | 615.29 µs | 34.85 µs | 37.58 µs |
+| Missing literal in 65,536 bytes | 3,932.69 µs | 4,062.38 µs | 33.88 µs | 46.25 µs |
+| Capture after 65,536 bytes | 3,911.62 µs | 4,265.67 µs | 38.69 µs | 44.00 µs |
+
+The first comparison replaced a per-scalar loop with [word-sized counting](../library/native/text.h) on validated UTF-8 and added required-literal searches. The mixed block was `é語🚀0123456`. The missing literal was `not here`. The capture extracted `ED42` from `ITEM:ED42` after 4,096 copies of the block.
+
+The second comparison added a shortcut for small ASCII sets. On the same mixed input, `[A-Z]+` found no match. The mean went from 4,021.10 µs to 82.27 µs and the maximum went from 4,155.88 µs to 87.46 µs. On 8,192 copies of `a`, `^(a|aa)+b$` did more work. The mean went from 3,710.57 µs to 3,720.20 µs and the slowest observation increased from 3,878.29 µs to 9,036.17 µs. The ASCII shortcut does not apply to this pattern. The timing data alone cannot explain the outlier.

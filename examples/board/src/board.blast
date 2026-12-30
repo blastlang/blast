@@ -1,0 +1,203 @@
+export enum Stage
+  planned
+  active
+  done
+end
+
+export enum Priority
+  high
+  normal
+  low
+end
+
+export type Task
+  id: int
+  title: text
+  priority: Priority = Priority.normal
+  stage: Stage = Stage.planned
+  archived: bool = false
+
+  func matches?(query: text)
+    return query.empty? || this.title.lowerASCII().contains?(query.lowerASCII()) ||
+      query === "#" + text(this.id)
+  end
+end
+
+export enum Change
+  add(title: text, priority: Priority)
+  move(id: int, stage: Stage)
+  edit(id: int, title: text, priority: Priority?)
+  archive(id: int)
+  restore(id: int)
+end
+
+func cleanTitle(value: text): text
+  const title = value.trim()
+
+  if title.empty? || title.length > 160
+    throw "Use a title with 1 to 160 characters."
+  end
+
+  if title.codePoints().any? { |n| n < 32 || (n >= 127 && n <= 159) || n === 8232 || n === 8233 }
+    throw "Keep the task title on one line."
+  end
+
+  return title
+end
+
+export type Board
+  tasks: Task[]
+  revision: int = 0
+  schema: int = 1
+
+  func checked(): Board
+    if this.schema !== 1 || this.revision < 0
+      throw "This board has an unsupported version."
+    end
+
+    for i in this.tasks
+      const task = this.tasks[i]
+
+      if task.id !== i + 1 || task.title !== cleanTitle(task.title)
+        throw "The board contains an invalid task."
+      end
+    end
+
+    return this
+  end
+
+  func visible(query: text, archived: bool): Task[]
+    return this.tasks.select { |task| task.archived === archived && task.matches?(query) }
+  end
+
+  private func add(title: text, priority: Priority): Board
+    let tasks = this.tasks
+
+    mut tasks.push(Task(id: tasks.length + 1, title: cleanTitle(title), priority))
+
+    return this.with(tasks, revision: this.revision + 1)
+  end
+
+  private func update(id: int, change: (Task) => Task): Board
+    if id < 1 || id > this.tasks.length
+      throw `Task #${id} does not exist.`
+    end
+
+    const task = this.tasks[id - 1]
+    const replacement = change(task)
+
+    if task.archived && replacement.archived
+      throw "Restore this task before making changes."
+    end
+
+    if replacement === task
+      return this
+    end
+
+    let tasks = this.tasks
+
+    tasks[id - 1] = replacement
+
+    return this.with(tasks, revision: this.revision + 1)
+  end
+
+  func apply(change: Change): Board
+    return match change
+      add(title, priority) => this.add(title, priority)
+      move(id, stage) => this.update(id) { |task| task.with(stage) }
+
+      edit(id, title, priority) => this.update(id) { |task|
+        task.with(title: cleanTitle(title), priority: priority ?? task.priority)
+      }
+
+      archive(id) => this.update(id) { |task| task.with(archived: true) }
+      restore(id) => this.update(id) { |task| task.with(archived: false) }
+    end
+  end
+end
+
+export func emptyBoard(): Board
+  return Board(tasks: [])
+end
+
+export func sampleBoard(): Board
+  return Board(tasks: [
+    Task(id: 1, title: "Show type errors in the editor", priority: Priority.high),
+    Task(id: 2, title: "Try a local database with migrations"),
+    Task(id: 3, title: "Profile a simulation on two machines", priority: Priority.low),
+    Task(id: 4, title: "Build a complete app in Blast", stage: Stage.active, priority: Priority.high),
+    Task(id: 5, title: "Check the board on a phone", stage: Stage.active),
+    Task(id: 6, title: "Compile a native executable", stage: Stage.done),
+    Task(id: 7, title: "Read structured JSON into records", stage: Stage.done)
+  ])
+end
+
+test "edits keep stable numbers and do not mutate previous revisions" do
+  const empty = emptyBoard()
+  const first = empty.apply(Change.add(title: "  Make tea 🍵  ", priority: Priority.high))
+  const started = first.apply(Change.move(id: 1, stage: Stage.active))
+  const renamed = started.apply(Change.edit(id: 1, title: "Serve tea"))
+  const done = renamed.apply(Change.move(id: 1, stage: Stage.done))
+
+  expect(empty.tasks.length).toEqual(0)
+  expect(first.tasks[0]).toEqual(Task(id: 1, title: "Make tea 🍵", priority: Priority.high))
+  expect(started.tasks[0].stage).toEqual(Stage.active)
+  expect(renamed.tasks[0].title).toEqual("Serve tea")
+  expect(renamed.tasks[0].priority).toEqual(Priority.high)
+  expect(done.revision).toEqual(4)
+  expect(done.apply(Change.move(id: 1, stage: Stage.done))).toEqual(done)
+  expect(done.checked()).toEqual(done)
+end
+
+test "archived tasks keep their state and number when restored" do
+  const original = sampleBoard().checked()
+  const archived = original.apply(Change.archive(id: 4))
+  const restored = archived.apply(Change.restore(id: 4))
+
+  expect(archived.visible("app", false).length).toEqual(0)
+  expect(archived.visible("#4", true).first?.stage).toEqual(Stage.active)
+  expect(archived.visible("APP", true).first?.id).toEqual(4)
+  expect(restored.tasks).toEqual(original.tasks)
+  expect(restored.revision).toEqual(2)
+end
+
+test "unknown numbers and invalid titles cannot change the board" do
+  const board = sampleBoard().apply(Change.archive(id: 1))
+
+  const edits = [
+    Change.move(id: 0, stage: Stage.active),
+    Change.move(id: 8, stage: Stage.active),
+    Change.edit(id: 1, title: "Hidden"),
+    Change.edit(id: 2, title: "big\nline"),
+    Change.add(title: "   ", priority: Priority.low),
+    Change.add(title: "a".repeat(161), priority: Priority.normal)
+  ]
+
+  let problems: text[] = []
+
+  for change of edits
+    try
+      printJSON(board.apply(change))
+    catch error
+      mut problems.push(error.message)
+    end
+  end
+
+  expect(problems).toEqual([
+    "Task #0 does not exist.",
+    "Task #8 does not exist.",
+    "Restore this task before making changes.",
+    "Keep the task title on one line.",
+    "Use a title with 1 to 160 characters.",
+    "Use a title with 1 to 160 characters."
+  ])
+
+  const boundary = board.apply(Change.edit(
+    id: 2,
+    title: "🍵".repeat(160),
+    priority: Priority.low
+  ))
+
+  expect(boundary.tasks[1].priority).toEqual(Priority.low)
+  expect(boundary.tasks[1].title.length).toEqual(160)
+end

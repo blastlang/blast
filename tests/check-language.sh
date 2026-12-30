@@ -6,6 +6,34 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-language.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/records.blast
+./blast test tests/compiler/visibility.blast
+cp tests/compiler/meter.blast "$work/"
+reject_private_access() {
+  printf '%s\n' 'import "./meter" { Meter as Reading, meter }' 'let sample = meter("sample")' "$1" > "$work/access.blast"
+  for action in check test; do
+    result=0
+    ./blast "$action" --json "$work/access.blast" > "$work/out" 2> "$work/error" || result=$?
+    test "$result" = 1 && test ! -s "$work/out" &&
+      grep -qF '"stage":"types"' "$work/error" &&
+      grep -qF '"code":"BLAST_PRIVATE"' "$work/error" &&
+      grep -qF '"line":3,"column":'"$2"'}' "$work/error" &&
+      grep -qF "$3" "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+  done
+}
+reject_private_access 'print(sample.readings)' 14 'field readings'
+reject_private_access 'sample.readings = [1]' 8 'field readings'
+reject_private_access 'mut sample.readings.push(1)' 12 'field readings'
+reject_private_access 'print([sample].first?.resets)' 23 'field resets'
+reject_private_access 'mut sample.clear()' 12 'method clear'
+reject_private_access 'print(sample.normalized(4))' 14 'method normalized'
+reject_private_access 'print(toJSON(Reading(label: "a", readings: [])))' 14 'Meter has private fields'
+
+printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").readins)' > "$work/typo.blast"
+result=0
+./blast check --json "$work/typo.blast" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq '"code":"BLAST_FIELD"' "$work/error"
+if grep -Fq 'readings' "$work/error"; then exit 1; fi
 ./blast build tests/compiler/library.blast -o "$work/library"
 printf ' 🚀hi \n' | "$work/library" "$work/data" > "$work/out" 2> "$work/error"
 printf '🚀hi two one\n6\n240\n🚀\n🚀\n4\ntrue\ntrue\na//b\n7\n0\nok' > "$work/want"
@@ -27,12 +55,12 @@ runtime_error() {
   grep -Fq '"stage":"runtime","code":"'"$1"'"' "$work/error"
   grep -Fq '"frames":[{"function":"<script>","file":"-","line":1,' "$work/error"
 }
-runtime_error BLAST_SLICE 'import {sliceBytes} from "std:text"; print(sliceBytes("🍒",0,1));'
+runtime_error BLAST_SLICE 'import "std:text" { sliceBytes }; print(sliceBytes("🍒",0,1));'
 runtime_error BLAST_INDEX 'let data=[1]; mut data.setAt(2,5);'
 runtime_error BLAST_INDEX 'let data:int[]=[]; mut data.dropLast();'
-runtime_error BLAST_OVERFLOW 'import {abs} from "std:math"; print(abs(-9223372036854775808));'
+runtime_error BLAST_OVERFLOW 'import "std:math" { abs }; print(abs(-9223372036854775808));'
 
-sed 's/mut preview.award(400);/preview.scopre = 500;/' examples/player.blast > "$work/typo.blast"
+sed 's/mut preview.award(400)/preview.scopre = 500/' examples/player.blast > "$work/typo.blast"
 result=0
 ./blast check --json "$work/typo.blast" > "$work/out" 2> "$work/error" || result=$?
 test "$result" = 1
@@ -47,6 +75,50 @@ result=0
 test "$result" = 1
 grep -Fq BLAST_FIELD "$work/error"
 if grep -Fq '"fix":' "$work/error"; then exit 1; fi
+
+./blast test --mutate --json compiler/src/check/query_tests.blast > "$work/query-mutations"
+for name in queryName checkQuery; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/query-mutations"
+  done
+done
+
+# The editor gets one replacement only if the entire edited program checks.
+check_query_edit() {
+  printf '%s\n' "$1" > "$work/query.blast"
+  result=0
+  ./blast check --json "$work/query.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_QUERY"' "$work/error"
+  printf '%s\n' "$1" | cmp - "$work/query.blast"
+  if [ -n "$2" ]; then
+    grep -Fq '"text":"'"$2"'","verified":"types"' "$work/error" || { cat "$work/error" >&2; exit 1; }
+  elif grep -Fq '"fix":' "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+  fi
+}
+check_query_edit 'printJSON([1, 2].filter(n => n > 1))' 'select { |n| n > 1 }'
+check_query_edit 'print([1, 2].some((n) => n > 0))' 'any? { |n| n > 0 }'
+check_query_edit 'print((1..3).every(n => n < 5))' 'all? { |n| n < 5 }'
+check_query_edit 'printJSON([1, 2].flatMap(n => [n, n + 1]))' 'flatMap { |n| [n, n + 1] }'
+check_query_edit 'printJSON([1].group_by { |n| n % 2 })' groupBy
+check_query_edit 'printJSON([1: 7].transform_values { |n| n + 1 })' mapValues
+check_query_edit 'printJSON([7].mapValues { |n| n + 1 })' map
+check_query_edit 'printJSON([1].flatMpa { |n| [n] })' flatMap
+check_query_edit 'print([1, 2].includes(2))' 'contains?'
+check_query_edit 'print([1, 2].sum())' sum
+check_query_edit 'printJSON(["🪐"].map((word, i) => word + text(i)))' 'map { |word, i| word + text(i) }'
+grep -Fq '"fix":{"range":{"start":{"offset":17,"line":1,"column":18},"end":{"offset":49,"line":1,"column":50}}' "$work/error"
+check_query_edit 'printJSON([1, 2].map(n => n /* keep */ + 1))' 'map { |n| n /* keep */ + 1 }'
+check_query_edit 'printJSON([1, 2].filter(n => n + 1))' ''
+check_query_edit 'printJSON([1, 2].map(/* keep */ n => n))' ''
+check_query_edit 'printJSON([1].map(n => n))
+print(missing)' ''
+check_query_edit 'printJSON([1].map(n =>
+  n + 1))' ''
+check_query_edit 'printJSON([1, 2].map((n, i' ''
 
 ./blast check --json - > "$work/report" <<'BLAST'
 func total(rate: int, cost: int): int return cost + rate * 3; end

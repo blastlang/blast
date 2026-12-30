@@ -1,0 +1,267 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, codePoint, sliceBytes }
+
+import "./text" { dataByte, digitValue, isDigit, skipSpace }
+
+func badJSON(offset: int, reason: text)
+  fail(`Invalid JSON at byte ${offset}. ${reason}`)
+end
+
+func jsonCodeUnit(text: text, start: int): int
+  let i = start
+  let unit = 0
+
+  while i < start + 4
+    const digit = digitValue(dataByte(text, i))
+
+    if digit < 0
+      badJSON(i, "Expected a four-digit Unicode escape.")
+    end
+
+    unit = unit * 16 + digit
+    i += 1
+  end
+
+  return unit
+end
+
+export func jsonString(text: text, mut at: int, mut out: text)
+  if dataByte(text, at) !== 34
+    badJSON(at, "Expected a quoted string.")
+  end
+
+  at += 1
+
+  let start = at
+
+  while at < byteLength(text)
+    const c = dataByte(text, at)
+
+    if c === 34
+      out += sliceBytes(text, start, at)
+      at += 1
+
+      return
+    end
+
+    if c < 32
+      badJSON(at, "Escape control characters in a string.")
+    end
+
+    if c !== 92
+      at += 1
+
+      continue
+    end
+
+    out += sliceBytes(text, start, at)
+    at += 1
+
+    const escape = dataByte(text, at)
+
+    at += 1
+
+    if escape === 34 || escape === 92 || escape === 47
+      out += codePoint(escape)
+    else if escape === 98
+      out += codePoint(8)
+    else if escape === 102
+      out += codePoint(12)
+    else if escape === 110
+      out += "\n"
+    else if escape === 114
+      out += "\r"
+    else if escape === 116
+      out += "\t"
+    else if escape === 117
+      let scalar = jsonCodeUnit(text, at)
+
+      at += 4
+
+      if scalar >= 55296 && scalar < 56320
+        if dataByte(text, at) !== 92 || dataByte(text, at + 1) !== 117
+          badJSON(at, "Missing low surrogate.")
+        end
+
+        const low = jsonCodeUnit(text, at + 2)
+
+        if low < 56320 || low > 57343
+          badJSON(at, "Invalid surrogate pair.")
+        end
+
+        scalar = 65536 + (scalar - 55296) * 1024 + low - 56320
+        at += 6
+      else if scalar >= 56320 && scalar <= 57343
+        badJSON(at - 4, "Unexpected low surrogate.")
+      end
+
+      out += codePoint(scalar)
+    else
+      badJSON(at - 1, "Unknown string escape.")
+    end
+
+    start = at
+  end
+
+  badJSON(at, "Unterminated string.")
+end
+
+func jsonDigits(s: text, start: int): int
+  let i = start
+
+  while isDigit(dataByte(s, i))
+    i += 1
+  end
+
+  return i
+end
+
+// Keep the original digits and exponent. Converting to a machine number
+// is an explicit operation on a value, separate from parsing a file.
+export func jsonNumberEnd(s: text, start: int): int
+  let p = dataByte(s, start) === 45 ? start + 1 : start
+
+  if !isDigit(dataByte(s, p))
+    return -1
+  end
+
+  p = dataByte(s, p) === 48 ? p + 1 : jsonDigits(s, p)
+
+  if dataByte(s, p) === 46
+    if !isDigit(dataByte(s, p + 1))
+      return -1
+    end
+
+    p = jsonDigits(s, p + 1)
+  end
+
+  if dataByte(s, p) === 69 || dataByte(s, p) === 101
+    p += 1
+
+    if dataByte(s, p) === 43 || dataByte(s, p) === 45
+      p += 1
+    end
+
+    if !isDigit(dataByte(s, p))
+      return -1
+    end
+
+    p = jsonDigits(s, p)
+  end
+
+  return p
+end
+
+func jsonCheck(text: text, mut at: int, depth: int, mut out: text)
+  if depth > 96
+    badJSON(at, "Nesting limit exceeded.")
+  end
+
+  at = skipSpace(text, at)
+
+  const c = dataByte(text, at)
+
+  if c === 34
+    let value = ""
+
+    jsonString(text, mut at, mut value)
+
+    out += toJSON(value)
+
+    return
+  end
+
+  if c !== 123 && c !== 91
+    const stop = jsonNumberEnd(text, at)
+
+    if stop > at
+      out += sliceBytes(text, at, stop)
+      at = stop
+
+      return
+    end
+
+    const word = c === 116 ? "true" : (c === 102 ? "false" : "null")
+
+    let i = 0
+
+    while i < byteLength(word)
+      if dataByte(text, at + i) !== byteAt(word, i)
+        badJSON(at, "Expected an object, array, string, number, Boolean or null.")
+      end
+
+      i += 1
+    end
+
+    out += word
+    at += i
+
+    return
+  end
+
+  const object = c === 123
+  const close = object ? 125 : 93
+
+  out += codePoint(c)
+  at = skipSpace(text, at + 1)
+
+  let keys: bool[by text] = []
+
+  if dataByte(text, at) !== close
+    while true
+      if object
+        let key = ""
+
+        jsonString(text, mut at, mut key)
+
+        if keys.has(key)
+          badJSON(at, "Duplicate object key.")
+        end
+
+        mut keys.setAt(key, true)
+
+        at = skipSpace(text, at)
+
+        if dataByte(text, at) !== 58
+          badJSON(at, "Expected a colon after the object key.")
+        end
+
+        out += toJSON(key) + ":"
+        at += 1
+      end
+
+      jsonCheck(text, mut at, depth + 1, mut out)
+
+      at = skipSpace(text, at)
+
+      if dataByte(text, at) === close
+        break
+      end
+
+      if dataByte(text, at) !== 44
+        badJSON(at, "Expected a comma or closing delimiter.")
+      end
+
+      out += ","
+      at = skipSpace(text, at + 1)
+    end
+  end
+
+  out += codePoint(close)
+  at += 1
+end
+
+export func checkedJSON(text: text): text
+  let at = 0
+  let out = ""
+
+  jsonCheck(text, mut at, 0, mut out)
+
+  at = skipSpace(text, at)
+
+  if at !== byteLength(text)
+    badJSON(at, "Unexpected data after the value.")
+  end
+
+  return out
+end

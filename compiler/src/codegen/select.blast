@@ -1,0 +1,122 @@
+import "std:text" { startsWith }
+
+import "../ir/program" { Instruction, Routine, routine }
+
+func checked(name: text): text
+  if name === "bl_add"
+    return "checkedAdd"
+  else if name === "bl_sub"
+    return "checkedSub"
+  else if name === "bl_mul"
+    return "checkedMul"
+  else if name === "bl_rem"
+    return "remainder"
+  else if name === "bl_at"
+    return "checkedItem"
+  else if name === "rt_byteAt"
+    return "checkedByte"
+  end
+
+  return ""
+end
+
+func floatOperation(code: text): text
+  if code === "43"
+    return "floatAdd"
+  else if code === "45"
+    return "floatSub"
+  else if code === "42"
+    return "floatMul"
+  else if code === "47"
+    return "floatDiv"
+  end
+
+  return ""
+end
+
+func onFailure(mut failures: Instruction[], location: text, kind: text): text
+  const target = "__failure" + text(failures.length)
+
+  mut failures.push(Instruction(op: "label", target: target, args: []))
+
+  mut failures.push(Instruction(
+    op: "call", target: "bl_error", args: ["frame", location, kind, "0"]
+  ))
+
+  mut failures.push(Instruction(op: "stop", args: []))
+
+  return target
+end
+
+// Materialize diagnostic arguments only on failure. The frame is stable
+// for the whole routine and a source location is immutable static data.
+export func selectInstructions(fn: Routine): Routine
+  if fn.bounded
+    return fn
+  end
+
+  let out = routine(fn.name, fn.parameters)
+  let failures: Instruction[] = []
+
+  out.slots = fn.slots
+
+  for step of fn.steps
+    if step.op === "call" && step.target === "bl_float_compare"
+      mut out.steps.push(Instruction(
+        op: "floatOrder", result: step.result, args: step.args
+      ))
+
+      continue
+    end
+
+    if step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
+      step.args[0] === "frame" && startsWith(step.args[1], "&")
+      const op = floatOperation(step.args[2])
+
+      if op !== ""
+        const overflow = onFailure(mut failures, step.args[1], "2")
+
+        let zero = ""
+
+        if op === "floatDiv"
+          const target = onFailure(mut failures, step.args[1], "3")
+
+          zero = target
+        end
+
+        mut out.steps.push(Instruction(
+          op: op, result: step.result, args: [step.args[3], step.args[4]],
+          target: overflow, otherwise: zero
+        ))
+
+        continue
+      end
+    end
+
+    if step.op === "call" && step.args.length === 4 && step.args[0] === "frame" &&
+      startsWith(step.args[1], "&")
+      const op = checked(step.target)
+
+      if op !== ""
+        const kind = op === "checkedItem" ||
+          op === "checkedByte" ? "1" : (op === "remainder" ? "3" : "2")
+
+        const target = onFailure(mut failures, step.args[1], kind)
+
+        mut out.steps.push(Instruction(
+          op: op, target: target, result: step.result, args: [step.args[2], step.args[3]]
+        ))
+
+        continue
+      end
+    end
+
+    mut out.steps.push(step)
+  end
+
+  for step of failures
+    mut out.steps.push(step)
+  end
+
+  return out
+end

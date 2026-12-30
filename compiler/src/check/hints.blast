@@ -1,170 +1,242 @@
-import { byteLength, findText, join } from "std:text";
-import { quoted, Token } from "../syntax/diagnostics";
-import { Decl, indexOf } from "./symbols";
+import "std:text" { byteLength, findText, join }
+
+import "../syntax/diagnostics" { Token }
+import "./symbols" { Decl, indexOf }
 
 export type Calculation
-  key: string;
-  function: string;
-  names: string[];
-  parameters: string[];
-  helper: bool;
-  first: int;
-  limit: int;
-  where: Token;
+  key: text
+  function: text
+  names: text[]
+  parameters: text[]
+  helper: bool
+  first: int
+  limit: int
+  where: Token
+end
+
+func returnEnd(decl: Decl, tokens: Token[]): int
+  return decl.finish - (tokens[decl.finish - 2].raw === ";" ? 2 : 1)
 end
 
 export func eligible(decl: Decl, tokens: Token[]): bool
-  if (!decl.simpleReturn || decl.finish - decl.start > 200 || findText(decl.name, ".", 0) >= 0)
-    return false;
+  if !decl.simpleReturn || decl.finish - decl.start > 200 || findText(decl.name, ".", 0) >= 0
+    return false
   end
-  let i = decl.start + 1;
-  while (i < decl.finish - 2)
-    const t = tokens[i];
-    if (t.kind === "open" || t.raw === "?" || t.raw === "[" || t.raw === "." || t.raw === "{")
-      return false;
+
+  let i = decl.start + 1
+
+  const stop = returnEnd(decl, tokens)
+
+  while i < stop
+    const t = tokens[i]
+
+    if t.kind === "open" || t.raw === "?" || t.raw === "[" || t.raw === "." || t.raw === "{"
+      return false
     end
-    i += 1;
+
+    i += 1
   end
-  return true;
+
+  return true
 end
 
 func enclosed(tokens: Token[], first: int, limit: int): bool
-  if (tokens[first].raw !== "(" || tokens[limit - 1].raw !== ")")
-    return false;
+  if tokens[first].raw !== "(" || tokens[limit - 1].raw !== ")"
+    return false
   end
-  let depth = 0;
-  let i = first;
-  while (i < limit - 1)
-    if (tokens[i].raw === "(")
-      depth += 1;
-    else if (tokens[i].raw === ")")
-      depth -= 1;
+
+  let depth = 0
+  let i = first
+
+  while i < limit - 1
+    if tokens[i].raw === "("
+      depth += 1
+    else if tokens[i].raw === ")"
+      depth -= 1
     end
-    if (depth === 0)
-      return false;
+
+    if depth === 0
+      return false
     end
-    i += 1;
+
+    i += 1
   end
-  return true;
+
+  return true
 end
 
-export func note(mut found: Calculation[], fn: Decl, tokens: Token[], start: int, stop: int, op: Token)
-  if (stop - start < 3 || found.length >= 512)
-    return;
+export func note(
+  mut found: Calculation[],
+  fn: Decl,
+  tokens: Token[],
+  start: int,
+  stop: int,
+  op: Token
+)
+  if stop - start < 3 || found.length >= 512
+    return
   end
-  let names: string[] = [];
-  let key = "";
-  let i = start;
-  while (i < stop)
-    const t = tokens[i];
-    const j = t.kind === "name" ? indexOf(fn.names, t.raw) : -1;
-    if (j >= 0)
-      if (indexOf(names, t.raw) < 0)
-        mut names.push(t.raw);
+
+  let names: text[] = []
+  let key = ""
+  let i = start
+
+  while i < stop
+    const t = tokens[i]
+    const j = t.kind === "name" ? indexOf(fn.names, t.raw) : -1
+
+    if j >= 0
+      if indexOf(names, t.raw) < 0
+        mut names.push(t.raw)
       end
-      key += "@" + string(indexOf(names, t.raw)) + ":" + fn.types[j] + ";";
+
+      key += "@" + text(indexOf(names, t.raw)) + ":" + fn.types[j] + ";"
     else
-      key += string(byteLength(t.raw)) + ":" + t.raw;
+      key += text(byteLength(t.raw)) + ":" + t.raw
     end
-    i += 1;
+
+    i += 1
   end
-  if (names.length === 0)
-    return;
+
+  if names.length === 0
+    return
   end
-  let a = fn.start + 1;
-  let b = fn.finish - 2;
-  while (a < start && b > stop && enclosed(tokens, a, b))
-    a += 1;
-    b -= 1;
+
+  let a = fn.start + 1
+  let b = returnEnd(fn, tokens)
+
+  while a < start && b > stop && enclosed(tokens, a, b)
+    a += 1
+    b -= 1
   end
-  const full = a === start && b === stop && names.length === fn.names.length;
-  mut found.push(Calculation(key: key, function: fn.name, names: names, parameters: fn.names, helper: full, first: start, limit: stop, where: op));
+
+  const full = a === start && b === stop && names.length === fn.names.length
+
+  mut found.push(Calculation(
+    key: key,
+    function: fn.name,
+    names: names,
+    parameters: fn.names,
+    helper: full,
+    first: start,
+    limit: stop,
+    where: op
+  ))
 end
 
-func covers(all: Calculation[], key: string, row: Calculation): bool
-  for (const candidate of all)
-    if (candidate.first <= row.first && candidate.limit >= row.limit && candidate.key === key)
-      return true;
+func covers(all: Calculation[], key: text, row: Calculation): bool
+  for candidate of all
+    if candidate.first <= row.first && candidate.limit >= row.limit && candidate.key === key
+      return true
     end
   end
-  return false;
+
+  return false
 end
 
 func redundant(all: Calculation[], matches: Calculation[]): bool
-  const first = matches[0];
-  for (const outer of all)
-    if (outer.first <= first.first && outer.limit >= first.limit && outer.key !== first.key)
-      let shared = true;
-      for (const item of matches)
-        if (!covers(all, outer.key, item))
-          shared = false;
-          break;
+  const first = matches[0]
+
+  for outer of all
+    if outer.first <= first.first && outer.limit >= first.limit && outer.key !== first.key
+      let shared = true
+
+      for item of matches
+        if !covers(all, outer.key, item)
+          shared = false
+
+          break
         end
       end
-      if (shared)
-        return true;
+
+      if shared
+        return true
       end
     end
   end
-  return false;
+
+  return false
 end
 
-func recommendation(helper: Calculation, row: Calculation, places: string, json: bool): string
-  let values: string[] = [];
-  for (const name of helper.parameters)
-    mut values.push(row.names[indexOf(helper.names, name)]);
+func recommendation(helper: Calculation, row: Calculation, places: JSON[], json: bool): text
+  let values: text[] = []
+
+  for name of helper.parameters
+    mut values.push(row.names[indexOf(helper.names, name)])
   end
-  const call = helper.function + "(" + join(values, ", ") + ")";
-  const message = `The calculation in ${row.function} also appears in ${helper.function}. Consider ${call} if they should change together.`;
-  if (!json)
-    return message;
+
+  const call = helper.function + "(" + join(values, ", ") + ")"
+  const message = `The calculation in ${row.function} also appears in ${helper.function}. Consider ${call} if they should change together.`
+
+  if !json
+    return message
   end
-  return `{"code":"BLAST_REUSE","severity":"hint","inside":${quoted(row.function)},"call":${quoted(call)},"places":${places},"message":${quoted(message)}}`;
+
+  return toJSON({
+    code: "BLAST_REUSE",
+    severity: "hint",
+    inside: row.function,
+    call,
+    places,
+    message
+  })
 end
 
-func describe(mut output: string[], all: Calculation[], matches: Calculation[], json: bool)
-  if (matches.length < 2 || redundant(all, matches))
-    return;
+func describe(mut output: text[], all: Calculation[], matches: Calculation[], json: bool)
+  if matches.length < 2 || redundant(all, matches)
+    return
   end
-  let where: string[] = [];
-  let helper = -1;
-  for (const i in matches)
-    const row = matches[i];
-    if (row.helper && helper < 0)
-      helper = i;
+
+  let places: JSON[] = []
+  let helper = -1
+
+  for i in matches
+    const row = matches[i]
+
+    if row.helper && helper < 0
+      helper = i
     end
-    const at = row.where;
-    mut where.push(`{"fn":${quoted(row.function)},"file":${quoted(at.file)},"line":${at.line},"column":${at.column}}`);
+
+    const at = row.where
+
+    mut places.push({fn: row.function, file: at.file, line: at.line, column: at.column})
   end
-  const places = "[" + join(where, ",") + "]";
-  if (helper < 0)
-    const message = "These calculations have the same shape. Consider a helper if they represent the same rule.";
-    const data = `{"code":"BLAST_EXTRACT","severity":"hint","places":${places},"message":${quoted(message)}}`;
-    mut output.push(json ? data : message);
+
+  if helper < 0
+    const message = "These calculations have the same shape. Consider a helper if they represent the same rule."
+    const data = toJSON({code: "BLAST_EXTRACT", severity: "hint", places, message})
+
+    mut output.push(json ? data : message)
   else
-    for (const row of matches)
-      if (row.function !== matches[helper].function)
-        mut output.push(recommendation(matches[helper], row, places, json));
+    for row of matches
+      if row.function !== matches[helper].function
+        mut output.push(recommendation(matches[helper], row, places, json))
       end
     end
   end
 end
 
-export func suggestions(all: Calculation[], json: bool): string[]
-  let output: string[] = [];
-  let seen: string[] = [];
-  for (const row of all)
-    if (indexOf(seen, row.key) >= 0)
-      continue;
+export func suggestions(all: Calculation[], json: bool): text[]
+  let output: text[] = []
+  let seen: text[] = []
+
+  for row of all
+    if indexOf(seen, row.key) >= 0
+      continue
     end
-    mut seen.push(row.key);
-    let matches: Calculation[] = [];
-    for (const candidate of all)
-      if (candidate.key === row.key)
-        mut matches.push(candidate);
+
+    mut seen.push(row.key)
+
+    let matches: Calculation[] = []
+
+    for candidate of all
+      if candidate.key === row.key
+        mut matches.push(candidate)
       end
     end
-    describe(mut output, all, matches, json);
+
+    describe(mut output, all, matches, json)
   end
-  return output;
+
+  return output
 end

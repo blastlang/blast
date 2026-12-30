@@ -1,0 +1,425 @@
+import "std:bytes" { fromText, joinBytes }
+import "std:internal" { httpListen, httpPort, httpAccept, httpRead, httpWrite, httpClose }
+import "std:io" { warn }
+import "std:text" { findText, sliceBytes }
+import "std:time" { monotonicNanos }
+import "std:url" { decodeForm }
+
+export type Request
+  method: text
+  path: text
+  query: text[by text]
+  headers: text[by text]
+  body: text
+
+  func header(name: text): text?
+    return this.headers.get(name.lowerASCII())
+  end
+
+  func form(): text[by text]
+    const contentType = this.header("Content-Type") ?? ""
+    const media = contentType.split(";")[0].trim().lowerASCII()
+
+    if media !== "application/x-www-form-urlencoded"
+      throw "Expected URL-encoded form data."
+    end
+
+    return decodeForm(this.body)
+  end
+end
+
+export type Response
+  body: text
+  status: int = 200
+  private media: text
+  private location: text?
+
+  func withStatus(status: int): Response
+    return this.with(status)
+  end
+end
+
+export func plain(body: text): Response
+  return Response(body, media: "text/plain")
+end
+
+export func html(body: text): Response
+  return Response(body, media: "text/html")
+end
+
+export func json<T: JSONData>(value: T): Response
+  return Response(body: toJSON(value), media: "application/json")
+end
+
+export func escapeHTML(value: text): text
+  return value.replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\"", "&quot;")
+    .replaceAll("'", "&#39;")
+end
+
+func localPath?(path: text)
+  if !path.startsWith?("/") || path.startsWith?("//") || path.contains?("\\")
+    return false
+  end
+
+  const data = fromText(path)
+
+  for i of 0..<data.length
+    if data[i] < 33 || data[i] > 126
+      return false
+    end
+  end
+
+  return true
+end
+
+export func redirect(path: text): Response
+  if !localPath?(path)
+    throw "A redirect needs an absolute path on this server."
+  end
+
+  return Response(status: 303, body: "", media: "text/plain", location: path)
+end
+
+func reason(code: int): text
+  const labels = [
+    200: "OK",
+    201: "Created",
+    202: "Accepted",
+    204: "No Content",
+    303: "See Other",
+    400: "Bad Request",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+    408: "Request Timeout",
+    409: "Conflict",
+    411: "Length Required",
+    413: "Content Too Large",
+    415: "Unsupported Media Type",
+    417: "Expectation Failed",
+    422: "Unprocessable Content",
+    429: "Too Many Requests",
+    431: "Request Header Fields Too Large",
+    500: "Internal Server Error",
+    503: "Service Unavailable",
+    505: "HTTP Version Not Supported"
+  ]
+
+  return labels.getOr(code, "Response")
+end
+
+func problem(status: int): Response
+  return plain(reason(status) + "\n").withStatus(status)
+end
+
+func render(response: Response, head: bool): text
+  const status = response.status
+
+  if status < 200 || status > 599
+    return render(problem(500), head)
+  end
+
+  let result = `HTTP/1.1 ${status} ${reason(status)}\r\n`
+
+  result += "Connection: close\r\n"
+  result += "Cache-Control: no-store\r\n"
+  result += "X-Content-Type-Options: nosniff\r\n"
+  result += "Referrer-Policy: same-origin\r\n"
+  result += "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
+  result += "form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
+
+  if status === 405
+    result += "Allow: GET, HEAD, POST\r\n"
+  end
+
+  if status === 303
+    if const path = response.location
+      result += "Location: " + path + "\r\n"
+    end
+  end
+
+  if status === 204 || status === 304
+    return result + "\r\n"
+  end
+
+  result += "Content-Type: " + response.media + "; charset=utf-8\r\n"
+  result += `Content-Length: ${response.body.byteLength}\r\n\r\n`
+
+  return head ? result : result + response.body
+end
+
+enum Incoming
+  closed
+  rejected(status: int)
+  ready(request: Request)
+end
+
+func parseHeaders(lines: text[]): text[by text]
+  let headers: text[by text] = []
+
+  for i of 1..<lines.length
+    const line = lines[i]
+    const split = findText(line, ":", 0)
+
+    if split < 1
+      throw "Missing header name."
+    end
+
+    const field = sliceBytes(line, 0, split).lowerASCII()
+
+    if headers.has?(field)
+      throw "Ambiguous request header."
+    end
+
+    for c of field.codePoints()
+      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+        [33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126].contains?(c))
+        throw "Invalid header name."
+      end
+    end
+
+    const raw = sliceBytes(line, split + 1, line.byteLength)
+
+    for c of raw.codePoints()
+      if (c < 32 && c !== 9) || c > 126
+        throw "Invalid header value."
+      end
+    end
+
+    mut headers.setAt(field, raw.trim())
+  end
+
+  return headers
+end
+
+func contentLength(value: text): int
+  if value.empty?
+    throw "Missing request length."
+  end
+
+  let length = 0
+
+  for c of value.codePoints()
+    if c < 48 || c > 57
+      throw "Invalid request length."
+    end
+
+    if length <= 65536
+      length = length * 10 + c - 48
+    end
+  end
+
+  return length
+end
+
+func readBody(client: int, start: bytes, length: int, until: int): text
+  let chunks = [start]
+  let remaining = length - start.length
+
+  while remaining > 0
+    const chunk = httpRead(client, remaining, until)
+
+    if chunk.length === 0
+      throw "The request body ended early."
+    end
+
+    mut chunks.push(chunk)
+
+    remaining -= chunk.length
+  end
+
+  return joinBytes(chunks).text()
+end
+
+func parseRequest(client: int, host: text, until: int, data: bytes, offset: int): Incoming
+  const lines = data.slice(0, offset - 4).text().split("\r\n")
+  const parts = lines[0].split(" ")
+
+  if lines.length > 101
+    return Incoming.rejected(status: 431)
+  end
+
+  if parts.length !== 3 || !localPath?(parts[1]) || parts[1].contains?("#")
+    return Incoming.rejected(status: 400)
+  end
+
+  if parts[2] !== "HTTP/1.1"
+    return Incoming.rejected(status: 505)
+  end
+
+  const method = parts[0]
+  const headers = parseHeaders(lines)
+
+  if headers.getOr("host", "") !== host || headers.has?("transfer-encoding")
+    return Incoming.rejected(status: 400)
+  end
+
+  if method !== "GET" && method !== "HEAD" && method !== "POST"
+    return Incoming.rejected(status: 405)
+  end
+
+  if (method === "POST" || headers.has?("origin")) &&
+    headers.getOr("origin", "") !== "http://" + host
+    return Incoming.rejected(status: 403)
+  end
+
+  if headers.has?("expect")
+    return Incoming.rejected(status: 417)
+  end
+
+  if method === "POST" && !headers.has?("content-length")
+    return Incoming.rejected(status: 411)
+  end
+
+  const length = contentLength(headers.getOr("content-length", "0"))
+
+  if length > 65536
+    return Incoming.rejected(status: 413)
+  end
+
+  if (method !== "POST" && length !== 0) || data.length - offset > length
+    return Incoming.rejected(status: 400)
+  end
+
+  const target = parts[1]
+  const at = findText(target, "?", 0)
+  const path = at < 0 ? target : sliceBytes(target, 0, at)
+  const query = decodeForm(at < 0 ? "" : sliceBytes(target, at + 1, target.byteLength))
+  const body = readBody(client, data.slice(offset, data.length), length, until)
+
+  return Incoming.ready(request: Request(method, path, query, headers, body))
+end
+
+// Keep the partial delimiter across reads. Join each byte only once even
+// when the request arrives in fragments or a scalar crosses a read.
+func receive(client: int, host: text, until: int): Incoming
+  const separator = [13, 10, 13, 10]
+
+  let chunks: bytes[] = []
+  let size = 0
+  let matched = 0
+
+  while size < 16384
+    const data = httpRead(client, 16384 - size, until)
+
+    if data.length === 0
+      return size === 0 ? Incoming.closed : Incoming.rejected(status: 400)
+    end
+
+    mut chunks.push(data)
+
+    for i of 0..<data.length
+      if data[i] === separator[matched]
+        matched += 1
+      else
+        matched = data[i] === 13 ? 1 : 0
+      end
+
+      if matched === 4
+        return parseRequest(client, host, until, joinBytes(chunks), size + i + 1)
+      end
+    end
+
+    size += data.length
+  end
+
+  return Incoming.rejected(status: 431)
+end
+
+func readRequest(client: int, host: text, until: int): Incoming
+  try
+    return receive(client, host, until)
+  catch error
+    if error.code === "BLAST_TIMEOUT"
+      return Incoming.rejected(status: 408)
+    else if error.code === "BLAST_CONNECTION"
+      return Incoming.closed
+    else if error.code === "BLAST_FAILURE" || error.code === "BLAST_UNICODE"
+      return Incoming.rejected(status: 400)
+    end
+
+    throw error
+  end
+end
+
+func dispatch(request: Request, handle: (Request) => Response): text
+  const head = request.method === "HEAD"
+
+  try
+    return render(handle(request), head)
+  catch error
+    warn("Request handler failed (" + error.code + ").")
+
+    return render(problem(500), head)
+  end
+end
+
+func exchange(client: int, host: text, timeout: int, handle: (Request) => Response): bool
+  try
+    const incoming = readRequest(client, host, monotonicNanos() + timeout)
+
+    const response = match incoming
+      closed => ""
+      rejected(status) => render(problem(status), false)
+      ready(request) => dispatch(request, handle)
+    end
+
+    if response.empty?
+      return false
+    end
+
+    httpWrite(client, response, monotonicNanos() + timeout)
+  catch error
+    if error.code !== "BLAST_CONNECTION" && error.code !== "BLAST_TIMEOUT"
+      throw error
+    end
+  finally
+    httpClose(client)
+  end
+
+  return true
+end
+
+export type Server
+  port: int
+  maxRequests: int = 0
+  timeoutMs: int = 5000
+
+  func serve(handle: (Request) => Response)
+    if this.port < 0 || this.port > 65535
+      throw "Choose a port from 0 to 65535."
+    end
+
+    if this.maxRequests < 0 || this.timeoutMs < 1 || this.timeoutMs > 60000
+      throw "Choose a nonnegative request limit and a timeout from 1 to 60000 milliseconds."
+    end
+
+    const listener = httpListen(this.port)
+
+    try
+      const host = "127.0.0.1:" + text(httpPort(listener))
+      const timeout = this.timeoutMs * 1_000_000
+
+      print("http://" + host + "/")
+
+      let count = 0
+
+      while this.maxRequests === 0 || count < this.maxRequests
+        const client = httpAccept(listener)
+
+        if exchange(client, host, timeout, handle)
+          count += 1
+        end
+      end
+    finally
+      httpClose(listener)
+    end
+  end
+end
+
+export func serve(port: int, handle: (Request) => Response)
+  Server(port).serve(handle)
+end

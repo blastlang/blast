@@ -1,0 +1,103 @@
+import "std:math" { quotient }
+import "std:perf" { liveObjects }
+import "std:time" { sleep }
+
+test "sleep takes a duration, rounds up sub-nanosecond values and rejects negative delays" do
+  sleep(0.s)
+  sleep(0.5.ns)
+
+  let issue = ""
+
+  try
+    sleep(-1.ms)
+  catch error
+    issue = error.code
+  end
+
+  expect(issue).toEqual("BLAST_SLEEP")
+end
+
+test "submillisecond units use the same exact duration type" do
+  expect(1.us).toEqual(1_000.ns)
+  expect(1.ms).toEqual(1_000.us)
+  expect(1.s).toEqual(1_000_000_000.ns)
+  expect(0.25.us).toEqual(250.ns)
+  expect(1.ns / 2).toEqual(0.5.ns)
+end
+
+test "a whole count and its remainder keep fractional periods exact" do
+  const interval = 1 / 120.hz
+
+  expect(quotient(8_333_333.ns, interval)).toEqual(0)
+  expect(quotient(8_333_334.ns, interval)).toEqual(1)
+  expect(8_333_333.ns % interval).toEqual(8_333_333.ns)
+  expect((8_333_334.ns % interval) * 3).toEqual(2.ns)
+  expect(quotient(25.ms, interval)).toEqual(3)
+  expect(25.ms % interval).toEqual(0.ns)
+
+  const film = 1 / (60_000.hz / 1001)
+
+  expect(quotient(1.s, film)).toEqual(59)
+  expect((1.s % film) * 60_000).toEqual(941.s)
+  expect(quotient(1001.s, film)).toEqual(60_000)
+  expect(1001.s % film).toEqual(0.ns)
+end
+
+test "different rates keep their own periods" do
+  for rate of [1, 24, 30, 48, 50, 59, 60, 72, 75, 90, 100, 120, 144, 165, 240, 360, 500, 997]
+    const period = 1 / rate.hz
+
+    expect(quotient(1.s, period)).toEqual(rate)
+    expect(1.s % period).toEqual(0.s)
+    expect(quotient(999_999_999.ns, period)).toEqual(rate - 1)
+    expect(quotient(1_000_000_001.ns, period)).toEqual(rate)
+    expect(1_000_000_001.ns % period).toEqual(1.ns)
+  end
+end
+
+test "quotients truncate toward zero and the dividend gives the remainder its sign" do
+  expect(quotient(17, -4)).toEqual(-4)
+  expect(quotient(-9.75, 2.5)).toEqual(-3)
+  expect(-9.75 % 2.5).toEqual(-2.25)
+  expect(9.75 % -2.5).toEqual(2.25)
+  expect(quotient(-1.m, 30.cm)).toEqual(-3)
+  expect(-1.m % 30.cm).toEqual(-10.cm)
+  expect(quotient(36.kmh, -3.mps)).toEqual(-3)
+  expect(36.kmh % -3.mps).toEqual(1.mps)
+
+  let amount = 1.s
+
+  amount %= 7.ms
+
+  expect(amount).toEqual(6.ms)
+end
+
+func rejected(x: Duration, y: Duration, count: bool): text
+  try
+    if count
+      return text(quotient(x, y))
+    end
+
+    return text(x % y)
+  catch error
+    return error.code
+  end
+end
+
+test "only the final result must fit in storage" do
+  const huge = 9_223_372_036_854_775_807.s
+  const low = (-9_223_372_036_854_775_808).s
+  const tiny = 1.s / 9_223_372_036_854_775_807
+  const before = liveObjects()
+
+  expect(quotient(tiny, tiny)).toEqual(1)
+  expect(quotient(huge, huge)).toEqual(1)
+  expect(quotient(1.s, tiny)).toEqual(9_223_372_036_854_775_807)
+  expect(huge % tiny).toEqual(0.s)
+  expect(low % -1.s).toEqual(0.s)
+  expect(rejected(huge, tiny, true)).toEqual("BLAST_OVERFLOW")
+  expect(rejected(low, -1.s, true)).toEqual("BLAST_OVERFLOW")
+  expect(rejected(1.s, 0.ns, true)).toEqual("BLAST_ZERO")
+  expect(rejected(1.s, 0.ns, false)).toEqual("BLAST_ZERO")
+  expect(liveObjects() - before).toEqual(0)
+end

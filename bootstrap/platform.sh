@@ -10,8 +10,14 @@ case "$(uname -m)" in
   *) printf '%s\n' 'The bootstrap needs a supported 64-bit CPU.' >&2; exit 2 ;;
 esac
 if [ "$os" = darwin ] && [ "$(uname -m)" = x86_64 ]; then os=darwin-x64; fi
+case "$os:$(uname -m)" in
+  darwin:*) blast_host=darwin-arm64 ;;
+  darwin-x64:*) blast_host=darwin-x86_64 ;;
+  linux:x86_64) blast_host=linux-x86_64 ;;
+  linux:*) blast_host=linux-aarch64 ;;
+esac
 blast_link=
-if [ "$os" = linux ]; then blast_link="-pthread -lcrypto"; fi
+if [ "$os" = linux ]; then blast_link="-pthread -lcrypto -lm"; fi
 blast_digest() {
   if command -v openssl >/dev/null 2>&1; then
     digest=$(openssl dgst -sha256 -r)

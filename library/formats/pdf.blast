@@ -1,0 +1,291 @@
+import "std:io" { fail }
+import "std:text" { byteAt, byteLength, sliceBytes }
+
+import "./pdffonts" { Font, pdfFont, pdfTextRun }
+import "./pdfobjects" { PDFFile, pdfOpen, pdfStream, resolved }
+import "./pdfsyntax" { PDFScan, PDFValue, pdfDict, pdfList, pdfValue }
+import "./text" { isDigit }
+
+type Page
+  fonts: PDFValue[by text]
+  loaded: Font[by text]
+  names: text[]
+  selected: text = ""
+  result: text = ""
+  pending: text = ""
+  baseline: text = ""
+  inside: bool = false
+end
+
+type Pages
+  text: text[]
+  visited: bool[by int]
+  size: int = 0
+end
+
+func numberToken(value: PDFValue): bool
+  if value.kind !== "word" || value.word === ""
+    return false
+  end
+
+  const first = byteAt(value.word, 0)
+
+  return isDigit(first) || first === 43 || first === 45 || first === 46
+end
+
+func amount(value: PDFValue): float
+  let word = value.word
+
+  if word.startsWith?(".")
+    word = "0" + word
+  else if word.startsWith?("-.") || word.startsWith?("+.")
+    word = sliceBytes(word, 0, 1) + "0" + sliceBytes(word, 1, byteLength(word))
+  end
+
+  if word.endsWith?(".")
+    word += "0"
+  end
+
+  return float(word)
+end
+
+func show(mut page: Page, item: PDFValue)
+  if !page.loaded.has?(page.selected)
+    fail("The PDF text has no selected font.")
+  end
+
+  const value = pdfTextRun(page.loaded[page.selected], item)
+
+  if value === ""
+    return
+  end
+
+  if page.result !== "" &&
+    (page.pending !== " " || (!page.result.endsWith?(" ") && !value.startsWith?(" ")))
+    page.result += page.pending
+  end
+
+  page.pending = ""
+  page.result += value
+
+  if byteLength(page.result) > 16 * 1024 * 1024
+    fail("PDF page text limit exceeded.")
+  end
+end
+
+func textOperation(
+  mut file: PDFFile, mut page: Page, op: text, operands: PDFValue[]
+)
+  const n = operands.length
+
+  if op === "Tf"
+    if n !== 2 || operands[0].kind !== "name" || !page.fonts.has?(operands[0].word)
+      fail("Missing PDF font resource.")
+    end
+
+    page.selected = operands[0].word
+
+    if !page.loaded.has?(page.selected)
+      const font = pdfFont(mut file, page.fonts[page.selected])
+
+      mut page.loaded.setAt(page.selected, font)
+    end
+  else if op === "Tm" && n === 6
+    if page.baseline !== "" && page.baseline !== operands[5].word
+      page.pending = "\n"
+    end
+
+    page.baseline = operands[5].word
+  else if (op === "Td" || op === "TD") && n === 2
+    if amount(operands[1]) !== 0f
+      page.pending = "\n"
+    else if amount(operands[0]) > 0f && page.pending === ""
+      page.pending = " "
+    end
+  else if op === "T*"
+    page.pending = "\n"
+  else if op === "Tj" || op === "'" || op === "\""
+    if n !== (op === "\"" ? 3 : 1)
+      fail("Invalid PDF text operands.")
+    end
+
+    if op !== "Tj"
+      page.pending = "\n"
+    end
+
+    show(mut page, operands[n - 1])
+  else if op === "TJ"
+    if n !== 1
+      fail("Expected a PDF text array.")
+    end
+
+    for item of pdfList(operands[0])
+      if numberToken(item)
+        if amount(item) <= -180f && page.pending === ""
+          page.pending = " "
+        end
+      else
+        show(mut page, item)
+      end
+    end
+  end
+end
+
+func content(mut file: PDFFile, mut page: Page, data: bytes)
+  let input = PDFScan(data: data)
+  let operands: PDFValue[] = []
+
+  while true
+    const token = pdfValue(mut input)
+
+    if token.kind === "end"
+      break
+    end
+
+    if token.kind !== "word" || numberToken(token)
+      if operands.length >= 512
+        fail("Excessive PDF content operands.")
+      end
+
+      mut operands.push(token)
+
+      continue
+    end
+
+    const op = token.word
+
+    if op === "BT"
+      if page.inside
+        fail("Nested PDF text object.")
+      end
+
+      page.inside = true
+      page.baseline = ""
+      page.pending = "\n"
+    else if op === "ET"
+      if !page.inside
+        fail("Unexpected PDF text terminator.")
+      end
+
+      page.inside = false
+    else if op === "BI"
+      fail("Inline PDF images are unsupported.")
+    else if op === "q"
+      if page.names.length >= 96
+        fail("PDF graphics state limit exceeded.")
+      end
+
+      mut page.names.push(page.selected)
+    else if op === "Q"
+      if page.names.empty?
+        fail("Unmatched PDF graphics state.")
+      end
+
+      page.selected = page.names[page.names.length - 1]
+
+      mut page.names.dropLast()
+    else if page.inside || op === "Tf"
+      textOperation(mut file, mut page, op, operands)
+    end
+
+    operands = []
+  end
+end
+
+func pageText(mut file: PDFFile, resources: PDFValue, contents: PDFValue): text
+  let page = Page(fonts: [], loaded: [], names: [])
+
+  if resources.kind !== ""
+    const info = pdfDict(resolved(file, resources))
+
+    if info.has?("Font")
+      page.fonts = pdfDict(resolved(file, info["Font"]))
+    end
+  end
+
+  const object = resolved(file, contents)
+
+  let streams: PDFValue[] = []
+
+  if object.kind === "array"
+    streams = pdfList(object)
+  else
+    mut streams.push(object)
+  end
+
+  for stream of streams
+    const bytes = pdfStream(mut file, stream)
+
+    content(mut file, mut page, bytes)
+  end
+
+  if page.inside
+    fail("Missing PDF text terminator.")
+  end
+
+  return page.result
+end
+
+func pageTree(
+  mut file: PDFFile, mut pages: Pages, node: PDFValue, inherited: PDFValue, depth: int
+)
+  if depth > 32 || pages.visited.length >= 16384 || node.kind !== "ref" ||
+    pages.visited.has?(node.id)
+    fail("Invalid, cyclic or oversized PDF page tree.")
+  end
+
+  mut pages.visited.setAt(node.id, true)
+
+  const fields = pdfDict(resolved(file, node))
+  const resources = fields.getOr("Resources", inherited)
+
+  if !fields.has?("Type")
+    fail("Missing PDF page type.")
+  end
+
+  const kind = fields["Type"].word
+
+  if kind === "Pages" && fields.has?("Kids")
+    const children = pdfList(resolved(file, fields["Kids"]))
+
+    for child of children
+      pageTree(mut file, mut pages, child, resources, depth + 1)
+    end
+  else if kind === "Page"
+    let result = ""
+
+    if fields.has?("Contents")
+      const value = pageText(mut file, resources, fields["Contents"])
+
+      result = value
+    end
+
+    pages.size += byteLength(result)
+
+    if pages.size > 64 * 1024 * 1024
+      fail("PDF text limit exceeded.")
+    end
+
+    mut pages.text.push(result)
+  else
+    fail("Invalid PDF page tree entry.")
+  end
+end
+
+export func pdfText(data: bytes): text
+  let file = pdfOpen(data)
+
+  const catalog = pdfDict(resolved(file, file.root))
+
+  if !catalog.has?("Pages")
+    fail("Missing PDF page tree.")
+  end
+
+  let pages = Pages(text: [], visited: [])
+
+  const empty = PDFValue(data: data)
+
+  pageTree(mut file, mut pages, catalog["Pages"], empty, 0)
+
+  return pages.size === 0 ? "" : pages.text.join("\n\n")
+end

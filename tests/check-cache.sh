@@ -8,15 +8,15 @@ trap 'exit 1' INT TERM HUP
 unset BLAST_NO_CACHE
 export BLAST_RUN_CACHE="$work/cache"
 export BLAST_LINK_COUNT="$work/links"
-export BLAST_REAL_CLANG=$(command -v clang)
-cat > "$work/clang" <<'SH'
+export BLAST_REAL_CC=$(command -v cc)
+cat > "$work/cc" <<'SH'
 #!/bin/sh
 if [ "$1" != --version ]; then printf 'build\n' >> "$BLAST_LINK_COUNT"; fi
-exec "$BLAST_REAL_CLANG" "$@"
+exec "$BLAST_REAL_CC" "$@"
 SH
-chmod 700 "$work/clang"
+chmod 700 "$work/cc"
 export PATH="$work:$PATH"
-printf '%s\n' 'import { twice } from "./numbers"; print(twice(int(args[0])));' > "$work/main.blast"
+printf '%s\n' 'import "./numbers" { twice }; print(twice(int(args[0])));' > "$work/main.blast"
 printf '%s\n' 'export func twice(n:int):int return n*2; end' > "$work/numbers.blast"
 run_case() {
   count=$1

@@ -1,0 +1,288 @@
+import "std:io" { fail }
+import "std:json" { parseJSON }
+import "std:text" {
+  byteAt,
+  byteLength,
+  codePoint,
+  findText,
+  replaceAll,
+  sliceBytes,
+  startsWith
+}
+
+import "./text" { dataByte, digitValue, isDigit, isSpace, skipSpace }
+import "./json" { jsonNumberEnd }
+
+export func configError(yaml: bool, pos: int, issue: text)
+  const format = yaml ? "YAML" : "TOML"
+
+  fail(`Invalid ${format} at byte ${pos}. ${issue}`)
+end
+
+func configEscape(s: text, yaml: bool, multi: bool, mut pos: int, mut out: text)
+  const c = dataByte(s, pos)
+
+  pos += 1
+
+  if c === 34 || c === 92 || (yaml && (c === 47 || c === 32))
+    out += codePoint(c)
+  else if c === 98
+    out += codePoint(8)
+  else if c === 116
+    out += "\t"
+  else if c === 110
+    out += "\n"
+  else if c === 114
+    out += "\r"
+  else if c === 102
+    out += codePoint(12)
+  else if yaml && c === 48
+    out += codePoint(0)
+  else if yaml && c === 97
+    out += codePoint(7)
+  else if yaml && c === 118
+    out += codePoint(11)
+  else if yaml && c === 101
+    out += codePoint(27)
+  else if yaml && c === 78
+    out += codePoint(133)
+  else if yaml && c === 95
+    out += codePoint(160)
+  else if yaml && c === 76
+    out += codePoint(8232)
+  else if yaml && c === 80
+    out += codePoint(8233)
+  else if c === 117 || c === 85 || (yaml && c === 120)
+    const count = c === 117 ? 4 : (c === 85 ? 8 : 2)
+    const stop = pos + count
+
+    let scalar = 0
+
+    while pos < stop
+      const digit = digitValue(dataByte(s, pos))
+
+      if digit < 0
+        configError(yaml, pos, "Invalid hexadecimal escape.")
+      end
+
+      scalar = scalar * 16 + digit
+      pos += 1
+    end
+
+    if (scalar >= 55296 && scalar <= 57343) || scalar > 1114111
+      configError(yaml, pos, "Expected a Unicode scalar.")
+    end
+
+    out += codePoint(scalar)
+  else if multi && isSpace(c)
+    const stop = skipSpace(s, pos - 1)
+
+    if findText(sliceBytes(s, pos - 1, stop), "\n", 0) < 0
+      configError(yaml, pos, "A line continuation needs a newline.")
+    end
+
+    pos = stop
+  else
+    configError(yaml, pos - 1, "Unknown string escape.")
+  end
+end
+
+export func configString(s: text, yaml: bool, allowBlock: bool, mut pos: int, mut out: text)
+  const quote = dataByte(s, pos)
+  const multi = allowBlock && dataByte(s, pos + 1) === quote && dataByte(s, pos + 2) === quote
+
+  pos += multi ? 3 : 1
+
+  if multi && dataByte(s, pos) === 10
+    pos += 1
+  end
+
+  let start = pos
+
+  while pos < byteLength(s)
+    const c = byteAt(s, pos)
+
+    if c === quote
+      if multi
+        let stop = pos + 1
+
+        while dataByte(s, stop) === quote
+          stop += 1
+        end
+
+        if stop - pos > 5
+          configError(yaml, pos, "Too many quotes at the end of a string.")
+        end
+
+        if stop - pos >= 3
+          out += sliceBytes(s, start, stop - 3)
+          pos = stop
+
+          return
+        end
+
+        pos = stop
+
+        continue
+      end
+
+      out += sliceBytes(s, start, pos)
+      pos += 1
+
+      if yaml && quote === 39 && dataByte(s, pos) === quote
+        out += "'"
+        pos += 1
+        start = pos
+
+        continue
+      end
+
+      return
+    end
+
+    if quote === 34 && c === 92
+      out += sliceBytes(s, start, pos)
+      pos += 1
+
+      configEscape(s, yaml, multi, mut pos, mut out)
+
+      start = pos
+
+      continue
+    end
+
+    if (c < 32 && c !== 9 && !(multi && c === 10)) || c === 127
+      configError(yaml, pos, "Invalid character in a quoted string.")
+    end
+
+    pos += 1
+  end
+
+  configError(yaml, pos, "Unterminated quoted string.")
+end
+
+func basedNumber(text: text, base: int, yaml: bool): JSON
+  let i = 2
+  let number = 0
+
+  while i < byteLength(text)
+    const d = digitValue(byteAt(text, i))
+
+    if d < 0 || d >= base
+      if yaml
+        return JSON(text)
+      end
+
+      fail("Invalid TOML integer.")
+    end
+
+    number = number * base + d
+    i += 1
+  end
+
+  return JSON(number)
+end
+
+func normalizeYAMLNumber(s: text): text
+  const sign = dataByte(s, 0) === 45 ? "-" : ""
+
+  let first = byteLength(sign)
+
+  while dataByte(s, first) === 48 && isDigit(dataByte(s, first + 1))
+    first += 1
+  end
+
+  let body = sliceBytes(s, first, byteLength(s))
+
+  if startsWith(body, ".") && isDigit(dataByte(body, 1))
+    body = "0" + body
+  end
+
+  const dot = findText(body, ".", 0)
+  const next = dataByte(body, dot + 1)
+
+  if dot > 0 && (next < 0 || next === 69 || next === 101)
+    body = sliceBytes(body, 0, dot + 1) + "0" + sliceBytes(body, dot + 1, byteLength(body))
+  end
+
+  return sign + body
+end
+
+export func configScalar(text: text, yaml: bool): JSON
+  if text === "true" || (yaml && (text === "True" || text === "TRUE"))
+    return JSON(true)
+  else if text === "false" || (yaml && (text === "False" || text === "FALSE"))
+    return JSON(false)
+  else if (
+    yaml &&
+    (text === "" || text === "~" || text === "null" || text === "Null" || text === "NULL")
+  )
+    return JSON(null)
+  end
+
+  if yaml
+    const first = dataByte(text, 0)
+
+    if first === 33 || first === 38 || first === 42 || first === 37
+      fail("YAML tags, anchors, aliases and directives are unsupported.")
+    end
+
+    if first !== 43 && first !== 45 && first !== 46 && !isDigit(first)
+      return JSON(text)
+    end
+  end
+
+  const code = dataByte(text, 0) === 48 ? dataByte(text, 1) : -1
+  const base = code === 120 ? 16 : (code === 111 ? 8 : (code === 98 && !yaml ? 2 : 10))
+
+  let symbol = text
+
+  if !yaml && findText(text, "_", 0) >= 0
+    let i = 0
+
+    while i < byteLength(text)
+      if byteAt(text, i) === 95
+        const before = digitValue(dataByte(text, i - 1))
+        const after = digitValue(dataByte(text, i + 1))
+
+        if before < 0 || after < 0 || before >= base || after >= base
+          fail("Invalid TOML numeric separator.")
+        end
+      end
+
+      i += 1
+    end
+
+    symbol = replaceAll(text, "_", "")
+  end
+
+  if base !== 10 && byteLength(symbol) > 2
+    return basedNumber(symbol, base, yaml)
+  end
+
+  if startsWith(symbol, "+")
+    symbol = sliceBytes(symbol, 1, byteLength(symbol))
+
+    if startsWith(symbol, "-")
+      if yaml
+        return JSON(text)
+      end
+
+      fail("Invalid TOML sign.")
+    end
+  end
+
+  if yaml
+    symbol = normalizeYAMLNumber(symbol)
+  end
+
+  if jsonNumberEnd(symbol, 0) === byteLength(symbol)
+    return parseJSON(symbol)
+  end
+
+  if !yaml
+    fail("Expected a TOML value. Quote strings and use finite numbers.")
+  end
+
+  return JSON(text)
+end

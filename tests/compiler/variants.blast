@@ -1,0 +1,215 @@
+import "std:perf" { heapAllocs, liveObjects }
+
+import "./variant-data" { Reply as Message, Ticket, delivered, issue, orElse }
+
+enum Event
+  idle
+  moved(x: int, y: int)
+  named(title: text, labels: text[])
+  paused
+  changed(old: int?, current: int?)
+end
+
+type Session
+  current: Event = Event.idle
+  last: Event? = Event.paused
+  notice: Message<int, text> = Message.waiting
+end
+
+func summarize(event: Event?): text
+  return match event
+    nil => "missing"
+    idle, paused => "still"
+    moved(y, x) => `${x},${y}`
+    named(title: name, labels) => name + ":" + labels.join(",")
+    changed(current) => current === nil ? "cleared" : text(current)
+  end
+end
+
+func moved?(event: Event)
+  return match event
+    moved => true
+    idle, named, changed, paused => false
+  end
+end
+
+test "fields are named, optional fields can be omitted and bindings are local" do
+  const x = 5
+  const y = 3
+  const step = Event.moved(y, x)
+
+  expect(summarize(step)).toEqual("5,3")
+  expect(summarize(Event.moved(y: -8, x: 2))).toEqual("2,-8")
+  expect(summarize(Event.named(labels: ["a", "b"], title: "run"))).toEqual("run:a,b")
+  expect(summarize(Event.changed(old: 7, current: 0))).toEqual("0")
+  expect(summarize(Event.changed())).toEqual("cleared")
+  expect(summarize(nil)).toEqual("missing")
+  expect(moved?(step)).toEqual(true)
+  expect(moved?(Event.idle)).toEqual(false)
+  expect(text(step)).toEqual("moved")
+  expect(`last ${Event.named(title: "hello", labels: [])}`).toEqual("last named")
+end
+
+test "each active case has its own storage layout and structural equality" do
+  const a = Event.moved(x: 3, y: 1)
+  const b = Event.named(title: ["3", ""].join(""), labels: ["1"])
+  const c = Event.changed(old: 3, current: 1)
+
+  expect(a === Event.moved(y: 1, x: 3)).toEqual(true)
+  expect(a !== Event.moved(x: 1, y: 3)).toEqual(true)
+  expect(b !== a).toEqual(true)
+  expect(a === b).toEqual(false)
+  expect(c === a).toEqual(false)
+  expect(b === Event.named(labels: ["1"], title: "3")).toEqual(true)
+  expect([a, b, c].contains?(Event.changed(current: 1, old: 3))).toEqual(true)
+  expect(Event.paused !== Event.idle).toEqual(true)
+  expect(Session().current).toEqual(Event.idle)
+  expect(Session().last).toEqual(Event.paused)
+  expect(Session().notice).toEqual(Message.waiting)
+end
+
+test "specialized cases work across imports with aliases and optional values" do
+  const success = delivered(["green", "blue"])
+  const failure: Message<text[], int> = Message.failed(reason: 0)
+  const empty = Message<text[], int>.waiting
+  const note: Message<text?, int> = Message.ready(value: nil)
+
+  expect(orElse(success, [])).toEqual(["green", "blue"])
+  expect(orElse(failure, ["retry"])).toEqual(["retry"])
+  expect(orElse(empty, ["wait"])).toEqual(["wait"])
+  expect(orElse(note, "other")).toEqual(nil)
+  expect(delivered(42)).toEqual(Message<int, text>.ready(value: 42))
+
+  const replies = [empty, failure, Message.ready(value: [], source: "queue")]
+
+  expect(toJSON(replies)).toEqual(
+    "[\"waiting\",{\"failed\":{\"reason\":0}},{\"ready\":{\"value\":[],\"source\":\"queue\"}}]"
+  )
+
+  const ticket = issue(12)
+  const result: Message<Ticket, text> = Message.ready(value: ticket)
+
+  expect(toJSON(result)).toEqual("{\"ready\":{\"value\":{\"id\":12},\"source\":null}}")
+end
+
+func first(event: Event): text?
+  return match delivered(event)
+    ready(value) => match value
+      named(labels) => labels.first
+      moved, idle, changed, paused => nil
+    end
+
+    waiting, failed => nil
+  end
+end
+
+test "owned results survive both the match subject and later edits" do
+  let labels = ["a", "b"]
+
+  const snapshot = Event.named(title: "notes", labels)
+
+  mut labels.push("c")
+
+  let extracted = match snapshot
+    named(labels: copy) => copy
+    moved, idle, changed, paused => ["none"]
+  end
+
+  extracted[0] = "z"
+
+  expect(first(snapshot)).toEqual("a")
+  expect(first(Event.idle)).toEqual(nil)
+  expect(first(Event.named(title: "now", labels: ["a" + text(1)]))).toEqual("a1")
+  expect(summarize(snapshot)).toEqual("notes:a,b")
+  expect(extracted).toEqual(["z", "b"])
+  expect(labels).toEqual(["a", "b", "c"])
+end
+
+func reject(title: text): text
+  throw title
+end
+
+test "a failing arm unwinds the subject and a partially constructed case" do
+  const before = liveObjects()
+
+  for n of 0..<128
+    try
+      const result = match Event.named(title: "case" + text(n), labels: [text(n)])
+        named(title) => Event.named(labels: [title, text(n)], title: reject(title))
+        moved, idle, changed, paused => Event.idle
+      end
+
+      expect(text(result)).toEqual("unreachable")
+    catch error
+      expect(error.message).toEqual("case" + text(n))
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+enum Download<T>
+  queued
+  finished(file: T)
+  failed(message: text)
+
+  private func reason(): text
+    return match this
+      failed(message) => message
+      queued => "queued"
+      finished => "done"
+    end
+  end
+
+  func file(): T
+    return match this
+      failed, queued => throw this.reason()
+      finished(file) => file
+    end
+  end
+
+  mut func complete(item: T)
+    this = Download.finished(file: item)
+  end
+end
+
+test "generic methods can replace a case while preserving a snapshot" do
+  let request: Download<text[]> = Download.queued
+
+  const before = request
+
+  mut request.complete(["a", "b"])
+  expect(request.file()).toEqual(["a", "b"])
+  expect(before).toEqual(Download.queued)
+
+  let state = ""
+
+  try
+    const file = before.file()
+
+    expect(file.length).toEqual(-1)
+  catch error
+    state = error.message
+  end
+
+  expect(state).toEqual("queued")
+end
+
+test "fieldless cases of a mixed enum use immutable storage" do
+  const before = heapAllocs()
+
+  let seen = 0
+
+  256.times do |i|
+    const event = i % 2 === 0 ? Event.idle : Event.paused
+
+    if event === Event.idle
+      seen += 1
+    end
+  end
+
+  const allocations = heapAllocs() - before
+
+  expect(seen).toEqual(128)
+  expect(allocations).toEqual(0)
+end

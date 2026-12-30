@@ -1,0 +1,80 @@
+import "../syntax/diagnostics" { Token }
+import "./builder" { State, Value, invoke, op, slot, store, mark, jump, branchTo, site, drop }
+
+export type Walk
+  first: text = ""
+  stop: text = ""
+  inclusive: text = ""
+  item: text = ""
+  current: text = ""
+end
+
+// Snapshot the bounds before the first iteration. A sequential walk
+// can stop early even when the full count would overflow.
+export func rangeBounds(mut s: State, mut walk: Walk, source: Value)
+  // A literal consumed immediately by a loop needs no record. The inputs
+  // have already been evaluated once in source order. An intervening
+  // ownership operation, including a recovery root, prevents this elision.
+  const last = s.body.steps[s.body.steps.length - 1]
+
+  if source.owned && last.op === "call" && last.target === "rt_range" && last.result === source.code
+    walk.first = last.args[2]
+    walk.stop = last.args[3]
+    walk.inclusive = last.args[4]
+
+    mut s.body.steps.dropLast()
+  else
+    invoke(mut s, "bl_get", [source.code, "0"])
+
+    walk.first = s.reg
+
+    invoke(mut s, "bl_get", [source.code, "1"])
+
+    walk.stop = s.reg
+
+    invoke(mut s, "bl_get", [source.code, "2"])
+
+    walk.inclusive = s.reg
+
+    drop(mut s, source)
+  end
+end
+
+export func prepareRange(mut s: State, mut walk: Walk, source: Value)
+  rangeBounds(mut s, mut walk, source)
+  slot(mut s)
+
+  walk.item = s.reg
+
+  store(mut s, walk.item, walk.first)
+end
+
+export func rangeHead(mut s: State, mut walk: Walk, tag: text, body: text, exit: text)
+  op(mut s, "load", [walk.item])
+
+  walk.current = s.reg
+
+  op(mut s, "slt", [walk.current, walk.stop])
+  branchTo(mut s, s.reg, body, "atLimit" + tag)
+  mark(mut s, "atLimit" + tag)
+  op(mut s, "eq", [walk.current, walk.stop])
+  branchTo(mut s, s.reg, "endpoint" + tag, exit)
+  mark(mut s, "endpoint" + tag)
+  branchTo(mut s, walk.inclusive, body, exit)
+end
+
+export func rangePosition(mut s: State, walk: Walk, at: Token)
+  site(mut s, at)
+  invoke(mut s, "bl_sub", ["frame", s.location, walk.current, walk.first])
+end
+
+export func rangeStep(mut s: State, walk: Walk, tag: text, head: text, exit: text)
+  // Reaching stop implies that the closed endpoint has just been visited.
+  // All other iterations are strictly below stop, so the increment fits.
+  op(mut s, "eq", [walk.current, walk.stop])
+  branchTo(mut s, s.reg, exit, "rangeNext" + tag)
+  mark(mut s, "rangeNext" + tag)
+  op(mut s, "add", [walk.current, "1"])
+  store(mut s, walk.item, s.reg)
+  jump(mut s, head)
+end

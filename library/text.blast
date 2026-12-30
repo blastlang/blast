@@ -1,0 +1,266 @@
+import "std:text" { byteAt, byteLength, codePoint, countScalars, findText, sliceBytes }
+
+func changeASCII(s: text, first: int, offset: int): text
+  let start = 0
+  let result = ""
+
+  for i of 0..<byteLength(s)
+    const c = byteAt(s, i)
+
+    if c >= first && c < first + 26
+      if start < i
+        result += sliceBytes(s, start, i)
+      end
+
+      result += codePoint(c + offset)
+      start = i + 1
+    end
+  end
+
+  if start === 0
+    return s
+  end
+
+  return result + sliceBytes(s, start, byteLength(s))
+end
+
+export func rt_lowerASCII(s: text): text
+  return changeASCII(s, 65, 32)
+end
+
+export func rt_upperASCII(s: text): text
+  return changeASCII(s, 97, -32)
+end
+
+// Text enters the runtime as validated UTF-8. Walk only from the beginning
+// of a scalar. A combining mark and its base are two separate scalars.
+func next(s: text, pos: int): int
+  const lead = byteAt(s, pos)
+
+  if lead < 0x80
+    return pos + 1
+  else if lead < 0xe0
+    return pos + 2
+  else if lead < 0xf0
+    return pos + 3
+  end
+
+  return pos + 4
+end
+
+// The source has already passed UTF-8 validation. Each continuation
+// contributes the low six bits to the scalar.
+func scalar(s: text, pos: int): int
+  const first = byteAt(s, pos)
+
+  if first < 0x80
+    return first
+  end
+
+  const second = byteAt(s, pos + 1) % 64
+
+  if first < 0xe0
+    return (first % 32) * 64 + second
+  end
+
+  const third = byteAt(s, pos + 2) % 64
+
+  if first < 0xf0
+    return ((first % 16) * 64 + second) * 64 + third
+  end
+
+  return (((first % 8) * 64 + second) * 64 + third) * 64 + byteAt(s, pos + 3) % 64
+end
+
+export func rt_scalarAtByte(s: text, pos: int): int
+  // Finding an empty string validates the starting byte boundary.
+  const at = findText(s, "", pos)
+
+  return scalar(s, at)
+end
+
+export func rt_codePoints(s: text): int[]
+  let values: int[] = []
+  let pos = 0
+
+  while pos < byteLength(s)
+    mut values.push(scalar(s, pos))
+
+    pos = next(s, pos)
+  end
+
+  return values
+end
+
+func previous(s: text, stop: int): int
+  let pos = stop - 1
+
+  while pos > 0 && byteAt(s, pos) >= 0x80 && byteAt(s, pos) < 0xc0
+    pos -= 1
+  end
+
+  return pos
+end
+
+// Unicode White_Space excludes the byte order mark and zero-width space.
+func space(s: text, pos: int): bool
+  const lead = byteAt(s, pos)
+
+  if lead < 0x80
+    return lead === 32 || (lead >= 9 && lead <= 13)
+  end
+
+  if lead === 0xc2
+    const c = byteAt(s, pos + 1)
+
+    return c === 0x85 || c === 0xa0
+  end
+
+  if lead < 0xe1 || lead > 0xe3
+    return false
+  end
+
+  const point = scalar(s, pos)
+
+  return point === 0x1680 || (point >= 0x2000 && point <= 0x200a) ||
+    point === 0x2028 || point === 0x2029 || point === 0x202f ||
+    point === 0x205f || point === 0x3000
+end
+
+func skipSpaces(s: text, start: int): int
+  let pos = start
+
+  while pos < byteLength(s) && space(s, pos)
+    pos = next(s, pos)
+  end
+
+  return pos
+end
+
+export func rt_blank(s: text): bool
+  return skipSpaces(s, 0) === byteLength(s)
+end
+
+export func rt_trim(s: text): text
+  const first = skipSpaces(s, 0)
+
+  let last = byteLength(s)
+
+  while last > first
+    const pos = previous(s, last)
+
+    if !space(s, pos)
+      break
+    end
+
+    last = pos
+  end
+
+  if first === 0 && last === byteLength(s)
+    return s
+  end
+
+  return sliceBytes(s, first, last)
+end
+
+export func rt_contains(s: text, part: text): bool
+  return findText(s, part, 0) >= 0
+end
+
+export func rt_textLength(s: text): int
+  return countScalars(s, 0, byteLength(s))
+end
+
+export func rt_charAt(s: text, index: int): text?
+  if index < 0 || index >= byteLength(s)
+    return nil
+  end
+
+  let pos = 0
+  let current = 0
+
+  while pos < byteLength(s)
+    const stop = next(s, pos)
+
+    if index === current
+      return sliceBytes(s, pos, stop)
+    end
+
+    pos = stop
+    current += 1
+  end
+
+  return nil
+end
+
+export func rt_lastChar(s: text): text?
+  const stop = byteLength(s)
+
+  if stop === 0
+    return nil
+  end
+
+  return sliceBytes(s, previous(s, stop), stop)
+end
+
+export func rt_chars(s: text): text[]
+  let values: text[] = []
+  let pos = 0
+
+  while pos < byteLength(s)
+    const stop = next(s, pos)
+
+    mut values.push(sliceBytes(s, pos, stop))
+
+    pos = stop
+  end
+
+  return values
+end
+
+export func rt_words(s: text): text[]
+  let values: text[] = []
+  let start = skipSpaces(s, 0)
+
+  while start < byteLength(s)
+    let pos = start
+
+    while pos < byteLength(s) && !space(s, pos)
+      pos = next(s, pos)
+    end
+
+    mut values.push(sliceBytes(s, start, pos))
+
+    start = skipSpaces(s, pos)
+  end
+
+  return values
+end
+
+export func rt_lines(s: text): text[]
+  let values: text[] = []
+  let start = 0
+  let pos = 0
+
+  while pos < byteLength(s)
+    const c = byteAt(s, pos)
+
+    if c === 10 || c === 13
+      mut values.push(sliceBytes(s, start, pos))
+
+      if c === 13 && pos + 1 < byteLength(s) && byteAt(s, pos + 1) === 10
+        pos += 1
+      end
+
+      start = pos + 1
+    end
+
+    pos += 1
+  end
+
+  if start < pos
+    mut values.push(sliceBytes(s, start, pos))
+  end
+
+  return values
+end
