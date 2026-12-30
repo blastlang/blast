@@ -123,16 +123,18 @@ func queries(mut items: Member[], kind: text)
   end
 end
 
-func instance(method: Decl, owner: Decl): Decl
-  const vars = method.params
-  const args = owner.params
+// Substitute only the receiver. The caller may still need to choose
+// type arguments introduced by the method itself.
+export func boundMethod(method: Decl, kind: text): Decl
+  const args = typeInputs(kind)
 
-  if vars.nil? || args.nil? || args.origin < 0
+  if args.empty?
     return method
   end
 
-  const types = method.types.map { |kind| substitute(kind, vars.kinds, args.kinds) }
-  const result = substitute(method.result, vars.kinds, args.kinds)
+  const vars = typeInputs(method.types[0])
+  const types = method.types.map { |part| substitute(part, vars, args) }
+  const result = substitute(method.result, vars, args)
 
   return method.with(types, result)
 end
@@ -163,7 +165,8 @@ func declared(mut items: Member[], kind: text, file: text, decls: Decl[], writin
   end
 
   for decl of decls
-    if decl.role !== "func" || !decl.key.startsWith?(prefix) || (outside && decl.hidden)
+    if decl.role !== "func" || !decl.key.startsWith?(prefix) || (outside && decl.hidden) ||
+      (decl.params?.origin ?? -1) >= 0
       continue
     end
 
@@ -172,7 +175,7 @@ func declared(mut items: Member[], kind: text, file: text, decls: Decl[], writin
     end
 
     const name = decl.token.raw
-    const detail = describe(instance(decl, owner))
+    const detail = describe(boundMethod(decl, kind))
 
     const optional = decl.defaults.length === decl.names.length &&
       (1..<decl.names.length).all? { |i| decl.defaults[i].present? }

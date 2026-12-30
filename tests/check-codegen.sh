@@ -173,6 +173,7 @@ x4a2
 [0,1,2]
 {"if":true,"try":2,"catch":"open","finally":"closed","end":false}
 {"answers":[2,-1,-2,-3],"steps":["close","BLAST_INPUT","close","BLAST_INPUT","BLAST_ZERO","close","BLAST_INPUT","BLAST_ZERO","empty","close"]}
+{"old":"AB","current":"ABABAB","sizes":{"7":6},"same":true}
 {"removed":true,"added":true,"saved":[0,1,63,64,127,130],"current":[0,1,64,127,128,130]}
 [[0,1,63,64,127,128,130],[1,64]]
 [[63],[0,63,127,128,130]]

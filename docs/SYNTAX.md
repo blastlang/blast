@@ -377,6 +377,30 @@ This prints `{"first":42,"last":"Santiago"}`. Constructors infer from fields and
 
 A generic body must work for every type it accepts. Passing a `T` through a function, storing it, or checking it against another `T` is fine. An [unconditional addition](../tests/ui/generics/invalid-body.blast) fails at the definition, even if nobody calls the function. See the [generic module](../tests/compiler/generic-data.blast), its [callers](../tests/compiler/generics.blast) and the [standard stack and queue](../library/README.md#stacks-and-queues).
 
+### Generic methods
+
+A method can introduce a type of its own. This reading keeps its original number while the last call produces a new reading with a text label.
+
+```blast
+type Reading<T>
+  value: T
+
+  func map<U>(change: (T) => U): Reading<U>
+    return Reading(value: change(this.value))
+  end
+end
+
+const sample = Reading(value: 21)
+const label = sample.map { |n| n * 2 }.map { |n| text(n) + " ms" }
+
+print(label.value)
+print(sample.value)
+```
+
+This prints `42 ms` and `21`. In `map<U>`, the reading supplies `T` and the block supplies `U`. You can also choose the output explicitly with `sample.map<text> { |n| text(n) }`. A member, index or operator after a trailing block acts on the result of the call.
+
+Record and enum methods can use the same constraints, defaults and named arguments as functions. A method cannot redeclare a [type parameter of its receiver](../tests/ui/generics/method-shadow.blast). See [generic methods](../tests/compiler/methods.blast) for a writable receiver, a case with data and a method on a plain record.
+
 ### Ordered values
 
 Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.

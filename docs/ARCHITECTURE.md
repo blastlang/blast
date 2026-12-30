@@ -73,6 +73,8 @@ The checker enforces private fields and methods at a file boundary. A record wit
 
 The [type checker](../compiler/src/check/parameters.blast) gives each parameter a distinct identity. It checks a generic body once with these opaque types and discards the temporary instructions. [Inference](../compiler/src/check/inference.blast) matches a call against its declared types. A list of orders supplies `Order` for `T` in `T[]`.
 
+For a [generic method](SYNTAX.md#generic-methods), the receiver supplies the first type arguments. The checker fixes these before inferring the method's own parameters from its inputs and result. Both sets of arguments identify the specialization. The editor shows only the parameters that the caller can choose.
+
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
 The [constraints](../compiler/src/check/constraints.blast) identify which operations the body may use before specialization. A table pattern such as `V[by K]` infers and substitutes its key and value separately. The key has to satisfy `Key`, which admits `int` and `text`. The [same table sorter](../library/sort.blast) handles both cases. Each concrete instance selects the correct storage and lookup operations.

@@ -13,11 +13,11 @@ import "../check/inference" {
 import "../check/instances" {
   requireData,
   specialize,
-  specializeMethod,
   template as generic,
   validateType
 }
 import "../check/members" {
+  boundMethod,
   byteMethods,
   jsonMethods,
   jsonQuestions,
@@ -27,7 +27,7 @@ import "../check/members" {
   textMethods
 }
 import "../check/parameters" {
-  Parameters, applied, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
+  Parameters, applied, arity, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
   signature, typeInputs
 }
 import "../check/hints" { note }
@@ -323,8 +323,18 @@ func trailingBlock(s: State, pos: int): bool
     (tokens[pos + 1].raw === "|" || tokens[pos + 1].raw === "||")
 end
 
-// Evaluate arguments before inserting defaults for the final concrete types.
+// A trailing block closes the call. A following member, index or operator
+// belongs to its result. Parenthesized arguments keep their full expression.
+func inputValue(mut s: State, trailing: bool, hint: text, data: text = "")
+  if trailing
+    closure(mut s, token(s.src.cursor), hint, false)
+    promote(mut s, hint)
+  else
+    expression(mut s, 1, hint, data)
+  end
+end
 
+// Evaluate arguments before inserting defaults for the final concrete types.
 func callInputs(
   mut s: State,
   t: Token,
@@ -340,6 +350,10 @@ func callInputs(
   result: text = "void"
 )
   if requested(s.src)
+    if index >= 0 && params !== nil && receiver.kind !== ""
+      throw toJSON({call: callSignature(boundMethod(s.decls[index], receiver.kind))})
+    end
+
     const call = index >= 0 ? callSignature(s.decls[index]) : provided(t.raw, types, native, result)
 
     throw toJSON({call})
@@ -446,7 +460,7 @@ func callInputs(
         context = blockHint(types[i], params, solved)
       end
 
-      expression(mut s, 1, context, exclusive ? "" : dataHint(types[i]))
+      inputValue(mut s, trailing, context, exclusive ? "" : dataHint(types[i]))
       infer(types[i], s.result.kind, params, mut solved)
 
       const wanted = expectedType(types[i], params, solved)
@@ -460,7 +474,7 @@ func callInputs(
     else if (types[i] === "#number" || types[i] === "#exact") && number === ""
       // The first argument written supplies the numeric type. A named
       // limit can precede the value it constrains.
-      expression(mut s, 1, "")
+      inputValue(mut s, trailing, "")
 
       const kind = s.result.kind
 
@@ -480,7 +494,7 @@ func callInputs(
       const same = types[i] === "#number" || types[i] === "#exact"
       const expected = same ? number : types[i]
 
-      expression(mut s, 1, expected)
+      inputValue(mut s, trailing, expected)
       requireType(checkAt, s.result.kind, expected)
     end
 
@@ -618,15 +632,29 @@ func sendCall(
   end
 end
 
-func explicitTypes(mut s: State, t: Token, mut index: int)
-  if peek(s.src.cursor) === "<"
-    let args: text[] = []
-
-    readTypeArguments(mut s.src, mut args)
-    specialize(mut s.decls, index, args, t)
-
-    index = findDecl(s.decls, applied(s.decls[index].key, args))
+func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
+  if inherited.empty? && peek(s.src.cursor) !== "<"
+    return
   end
+
+  const decl = s.decls[index]
+  const params = decl.params
+
+  let args = inherited
+
+  if peek(s.src.cursor) === "<"
+    readTypeArguments(mut s.src, mut args)
+
+    if params !== nil && !inherited.empty?
+      arity(t, decl.name, params.names.length - inherited.length, args.length - inherited.length)
+    end
+  else if params.nil? || params.names.length !== args.length
+    return
+  end
+
+  specialize(mut s.decls, index, args, t)
+
+  index = findDecl(s.decls, applied(decl.key, args))
 end
 
 // The surrounding annotation describes the result of the whole expression.
@@ -668,8 +696,7 @@ func resultHint(s: State, hint: text): text
 
   let i = afterGroup(tokens, s.src.cursor.pos)
 
-  if open === "(" && s.src.cursor.pos > 0 && tokens[s.src.cursor.pos - 1].raw === "reduce" &&
-    i >= 0 && tokens[i].raw === "{"
+  if open === "(" && trailingBlock(s, i)
     i = afterGroup(tokens, i)
   end
 
@@ -714,22 +741,31 @@ func resultHint(s: State, hint: text): text
   return hint
 end
 
-func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut values: Value[])
-  explicitTypes(mut s, t, mut index)
-
-  const decl = s.decls[index]
-  const params = generic(decl) ? decl.params : nil
-
+func functionInputs(
+  mut s: State, t: Token, hint: text, receiver: Value, mut index: int, mut values: Value[]
+)
   let solved: text[] = []
   let hints: text[] = []
   let context = ""
 
+  if endsWith(receiver.kind, ">")
+    solved = typeInputs(receiver.kind)
+  end
+
+  explicitTypes(mut s, t, mut index, solved)
+
+  const decl = s.decls[index]
+  const params = generic(decl) ? decl.params : nil
+
   if params !== nil
-    solved = unsolved(params)
+    while solved.length < params.names.length
+      mut solved.push("")
+    end
+
     context = resultHint(s, hint)
 
     if context !== ""
-      hints = unsolved(params)
+      hints = solved
 
       infer(payload(decl.result), payload(context), params, mut hints)
     end
@@ -741,7 +777,7 @@ func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut valu
     index,
     decl.types,
     decl.modes,
-    value("", ""),
+    receiver,
     mut values,
     params,
     hints,
@@ -780,11 +816,11 @@ func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut valu
   end
 end
 
-func functionCall(mut s: State, t: Token, index: int, hint: text)
+func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
   let actual = index
   let values: Value[] = []
 
-  functionInputs(mut s, t, hint, mut actual, mut values)
+  functionInputs(mut s, t, hint, receiver, mut actual, mut values)
 
   const decl = s.decls[actual]
 
@@ -1395,7 +1431,7 @@ func call(mut s: State, t: Token, hint: text)
     s.effects += 1
   end
 
-  functionCall(mut s, t, idx, hint)
+  functionCall(mut s, t, idx, hint, value("", ""))
 end
 
 func dataElement(s: State, previous: text): text
@@ -1870,7 +1906,7 @@ func awaitEach(mut s: State, at: Token, settled: bool)
   const index = asyncTarget(worker, child)
 
   advance(mut worker.src.cursor)
-  functionCall(mut worker, child, index, "")
+  functionCall(mut worker, child, index, "", value("", ""))
   need(mut worker.src.cursor, "}")
   closeGroup(mut s, mut worker, group)
 end
@@ -1938,7 +1974,7 @@ export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
 
     let values: Value[] = []
 
-    functionInputs(mut s, child, "", mut index, mut values)
+    functionInputs(mut s, child, "", value("", ""), mut index, mut values)
 
     if s.options.indexed
       mut s.references.push(declaration(child, s.decls[index]))
@@ -1980,7 +2016,7 @@ func awaited(mut s: State, at: Token, hint: text)
 
   s.effects += 1
 
-  functionCall(mut s, t, idx, hint)
+  functionCall(mut s, t, idx, hint, value("", ""))
 end
 
 func enumMember(mut s: State, head: Token, base: int, hint: text)
@@ -2279,14 +2315,14 @@ export func receiver(mut s: State)
   s.receiverDepth = -1
 end
 
-export func change(mut s: State, target: Value)
+export func change(mut s: State, target: Value, hint: text = "")
   if peek(s.src.cursor) !== "."
     complain(token(s.src.cursor), "BLAST_MUT Call a mutating method on a writable value.")
   end
 
   s.mutableDepth = s.depth
 
-  method(mut s, target, true)
+  method(mut s, target, true, hint)
 
   s.mutableDepth = -1
 end
@@ -2302,7 +2338,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool)
     end
 
     receiver(mut s)
-    change(mut s, s.result)
+    change(mut s, s.result, hint)
 
     return
   end
@@ -2906,7 +2942,7 @@ func searchItem(mut s: State, base: Value, t: Token)
   drop(mut s, item)
 end
 
-func method(mut s: State, base: Value, changes: bool)
+func method(mut s: State, base: Value, changes: bool, hint: text)
   if peek(s.src.cursor) === "?."
     advance(mut s.src.cursor)
   else
@@ -3006,11 +3042,7 @@ func method(mut s: State, base: Value, changes: bool)
     return
   end
 
-  if endsWith(base.kind, ">") && findDecl(s.decls, base.kind + "." + name) < 0
-    specializeMethod(mut s.decls, base.kind, name, t)
-  end
-
-  const idx = findDecl(s.decls, base.kind + "." + name)
+  const idx = findDecl(s.decls, baseName(base.kind) + "." + name)
 
   if idx < 0 && name === "with"
     const record = findDecl(s.decls, base.kind)
@@ -3042,10 +3074,6 @@ func method(mut s: State, base: Value, changes: bool)
     complain(t, "BLAST_PRIVATE The method " + name + " is private to its module.")
   end
 
-  if s.options.indexed
-    mut s.references.push(declaration(t, decl))
-  end
-
   if decl.modes[0] !== changes
     if changes
       complain(t, "BLAST_MUT Remove mut before this read-only method.")
@@ -3060,7 +3088,7 @@ func method(mut s: State, base: Value, changes: bool)
     s.effects += 1
   end
 
-  arguments(mut s, t, idx, target(s, idx), decl.types, decl.modes, decl.result, base)
+  functionCall(mut s, t, idx, hint, base)
 end
 
 // Only the final query in a chain can use the declared result. A map
@@ -3497,6 +3525,15 @@ func callsMethod(s: State, kind: text): bool
 
   const field = tokens[pos + 1].raw
 
+  // Keep an ordinary comparison such as row.count < limit a field read.
+  if tokens[pos + 2].raw === "<"
+    const method = findDecl(s.decls, baseName(kind) + "." + field)
+
+    if method >= 0 && generic(s.decls[method])
+      return true
+    end
+  end
+
   if tokens[pos + 2].raw === "(" || trailingBlock(s, pos + 2)
     const record = findDecl(s.decls, kind)
 
@@ -3705,7 +3742,7 @@ func member(mut s: State, hint: text)
       return
     end
 
-    method(mut s, base, false)
+    method(mut s, base, false, hint)
 
     return
   end

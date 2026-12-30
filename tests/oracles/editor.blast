@@ -489,6 +489,22 @@ func completeAt(uri: text, version: int, source: text, line: int, column: int)
   request(version + 1, "textDocument/completion", {textDocument: {uri}, position})
 end
 
+func parcelSource(): text
+  return `type Parcel<T>
+  item: T
+
+  func map<U>(change: (T) => U): Parcel<U>
+    return Parcel(item: change(this.item))
+  end
+
+  func tagged<K: Key>(key: K): T[by K]
+    return [key: this.item]
+  end
+end
+
+`
+end
+
 func completions()
   const uri = "untitled:Members"
   const packet = "const packet = JSON({})\n"
@@ -562,6 +578,11 @@ end`
   )
 
   completeAt(uri, 35, "func check(n: int?): bool\n  if n.present?\n    return n.po", 2, 15)
+
+  const parcel = parcelSource() + "Parcel(item: 42).map { |n| text(n) }."
+
+  completeAt(uri, 36, parcel, 12, 37)
+  completeAt(uri, 37, parcel + "item.", 12, 42)
   close(uri)
   done()
 end
@@ -577,7 +598,7 @@ func edit(reply: JSON, name: text): JSON
 end
 
 func checkCompletions(rows: JSON[])
-  require(rows.length === 73, `Unexpected completion reply count ${rows.length}.`)
+  require(rows.length === 77, `Unexpected completion reply count ${rows.length}.`)
   initialized(rows[0])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
@@ -590,7 +611,7 @@ func checkCompletions(rows: JSON[])
 
   let choices: JSON[] = []
 
-  for i of 1..35
+  for i of 1..37
     const notification = rows[2 * i - 1]
 
     require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
@@ -671,8 +692,16 @@ func checkCompletions(rows: JSON[])
   require(labels(choices[32]).contains?("even?"), "Missing members in an unfinished test.")
   require(labels(choices[33]) === ["add", "remove", "clear"], "Expected writable methods only.")
   require(labels(choices[34]) === ["positive?", "powerOfTwo?"], "Lost the narrowed type.")
-  diagnostics(rows[71], "untitled:Members", 35, 0)
-  finished(rows[72])
+  require(labels(choices[35]) === ["item", "with", "map", "tagged"], "Repeated a specialization.")
+
+  require(
+    edit(choices[35], "map").detail.text() === "func Parcel.map<U>(change: (text) => U): Parcel<U>",
+    "Expected the changed receiver and a fresh method parameter."
+  )
+
+  require(labels(choices[36]).contains?("trim"), "Lost the result type of the trailing block.")
+  diagnostics(rows[75], "untitled:Members", 37, 0)
+  finished(rows[76])
 end
 
 type ImportCase
@@ -981,6 +1010,9 @@ func callExamples(): CallExample[]
     CallExample(source: "Reply.ok(|)", signature: "Reply.ok(value: int, note: text?)", active: 0, labels: ["value", "note"]),
     CallExample(source: "parseJSON<int>(|)", signature: "func parseJSON(source: text): int", active: 0, labels: ["source"]),
     CallExample(source: "pair<int, text>(|)", signature: "func pair<int, text>(a: int, b: text): int", active: 0, labels: ["a", "b"]),
+    CallExample(source: "Parcel(item: 1).map(|)", signature: "func Parcel.map<U>(change: (int) => U): Parcel<U>", active: 0, labels: ["change"]),
+    CallExample(source: "Parcel(item: 1).tagged(|)", signature: "func Parcel.tagged<K: Key>(key: K): int[by K]", active: 0, labels: ["key"]),
+    CallExample(source: "Parcel(item: 1).tagged<int>(|)", signature: "func Parcel.tagged<int>(key: int): int[by int]", active: 0, labels: ["key"]),
     CallExample(source: "lesser(|)", signature: "func lesser<T: Ordered>(left: T, right: T): T", active: 0, labels: ["left", "right"]),
     CallExample(source: "set(|)", signature: "export func set<K: Key>(values: K[] = []): Set<K>", active: 0, labels: ["values"]),
     CallExample(source: "let tags = set([\"x\"])\n\nmut tags.add(|)", signature: "mut func Set.add(value: text): bool", active: 0, labels: ["value"]),
@@ -1128,7 +1160,7 @@ end
   const cases = callExamples()
 
   for i in cases
-    const parts = (header + cases[i].source).split("|")
+    const parts = (header + parcelSource() + cases[i].source).split("|")
     const lines = parts[0].split("\n")
     const line = lines.length - 1
     const column = (lines.last ?? "").codePoints().sum { |c| c > 65535 ? 2 : 1 }

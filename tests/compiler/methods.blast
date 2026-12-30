@@ -1,0 +1,151 @@
+import "std:perf" { liveObjects }
+
+export type Parcel<T>
+  item: T
+
+  func map<U>(change: (T) => U): Parcel<U>
+    return Parcel(item: change(this.item))
+  end
+
+  func tagged<K: Key>(key: K): T[by K]
+    return [key: this.item]
+  end
+
+  func sameAs?<U>(value: U, equals: (T, U) => bool)
+    return equals(this.item, value)
+  end
+
+  func empty<U>(): U[]
+    return []
+  end
+
+  mut func revise<U>(value: U, change: (T, U) => T): T
+    const previous = this.item
+
+    this.item = change(previous, value)
+
+    return previous
+  end
+end
+
+type Label
+  name: text
+
+  func attach<T>(value: T, suffix: text = ""): T[by text]
+    return [this.name + suffix: value]
+  end
+end
+
+type Pair<A, B>
+  first: A
+  last: B
+
+  func changed<C, D>(first: C, last: D): Pair<D, C>
+    return Pair(first: last, last: first)
+  end
+
+  func next<C>(value: C): Pair<B, C>
+    return this.changed<C, B>(value, this.last)
+  end
+end
+
+enum Response<T, E>
+  found(value: T)
+  failed(issue: E)
+
+  func map<U>(change: (T) => U): Response<U, E>
+    return match this
+      found(value) => Response.found(value: change(value))
+      failed(issue) => Response.failed(issue)
+    end
+  end
+end
+
+func rename<A, B>(input: Parcel<A>, transform: (A) => B): Parcel<B>
+  return input.map(transform)
+end
+
+func label(input: Parcel<int>?): Parcel<text>?
+  return input?.map { |n| text(n) }
+end
+
+func double(n: int): int
+  return n * 2
+end
+
+test "type arguments on a method follow the receiver and its caller" do
+  const answer = Parcel(item: 21)
+  const message = answer.map(double).map { |n| text(n) }.map { |s| s + "!" }
+
+  expect(message.item).toEqual("42!")
+  expect(message.tagged<int>(3)).toEqual([3: "42!"])
+  expect(answer.tagged("count")).toEqual(["count": 21])
+  expect(answer.map<text> { |n| text(n) }.item).toEqual("21")
+  expect(rename(answer, double).item).toEqual(42)
+  expect(label(answer)?.item).toEqual("21")
+  expect(label(nil)).toEqual(nil)
+end
+
+test "readers can specialize independently on a plain record or generic predicate" do
+  const title = Label(name: "item")
+  const answer = Parcel(item: 42)
+
+  expect(title.attach(suffix: "s", value: [42])).toEqual(["items": [42]])
+  expect(title.attach<text>("yes")).toEqual(["item": "yes"])
+  expect(answer.sameAs?("42") { |n, s| text(n) === s }).toEqual(true)
+  expect(answer.sameAs?<bool>(false) { |n, even| n.even? === even }).toEqual(false)
+
+  const names: text[] = answer.empty()
+
+  expect(names).toEqual([])
+  expect(answer.empty<int>().length).toEqual(0)
+end
+
+test "two receiver types and two method types can change positions" do
+  const point = Pair(first: "left", last: 1)
+  const moved = point.next("right").next(2)
+
+  expect(moved.first).toEqual("right")
+  expect(moved.last < 3).toEqual(true)
+  expect(moved.changed(last: true, first: 4)).toEqual(Pair(first: true, last: 4))
+end
+
+test "only the selected enum case invokes the block" do
+  const good: Response<int, text> = Response.found(value: 42)
+  const bad: Response<int, text> = Response.failed(issue: "absent")
+  const values = [good, bad].map { |r| r.map { |n| text(n) } }
+
+  expect(values[0]).toEqual(Response<text, text>.found(value: "42"))
+  expect(values[1]).toEqual(Response<text, text>.failed(issue: "absent"))
+  expect(bad.map { |n| n % 0 }).toEqual(bad)
+end
+
+test "a writable method preserves snapshots and releases captured inputs" do
+  const before = liveObjects()
+
+  for n of 0..<64
+    let box = Parcel(item: ["red"])
+
+    const saved = box
+    const note = text(n)
+    const previous = mut box.revise(n) { |items, i| [items[0], note + text(i)] }
+
+    expect(previous).toEqual(["red"])
+    expect(saved.item).toEqual(["red"])
+    expect(box.item).toEqual(["red", note + note])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+func run<T>(produce: () => T): T
+  return produce()
+end
+
+test "the call owns the expression after its trailing block" do
+  expect(run { || 21 } + run { || 21 }).toEqual(42)
+  expect(run { || "oak" }.upperASCII()).toEqual("OAK")
+  expect(run { || [3, 8] }[1]).toEqual(8)
+  expect(run { || true } ? "yes" : "no").toEqual("yes")
+  expect(run { || double }(21)).toEqual(42)
+end
