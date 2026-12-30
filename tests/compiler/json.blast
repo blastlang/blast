@@ -1,10 +1,129 @@
 import "std:json" { parseJSON }
-import "std:perf" { liveObjects }
+import "std:perf" { liveObjects, managedBytes, heapAllocs, bufferCopies }
 
 type Package
   id: text
   delivered: bool
   discount: decimal?
+end
+
+type Envelope<T: JSONData>
+  data: T
+end
+
+func echo<T: JSONData>(item: T): T
+  return item
+end
+
+func rows<T: JSONData>(items: T[][]): T[][]
+  return items
+end
+
+func sparse<T: JSONData>(items: T?[]): T?[]
+  return items
+end
+
+func index<T: JSONData>(entries: T[by text]): T[by text]
+  return entries
+end
+
+func rendered(item: JSON): text
+  return toJSON(item)
+end
+
+func exercise()
+  const input = parseJSON(`{"name":"Oak","number":7}`)
+  const name = rendered(input.name)
+  const second = JSON(input)
+
+  let copy = toJSON(input)
+
+  copy += "!"
+
+  if name !== "\"Oak\"" || second.number.int() !== 7 || copy !== `{"name":"Oak","number":7}!`
+    throw "Incorrect JSON view"
+  end
+
+  if toJSON(second) !== `{"name":"Oak","number":7}` || input.name.text() !== "Oak"
+    throw "Changed an existing JSON value"
+  end
+end
+
+test "JSONData infers only missing types and preserves typed values" do
+  const orders = echo([1, 2, 3])
+  const row: Package = echo({id: "P1", delivered: false})
+  const title = "Sun"
+  const entry = echo(item: {title, active: false, extra: null})
+  const wrapped = Envelope(data: {title, rows: [1, true, "Oak", null]})
+  const lookup = echo(["id": {score: 7}])
+  const selected = echo(orders.sum === 6 ? {tag: "first"} : {tag: "second"})
+
+  expect(orders.sum).toEqual(6)
+  expect(row.id).toEqual("P1")
+  expect(row.discount).toEqual(nil)
+  expect(entry.title.text()).toEqual("Sun")
+  expect(entry.extra.null?).toEqual(true)
+  expect(entry.active.bool()).toEqual(false)
+  expect(wrapped.data.rows[1].bool()).toEqual(true)
+  expect(lookup["id"].score.int()).toEqual(7)
+  expect(selected.tag.text()).toEqual("first")
+  expect(echo(null).null?).toEqual(true)
+  expect(echo([]).array?).toEqual(true)
+end
+
+test "empty and mixed inputs keep their enclosing collection shape" do
+  const list = echo([{id: 1}, {id: 2}])
+  const mixed = echo([1, [3, "four", null], "x", {ok: false}, []])
+  const nested = rows([[{title: "Oak"}], []])
+
+  expect(list.map { |item| item.id.int() }).toEqual([1, 2])
+  expect(toJSON(mixed)).toEqual(`[1,[3,"four",null],"x",{"ok":false},[]]`)
+  expect(nested[0][0].title.text()).toEqual("Oak")
+  expect(nested[1].length).toEqual(0)
+  expect(toJSON(rows([[]]))).toEqual("[[]]")
+  expect(toJSON(index([]))).toEqual("{}")
+  expect(index(["a": {name: "Moon"}])["a"].name.text()).toEqual("Moon")
+  expect(toJSON(sparse([{id: 7}, nil]))).toEqual(`[{"id":7},null]`)
+  expect(sparse([2, nil])[0] ?? 0).toEqual(2)
+end
+
+test "an empty arm borrows the other collection type before falling back to JSON" do
+  const orders = echo(false ? [] : [2, 3])
+  const empty = echo(true ? [] : ["x": 8])
+  const entries = echo(false ? ["x": 8] : [])
+  const document = echo(true ? [] : {id: 9})
+
+  expect(orders.sum).toEqual(5)
+  expect(empty.has?("x")).toEqual(false)
+  expect(entries.has?("x")).toEqual(false)
+  expect(document.array?).toEqual(true)
+  expect(echo(false ? [] : []).array?).toEqual(true)
+end
+
+test "a JSON view allocates no buffers and survives a later edit" do
+  const original = JSON({message: "Oak", values: [1, 2]})
+  const bytes = managedBytes()
+  const copies = bufferCopies()
+  const before = heapAllocs()
+  const body = toJSON(original)
+  const duplicate = JSON(original)
+  const allocated = heapAllocs() - before
+  const used = managedBytes() - bytes
+  const copied = bufferCopies() - copies
+
+  expect(allocated).toEqual(0)
+  expect(used).toEqual(0)
+  expect(copied).toEqual(0)
+  expect(body).toEqual(`{"message":"Oak","values":[1,2]}`)
+  expect(duplicate.values[1].int()).toEqual(2)
+
+  const start = liveObjects()
+
+  128.times do |i|
+    exercise()
+  end
+
+  expect(liveObjects() - start).toEqual(0)
 end
 
 test "records, tables and shorthand fields use one encoding" do

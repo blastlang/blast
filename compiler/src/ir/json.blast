@@ -16,7 +16,11 @@ import "./builder" {
   jump,
   mark,
   store,
+  slot,
   stack,
+  take,
+  watchSlot,
+  forget,
   exitCode,
   drop,
   display,
@@ -33,6 +37,61 @@ end
 export func jsonText(mut s: State, buffer: text, text: text)
   stringConstant(mut s, text)
   append(mut s, buffer, s.reg)
+end
+
+export func beginJSON(mut s: State): text
+  slot(mut s)
+
+  const buffer = s.reg
+
+  stringConstant(mut s, "")
+  store(mut s, buffer, s.reg)
+  watchSlot(mut s, buffer)
+
+  return buffer
+end
+
+export func finishJSON(mut s: State, buffer: text, kind: text)
+  forget(mut s, buffer)
+  op(mut s, "load", [buffer])
+  take(mut s, kind, s.reg)
+end
+
+// A complete JSON value already owns or borrows validated, compact text.
+// Preserve its lifetime but never expose a writable path through the view.
+export func encodeValue(mut s: State, at: Token, kind: text)
+  const input = s.result
+
+  if input.kind === "JSON"
+    s.result = Value(kind, code: input.code, owned: input.owned)
+
+    return
+  end
+
+  const buffer = beginJSON(mut s)
+
+  encode(mut s, at, buffer, input)
+  drop(mut s, input)
+  finishJSON(mut s, buffer, kind)
+end
+
+// Array elements have already been evaluated once, in source order.
+export func mixedArray(mut s: State, at: Token, items: Value[])
+  const buffer = beginJSON(mut s)
+
+  jsonText(mut s, buffer, "[")
+
+  for i in items
+    if i > 0
+      jsonText(mut s, buffer, ",")
+    end
+
+    encode(mut s, at, buffer, items[i])
+    drop(mut s, items[i])
+  end
+
+  jsonText(mut s, buffer, "]")
+  finishJSON(mut s, buffer, "JSON")
 end
 
 // Borrow the input. Display consumes temporaries, so pass it a borrowed

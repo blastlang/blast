@@ -20,7 +20,7 @@ if ! command -v curl >/dev/null 2>&1; then
   exit 0
 fi
 cd "$work"
-start_server "$program" 13
+start_server "$program" 14
 request 200 '/?name=%E2%98%95'
 printf 'Hi ☕!' | cmp - reply
 grep -qF 'Content-Length: 7' headers
@@ -32,6 +32,9 @@ printf '%s' '<p>&lt;a&amp;b&gt;</p>' | cmp - reply
 grep -qF 'Content-Type: text/html' headers
 request 200 /form -H "Origin: $origin" -d 'title=Tea+%26+coffee&stars=5'
 printf '%s' '{"title":"Tea & coffee","stars":"5"}' | cmp - reply
+grep -qF 'Content-Type: application/json' headers
+request 200 '/status?name=%22Caf%C3%A9%22%20%E2%98%95'
+printf '%s' '{"path":"/status","name":"\"Café\" ☕","info":{"ok":true,"results":[1,null,"ready"]}}' | cmp - reply
 grep -qF 'Content-Type: application/json' headers
 request 403 /form -d 'title=Tea'
 request 400 '/?title=Tea&title=Coffee'

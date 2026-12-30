@@ -64,6 +64,24 @@ The supported types are `text`, `bool`, `int`, `decimal`, `float`, `JSON`, optio
 
 Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. CSV and TSV cells remain text, so a column holding digits needs a text field and an explicit conversion. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
 
+## Pass an inline document
+
+A parameter declared with `T: JSONData` accepts an inline document. Supply field names directly. A value with the same name can use the shorthand `title`.
+
+```blast
+func body<T: JSONData>(value: T): text
+  return toJSON(value)
+end
+
+const title = "Tea ☕"
+
+print(body({title, tags: ["green", "hot"], stock: {count: 0, next: null}}))
+```
+
+This prints `{"title":"Tea ☕","tags":["green","hot"],"stock":{"count":0,"next":null}}`. A known record or element type still determines which fields and values are allowed. Without a concrete type, an inline object, `null` or a mixed list can become `JSON`. A list such as `[1, 2]` keeps its `int[]` type. A table still requires one value type.
+
+An implicit document must satisfy the data constraint all the way down. Choose the public fields to include when a record also holds private state. See the [inference tests](../tests/compiler/json.blast) and a [request handler](APPS.md#handle-a-request).
+
 ## Query a value
 
 ```blast
@@ -75,7 +93,7 @@ const total = event.items.values().sum { |item| item.cost.decimal() }
 printJSON({ok: event.ok.bool(), total})
 ```
 
-`printJSON` writes `{"ok":true,"total":4.75}` with a newline. `toJSON(value)` gives the serialized text. `JSON(value)` keeps a structured value inside another object. Pass serialized input to `parseJSON`.
+`printJSON` writes `{"ok":true,"total":4.75}` with a newline. `toJSON(value)` gives the serialized text. `JSON(value)` keeps a structured value inside another object. Both can share the storage of an existing `JSON` value. Editing a local copy of the text leaves the document intact. Pass serialized input to `parseJSON`.
 
 - Use `event.items` or `event["items"]` for fields. Brackets also handle keys such as `"length"` that have another meaning in dot syntax. Arrays start at index zero.
 - Use `.get("field")` or `.get(index)` for a `JSON?`. Missing entries return `nil`. The wrong container type still raises an error. `.has?("field")` checks membership without reading a value.

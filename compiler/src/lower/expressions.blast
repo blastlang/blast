@@ -2,8 +2,21 @@ import "std:text" { startsWith, endsWith }
 
 import "../check/builtins" { primitive, readerLevel }
 import "../check/collections" { checkContainer, checkKey, element, keyType, tableType }
-import "../check/inference" { blockHint, complete, expected as expectedType, infer, unsolved }
-import "../check/instances" { specialize, specializeMethod, template as generic, validateType }
+import "../check/inference" {
+  blockHint,
+  complete,
+  dataHint,
+  expected as expectedType,
+  infer,
+  unsolved
+}
+import "../check/instances" {
+  requireData,
+  specialize,
+  specializeMethod,
+  template as generic,
+  validateType
+}
 import "../check/members" {
   byteMethods,
   jsonMethods,
@@ -71,7 +84,7 @@ import "../ir/builder" {
   recordLayout,
   includeReaders
 }
-import "../ir/json" { encode, jsonText }
+import "../ir/json" { beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText }
 import "../ir/decoding" { decode }
 import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
 import "../ir/queries" { queryState, openQuery, closeQuery }
@@ -264,6 +277,8 @@ func trailingBlock(s: State, pos: int): bool
     (tokens[pos + 1].raw === "|" || tokens[pos + 1].raw === "||")
 end
 
+// Evaluate arguments before inserting defaults for the final concrete types.
+
 func callInputs(
   mut s: State,
   t: Token,
@@ -376,7 +391,7 @@ func callInputs(
         context = blockHint(types[i], params, solved)
       end
 
-      expression(mut s, 1, context)
+      expression(mut s, 1, context, exclusive ? "" : dataHint(types[i]))
       infer(types[i], s.result.kind, params, mut solved)
 
       const wanted = expectedType(types[i], params, solved)
@@ -762,7 +777,9 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       expression(mut s, 1, pattern)
       requireType(at, s.result.kind, pattern)
     else
-      expression(mut s, 1, expectedType(pattern, params, solved))
+      const hint = expectedType(pattern, params, solved)
+
+      expression(mut s, 1, hint, dataHint(pattern))
       infer(pattern, s.result.kind, params, mut solved)
     end
 
@@ -855,7 +872,7 @@ export func missingAwait(s: State, t: Token)
   propose(t, "types", "BLAST_AWAIT", message, "await " + t.raw)
 end
 
-func jsonPart(mut s: State, buffer: text)
+func jsonPart(mut s: State, buffer: text, checked: bool)
   const at = token(s.src.cursor)
 
   if s.depth > 45
@@ -875,6 +892,10 @@ func jsonPart(mut s: State, buffer: text)
     expression(mut s, 1, "")
 
     const input = s.result
+
+    if checked && input.kind !== "nil"
+      requireData(s.decls, input.kind, at)
+    end
 
     encode(mut s, at, buffer, input)
     drop(mut s, input)
@@ -918,7 +939,7 @@ func jsonPart(mut s: State, buffer: text)
       fieldValue(mut s, field, "}", "BLAST_JSON")
     end
 
-    jsonPart(mut s, buffer)
+    jsonPart(mut s, buffer, checked)
 
     if peek(s.src.cursor) !== close
       need(mut s.src.cursor, ",")
@@ -931,18 +952,25 @@ func jsonPart(mut s: State, buffer: text)
   s.depth -= 1
 end
 
-func jsonValue(mut s: State, kind: text)
-  slot(mut s)
+func jsonValue(mut s: State, kind: text, checked: bool = false)
+  const at = token(s.src.cursor)
 
-  const buffer = s.reg
+  if at.raw !== "null" && at.raw !== "{" && !(at.raw === "[" && jsonArray(s.src.cursor))
+    expression(mut s, 1, "")
 
-  stringConstant(mut s, "")
-  store(mut s, buffer, s.reg)
-  watchSlot(mut s, buffer)
-  jsonPart(mut s, buffer)
-  forget(mut s, buffer)
-  instruction(mut s, "load", [buffer])
-  take(mut s, kind, s.reg)
+    if checked
+      requireData(s.decls, s.result.kind, at)
+    end
+
+    encodeValue(mut s, at, kind)
+
+    return
+  end
+
+  const buffer = beginJSON(mut s)
+
+  jsonPart(mut s, buffer, checked)
+  finishJSON(mut s, buffer, kind)
 end
 
 func reference(mut s: State, t: Token, index: int)
@@ -1231,14 +1259,43 @@ func call(mut s: State, t: Token, hint: text)
   functionCall(mut s, t, idx, hint)
 end
 
-func collection(mut s: State, hint: text)
+func dataElement(s: State, previous: text): text
+  const at = peek(s.src.cursor)
+
+  if at === "null"
+    return ""
+  end
+
+  if at === "["
+    if s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "]" && element(payload(previous)) !== ""
+      return previous
+    end
+
+    return ""
+  end
+
+  if at === "{" && !trailingBlock(s, s.src.cursor.pos)
+    const index = findDecl(s.decls, payload(previous))
+
+    if index < 0 || s.decls[index].role !== "type"
+      return ""
+    end
+  end
+
+  return previous
+end
+
+func collection(mut s: State, hint: text, data: text)
   const t = token(s.src.cursor)
+  const shape = payload(data)
+  const infer = shape === "JSON" && hint === ""
+  const child = shape === "JSON" ? "JSON" : element(shape)
 
   advance(mut s.src.cursor)
 
   if peek(s.src.cursor) === "]"
     advance(mut s.src.cursor)
-    emptyCollection(mut s, t, hint)
+    emptyCollection(mut s, t, hint === "" ? data : hint)
 
     return
   end
@@ -1247,11 +1304,18 @@ func collection(mut s: State, hint: text)
   let key = keyType(payload(hint))
   let table = ""
   let items: Value[] = []
+  let mixed = false
 
   while peek(s.src.cursor) !== "]"
     const start = token(s.src.cursor)
 
-    expression(mut s, 1, key === "" ? kind : key)
+    let context = key === "" ? kind : key
+
+    if infer && key === ""
+      context = dataElement(s, mixed ? "" : kind)
+    end
+
+    expression(mut s, 1, context, key === "" ? child : "")
 
     if key === "" && peek(s.src.cursor) === ":"
       if kind !== ""
@@ -1276,7 +1340,7 @@ func collection(mut s: State, hint: text)
 
       item = token(s.src.cursor)
 
-      expression(mut s, 1, kind)
+      expression(mut s, 1, kind, child)
     end
 
     if kind === ""
@@ -1285,12 +1349,28 @@ func collection(mut s: State, hint: text)
       if kind === "nil"
         complain(item, "BLAST_OPTIONAL Give the collection a type such as int?[].")
       end
-    end
 
-    requireType(item, s.result.kind, kind)
+      if kind !== "void" && optional(child)
+        kind = maybe(kind)
+
+        promote(mut s, kind)
+      end
+    end
 
     if kind === "void"
       complain(item, "A collection needs a value at each position.")
+    end
+
+    if infer && key === "" && s.result.kind !== kind
+      if !mixed
+        requireData(s.decls, kind, t)
+      end
+
+      requireData(s.decls, s.result.kind, item)
+
+      mixed = true
+    else
+      requireType(item, s.result.kind, kind)
     end
 
     if key !== ""
@@ -1311,6 +1391,12 @@ func collection(mut s: State, hint: text)
   end
 
   advance(mut s.src.cursor)
+
+  if mixed
+    mixedArray(mut s, t, items)
+
+    return
+  end
 
   checkContainer(t, kind)
 
@@ -1985,11 +2071,11 @@ func callsLocal(s: State, name: text): bool
   return index >= 0 && callable(payload(s.locals[index].kind))
 end
 
-func prefix(mut s: State, hint: text)
+func prefix(mut s: State, hint: text, data: text)
   const t = token(s.src.cursor)
 
   if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
-    matchExpression(mut s, hint)
+    matchExpression(mut s, hint, data)
 
     return
   end
@@ -2015,8 +2101,15 @@ func prefix(mut s: State, hint: text)
     return
   end
 
+  if context === "" && payload(data) === "JSON" && (t.raw === "{" || t.raw === "null" ||
+    (t.raw === "[" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "]"))
+    jsonValue(mut s, "JSON", checked: true)
+
+    return
+  end
+
   if payload(context) === "JSON" && (t.raw === "{" || t.raw === "null" || t.raw === "[")
-    jsonValue(mut s, "JSON")
+    jsonValue(mut s, "JSON", checked: data !== "")
 
     return
   end
@@ -2034,7 +2127,7 @@ func prefix(mut s: State, hint: text)
   end
 
   if t.raw === "["
-    collection(mut s, context)
+    collection(mut s, context, data)
 
     return
   end
@@ -2049,7 +2142,7 @@ func prefix(mut s: State, hint: text)
   else if t.raw === "parallel"
     missingAwait(s, t)
   else if t.raw === "("
-    parseExpression(mut s, 1, context)
+    parseExpression(mut s, 1, context, data)
     need(mut s.src.cursor, ")")
   else if t.raw === "!" || t.raw === "-" || t.raw === "+"
     if (
@@ -3570,7 +3663,7 @@ func matchFields(mut s: State, decl: Decl, member: int, subject: Value)
   advance(mut s.src.cursor)
 end
 
-func matchExpression(mut s: State, hint: text)
+func matchExpression(mut s: State, hint: text, data: text)
   const start = token(s.src.cursor)
 
   advance(mut s.src.cursor)
@@ -3675,7 +3768,7 @@ func matchExpression(mut s: State, hint: text)
       raise(mut s, at)
       restore(mut s, depth)
     else
-      parseExpression(mut s, 1, hint)
+      parseExpression(mut s, 1, hint, data)
 
       if s.result.kind === "void"
         complain(at, "BLAST_MATCH Every case must produce a value.")
@@ -3713,7 +3806,7 @@ func matchExpression(mut s: State, hint: text)
   finishMatch(mut s, subject, arms, kind, place, "caseDone" + tag)
 end
 
-func choose(mut s: State, hint: text)
+func choose(mut s: State, hint: text, data: text)
   const t = token(s.src.cursor)
 
   requireType(t, s.result.kind, "bool")
@@ -3750,7 +3843,7 @@ func choose(mut s: State, hint: text)
 
     s.result = value("", "0")
   else
-    parseExpression(mut s, 1, hint)
+    parseExpression(mut s, 1, hint, data)
   end
 
   const left = s.result
@@ -3768,7 +3861,7 @@ func choose(mut s: State, hint: text)
     context = left.kind
   end
 
-  parseExpression(mut s, 1, context)
+  parseExpression(mut s, 1, context, data)
 
   s.known = before
 
@@ -3787,7 +3880,11 @@ func choose(mut s: State, hint: text)
   jump(mut s, done)
   mark(mut s, "keepYes" + tag)
 
-  if deferred
+  if deferred && payload(kind) === "JSON" && data !== ""
+    stringConstant(mut s, "[]")
+
+    s.result = value("JSON", s.reg)
+  else if deferred
     emptyCollection(mut s, first, kind)
   else
     s.result = left
@@ -3803,7 +3900,7 @@ func choose(mut s: State, hint: text)
   take(mut s, kind, s.reg)
 end
 
-func parseExpression(mut s: State, level: int, hint: text)
+func parseExpression(mut s: State, level: int, hint: text, data: text = "")
   if s.depth > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
   end
@@ -3812,13 +3909,13 @@ func parseExpression(mut s: State, level: int, hint: text)
 
   const start = s.src.cursor.pos
 
-  prefix(mut s, hint)
+  prefix(mut s, hint, data)
 
   if s.depth === 1
     s.mutableCall = false
   end
 
-  expressionTail(mut s, start, level, hint)
+  expressionTail(mut s, start, level, hint, data)
 
   s.depth -= 1
 end
@@ -3828,14 +3925,14 @@ end
 export func afterMutation(mut s: State, start: int, hint: text)
   s.depth += 1
 
-  expressionTail(mut s, start, 1, hint)
+  expressionTail(mut s, start, 1, hint, "")
 
   s.depth -= 1
 
   promote(mut s, hint)
 end
 
-func expressionTail(mut s: State, start: int, level: int, hint: text)
+func expressionTail(mut s: State, start: int, level: int, hint: text, data: text)
   postfix(mut s, hint)
 
   while precedence(peek(s.src.cursor)) >= level
@@ -3867,13 +3964,13 @@ func expressionTail(mut s: State, start: int, level: int, hint: text)
     if peek(s.src.cursor) === "??"
       fallback(mut s)
     else if peek(s.src.cursor) === "?"
-      choose(mut s, hint)
+      choose(mut s, hint, data)
     end
   end
 end
 
-export func expression(mut s: State, level: int, hint: text)
-  parseExpression(mut s, level, hint)
+export func expression(mut s: State, level: int, hint: text, data: text = "")
+  parseExpression(mut s, level, hint, data)
 
   if level === 1
     promote(mut s, hint)

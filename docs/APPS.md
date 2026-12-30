@@ -71,18 +71,16 @@ This program serves JSON at the address it prints. Visiting `/?name=Nova` yields
 ```blast
 import "std:http" { Request, Response, json, serve }
 
-type Greeting
-  message: text
-end
-
 func greet(request: Request): Response
   const name = request.query.getOr("name", "World")
 
-  return json(Greeting(message: `Hello, ${name}!`))
+  return json({message: `Hello, ${name}!`})
 end
 
 serve(0, greet)
 ```
+
+Use `json({path: request.path, ok: true})` for a small response or `json(order)` for a typed record. Blast quotes keys and escapes values. [JSON literals](FILES.md#pass-an-inline-document) can include nested objects, mixed arrays and `null`.
 
 A handler can be a named function or a [closure](SYNTAX.md#functions-as-values). The board passes its store to a closure and reads the current value on each request.
 
