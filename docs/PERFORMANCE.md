@@ -59,6 +59,31 @@ The original 6,792 ns observation predates row tracking. Its exact input is unkn
 
 In separate comparisons of compiler changes, the unchanged build had three readings over 500 ns across 3,932,160 calls. One reached 11,500 ns on seed 2147483646, row 2479. That input reached 83 ns in an 8,192-call replay. Neither the controls nor a replay can establish the cause of a particular delay. The [bounded build](BOUNDED.md) restricts the work in the source. Neither build guarantees a wall-clock deadline.
 
+## Variable frame rates
+
+```sh
+./blast test --mutate bench/frames.blast
+./blast bench frames
+./blast bench frames --json | ./blast tests/oracles/frames.blast
+```
+
+The [simulation](../bench/frames.blast) replays ten seconds of timestamped impulses on a moving body with gravity. The [clock](../bench/ticks.blast) takes a simulation frequency, a step budget and an exact elapsed duration per frame. A tick consumes every input up to and including its deadline. A later input waits. At most eight updates run in one call. Extra work and fractional time carry forward. The final calls add zero elapsed time to finish any overdue steps.
+
+The trajectory test checks all 28,614 states against integrated intervals of constant horizontal velocity and constant vertical acceleration. It combines six simulation rates with six display patterns. The same simulation rate must give the same trajectory regardless of display cadence. Changing the simulation rate changes the units of this example's per-tick acceleration.
+
+The two timed simulation rates are 120 and 60,000/1,001 Hz. The latter produces 599 whole steps in ten seconds with 401/60,000 seconds left over. The variable display repeats 4, 8, 17, 9, 23, 35 and 4 ms. The stall pattern repeats 0, 4, 8, 17, 9, 23, 35 and 404 ms. It needs six final catch-up calls at 120 Hz and two at the fractional rate. The [report checker](../tests/oracles/frames.blast) checks these counts, both final states and all timing statistics.
+
+One run on an Apple M4 Max, macOS 27.2.1 Arm64, used Blast native code and Apple Clang 21.0.0 for the C runtime with `-std=c11 -O2 -fno-strict-aliasing`. The clock reported 42 ns resolution. Each cell gives **mean / slowest in microseconds** for a full ten-second replay, with 51 samples after four warmups. Every measured sample is included. Timing covers simulation and scheduling on the CPU. It excludes display pattern construction, rendering, waiting, validation and reporting.
+
+| Display input | Frames | 120 Hz simulation | 60,000/1,001 Hz simulation |
+|---|---:|---:|---:|
+| 30 Hz | 300 | 161.82 / 182.58 | 200.60 / 210.50 |
+| 60,000/1,001 Hz | 600 | 273.60 / 281.58 | 247.83 / 250.96 |
+| 144 Hz | 1,440 | 336.93 / 344.58 | 526.82 / 559.38 |
+| 240 Hz | 2,400 | 466.20 / 508.92 | 720.91 / 759.29 |
+| Variable | 700 | 263.01 / 274.08 | 303.54 / 316.58 |
+| Stalls | 160 | 155.51 / 160.54 | 142.87 / 155.21 |
+
 ## Parallel updates
 
 ```sh

@@ -1,0 +1,299 @@
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:time" { clockResolutionNanos, monotonicNanos }
+
+import "./stats" { describe, measurements, report }
+import "./ticks" { tickClock }
+
+type Input
+  at: Duration
+  x: int
+  y: int
+end
+
+func recording(): Input[]
+  return [
+    Input(at: 0.s, x: 3, y: 4),
+    Input(at: 125.ms, x: -1, y: 3),
+    Input(at: 1.s - 1.ns, x: 7, y: -2),
+    Input(at: 1.s, x: -4, y: 8),
+    Input(at: 1.s + 1.ns, x: -3, y: -4),
+    Input(at: 3.5.s, x: -5, y: 2),
+    Input(at: 7.125.s, x: 4, y: -1),
+    Input(at: 10.s - 1.ns, x: -2, y: 9),
+    Input(at: 10.s, x: 8, y: -7),
+    Input(at: 10.s + 1.ns, x: 1000, y: 1000)
+  ]
+end
+
+type Body
+  x: int = 0
+  y: int = 0
+  vx: int = 0
+  vy: int = 0
+  tick: int = 0
+  consumed: int = 0
+
+  mut func update(inputs: Input[], period: Duration)
+    this.tick += 1
+
+    const deadline = period * this.tick
+
+    while this.consumed < inputs.length && inputs[this.consumed].at <= deadline
+      const command = inputs[this.consumed]
+
+      this.vx += command.x
+      this.vy += command.y
+      this.consumed += 1
+    end
+
+    this.vy -= 1
+    this.x += this.vx
+    this.y += this.vy
+  end
+end
+
+type Display
+  name: text
+  pattern: Duration[]
+
+  func frames(): Duration[]
+    let elapsed = 0.s
+    let result: Duration[] = []
+
+    while elapsed < 10.s
+      const delta = this.pattern[result.length % this.pattern.length]
+      const left = 10.s - elapsed
+      const duration = delta < left ? delta : left
+
+      mut result.push(duration)
+
+      elapsed += duration
+    end
+
+    return result
+  end
+end
+
+func displays(): Display[]
+  return [
+    Display(name: "30", pattern: [1 / 30.hz]),
+    Display(name: "60000/1001", pattern: [1001 / 60_000.hz]),
+    Display(name: "144", pattern: [1 / 144.hz]),
+    Display(name: "240", pattern: [1 / 240.hz]),
+    Display(name: "variable", pattern: [4.ms, 8.ms, 17.ms, 9.ms, 23.ms, 35.ms, 4.ms]),
+    Display(name: "stalls", pattern: [0.ms, 4.ms, 8.ms, 17.ms, 9.ms, 23.ms, 35.ms, 404.ms])
+  ]
+end
+
+type Result
+  body: Body
+  remaining: Duration
+  drains: int
+  delayed: int
+end
+
+func simulate(
+  rate: Frequency,
+  frames: Duration[],
+  log: Input[],
+  mut history: Body[],
+  trace: bool
+): Result
+  const period = 1 / rate
+
+  let clock = tickClock(rate, 8)
+  let body = Body()
+  let drains = 0
+  let delayed = 0
+  let i = 0
+
+  while i < frames.length || clock.behind?
+    const presented = i < frames.length
+    const elapsed = presented ? frames[i] : 0.s
+    const count = mut clock.advance(elapsed)
+
+    if !presented
+      if count === 0
+        throw "Draining a simulation must make progress."
+      end
+
+      drains += 1
+    else if clock.behind?
+      delayed += 1
+    end
+
+    count.times do
+      mut body.update(log, period)
+
+      if trace
+        mut history.push(body)
+      end
+    end
+
+    i += 1
+  end
+
+  return Result(body, remaining: clock.remaining(), drains, delayed)
+end
+
+func replay(rate: Frequency, display: Display): Body[]
+  let history: Body[] = []
+
+  const run = simulate(rate, display.frames(), recording(), mut history, true)
+
+  if run.remaining !== 10.s % (1 / rate)
+    throw "A frame boundary lost time."
+  end
+
+  return history
+end
+
+// Independent closed form. Each row below records the first tick affected
+// by each command in the ten-second window. Integrate the constant velocity
+// intervals, then subtract the triangular displacement from gravity.
+func reference(first: int[], step: int): Body
+  const horizontal = [3, 2, 9, 5, 2, -3, 1, -1, 7]
+  const vertical = [4, 7, 5, 13, 9, 11, 10, 19, 12]
+
+  let body = Body(tick: step, y: -quotient(step * (step + 1), 2))
+
+  for i in first
+    if first[i] > step
+      break
+    end
+
+    const next = first.get(i + 1) ?? step + 1
+    const count = (next <= step ? next : step + 1) - first[i]
+
+    body.vx = horizontal[i]
+    body.vy = vertical[i] - step
+    body.x += count * horizontal[i]
+    body.y += count * vertical[i]
+    body.consumed += 1
+  end
+
+  return body
+end
+
+test "each physics update matches the integrated trajectory on every display" do
+  const rates = [30.hz, 50.hz, 60_000.hz / 1001, 73.hz, 120.hz, 144.hz]
+  const counts = [300, 500, 599, 730, 1200, 1440]
+
+  const first = [
+    [1, 4, 30, 30, 31, 105, 214, 300, 300],
+    [1, 7, 50, 50, 51, 175, 357, 500, 500],
+    [1, 8, 60, 60, 60, 210, 428],
+    [1, 10, 73, 73, 74, 256, 521, 730, 730],
+    [1, 15, 120, 120, 121, 420, 855, 1200, 1200],
+    [1, 18, 144, 144, 145, 504, 1026, 1440, 1440]
+  ]
+
+  for i in rates
+    for display of displays()
+      const history = replay(rates[i], display)
+
+      expect(history.length).toEqual(counts[i])
+
+      for j in history
+        expect(history[j]).toEqual(reference(first[i], j + 1))
+      end
+    end
+  end
+end
+
+test "the tick boundary includes simultaneous input and defers later input" do
+  const history = replay(120.hz, displays()[5])
+
+  expect(history[118].consumed).toEqual(2)
+  expect(history[119].consumed).toEqual(4)
+  expect(history[120].consumed).toEqual(5)
+  expect(history[1199].consumed).toEqual(9)
+  expect(history[1199].x).toEqual(-98)
+  expect(history[1199].y).toEqual(-708_858)
+end
+
+test "fractional cadence leaves a partial tick after ten seconds" do
+  let history: Body[] = []
+
+  const run = simulate(60_000.hz / 1001, displays()[5].frames(), recording(), mut history, true)
+
+  expect(run.remaining * 60_000).toEqual(401.s)
+  expect(run.body.tick).toEqual(599)
+  expect(run.body.consumed).toEqual(7)
+  expect(run.body.x).toEqual(-57)
+  expect(run.body.y).toEqual(-173_840)
+  expect(run.drains > 0).toEqual(true)
+end
+
+func measure(rate: Frequency, label: text, display: Display, json: bool): JSON
+  const log = recording()
+  const frames = display.frames()
+
+  let unused: Body[] = []
+  let times: int[] = []
+
+  const expected = rate === 120.hz ?
+    reference([1, 15, 120, 120, 121, 420, 855, 1200, 1200], 1200) :
+    reference([1, 8, 60, 60, 60, 210, 428], 599)
+
+  const remainder = rate === 120.hz ? 0.s : 401.s / 60_000
+
+  let observed = Result(body: Body(), remaining: 0.s, drains: 0, delayed: 0)
+
+  55.times do
+    const start = monotonicNanos()
+    const result = simulate(rate, frames, log, mut unused, false)
+    const elapsed = monotonicNanos() - start
+
+    if result.body !== expected || result.remaining !== remainder ||
+      (!times.empty? && result !== observed)
+      fail("Replay produced a different trajectory.")
+    end
+
+    observed = result
+
+    mut times.push(elapsed)
+  end
+
+  const stats = describe(times, 4, 1)
+
+  if !json
+    print(`${label} Hz simulation · ${display.name} · ${frames.length} frames · ${report(stats)}`)
+  end
+
+  return JSON({
+    rate: label, display: display.name, frames: frames.length,
+    drains: observed.drains, delayed: observed.delayed, body: observed.body,
+    observations: times, ns: measurements(stats)
+  })
+end
+
+if args.length !== 3
+  fail("Use blast bench frames or blast bench frames --json.")
+end
+
+const json = args[0] === "json"
+const host = args[1]
+const compiler = args[2]
+const flags = "Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing"
+const resolution = clockResolutionNanos()
+
+if !json
+  print(`Blast · ${host} · ${compiler} · ${flags}`)
+  print(`10 s simulated · 51 samples after 4 warmups · clock resolution ${resolution} ns`)
+end
+
+let results: JSON[] = []
+
+for display of displays()
+  mut results.push(measure(120.hz, "120", display, json))
+  mut results.push(measure(60_000.hz / 1001, "60000/1001", display, json))
+end
+
+if json
+  printJSON({
+    schema: 1, host, compiler, flags, seconds: 10, budget: 8, commands: 10,
+    warmups: 4, samples: 51, clockResolutionNs: resolution, results
+  })
+end

@@ -1,0 +1,43 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+import "std:math" { quotient }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const results = observations(summary, 12)
+const schedules = ["30", "60000/1001", "144", "240", "variable", "stalls"]
+const counts = [300, 600, 1440, 2400, 700, 160]
+
+if summary.seconds.int() !== 10 || summary.commands.int() !== 10 || summary.budget.int() !== 8
+  fail("Wrong replay duration, input count or catch-up budget.")
+end
+
+for i in results
+  const row = results[i]
+  const schedule = quotient(i, 2)
+  const fractional = i % 2 === 1
+  const rate = fractional ? "60000/1001" : "120"
+
+  if row.rate.text() !== rate || row.frames.int() !== counts[schedule] ||
+    row.display.text() !== schedules[schedule]
+    fail("Unexpected presentation schedule.")
+  end
+
+  const drains = schedule === 5 ? (fractional ? 2 : 6) : 0
+  const delayed = schedule === 5 ? (fractional ? 47 : 115) : 0
+
+  if row.drains.int() !== drains || row.delayed.int() !== delayed
+    fail("Unexpected catch-up behavior.")
+  end
+
+  const body = row.body
+
+  if body.x.int() !== (fractional ? -57 : -98) || body.y.int() !== (fractional ? -173840 : -708858) ||
+    body.vx.int() !== (fractional ? 1 : 7) || body.vy.int() !== (fractional ? -589 : -1188) ||
+    body.tick.int() !== (fractional ? 599 : 1200) || body.consumed.int() !== (fractional ? 7 : 9)
+    fail("Wrong simulated state.")
+  end
+end
+
+print("Verified 12 schedules and 612 measured replays.")

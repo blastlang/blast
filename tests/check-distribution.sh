@@ -14,7 +14,7 @@ grep -Fxq 'MIT License' "$toolchain/LICENSE"
 grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
-for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
+for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -126,4 +126,11 @@ reject_series 's/"workers":[0-9]*/"workers":0/' 'Unexpected group size'
 reject_series 's/"allocations":0/"allocations":1/' 'allocated or copied'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'allocated or copied'
 reject_series 's/"rows":4096/"rows":4095/' 'Unexpected replay workload'
+native bench frames --json > "$work/series"
+native build tests/oracles/frames.blast -o "$work/verify-frames" > /dev/null
+verify="$work/verify-frames"
+"$verify" < "$work/series"
+reject_series 's/"consumed":9/"consumed":10/' 'Wrong simulated state'
+reject_series 's/"delayed":115/"delayed":0/' 'Unexpected catch-up behavior'
+reject_series 's/"frames":1440/"frames":1441/' 'Unexpected presentation schedule'
 printf '%s\n' 'Clean native source distribution passed.'

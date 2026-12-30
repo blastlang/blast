@@ -32,4 +32,4 @@ The native suite compares every byte with the checked-in answers. Review any cha
 
 ## Benchmark reports
 
-[Text](text.blast) and [replay](replay.blast) check their own inputs and [share a statistics check](series.blast). The checker sums the measurements independently. It counts values below and equal to each reported rank so tied timer readings remain valid. The [distribution checks](../check-distribution.sh) deliberately change individual readings, dimensions and counts to make sure inconsistent reports fail.
+[Text](text.blast), [parallel replay](replay.blast) and [variable frame rates](frames.blast) check their own inputs and [share a statistics check](series.blast). The checker sums the measurements independently. It counts values below and equal to each reported rank so tied timer readings remain valid. The [distribution checks](../check-distribution.sh) deliberately change individual readings, dimensions and counts to make sure inconsistent reports fail.

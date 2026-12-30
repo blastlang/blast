@@ -22,6 +22,7 @@
 | Export a calculation for another host | [Bounded functions](BOUNDED.md) |
 | Verify a signature with a local provider | [Cryptography](CRYPTOGRAPHY.md) |
 | Reproduce a measurement | [Performance](PERFORMANCE.md) |
+| Replay a simulation under different frame rates | [Variable frame rates](PERFORMANCE.md#variable-frame-rates) |
 | Include Blast in a product | [Reuse and notices](REUSE.md) |
 
 ## Work on the toolchain
