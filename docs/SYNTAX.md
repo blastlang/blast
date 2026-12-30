@@ -333,7 +333,7 @@ A local with the same name as a field supplies its value. `Player(name, score: 1
 
 Records, lists and tables have value semantics. Copies share storage until a write requires separation. Ordinary arguments observe their value at the call. In `move(mut p, p.x)` the old coordinate is saved before the change. Two independent writes can coexist in `swap(mut p.x, mut p.y)`. Passing both `mut p` and `mut p.x` to one call is an [overlapping write](../tests/ui/borrow/parent-and-field.blast).
 
-A mutating call can stand alone or start the value of a binding or `return`. You can use the result immediately. This function removes one job and supplies a fallback when the queue is empty.
+A mutating call can stand alone or start a binding, a [condition](#changing-a-value-in-a-condition), a `return` or a simple assignment. This example takes one job and then asks for another.
 
 ```blast
 import "std:collections" { Queue, queue }
@@ -343,14 +343,18 @@ func nextJob(mut jobs: Queue<text>): text
 end
 
 let jobs = queue(["review"])
+let current = mut jobs.dequeue()
 
-const first = nextJob(mut jobs)
-const second = nextJob(mut jobs)
+print(current ?? "idle")
 
-printJSON({first, second})
+current = nextJob(mut jobs)
+
+print(current)
 ```
 
-This prints `{"first":"review","second":"idle"}`. A [cursor](../tests/compiler/records.blast) can also advance and return a value with `const item = mut cursor.take()`. A read-only receiver cannot change. To use the result as an argument or combine two writes, give each result its own name first. The compiler rejects [a nested write](../tests/ui/borrow/mut-return-nested.blast) and [another write in a fallback](../tests/ui/borrow/mut-return-fallback.blast).
+This prints `review` and `idle`. You can also assign a method result directly, as in `current = mut jobs.dequeue()`. A [cursor](../tests/compiler/records.blast) can advance and return a value the same way. The variable on the left must be writable. If the call throws, [its own edits stand and the assignment is skipped](../tests/compiler/assignments.blast).
+
+Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. When a fallback needs to mutate something, use an `if` so the call runs only when needed. The compiler also rejects [a nested write](../tests/ui/borrow/mut-return-nested.blast) and [a second write in the same expression](../tests/ui/borrow/assignment-two.blast).
 
 During `for mut item of inventory.items` the body can update the item and cannot otherwise access `inventory`. Use `mut list.setAt(i, value)` to replace a list entry. See the [record tests](../tests/compiler/records.blast) and [player example](../examples/player.blast).
 
