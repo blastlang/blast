@@ -83,6 +83,12 @@ To establish that a value can be built, the checker starts with constructors tha
 
 The [value runtime](../library/native/values.h) releases children iteratively. Equality keeps unfinished siblings on a work stack and remembers pairs of shared nodes for the duration of one comparison. A link in the last field needs no additional stack entry. The [JSON writer](../compiler/src/ir/json.blast) and [reader](../compiler/src/ir/decoding.blast) register their routines before descending into fields. Both participate in ordinary call-depth checks and cleanup on errors.
 
+### Typed JSON input
+
+The [validator](../library/formats/json.blast) checks the complete document and normalizes escaped keys before any type-specific work. Each [generated decoder](../compiler/src/ir/decoding.blast) embeds its field names in declaration order and a second list of positions sorted by name. The [record reader](../library/json.blast) checks the next expected name directly in the compact input. When keys are omitted or reordered it uses binary search to find the right position.
+
+A row owns its value fragments until all the fields have been read. An empty slot means the key was omitted. The fragment `null` is a value, so it never selects a default. The decoder checks unknown names first, reads fields in declaration order and formats scalar error paths only on failure. The [reader tests](../tests/compiler/decoding.blast) exercise all 120 permutations of five overlapping names and read separate rows in parallel.
+
 ## Arguments
 
 The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.

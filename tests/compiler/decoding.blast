@@ -1,5 +1,5 @@
 import "std:json" { parseJSON }
-import "std:perf" { liveObjects }
+import "std:perf" { heapAllocs, liveObjects }
 
 enum State
   queued
@@ -127,6 +127,122 @@ test "a nested failure releases all earlier fields, list items and table entries
   end
 
   expect(liveObjects() - before).toEqual(0)
+end
+
+type Empty
+end
+
+type Prefixes
+  zz: text
+  z: bool
+  aa: text?
+  a: int
+  entry: JSON
+end
+
+type Item
+  id: int
+  name: text
+  active: bool
+end
+
+enum Reading
+  pending
+  ready(value: Item, count: int)
+end
+
+func permutations(parts: text[], rest: text[]): int
+  if rest.empty?
+    const row = parseJSON<Prefixes>("{" + parts.join(",") + "}")
+
+    if row.zz !== "tea" || row.z || (row.aa ?? "") !== "🍵" || row.a !== -4 || !row.entry.null?
+      throw "A field was lost or assigned to a prefix of its name"
+    end
+
+    return 1
+  end
+
+  let count = 0
+
+  for i in rest
+    let prefix = parts
+
+    mut prefix.push(rest[i])
+
+    count += permutations(prefix, rest.select { |_, j| j !== i })
+  end
+
+  return count
+end
+
+test "a compiled field index accepts every ordering of five overlapping names" do
+  const input = [`"zz":"tea"`, `"z":false`, `"aa":"🍵"`, `"\\u0061":-4`, `"entry":null`]
+  const before = liveObjects()
+
+  expect(permutations([], input)).toEqual(120)
+  expect(liveObjects()).toEqual(before)
+  expect(parseJSON<Empty>("{}")).toEqual(Empty())
+  expect(issue<Empty>(`{"":0}`)).toEqual("Unexpected field \"\" at $.")
+  expect(issue<Item>(`{"id":null,"ids":0}`)).toEqual("Unexpected field \"ids\" at $.")
+  expect(issue<Item>(`{"i":null}`)).toEqual("Unexpected field \"i\" at $.")
+  expect(issue<Item>(`{"id\\"":1}`)).toEqual("Unexpected field \"id\\\"\" at $.")
+  expect(issue<Item>(`{"界":null}`)).toEqual("Unexpected field \"界\" at $.")
+end
+
+test "nested enums keep field paths, scalar errors and ownership after partial reads" do
+  const input = `[{"ready":{"count":1,"value":{"active":true,"name":"ok","id":1}}},"pending"]`
+  const expected = Item(id: 1, name: "ok", active: true)
+  const rows: Reading[] = parseJSON(input)
+
+  expect(rows).toEqual([Reading.ready(value: expected, count: 1), Reading.pending])
+
+  const bad = `["pending",{"ready":{"count":4,"value":{"id":1,"name":3}}}]`
+  const missing = `[{"ready":{"value":{"name":"ok","id":1},"count":2}}]`
+  const before = liveObjects()
+
+  50.times do |i|
+    expect(issue<Reading[]>(bad)).toEqual("Expected text at $[1].ready.value.name.")
+    expect(issue<Reading[]>(missing)).toEqual("Missing field at $[0].ready.value.active.")
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "workers share field names while each row owns its values" do
+  let items = (0..<1024).map { |i| Item(id: i, name: "", active: false) }
+
+  parallel for mut item of items
+    const number = item.id
+    const raw = `{"name":"row ${number}","active":true,"id":${number}}`
+
+    item = parseJSON<Item>(raw)
+  end
+
+  for i in items
+    expect(items[i]).toEqual(Item(id: i, name: `row ${i}`, active: true))
+  end
+end
+
+test "reversing keys does not allocate a lookup table per row" do
+  const ordered = `{"id":-4,"name":"same","active":true}`
+  const reversed = `{"active":true,"name":"same","id":-4}`
+
+  let allocations: int[] = []
+
+  for row of [ordered, reversed]
+    const source = "[" + (row + ",").repeat(511) + row + "]"
+    const before = heapAllocs()
+    const records = parseJSON<Item[]>(source)
+    const used = heapAllocs() - before
+
+    expect(records.length).toEqual(512)
+    expect(records.all? { |item| item.id === -4 && item.name === "same" && item.active }).toEqual(true)
+    expect(used < 12 * 512).toEqual(true)
+
+    mut allocations.push(used)
+  end
+
+  expect(allocations[0]).toEqual(allocations[1])
 end
 
 test "malformed input fails before applying the schema" do

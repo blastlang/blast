@@ -159,6 +159,8 @@ reject_series 's/"rows":2048/"rows":2047/' 'Unexpected JSON record count'
 reject_series 's/"name":"decode"/"name":"validate"/' 'Unexpected JSON operation'
 reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'complete JSON result'
 reject_series 's/"allocations":[0-9]*/"allocations":104448/' 'per-record storage'
+reject_series 's/"allocations":[0-9]*/"allocations":1566720/2' 'allocation budget'
+reject_series 's/"allocations":[0-9]*/"allocations":1566720/3' 'allocation budget'
 reject_series 's/"p95":[0-9]*/"p95":-1/' 'reported rank'
 
 native bench frames --json > "$work/series"

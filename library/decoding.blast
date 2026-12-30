@@ -1,43 +1,64 @@
 // These readers see validated JSON. Only schema errors refer to paths.
 // Never include the original document or the offending value in an error.
-export func bl_decode_text(input: JSON, path: text): text
+export func bl_read_text(input: JSON, path: text, field: text): text
   if !input.text?
-    throw `Expected text at ${path}.`
+    throw `Expected text at ${path}${field}.`
   end
 
   return input.text()
 end
 
-export func bl_decode_bool(input: JSON, path: text): bool
+export func bl_read_bool(input: JSON, path: text, field: text): bool
   if !input.bool?
-    throw `Expected bool at ${path}.`
+    throw `Expected bool at ${path}${field}.`
   end
 
   return input.bool()
 end
 
-export func bl_decode_int(input: JSON, path: text): int
+export func bl_read_int(input: JSON, path: text, field: text): int
   try
     return input.int()
   catch
-    throw `Expected int at ${path}.`
+    throw `Expected int at ${path}${field}.`
   end
 end
 
-export func bl_decode_decimal(input: JSON, path: text): decimal
+export func bl_read_decimal(input: JSON, path: text, field: text): decimal
   try
     return input.decimal()
   catch
-    throw `Expected decimal at ${path}.`
+    throw `Expected decimal at ${path}${field}.`
   end
 end
 
-export func bl_decode_float(input: JSON, path: text): float
+export func bl_read_float(input: JSON, path: text, field: text): float
   try
     return input.float()
   catch
-    throw `Expected float at ${path}.`
+    throw `Expected float at ${path}${field}.`
   end
+end
+
+// Older compilers supply a preformatted path even for scalar fields.
+export func bl_decode_text(input: JSON, path: text): text
+  return bl_read_text(input, path, "")
+end
+
+export func bl_decode_int(input: JSON, path: text): int
+  return bl_read_int(input, path, "")
+end
+
+export func bl_decode_bool(input: JSON, path: text): bool
+  return bl_read_bool(input, path, "")
+end
+
+export func bl_decode_decimal(input: JSON, path: text): decimal
+  return bl_read_decimal(input, path, "")
+end
+
+export func bl_decode_float(input: JSON, path: text): float
+  return bl_read_float(input, path, "")
 end
 
 export func bl_decode_array(input: JSON, path: text): JSON[]
@@ -68,11 +89,16 @@ export func bl_decode_fields(input: JSON, path: text, schema: text): JSON[by tex
   return fields
 end
 
+export func bl_missing_field(path: text, field: text)
+  throw `Missing field at ${path}${field}.`
+end
+
+// Previous compilers look up record fields by name at runtime.
 export func bl_decode_field(fields: JSON[by text], name: text, path: text, required: bool): JSON?
   const part = fields.get(name)
 
   if required && part.nil?
-    throw `Missing field at ${path}.`
+    bl_missing_field(path, "")
   end
 
   return part
@@ -102,7 +128,7 @@ end
 
 // A case without data is its name. A case with fields is an object
 // containing just the case name and its record of fields.
-export func bl_decode_case(input: JSON, path: text, schema: text): int
+export func bl_decode_tag(input: JSON, path: text, cases: text[]): int
   let tag = ""
 
   if input.text?
@@ -111,8 +137,6 @@ export func bl_decode_case(input: JSON, path: text, schema: text): int
     tag = ":" + input.keys()[0]
   end
 
-  const cases = schema.split(",")
-
   for i in cases
     if cases[i] === tag
       return i
@@ -120,4 +144,8 @@ export func bl_decode_case(input: JSON, path: text, schema: text): int
   end
 
   throw `Expected a declared enum case at ${path}.`
+end
+
+export func bl_decode_case(input: JSON, path: text, schema: text): int
+  return bl_decode_tag(input, path, schema.split(","))
 end

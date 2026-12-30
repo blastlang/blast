@@ -163,6 +163,8 @@ Each run records four warmups and 51 samples per operation. Encoding measures `t
 
 The [report checker](../tests/oracles/json.blast) verifies the sample counts, ranks, means and memory accounting. Allocation and copy counts sum the 51 measured samples. Retained storage describes one result, including spare capacity. The encoder can grow the output buffer. A separate allocation per record fails the check.
 
+On this input validation has a budget of five managed allocations per row and typed decoding has twelve, including validation. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.

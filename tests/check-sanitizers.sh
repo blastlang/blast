@@ -72,14 +72,14 @@ for sanitizer in address thread; do
     tests/compiler/reductions.blast tests/compiler/control.blast \
     tests/compiler/keys.blast tests/compiler/sets.blast tests/compiler/unique.blast \
     tests/compiler/table-edits.blast tests/compiler/slices.blast tests/compiler/tally.blast \
-    tests/compiler/scan.blast tests/compiler/appends.blast tests/compiler/json-input.blast \
+    tests/compiler/scan.blast tests/compiler/appends.blast tests/compiler/json-input.blast tests/compiler/decoding.blast \
     tests/compiler/arguments.blast tests/compiler/workers.blast tests/compiler/settled.blast \
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/functions.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     examples/history.blast bench/replay.blast; do
     library=core
     case "$program" in
-      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast|tests/compiler/json-input.blast) library=json ;;
+      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast|tests/compiler/json-input.blast|tests/compiler/decoding.blast) library=json ;;
     esac
     instrument "$sanitizer" "$program" test "$library"
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
@@ -97,9 +97,9 @@ for sanitizer in address thread; do
   check_thread_start -O1 -g -fno-omit-frame-pointer -fsanitize="$checks" -fno-sanitize-recover=all
   printf 'Checked recovery from failed thread creation under %s sanitizer.\n' "$sanitizer"
 done
-for name in queries collections generics stacks conditional errors visibility records enums variants presence regex strings ranges floats ordering quantities statistics binary utf8 url json decoding; do
+for name in queries collections generics stacks conditional errors visibility records enums variants presence regex strings ranges floats ordering quantities statistics binary utf8 url json; do
   library=core
-  if [ "$name" = json ] || [ "$name" = decoding ]; then library=json; fi
+  if [ "$name" = json ]; then library=json; fi
   instrument address "tests/compiler/$name.blast" test "$library"
   BLAST_THREADS=4 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
   test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }

@@ -10,22 +10,35 @@ import "./builder" {
 }
 import "./enums" { caseAddress, newCase }
 import "./optional" { present }
-import "./program" { routine }
+import "./program" { Data, routine }
 import "./records" { defaultValue, required }
 import "./tables" { newTable, setEntry }
 
-// The compact JSON input and path are borrowed. The caller owns the
-// decoded value, including partially built lists while decoding a row.
-func read(mut s: State, at: Token, kind: text, input: text, path: text)
+const scalars = ["text", "int", "bool", "float", "decimal"]
+
+// The compact input and path are borrowed. Keep scalar field names
+// separate so successful reads never have to format their error path.
+func read(mut s: State, at: Token, kind: text, input: text, path: text, field: text = "")
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
-  else if kind === "text" || kind === "int" || kind === "bool" ||
-    kind === "float" || kind === "decimal"
-    invoke(mut s, "bl_decode_" + kind, ["frame", "from", input, path])
+  else if scalars.contains?(kind)
+    stringConstant(mut s, field)
+    invoke(mut s, "bl_read_" + kind, ["frame", "from", input, path, s.reg])
   else
     const name = decoder(mut s, at, kind, false)
 
-    invoke(mut s, name, ["frame", "from", input, path])
+    if field.empty?
+      invoke(mut s, name, ["frame", "from", input, path])
+    else
+      stringConstant(mut s, field)
+      invoke(mut s, "bl_concat", [path, s.reg])
+      take(mut s, "text", s.reg)
+
+      const child = s.result
+
+      invoke(mut s, name, ["frame", "from", input, child.code])
+      drop(mut s, child)
+    end
   end
 
   take(mut s, kind, s.reg)
@@ -48,6 +61,29 @@ func optionalBody(mut s: State, at: Token, kind: text)
   returnResult(mut s, s.result)
 end
 
+// Emit immutable schema data once per decoder. The name list follows
+// declaration order and a second list maps sorted names back to slots.
+func schema(mut s: State, kind: text, words: text[]): text
+  const name = s.prefix + "schema" + text(s.serial)
+
+  s.serial += 1
+
+  mut s.unit.data.push(Data(name, kind, words, text: ""))
+
+  return "&" + name
+end
+
+func schemaNames(mut s: State, names: text[]): text
+  let words: text[] = []
+
+  for name of names
+    stringConstant(mut s, name)
+    mut words.push(s.reg)
+  end
+
+  return schema(mut s, "refs", words)
+end
+
 func fields(
   mut s: State,
   at: Token,
@@ -59,10 +95,12 @@ func fields(
 )
   const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
   const offset = member < 0 ? 0 : 1
+  const positions = (0..<shape.names.length).sortBy { |i| shape.names[i] }
+  const names = schemaNames(mut s, shape.names)
+  const order = schema(mut s, "words", positions.map { |i| text(i) })
 
-  stringConstant(mut s, shape.names.join(","))
-  invoke(mut s, "bl_decode_fields", ["frame", "from", input, path, s.reg])
-  take(mut s, "JSON[by text]", s.reg)
+  invoke(mut s, "bl_decode_record", ["frame", "from", input, path, names, order])
+  take(mut s, "JSON?[]", s.reg)
 
   const data = s.result
 
@@ -74,35 +112,27 @@ func fields(
     const dest = text(offset + i)
     const tag = text(s.serial)
 
-    stringConstant(mut s, "." + name)
-    invoke(mut s, "bl_concat", [path, s.reg])
-    take(mut s, "text", s.reg)
+    // The slots own their values until the whole record has been read.
+    invoke(mut s, "bl_get", [data.code, text(i)])
 
-    const child = s.result
+    const field = s.reg
 
-    stringConstant(mut s, name)
+    branchTo(mut s, field, "present" + tag, "default" + tag)
+    mark(mut s, "default" + tag)
 
-    invoke(
-      mut s,
-      "bl_decode_field",
-      ["frame", "from", data.code, s.reg, child.code, needed ? "1" : "0"]
-    )
-
-    take(mut s, "JSON?", s.reg)
-
-    const field = s.result
-
-    if !needed
-      branchTo(mut s, field.code, "present" + tag, "default" + tag)
-      mark(mut s, "default" + tag)
+    if needed
+      stringConstant(mut s, "." + name)
+      effect(mut s, "bl_missing_field", ["frame", "from", path, s.reg])
+      unreachable(mut s)
+    else
       defaultValue(mut s, kind, initial)
       keep(mut s, s.result)
       effect(mut s, "bl_put", [target, dest, s.result.code])
       jump(mut s, "stored" + tag)
-      mark(mut s, "present" + tag)
     end
 
-    read(mut s, at, kind, field.code, child.code)
+    mark(mut s, "present" + tag)
+    read(mut s, at, kind, field, path, "." + name)
     keep(mut s, s.result)
     effect(mut s, "bl_put", [target, dest, s.result.code])
 
@@ -110,9 +140,6 @@ func fields(
       jump(mut s, "stored" + tag)
       mark(mut s, "stored" + tag)
     end
-
-    drop(mut s, field)
-    drop(mut s, child)
   end
 
   drop(mut s, data)
@@ -137,9 +164,9 @@ end
 func enumBody(mut s: State, at: Token, index: int)
   const decl = s.decls[index]
   const names = decl.names.map { |name, i| (decl.variants[i].names.empty? ? "." : ":") + name }
+  const cases = schemaNames(mut s, names)
 
-  stringConstant(mut s, names.join(","))
-  invoke(mut s, "bl_decode_case", ["frame", "from", "input", "path", s.reg])
+  invoke(mut s, "bl_decode_tag", ["frame", "from", "input", "path", cases])
 
   const choice = s.reg
 
@@ -310,8 +337,7 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
     optionalBody(mut s, at, kind)
   else if element(kind) !== ""
     collectionBody(mut s, at, kind, rows)
-  else if kind === "text" || kind === "int" || kind === "bool" ||
-    kind === "float" || kind === "decimal" || kind === "JSON"
+  else if scalars.contains?(kind) || kind === "JSON"
     read(mut s, at, kind, "input", "path")
     returnResult(mut s, s.result)
   else

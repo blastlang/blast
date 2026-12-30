@@ -1,12 +1,14 @@
 import "std:io" { fail }
 import "std:json" { parseJSON }
+import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes }
 
 import "./core" { bl_json }
 import "./decoding" {
+  bl_read_text, bl_read_bool, bl_read_int, bl_read_decimal, bl_read_float,
   bl_decode_text, bl_decode_bool, bl_decode_int, bl_decode_decimal, bl_decode_float,
   bl_decode_array, bl_decode_fields, bl_decode_field, bl_index_path, bl_key_path,
-  bl_decode_key, bl_decode_case
+  bl_decode_key, bl_decode_case, bl_decode_tag, bl_missing_field
 }
 import "./formats/json" { checkedJSON, jsonString }
 import "./formats/text" { dataByte, dataText, isDigit }
@@ -208,6 +210,103 @@ func jsonNext(input: text, start: int): int
   return pos
 end
 
+// The input is validated, and identifier spellings contain neither quotes
+// nor backslashes. Compare UTF-8 bytes against the key in place. A closing
+// quote sorts before every further byte, including an embedded zero.
+func compareName(input: text, start: int, name: text): int
+  for i of 0..<name.byteLength
+    const c = byteAt(input, start + i)
+
+    if c === 34
+      return -1
+    end
+
+    const order = c - byteAt(name, i)
+
+    if order !== 0
+      return order
+    end
+  end
+
+  return byteAt(input, start + name.byteLength) === 34 ? 0 : 1
+end
+
+func fieldSlot(names: text[], order: int[], input: text, start: int): int
+  let low = 0
+  let high = order.length
+
+  while low < high
+    const mid = low + quotient(high - low, 2)
+    const slot = order[mid]
+    const difference = compareName(input, start, names[slot])
+
+    if difference === 0
+      return slot
+    end
+
+    if difference > 0
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+
+  return -1
+end
+
+func fragment(input: text, start: int, stop: int): text
+  const lead = byteAt(input, start)
+
+  if lead === 116
+    return "true"
+  else if lead === 102
+    return "false"
+  else if lead === 110
+    return "null"
+  end
+
+  return sliceBytes(input, start, stop)
+end
+
+// Match common records in declaration order. For an omitted or reordered
+// field, search the compiler's sorted positions. A nil slot means absent,
+// while a JSON null still has the four bytes of its original value.
+export func bl_decode_record(input: text, path: text, names: text[], order: int[]): text?[]
+  if byteAt(input, 0) !== 123
+    throw `Expected an object at ${path}.`
+  end
+
+  const absent: text? = nil
+
+  let values: text?[] = names.map { |_| absent }
+  let next = 0
+  let pos = 1
+
+  while pos < input.byteLength - 1
+    const first = pos + 1
+
+    if next >= names.length || compareName(input, first, names[next]) !== 0
+      next = fieldSlot(names, order, input, first)
+
+      if next < 0
+        const key = jsonString(input, mut pos)
+
+        throw `Unexpected field ${toJSON(key)} at ${path}.`
+      end
+    end
+
+    const start = first + names[next].byteLength + 2
+    const stop = jsonNext(input, start)
+
+    mut values.setAt(next, fragment(input, start, stop))
+
+    next += 1
+    pos = stop + 1
+  end
+
+  return values
+end
+
 type Selection
   item: text = ""
   count: int = 0
@@ -237,7 +336,7 @@ func jsonSelect(input: text, op: text, field: text, index: int): Selection
     const stop = jsonNext(input, pos)
 
     if (op === "field" && name === field) || (op === "index" && selected.count === index)
-      selected.item = sliceBytes(input, pos, stop)
+      selected.item = fragment(input, pos, stop)
 
       return selected
     end
@@ -245,7 +344,7 @@ func jsonSelect(input: text, op: text, field: text, index: int): Selection
     if op === "keys"
       mut selected.items.push(name)
     else if op === "values"
-      mut selected.items.push(sliceBytes(input, pos, stop))
+      mut selected.items.push(fragment(input, pos, stop))
     end
 
     pos = stop + 1
@@ -292,7 +391,7 @@ export func rt_json_fields(input: text): text[by text]
     const start = pos + 1
     const stop = jsonNext(input, start)
 
-    mut result.setAt(key, sliceBytes(input, start, stop))
+    mut result.setAt(key, fragment(input, start, stop))
 
     pos = stop + 1
   end
