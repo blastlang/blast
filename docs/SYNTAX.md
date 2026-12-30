@@ -22,6 +22,8 @@ end
 
 Backticks interpolate expressions. The inclusive range `1..3` visits 1, 2 and 3. The half-open range `0..<3` visits 0, 1 and 2. Ranges with a lower stop than start are empty. Walking a range does not build a list of its numbers.
 
+Use parentheses to group an expression, as in `(unitPrice + tax) * count`. Extra [grouping](../tests/compiler/grouping.blast) preserves the expected type, so `const scores: int[] = ([])` works like `const scores: int[] = []`. Grouping alone uses no recursive parser calls. If a chain of nested calls reaches the compiler's depth limit, name an intermediate result with `const`.
+
 ```blast
 const laps = [73, 75, 77]
 

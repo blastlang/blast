@@ -87,14 +87,14 @@ for sanitizer in address thread; do
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/blocks.blast tests/compiler/query-blocks.blast tests/compiler/type-defaults.blast \
     tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/roots.blast \
-    tests/compiler/temporary-numbers.blast \
+    tests/compiler/temporary-numbers.blast tests/compiler/grouping.blast \
     tests/compiler/methods.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     library/time_tests.blast tests/compiler/ticks.blast \
     examples/history.blast bench/replay.blast; do
     library=core
     case "$program" in
-      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
+      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast|tests/compiler/grouping.blast) library=json ;;
       tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast|tests/compiler/type-defaults.blast) library=json ;;
     esac
     instrument "$sanitizer" "$program" test "$library"

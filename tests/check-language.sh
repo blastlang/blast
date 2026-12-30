@@ -7,6 +7,29 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/records.blast
 ./blast test tests/compiler/visibility.blast
+./blast test tests/compiler/grouping.blast
+./blast build tests/runtime/grouping.blast -o "$work/groups" > /dev/null
+"$work/groups" valid > "$work/grouped.blast"
+./blast "$work/grouped.blast" > "$work/result"
+printf '%s\n' 42 true 0 42 49 42 | cmp - "$work/result"
+
+reject_nesting() {
+  "$work/groups" "$1" > "$work/deep.blast"
+  for action in check test; do
+    result=0
+    ./blast "$action" --json "$work/deep.blast" > "$work/out" 2> "$work/$action" || result=$?
+    test "$result" = 1 && test ! -s "$work/out" &&
+      grep -Fq '"file":"deep.blast","stage":"'"$2"'"' "$work/$action" &&
+      grep -Fq '"code":"'"$3"'"' "$work/$action" &&
+      grep -Fq '"line":'"$4"',"column":' "$work/$action" &&
+      grep -Fq "$5" "$work/$action" || { cat "$work/out" "$work/$action" >&2; exit 1; }
+  done
+  cmp "$work/check" "$work/test"
+}
+reject_nesting missing syntax BLAST_SYNTAX 2 'Expected ).'
+reject_nesting calls types BLAST_DEPTH 4 'nested too deeply'
+reject_nesting same types BLAST_TAUTOLOGY 3 'independent expected value'
+
 cp tests/compiler/meter.blast "$work/"
 reject_private_access() {
   printf '%s\n' 'import "./meter" { Meter as Reading, meter }' 'let sample = meter("sample")' "$1" > "$work/access.blast"

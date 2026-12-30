@@ -353,10 +353,11 @@ end
 func inputValue(mut s: State, trailing: bool, hint: text, data: text = "")
   if trailing
     closure(mut s, token(s.src.cursor), hint, false)
-    promote(mut s, hint)
   else
-    expression(mut s, 1, hint, data)
+    parseExpression(mut s, 1, hint, data)
   end
+
+  promote(mut s, hint)
 end
 
 // Read just the annotated inputs of a block before filling missing ones
@@ -790,9 +791,13 @@ func resultHint(s: State, hint: text): text
     return hint
   end
 
+  return hintAfter(s, hint, open, afterGroup(s.src.cursor.tokens, s.src.cursor.pos))
+end
+
+func hintAfter(s: State, hint: text, open: text, stop: int): text
   const tokens = s.src.cursor.tokens
 
-  let i = afterGroup(tokens, s.src.cursor.pos)
+  let i = stop
 
   if open === "(" && trailingBlock(s, i)
     i = afterGroup(tokens, i)
@@ -1144,7 +1149,7 @@ end
 func jsonPart(mut s: State, buffer: text, checked: bool)
   const at = token(s.src.cursor)
 
-  if s.depth > 45
+  if s.depth - s.grouped > 45
     complain(at, "BLAST_JSON JSON nesting limit reached.")
   end
 
@@ -2613,11 +2618,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
     return
   end
 
-  let context = t.raw === "(" || t.raw === "[" ? resultHint(s, hint) : hint
-
-  if t.raw === "(" && context === "" && hint !== ""
-    context = caseHint(s, "", hint)
-  end
+  const context = t.raw === "[" ? resultHint(s, hint) : hint
 
   // Only a known callback type can distinguish an unmarked block from
   // an ordinary brace literal. Keep data literals on their existing path.
@@ -2668,9 +2669,6 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
     delay(mut s, t, hint)
   else if t.raw === "parallel"
     missingAwait(s, t)
-  else if t.raw === "("
-    parseExpression(mut s, 1, context, data, direct)
-    need(mut s.src.cursor, ")")
   else if t.raw === "!" || t.raw === "-" || t.raw === "+"
     if (
       t.raw === "-" &&
@@ -4972,6 +4970,52 @@ func choose(mut s: State, hint: text, data: text)
   take(mut s, kind, s.reg)
 end
 
+// Match a run of opening parentheses in one scan. A call or operator
+// after one closing parenthesis can change the expected type inside it.
+func groupHints(s: State, count: int, hint: text): text[]
+  const tokens = s.src.cursor.tokens
+
+  let stops: int[] = []
+  let hints: text[] = []
+
+  count.times do
+    mut stops.push(-1)
+  end
+
+  let depth = count
+  let i = s.src.cursor.pos
+
+  while depth > 0 && i < tokens.length - 1
+    if tokens[i].raw === "("
+      depth += 1
+    else if tokens[i].raw === ")"
+      depth -= 1
+
+      if depth < count
+        stops[depth] = i + 1
+      end
+    end
+
+    i += 1
+  end
+
+  let context = hint
+
+  for stop of stops
+    const next = hintAfter(s, context, "(", stop)
+
+    context = caseHint(s, next, context)
+
+    if context.empty?
+      break
+    end
+
+    mut hints.push(context)
+  end
+
+  return hints
+end
+
 // Only a standalone match and its arms may dispatch actions. Its
 // subject, guards and arguments still need values.
 func parseExpression(
@@ -4982,7 +5026,7 @@ func parseExpression(
   direct: bool = false,
   actions: bool = false
 )
-  if s.depth > 45
+  if s.depth - s.grouped > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
   end
 
@@ -4990,7 +5034,33 @@ func parseExpression(
 
   const start = s.src.cursor.pos
 
-  prefix(mut s, hint, data, direct, actions)
+  if peek(s.src.cursor) === "("
+    while peek(s.src.cursor) === "("
+      advance(mut s.src.cursor)
+    end
+
+    const count = s.src.cursor.pos - start
+    const hints: text[] = hint.empty? ? [] : groupHints(s, count, hint)
+
+    // Keep the logical depth seen by mutable calls and receivers.
+    // Grouping alone does not consume recursive parser frames.
+    s.depth += count
+    s.grouped += count
+
+    prefix(mut s, hints.get(count - 1) ?? "", data, direct, false)
+
+    for (let i = count - 1; i >= 0; i -= 1)
+      expressionTail(mut s, start + i + 1, 1, hints.get(i) ?? "", data)
+
+      s.depth -= 1
+      s.grouped -= 1
+
+      need(mut s.src.cursor, ")")
+    end
+  else
+    prefix(mut s, hint, data, direct, actions)
+  end
+
   expressionTail(mut s, start, level, hint, data)
 
   s.depth -= 1
