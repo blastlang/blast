@@ -180,6 +180,8 @@ verify="$work/verify-expressions"
 "$verify" < "$work/series"
 reject_series 's/"rows":1200/"rows":1199/' 'Unexpected expression workload'
 reject_series 's/"name":"sales"/"name":"playback"/' 'Unexpected expression operation'
+reject_series 's/"name":"adjustments"/"name":"sales"/' 'Unexpected expression operation'
+reject_series 's/"allocations":0/"allocations":856800/3' 'allocated, copied or retained'
 reject_series 's/"allocations":0/"allocations":51/2' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 

@@ -41,23 +41,43 @@ func playback(repeat: int): int
   return total
 end
 
+func adjustments(rows: int): int
+  let result = 0
+
+  rows.times do |i|
+    const span = quotient((i.ms + 2.ms) * 3 - 1.ms, 1.ms)
+    const units = quotient((i + 1) * 1.25 + 0.5, 0.25)
+    const rem = quotient(-(i.ms % 7.ms), 1.ms)
+
+    if i.ms >= 3.ms
+      result += span + units + rem
+    end
+  end
+
+  return result
+end
+
 func measure(repeat: int): Series[]
   const prices = (1..64).map { |n| n }
   const checkout = { || sales(prices, 4, repeat) }
   const frames = { || playback(repeat) }
+  const charges = { || adjustments(repeat) }
 
   let queries = Series(name: "sales")
   let exact = Series(name: "playback")
+  let variable = Series(name: "adjustments")
 
   // The four thresholds yield 2336, 2331, 2325 and 2318 per cycle.
   // Each clip has 57 whole frames. Offsets run through 92 full cycles
   // of 0 to 12, followed by 0, 1, 2 and 3.
+  // Each adjustment from 3 to 1199 adds 8i + 12 - (i modulo 7).
   55.times do
     sample(mut queries, checkout, 2_793_000)
     sample(mut exact, frames, 75_582)
+    sample(mut variable, charges, 5_765_949)
   end
 
-  return [queries, exact]
+  return [queries, exact, variable]
 end
 
 if args.length !== 3

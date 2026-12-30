@@ -335,22 +335,57 @@ The lookup and range loops returned 580,000 and 2,024,992 in every sample. The e
 ./blast bench expressions --json | ./blast tests/oracles/expressions.blast
 ```
 
-The [two workloads](../bench/expressions.blast) run 1,200 iterations each. `sales` scans prices 1 through 64 twice. It adds a fee of four to each sale above a rotating threshold. The four thresholds give 2,336, 2,331, 2,325 and 2,318. Repeating this cycle 300 times gives 2,793,000. `playback` takes two frames of preroll from a one-second clip at 60,000/1,001 Hz. Each clip has 57 whole frames left. Offsets from 0 through 12 repeat 92 times, followed by 0 through 3. The total is 75,582.
+The [three workloads](../bench/expressions.blast) run 1,200 iterations per sample.
 
-Each sample checks the answer. The [report checker](../tests/oracles/expressions.blast) validates the sample counts, summary statistics and managed storage counters. A wrong total, allocation, buffer copy or change in retained bytes fails the check.
+- `sales` scans prices 1 through 64 twice. It adds a fee of four to each sale above a rotating threshold. The four thresholds give 2,336, 2,331, 2,325 and 2,318. Repeating this cycle 300 times gives 2,793,000.
+- `playback` takes two frames of preroll from a one-second clip at 60,000/1,001 Hz. Each clip has 57 whole frames left. Offsets from 0 through 12 repeat 92 times, followed by 0 through 3. The total is 75,582. A compiler can calculate the frame count before the loop.
+- `adjustments` computes an interval, a decimal price in quarter units and a signed remainder from each index. Inputs 3 through 1,199 contribute `8i + 12 - (i % 7)` each. The total is 5,765,949. These operands change during the loop.
 
-These are managed allocations per measured sample for identical source and the runtime from `9a40ed6`. Each compiler ran 51 samples after four warmups on an Apple M4 Max running macOS 27.2.1 Arm64. Native builds used Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime, managed accounting on and a 42 ns clock resolution. Every version reported zero buffer copies and no retained bytes.
+Every sample checks the answer. The [report checker](../tests/oracles/expressions.blast) checks the sample counts, summary statistics and managed storage counters. The [distribution tests](../tests/check-distribution.sh) feed it incorrect names, counts, ranks and allocation totals to check its rejection paths.
 
-| Compiler | Sales | Playback |
-|---|---:|---:|
-| `03e3cf7` | 4,800 | 15,600 |
-| `360259e` | 0 | 15,600 |
-| `d7e58c0` | 0 | 15,600 |
-| `36c7590` | 0 | 1,200 |
-| `8a5f94e` | 0 | 0 |
-| `9a40ed6` | 0 | 0 |
+All compiler revisions used identical inputs, source and the runtime from `3c9f315` on an Apple M4 Max running macOS 27.2.1 Arm64. Native builds used Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the C runtime. The clock reported 42 ns resolution. Seven rotations and their reversals gave each build two turns in each position. Each process skipped four warmups and kept 51 samples, for **714 measured samples per workload per configuration**. No measured observations were filtered.
 
-The [query tests](../tests/compiler/query-blocks.blast) include blocks that capture inputs. The [calculation tests](../tests/compiler/fractions.blast) and [recovery tests](../tests/compiler/roots.blast) also check exceptional paths and results that survive the function call.
+Managed allocations per sample fell in separate steps. All seven builds reported zero buffer copies and no retained bytes. The earlier compilers ran with their own expected allocation counts. The current checker requires zero for all three operations.
+
+| Compiler | Sales | Playback | Adjustments |
+|---|---:|---:|---:|
+| `03e3cf7` | 4,800 | 15,600 | 46,800 |
+| `360259e` | 0 | 15,600 | 46,800 |
+| `d7e58c0` | 0 | 15,600 | 46,800 |
+| `36c7590` | 0 | 1,200 | 16,800 |
+| `8a5f94e` | 0 | 0 | 16,800 |
+| `9a40ed6` | 0 | 0 | 16,800 |
+| `3c9f315` | 0 | 0 | 0 |
+
+Times below give **mean / slowest in microseconds per 1,200 iterations**. The last column gives **mean / largest peak resident size in KiB** across 14 processes from `/usr/bin/time -l`. It includes startup, all three workloads and reporting.
+
+The normal benchmark includes managed accounting.
+
+| Compiler | Sales | Playback | Adjustments | Peak KiB |
+|---|---:|---:|---:|---:|
+| `03e3cf7` | 377.83 / 557.00 | 576.92 / 931.96 | 1295.70 / 1867.92 | 2104 / 2144 |
+| `360259e` | 296.75 / 552.54 | 579.42 / 1090.21 | 1300.84 / 1624.25 | 2014 / 2048 |
+| `d7e58c0` | 295.48 / 482.13 | 574.97 / 878.46 | 1291.98 / 1887.33 | 2023 / 2048 |
+| `36c7590` | 296.87 / 410.00 | 127.61 / 219.71 | 817.54 / 1228.58 | 2032 / 2080 |
+| `8a5f94e` | 301.68 / 470.58 | 0.60 / 1.88 | 810.55 / 950.04 | 2047 / 2080 |
+| `9a40ed6` | 300.44 / 479.96 | 0.60 / 1.79 | 805.31 / 986.17 | 2041 / 2080 |
+| `3c9f315` | 296.05 / 423.88 | 0.60 / 11.92 | 653.83 / 836.71 | 1951 / 1952 |
+
+A second build omitted the counter reads and accumulation from [the measurement helper](../bench/series.blast) and set `BLAST_MEMORY_AUDIT=0`. It kept the same timed calls, result barrier, checks and timing statistics. The two builds alternated which ran first.
+
+| Compiler | Sales | Playback | Adjustments | Peak KiB |
+|---|---:|---:|---:|---:|
+| `03e3cf7` | 394.25 / 533.63 | 575.39 / 6089.04 | 1259.36 / 1844.88 | 2072 / 2112 |
+| `360259e` | 296.36 / 440.38 | 569.40 / 899.29 | 1254.64 / 1509.04 | 1987 / 2016 |
+| `d7e58c0` | 295.72 / 533.25 | 567.92 / 753.04 | 1256.43 / 1551.13 | 1985 / 2016 |
+| `36c7590` | 296.54 / 573.67 | 126.40 / 344.79 | 804.04 / 1157.67 | 2003 / 2016 |
+| `8a5f94e` | 296.96 / 672.88 | 0.60 / 1.83 | 818.90 / 6277.08 | 2021 / 2048 |
+| `9a40ed6` | 295.48 / 434.33 | 0.60 / 2.71 | 803.01 / 1118.83 | 2034 / 2080 |
+| `3c9f315` | 296.36 / 440.08 | 0.60 / 0.92 | 655.47 / 879.25 | 1935 / 1936 |
+
+Reusing stack storage for temporary numbers reduced the mean adjustment time by 18.4% with accounting off. The sales loop changed by less than 1% between the last two revisions. A slowest observation can move independently of the mean, as in the playback column with accounting on.
+
+See the [query](../tests/compiler/query-blocks.blast), [constant calculation](../tests/compiler/fractions.blast), [recovery](../tests/compiler/roots.blast) and [temporary storage](../tests/compiler/temporary-numbers.blast) tests for results that must survive the call and for exceptional paths.
 
 ### Range maps and counters
 
@@ -444,16 +479,26 @@ The trajectory test checks all 28,614 states against integrated intervals of con
 
 The two timed simulation rates are 120 and 60,000/1,001 Hz. The latter produces 599 whole steps in ten seconds with 401/60,000 seconds left over. The variable display repeats 4, 8, 17, 9, 23, 35 and 4 ms. The stall pattern repeats 0, 4, 8, 17, 9, 23, 35 and 404 ms. It needs six final catch-up calls at 120 Hz and two at the fractional rate. The [report checker](../tests/oracles/frames.blast) checks these counts, both final states and all timing statistics.
 
-One run on an Apple M4 Max, macOS 27.2.1 Arm64, used Blast native code and Apple Clang 21.0.0 for the C runtime with `-std=c11 -O2 -fno-strict-aliasing`. The clock reported 42 ns resolution. Each cell gives **mean / slowest in microseconds** for a full ten-second replay, with 51 samples after four warmups. Every measured sample is included. Timing covers simulation and scheduling on the CPU. It excludes display pattern construction, rendering, waiting, validation and reporting.
+These native builds ran on an Apple M4 Max, macOS 27.2.1 Arm64, with Apple Clang 21.0.0 for the C runtime and `-std=c11 -O2 -fno-strict-aliasing`. Managed accounting was off. The clock reported 42 ns resolution. Each cell gives **mean / slowest in microseconds** for one ten-second replay. Twelve processes per version ran in rotating order with four warmups and 51 recorded samples per schedule, for **612 measurements per cell**. All measurements are included. Timing covers simulation and scheduling on the CPU. It excludes display pattern construction, rendering, waiting, validation and reporting.
 
-| Display input | Frames | 120 Hz simulation | 60,000/1,001 Hz simulation |
-|---|---:|---:|---:|
-| 30 Hz | 300 | 161.82 / 182.58 | 200.60 / 210.50 |
-| 60,000/1,001 Hz | 600 | 273.60 / 281.58 | 247.83 / 250.96 |
-| 144 Hz | 1,440 | 336.93 / 344.58 | 526.82 / 559.38 |
-| 240 Hz | 2,400 | 466.20 / 508.92 | 720.91 / 759.29 |
-| Variable | 700 | 263.01 / 274.08 | 303.54 / 316.58 |
-| Stalls | 160 | 155.51 / 160.54 | 142.87 / 155.21 |
+The first build uses the benchmark's original local clock. The second switches to the library clock. The third also uses temporary number storage on the stack.
+
+| Display input | Frames | Simulation Hz | `8a5f94e` | `9a40ed6` | `3c9f315` |
+|---|---:|---:|---:|---:|---:|
+| 30 Hz | 300 | 120 | 147.67 / 178.83 | 134.98 / 163.75 | 120.11 / 244.29 |
+| 30 Hz | 300 | 60,000/1,001 | 183.84 / 266.83 | 157.56 / 191.88 | 149.73 / 178.88 |
+| 60,000/1,001 Hz | 600 | 120 | 245.53 / 508.63 | 233.25 / 409.00 | 216.39 / 270.63 |
+| 60,000/1,001 Hz | 600 | 60,000/1,001 | 217.42 / 313.29 | 97.78 / 122.92 | 90.84 / 116.83 |
+| 144 Hz | 1440 | 120 | 271.17 / 379.21 | 218.88 / 365.13 | 205.39 / 451.50 |
+| 144 Hz | 1440 | 60,000/1,001 | 464.41 / 636.58 | 313.69 / 413.92 | 306.03 / 375.83 |
+| 240 Hz | 2400 | 120 | 351.09 / 580.50 | 192.51 / 297.17 | 178.43 / 293.54 |
+| 240 Hz | 2400 | 60,000/1,001 | 634.85 / 761.21 | 381.29 / 496.13 | 375.03 / 468.38 |
+| Variable | 700 | 120 | 232.17 / 331.29 | 204.19 / 291.54 | 190.15 / 288.21 |
+| Variable | 700 | 60,000/1,001 | 278.36 / 443.88 | 208.87 / 315.17 | 203.41 / 306.46 |
+| Stalls | 160 | 120 | 151.80 / 320.96 | 149.88 / 205.58 | 134.96 / 169.21 |
+| Stalls | 160 | 60,000/1,001 | 139.90 / 242.21 | 126.55 / 187.04 | 120.57 / 250.38 |
+
+The last build had a lower mean across these schedules. It also had a slower worst observation than the previous build on three schedules, including the 144 Hz display with 120 Hz simulation.
 
 ## Parallel updates
 
