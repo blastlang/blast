@@ -1,0 +1,100 @@
+import "std:math" { quotient }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func steps(i: int): int
+  const delta = 1 / (60_000.hz / 1001)
+  const twice = delta * 2
+  const triple = twice + delta
+  const endTime = 1.s + triple
+  const rest = endTime % twice
+  const span = rest + twice
+  const length = span * 100
+
+  return quotient(length, delta) + i
+end
+
+func change(mut value: Duration, count: int)
+  value += count.ms
+end
+
+func attemptStep(i: int): text
+  const frame = 1 / (60_000.hz / 1001)
+  const limit = 1.s + 2.ms
+
+  let elapsed = frame
+  let name = "lap"
+  let values = [elapsed, limit]
+
+  if i % 4 === 0
+    throw "before"
+  end
+
+  change(mut elapsed, i)
+
+  name = `lap ${i}`
+  values[0] = elapsed
+
+  const saved = values
+
+  if i % 4 === 1
+    throw name
+  end
+
+  elapsed = limit
+  values[1] = frame
+
+  if i % 4 === 2
+    throw text(quotient(saved[0], 1.ms))
+  end
+
+  return `${name} ${quotient(elapsed, 1.ms)} ${quotient(values[1], 1.ms)}`
+end
+
+func recover(i: int): text
+  try
+    return attemptStep(i)
+  catch error
+    return error.message
+  end
+end
+
+test "a sequence of dependent constant locals needs no heap allocations" do
+  const before = heapAllocs()
+  const value = steps(12)
+  const allocations = heapAllocs() - before
+
+  expect(value).toEqual(306)
+  expect(allocations).toEqual(0)
+end
+
+test "recovery releases only live owners after replacement and mutation through an alias" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  256.times do |i|
+    const start = i * 4
+
+    expect(recover(start)).toEqual("before")
+    expect(recover(start + 1)).toEqual(`lap ${start + 1}`)
+    expect(recover(start + 2)).toEqual(text(start + 18))
+    expect(recover(start + 3)).toEqual(`lap ${start + 3} 1002 16`)
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "each worker unwinds its own frame while siblings continue" do
+  const replies = await parallel(0..1023, limit: 7) do |i|
+    return recover(i)
+  end
+
+  expect(replies.length).toEqual(1024)
+  expect(replies[0]).toEqual("before")
+  expect(replies[249]).toEqual("lap 249")
+  expect(replies[510]).toEqual("526")
+  expect(replies[1023]).toEqual("lap 1023 1002 16")
+end
+
+print(steps(12))
+print(recover(3))

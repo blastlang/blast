@@ -1,0 +1,127 @@
+import "./program" { Slot, Routine, Instruction }
+import "./roots" { compactRoots }
+import "./verify_tests" { problem }
+
+func offset(index: text, name: text): Instruction
+  return Instruction(op: "offset", args: ["roots", index], result: name)
+end
+
+func save(address: text, value: text): Instruction
+  return Instruction(op: "store", args: [address, value])
+end
+
+func frame(count: int, body: Instruction[]): Routine
+  const slots = [
+    Slot(name: "frame", words: 6),
+    Slot(name: "local", words: 1),
+    Slot(name: "roots", words: count)
+  ]
+
+  let steps = [Instruction(
+    op: "call", target: "bl_enter_protected", args: ["frame", "0", "0", "0", "roots", text(count)]
+  )]
+
+  for step of body
+    mut steps.push(step)
+  end
+
+  mut steps.push(Instruction(op: "return", args: ["0"]))
+
+  return Routine(name: "example", parameters: ["owner"], slots, steps)
+end
+
+test "layout follows original release order and preserves all clears of live entries" do
+  const fn = frame(6, [
+    offset("4", "a"), save("a", "owner"),
+    offset("2", "b"), save("b", "&constant"),
+    offset("1", "c"), save("c", "0"),
+    offset("3", "d"), save("d", "0"),
+    offset("1", "e"), save("e", "owner"),
+    offset("4", "f"), save("f", "0")
+  ])
+
+  const expected = frame(2, [
+    offset("1", "a"), save("a", "owner"),
+    offset("0", "c"), save("c", "0"),
+    offset("0", "e"), save("e", "owner"),
+    offset("1", "f"), save("f", "0")
+  ])
+
+  expect(compactRoots(fn)).toEqual(expected)
+  expect(compactRoots(expected)).toEqual(nil)
+  expect(problem(expected)).toEqual("")
+  expect(fn.slots[2].words).toEqual(6)
+  expect(fn.steps[0].args[5]).toEqual("6")
+end
+
+func tagged(): Instruction[]
+  return [
+    offset("0", "address"),
+    Instruction(op: "add", args: ["local", "1"], result: "tag"),
+    save("address", "tag")
+  ]
+end
+
+test "a local can be registered before it receives a constant" do
+  let body = tagged()
+
+  mut body.push(save("local", "0"))
+  mut body.push(save("local", "&ready"))
+  mut body.push(offset("0", "release"))
+  mut body.push(save("release", "0"))
+
+  const fn = frame(1, body)
+  const enter = Instruction(op: "call", target: "bl_enter", args: ["frame", "0", "0", "0"])
+
+  const expected = fn.with(
+    slots: fn.slots[0..<2],
+    steps: [enter, body[1], body[3], body[4], fn.steps[fn.steps.length - 1]]
+  )
+
+  expect(compactRoots(fn)).toEqual(expected)
+  expect(compactRoots(expected)).toEqual(nil)
+  expect(compactRoots(fn.with(source: "debug.blast"))).toEqual(nil)
+  expect(compactRoots(frame(1, tagged()))).toEqual(nil)
+end
+
+test "a heap assignment or an escaped address keeps a registered local live" do
+  for use of [
+    save("local", "owner"),
+    save("owner", "local"),
+    save("owner", "tag"),
+    Instruction(op: "call", target: "mutate", args: ["local"]),
+    Instruction(op: "call", target: "mutate", args: ["tag"]),
+    Instruction(op: "add", args: ["local", "2"], result: "interior")
+  ]
+    let body = tagged()
+
+    mut body.push(save("local", "&initial"))
+    mut body.push(use)
+    mut body.push(save("local", "0"))
+
+    expect(compactRoots(frame(1, body))).toEqual(nil)
+  end
+end
+
+test "only private root storage at known offsets can change layout" do
+  for use of [
+    offset("owner", "variable"),
+    offset("-1", "negative"),
+    offset("2", "past"),
+    save("owner", "roots"),
+    save("owner", "address"),
+    Instruction(op: "load", args: ["address"], result: "word"),
+    Instruction(op: "call", target: "bl_get", args: ["frame", "4"], result: "array"),
+    Instruction(op: "offset", args: ["frame", "5"], result: "size")
+  ]
+    const fn = frame(2, [offset("0", "address"), save("address", "0"), use])
+
+    expect(compactRoots(fn)).toEqual(nil)
+  end
+
+  let wrong = frame(2, [])
+
+  wrong.steps[0].args[5] = "1"
+
+  expect(compactRoots(wrong)).toEqual(nil)
+end

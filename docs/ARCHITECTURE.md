@@ -226,6 +226,8 @@ Each `Lazy<T>` owns a zero-argument loader until its first read. The [runtime](.
 
 ## Values and recovery
 
+During error recovery a frame tracks the values it owns. An entry holds a temporary or follows a mutable local so the runtime sees its latest value. The [compiler](../compiler/src/ir/roots.blast) removes entries that can only hold `nil` or permanent constants. It preserves the order of the remaining entries and every write that clears one. If the array can be read or its address escapes, it keeps the original layout. The [recovery cases](../tests/compiler/roots.blast) exercise errors before and after replacing a value on both the caller and worker threads.
+
 The [optional lowering](../compiler/src/ir/optional.blast) represents `nil` with a zero word. Managed payloads already have nonzero addresses. An optional scalar uses a box so zero and false remain present. The [query emitter](../compiler/src/ir/queries.blast) chooses an identity from the result type and stops searches early. The [range emitter](../compiler/src/ir/ranges.blast) walks endpoints directly and tests the stop before incrementing the greatest signed integer.
 
 Finite floats move across calls as 64-bit words. [Instruction selection](../compiler/src/codegen/select.blast) moves common arithmetic and comparisons into the CPU emitters. The result check rejects an all-ones exponent and canonicalizes zero. Division checks the divisor first. The [portable implementation](../library/native/floats.h) provides the same rules for the seed and instrumented tests.

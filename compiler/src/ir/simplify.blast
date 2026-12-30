@@ -8,6 +8,7 @@ import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
 import "./scalars" { localScalars }
+import "./roots" { compactRoots }
 import "./unused" { preservesMemory?, removeUnused }
 
 // Return and break leave a new block for checking the remaining source.
@@ -363,7 +364,7 @@ func rewrite(fn: Routine, mut pool: Fractions): Routine
   end
 
   if folded
-    result.steps = reachable(result.steps)
+    result.steps = directBranches(reachable(result.steps), result.slots)
   end
 
   result.steps = directAppends(result.steps)
@@ -402,7 +403,22 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
 
     if functions.has(name)
       const index = functions[name]
-      const fn = rewrite(routines[index], mut pool)
+
+      let fn = rewrite(routines[index], mut pool)
+
+      // Removing a tagged root can free more locals for promotion.
+      // Bound the extra work even for long chains of dependent values.
+      for pass of 0..<3
+        const compacted = compactRoots(fn)
+
+        if compacted === nil
+          break
+        end
+
+        const promoted = rewrite(removeUnused(compacted), mut pool)
+
+        fn = promoted
+      end
 
       mut routines.setAt(index, fn)
 

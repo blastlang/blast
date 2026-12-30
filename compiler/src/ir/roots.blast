@@ -1,0 +1,193 @@
+import "./program" { Instruction, Routine }
+import "./verify" { immediate }
+
+// Every entry is cleared on function entry. During recovery the runtime
+// walks the array backwards and follows tagged local addresses. Only
+// entries that can ever hold a heap owner need space in the frame.
+type Roots
+  offsets: int[by text] = []
+  locals: bool[by text] = []
+  tags: text[by text] = []
+end
+
+func immortal?(value: text)
+  return value === "0" || value.startsWith?("&")
+end
+
+// A tag may precede the first assignment. Check all uses before deciding
+// which stores to keep, including assignments on other paths and in loops.
+func analyze(fn: Routine, count: int): Roots?
+  let roots = Roots()
+
+  for slot of fn.slots
+    if slot.words === 1 && slot.name !== "roots" && slot.name !== "frame"
+      mut roots.locals.setAt(slot.name, false)
+    end
+  end
+
+  for i in fn.steps
+    const step = fn.steps[i]
+    const args = step.args
+
+    for j in args
+      const name = args[j]
+
+      if name === "roots"
+        if i === 0 && j === 4
+          continue
+        end
+
+        if step.op !== "offset" || j !== 0 || !immediate(args[1])
+          return nil
+        end
+
+        const index = int(args[1])
+
+        if index < 0 || index >= count
+          return nil
+        end
+
+        mut roots.offsets.setAt(step.result, index)
+      else if name === "frame"
+        if step.op !== "call" || j !== 0
+          return nil
+        end
+
+        // After entry, generated calls pass the frame with a source
+        // location. Keep the layout if anything inspects the frame itself.
+        if i !== 0 && (args.length < 2 || (args[1] !== "from" && !args[1].startsWith?("&")))
+          return nil
+        end
+      else if roots.offsets.has?(name)
+        if step.op !== "store" || j !== 0
+          return nil
+        end
+      else if roots.locals.has?(name)
+        if j === 0 && step.op === "add" && args[1] === "1"
+          mut roots.tags.setAt(step.result, name)
+        else if j === 0 && step.op === "store" && immortal?(args[1])
+          mut roots.locals.setAt(name, true)
+        else if step.op !== "load"
+          mut roots.locals.remove(name)
+        end
+      else if const slot = roots.tags.get(name)
+        if step.op !== "store" || j !== 1 || !roots.offsets.has?(args[0])
+          mut roots.locals.remove(slot)
+        end
+      end
+    end
+  end
+
+  return roots
+end
+
+func layout(steps: Instruction[], roots: Roots, count: int): int[by int]
+  let active: int[by int] = []
+
+  for step of steps
+    if step.op === "store" && roots.offsets.has?(step.args[0])
+      const value = step.args[1]
+
+      if immortal?(value)
+        continue
+      end
+
+      if const slot = roots.tags.get(value)
+        if roots.locals.getOr(slot, false)
+          continue
+        end
+      end
+
+      mut active.setAt(roots.offsets[step.args[0]], 0)
+    end
+  end
+
+  if active.length === count || active.empty?
+    return active
+  end
+
+  // First use and registration order can differ after branch folding.
+  const indices = active.keys().sort
+
+  for i in indices
+    mut active.setAt(indices[i], i)
+  end
+
+  return active
+end
+
+export func compactRoots(fn: Routine): Routine?
+  if !fn.source.empty? || fn.steps.empty? || fn.slots.empty? ||
+    fn.slots[0].name !== "frame" || fn.slots[0].words !== 6
+    return nil
+  end
+
+  const enter = fn.steps[0]
+
+  if enter.op !== "call" || enter.target !== "bl_enter_protected" || enter.args.length !== 6 ||
+    enter.args[0] !== "frame" || enter.args[4] !== "roots" || !enter.result.empty?
+    return nil
+  end
+
+  let count = 0
+
+  for slot of fn.slots
+    if slot.name === "roots"
+      count = slot.words
+    end
+  end
+
+  if count < 1 || text(count) !== enter.args[5]
+    return nil
+  end
+
+  const roots = analyze(fn, count)
+
+  if roots === nil
+    return nil
+  end
+
+  const active = layout(fn.steps, roots, count)
+
+  if active.length === count
+    return nil
+  end
+
+  let result = fn.with(steps: [], slots: [])
+  let entry = enter
+
+  if active.empty?
+    entry.target = "bl_enter"
+    entry.args = enter.args[0..<4]
+  else
+    entry.args[5] = text(active.length)
+  end
+
+  mut result.steps.push(entry)
+
+  for slot of fn.slots
+    if slot.name !== "roots"
+      mut result.slots.push(slot)
+    else if !active.empty?
+      mut result.slots.push(slot.with(words: active.length))
+    end
+  end
+
+  for i of 1..<fn.steps.length
+    const step = fn.steps[i]
+
+    if step.op === "offset" && step.args[0] === "roots"
+      if const index = active.get(roots.offsets[step.result])
+        mut result.steps.push(step.with(args: ["roots", text(index)]))
+      end
+    else if step.op === "store" && roots.offsets.has?(step.args[0])
+      if active.has?(roots.offsets[step.args[0]])
+        mut result.steps.push(step)
+      end
+    else
+      mut result.steps.push(step)
+    end
+  end
+
+  return result
+end

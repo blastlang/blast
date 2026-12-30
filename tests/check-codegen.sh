@@ -89,11 +89,28 @@ done
 ./blast test tests/compiler/folding.blast
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
+./blast test --mutate --json compiler/src/ir/roots_tests.blast > "$work/roots.json"
+for value in true false; do
+  grep -Fq '"name":"immortal?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/roots.json"
+done
+./blast test tests/compiler/roots.blast
+./blast tests/compiler/roots.blast > "$work/observed"
+printf '%s\n' '306' 'lap 3 1002 16' | cmp - "$work/observed"
+./blast emit tests/compiler/roots.blast > "$work/owners"
+# The chain of constants has no heap owners. Other functions can throw
+# after a local has acquired a new owner through a mutable call.
+awk '
+  /^func blast_f0\(/ { inside=1; found=1 }
+  /^end$/ { inside=0 }
+  inside && /slot roots|bl_enter_protected|call bl_(exact|fraction|quotient|drop)\(/ { exit 1 }
+  !inside && /call bl_enter_protected/ { protected++ }
+  END { if (!found || !protected) exit 1 }
+' "$work/owners" || { cat "$work/owners" >&2; exit 1; }
 ./blast tests/compiler/fractions.blast > "$work/observed"
 printf '%s\n' '218394' '1001/60000 s' | cmp - "$work/observed"
 ./blast emit tests/compiler/fractions.blast > "$work/fractions"
 test "$(grep -c '^words ratio_.* \[1001, 60000\]$' "$work/fractions")" = 1
-if grep -Eq 'call bl_(exact|fraction)\(' "$work/fractions"; then
+if grep -Eq 'call bl_(exact|fraction|quotient|compare)\(' "$work/fractions"; then
   printf '%s\n' 'A constant fraction was still built at runtime.' >&2
   exit 1
 fi
