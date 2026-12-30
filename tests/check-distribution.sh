@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done

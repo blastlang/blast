@@ -32,6 +32,28 @@ done
 ./blast test tests/compiler/products.blast
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
+./blast test --mutate --json compiler/src/ir/folding.blast > "$work/folding.json"
+for name in 'sumFits?' 'differenceFits?' 'productFits?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/folding.json"
+  done
+done
+./blast test tests/compiler/folding.blast
+./blast tests/oracles/folding.blast > "$work/observed"
+printf '%s\n' observed '[26,3,4607182418800017408,0]' > "$work/answers"
+cmp "$work/answers" "$work/observed"
+./blast emit tests/oracles/folding.blast > "$work/folded"
+if grep -Eq 'discardedConstantBranch|call (bl_(sub|mul|rem)|rt_(bit|shift|quotient|floatBits))' "$work/folded"; then
+  printf '%s\n' 'A constant calculation or an unreachable declaration remained.' >&2
+  exit 1
+fi
+test "$(grep -c 'call bl_add(' "$work/folded")" = 2
+grep -Eq 'call bl_add\(frame, [^,]+, arg0, 16\)' "$work/folded"
+grep -Eq 'call bl_add\(frame, [^,]+, arg0, 6\)' "$work/folded"
+awk '/^site / { sites["&" $2] = 1; next }
+  /^  / { for (i = 1; i <= NF; i++) { sub(/[,)]$/, "", $i); delete sites[$i] } }
+  END { for (s in sites) { print "Unused site", s; exit 1 } }
+' "$work/folded"
 
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
@@ -109,6 +131,8 @@ ice
 [-1,9223372036854775807,-131072,-9223372036854775808,1]
 ["-1/-1","4294967295/-4294967296","1/-9223372036854775808","The bit shift count is out of range.","The bit shift count is out of range."]
 Use a shift count from 0 through 63.
+[1,-9223372036854775808,9223372036854775807,9,-330,-1,-1,1,-9223372036854775807]
+["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","0","BLAST_ZERO","BLAST_ZERO","BLAST_RANGE","BLAST_RANGE"]
 choose
 start
 3

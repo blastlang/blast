@@ -1,0 +1,127 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+import "std:math" { quotient }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func sumFits?(a: int, b: int)
+  return b > 0 ? a <= high - b : a >= low - b
+end
+
+func differenceFits?(a: int, b: int)
+  return b > 0 ? a >= low + b : a <= high + b
+end
+
+func productFits?(a: int, b: int)
+  if b === 0
+    return true
+  else if b === -1
+    return a !== low
+  else if b > 0
+    return a >= quotient(low, b) && a <= quotient(high, b)
+  end
+
+  return a >= quotient(high, b) && a <= quotient(low, b)
+end
+
+// A blank result leaves the original instruction and its error location
+// intact. Avoid even evaluating an operation that could trap here.
+export func constantWord(name: text, a: int, b: int): text
+  return match name
+    "bl_add", "checkedAdd" if sumFits?(a, b) => text(a + b)
+    "bl_sub", "checkedSub" if differenceFits?(a, b) => text(a - b)
+    "bl_mul", "checkedMul" if productFits?(a, b) => text(a * b)
+    "bl_rem", "remainder" if b !== 0 => text(a % b)
+    "rt_quotient" if b !== 0 && !(a === low && b === -1) => text(quotient(a, b))
+    "rt_bitAnd" => text(bitAnd(a, b))
+    "rt_bitOr" => text(bitOr(a, b))
+    "rt_bitXor", "xor" => text(bitXor(a, b))
+    "rt_shiftLeft" if b >= 0 && b < 64 => text(shiftLeft(a, b))
+    "rt_shiftRight" if b >= 0 && b < 64 => text(shiftRight(a, b))
+    _ => ""
+  end
+end
+
+func neutral(left: text, right: text, unit: text): text
+  return left === unit ? right : right === unit ? left : ""
+end
+
+func combine(left: text, right: text, unit: text, absorbing: text): text
+  if left === absorbing || right === absorbing
+    return absorbing
+  end
+
+  return neutral(left, right, unit)
+end
+
+// Operands are values in the instruction stream. Reusing a value here
+// cannot remove an earlier function call, assignment or checked access.
+export func identity(name: text, left: text, right: text): text
+  const same = left === right
+
+  return match name
+    "bl_add", "checkedAdd", "add" => neutral(left, right, "0")
+    "bl_sub", "checkedSub" => same ? "0" : right === "0" ? left : ""
+    "bl_mul", "checkedMul" => combine(left, right, "1", "0")
+    "bl_rem", "remainder" if right === "1" || right === "-1" => "0"
+    "rt_quotient" if right === "1" => left
+    "rt_shiftLeft", "rt_shiftRight" if right === "0" => left
+    "rt_bitAnd" => same ? left : combine(left, right, "-1", "0")
+    "rt_bitOr" => same ? left : combine(left, right, "0", "-1")
+    "rt_bitXor", "xor" => same ? "0" : neutral(left, right, "0")
+    _ => ""
+  end
+end
+
+test "both sides of checked addition and subtraction include the endpoints" do
+  expect(sumFits?(high - 1, 1)).toEqual(true)
+  expect(sumFits?(high, 1)).toEqual(false)
+  expect(sumFits?(0, low)).toEqual(true)
+  expect(sumFits?(-1, low)).toEqual(false)
+  expect(differenceFits?(low + 1, 1)).toEqual(true)
+  expect(differenceFits?(low, 1)).toEqual(false)
+  expect(differenceFits?(-1, low)).toEqual(true)
+  expect(differenceFits?(0, low)).toEqual(false)
+  expect(constantWord("bl_add", high, 1)).toEqual("")
+  expect(constantWord("checkedSub", high, -1)).toEqual("")
+  expect(constantWord("checkedAdd", low, high)).toEqual("-1")
+  expect(constantWord("bl_sub", low, low)).toEqual("0")
+end
+
+test "signed products and quotients preserve each exceptional input" do
+  for pair of [[0, low], [low, 1], [high, -1], [4611686018427387904, -2], [-3074457345618258602, 3]]
+    expect(productFits?(pair[0], pair[1])).toEqual(true)
+    expect(productFits?(pair[1], pair[0])).toEqual(true)
+  end
+
+  for pair of [[-1, low], [high, 2], [4611686018427387905, -2], [-3074457345618258603, 3]]
+    expect(productFits?(pair[0], pair[1])).toEqual(false)
+    expect(productFits?(pair[1], pair[0])).toEqual(false)
+  end
+
+  expect(constantWord("bl_mul", low, -1)).toEqual("")
+  expect(constantWord("checkedMul", -3, 5)).toEqual("-15")
+  expect(constantWord("bl_rem", low, -1)).toEqual("0")
+  expect(constantWord("remainder", low, 0)).toEqual("")
+  expect(constantWord("rt_quotient", low, -1)).toEqual("")
+  expect(constantWord("rt_quotient", low, 0)).toEqual("")
+  expect(constantWord("rt_quotient", -7, 3)).toEqual("-2")
+end
+
+test "shifts validate the count even if the input is zero" do
+  expect(constantWord("rt_shiftRight", low, 63)).toEqual("1")
+  expect(constantWord("rt_shiftLeft", 1, 63)).toEqual("-9223372036854775808")
+  expect(constantWord("rt_shiftLeft", 0, 64)).toEqual("")
+  expect(constantWord("rt_shiftRight", 0, -1)).toEqual("")
+  expect(identity("rt_shiftRight", "0", "count")).toEqual("")
+  expect(identity("rt_shiftLeft", "input", "0")).toEqual("input")
+  expect(identity("rt_quotient", "input", "-1")).toEqual("")
+  expect(identity("rt_quotient", "input", "input")).toEqual("")
+  expect(identity("bl_rem", "0", "input")).toEqual("")
+  expect(identity("bl_mul", "0", "input")).toEqual("0")
+  expect(identity("rt_bitOr", "-1", "input")).toEqual("-1")
+  expect(identity("rt_bitAnd", "input", "-1")).toEqual("input")
+  expect(identity("rt_bitXor", "input", "input")).toEqual("0")
+  expect(identity("another", "0", "0")).toEqual("")
+  expect(constantWord("another", 0, 0)).toEqual("")
+end

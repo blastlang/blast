@@ -1,7 +1,8 @@
 import "std:collections" { stack }
 import "std:text" { startsWith }
 
-import "./program" { Instruction, Routine, Unit, emptyUnit, routine }
+import "./program" { Data, Instruction, Routine, Unit, emptyUnit, routine }
+import "./folding" { constantWord, identity }
 import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
@@ -97,25 +98,43 @@ func promotable(fn: Routine, steps: Instruction[]): int[by text]
   return writes
 end
 
-// These operands hold plain words. Float comparisons and checked
-// arithmetic have their own runtime operations and keep their effects.
-func knownWord(op: text, left: text, right: text): text
-  if op === "add" || op === "xor"
-    if right === "0"
-      return left
-    else if left === "0"
-      return right
-    else if op === "xor" && left === right
-      return "0"
-    else if op === "xor" && right === "9223372036854775807" && immediate(left)
-      // Complementing the low 63 bits preserves the sign. Knowing the
-      // range offset limit here also removes an impossible addition.
-      const n = int(left)
+// The verifier has checked canonical immediates and call arity. Fold
+// only the listed word operations. A failing constant expression keeps
+// its runtime diagnostic and its original evaluation order.
+func integerResult(name: text, left: text, right: text): text
+  if immediate(left) && immediate(right)
+    return constantWord(name, int(left), int(right))
+  end
 
-      return text(n < 0 ? -9223372036854775808 - (n + 1) : 9223372036854775807 - n)
-    end
+  return identity(name, left, right)
+end
 
+func knownCall(step: Instruction): text
+  const args = step.args
+
+  if args.length === 3 && step.target === "rt_floatBits"
+    return args[2]
+  end
+
+  if args.length !== 4 || args[0] !== "frame"
     return ""
+  end
+
+  return match step.target
+    "bl_add", "bl_sub", "bl_mul", "bl_rem", "rt_quotient",
+      "rt_bitAnd", "rt_bitOr", "rt_bitXor", "rt_shiftLeft", "rt_shiftRight" =>
+      integerResult(step.target, args[2], args[3])
+
+    _ => ""
+  end
+end
+
+func knownWord(op: text, left: text, right: text): text
+  if op === "add"
+    return identity(op, left, right)
+  else if op === "xor" || op === "checkedAdd" || op === "checkedSub" ||
+    op === "checkedMul" || op === "remainder"
+    return integerResult(op, left, right)
   end
 
   if op !== "eq" && op !== "ne" && op !== "slt" && op !== "sle" && op !== "sgt" &&
@@ -175,7 +194,11 @@ test "word relations respect unsigned order and keep unknown operations" do
   expect(knownWord("xor", low, high)).toEqual("-1")
   expect(knownWord("eq", "left", "right")).toEqual("")
   expect(knownWord("call", "number", "number")).toEqual("")
-  expect(knownWord("checkedAdd", "number", "0")).toEqual("")
+  expect(knownWord("checkedAdd", "number", "0")).toEqual("number")
+  expect(knownWord("checkedAdd", "number", "1")).toEqual("")
+  expect(knownWord("checkedAdd", high, "1")).toEqual("")
+  expect(knownWord("checkedMul", low, "-1")).toEqual("")
+  expect(knownWord("remainder", low, "-1")).toEqual("0")
   expect(knownWord("store", "word", "word")).toEqual("")
 end
 
@@ -230,6 +253,22 @@ func rewrite(fn: Routine): Routine
 
       step = Instruction(op: "jump", args: [], target: dest, line: step.line)
       folded = true
+    else if step.op === "call" && !step.result.empty?
+      const known = knownCall(step)
+
+      if !known.empty?
+        mut aliases.setAt(step.result, known)
+
+        continue
+      end
+    else if step.op === "select"
+      const condition = step.args[0]
+
+      if condition === "0" || condition === "1" || step.args[1] === step.args[2]
+        mut aliases.setAt(step.result, condition === "0" ? step.args[2] : step.args[1])
+
+        continue
+      end
     else if step.args.length === 2 && !step.result.empty?
       const word = knownWord(step.op, step.args[0], step.args[1])
 
@@ -284,13 +323,15 @@ func rewrite(fn: Routine): Routine
   return localScalars(result)
 end
 
-func referenced(unit: Unit): bool[by text]
+// Rewrite a reachable function before following its references so dead
+// branches and folded calls keep neither callees nor source sites alive.
+func referenced(mut routines: Routine[], data: Data[]): bool[by text]
   let used: bool[by text] = []
   let functions: int[by text] = []
   let work = stack<text>([])
 
-  for i in unit.routines
-    const fn = unit.routines[i]
+  for i in routines
+    const fn = routines[i]
 
     mut functions.setAt("&" + fn.name, i)
 
@@ -312,7 +353,10 @@ func referenced(unit: Unit): bool[by text]
     mut used.setAt(name, true)
 
     if functions.has(name)
-      const fn = unit.routines[functions[name]]
+      const index = functions[name]
+      const fn = rewrite(routines[index])
+
+      mut routines.setAt(index, fn)
 
       for step of fn.steps
         if step.op === "call"
@@ -334,8 +378,8 @@ func referenced(unit: Unit): bool[by text]
 
   // Constants are emitted child first. Traverse in reverse so retaining a
   // nested list also retains every referenced child and string.
-  for (let i = unit.data.length - 1; i >= 0; i -= 1)
-    const item = unit.data[i]
+  for (let i = data.length - 1; i >= 0; i -= 1)
+    const item = data[i]
 
     if !used.has?("&" + item.name)
       continue
@@ -356,13 +400,15 @@ end
 export func simplify(input: Unit): Unit
   verify(input)
 
-  const used = referenced(input)
+  let routines = input.routines
+
+  const used = referenced(mut routines, input.data)
 
   let out = emptyUnit()
 
-  for fn of input.routines
+  for fn of routines
     if used.has("&" + fn.name)
-      mut out.routines.push(rewrite(fn))
+      mut out.routines.push(fn)
     end
   end
 

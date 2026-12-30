@@ -34,6 +34,10 @@ For each denominator in `[2, -2, 3, -4, 8, -10, 16, -31, 100, -157]`, the numera
 
 The native suite compares every byte with the checked-in answers. Review any changes to this fixture independently of the code under test.
 
+## Constant calculations
+
+[Word operations](folding.blast) leave two input-dependent additions. The sign bit and low byte mask contribute 16 after the logical shift. The other expression contributes 6, the remainder of 230 divided by 7. The final multiplication has a zero result but must print `observed` once. The [checks](../check-codegen.sh) compare the output, inspect both additions and reject unreachable data or unused source locations.
+
 ## Benchmark reports
 
 [Text](text.blast), [parallel replay](replay.blast) and [variable frame rates](frames.blast) check their own inputs and [share a statistics check](series.blast). The checker sums the measurements independently. It counts values below and equal to each reported rank so tied timer readings remain valid. The [distribution checks](../check-distribution.sh) deliberately change individual readings, dimensions and counts to make sure inconsistent reports fail.

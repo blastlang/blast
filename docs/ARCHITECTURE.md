@@ -109,6 +109,12 @@ The [verifier](../compiler/src/ir/verify.blast) runs before and after simplifica
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
+### Constant calculations
+
+The [simplifier](../compiler/src/ir/simplify.blast) substitutes known words before evaluating arithmetic, comparisons, bit operations and selections. The [integer rules](../compiler/src/ir/folding.blast) check the signed bounds before computing a result. For instance, `-9223372036854775808 % -1` gives zero. Dividing the same pair overflows. The simplifier leaves that division in place so a caller can catch the error at the original location.
+
+An identity such as `value * 0` can replace the result once the operands have run. Calls, checked reads and possible failures in the operands stay in order. The compiler follows references from each rewritten routine so a discarded branch can also release an otherwise unused callee or source location. The [execution checks](../tests/compiler/folding.blast) cover error ordering and the [generated code checks](../tests/check-codegen.sh) inspect the remaining operations.
+
 ### Local scalar optionals
 
 A scalar optional can use every bit pattern in the payload. A value that crosses a call or lives in a collection therefore uses a managed box for presence. An absent value uses the zero address.

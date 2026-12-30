@@ -1,0 +1,81 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+import "std:math" { abs, max, min, quotient }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func outcome(operation: () => int): text
+  try
+    return text(operation())
+  catch error
+    return error.code
+  end
+end
+
+func bad(): int
+  throw "the input still runs"
+end
+
+export func failures(): text[]
+  return [
+    outcome { || low - 1 },
+    outcome { || high + 1 },
+    outcome { || low * -1 },
+    outcome { || quotient(low, -1) },
+    outcome { || low % -1 },
+    outcome { || 0 % 0 },
+    outcome { || quotient(0, 0) },
+    outcome { || shiftLeft(0, 64) },
+    outcome { || shiftRight(0, -1) }
+  ]
+end
+
+export func limits(): int[]
+  return [
+    shiftRight(low, 63),
+    shiftLeft(-1, 63),
+    bitXor(-1, low),
+    bitOr(bitAnd(0b0101, 0x03), 0b1000),
+    quotient(-100, 3) * 10,
+    -100 % 3,
+    (high - 1) - high,
+    (low + 1) - low,
+    (-4611686018427387904 * 2) + 1
+  ]
+end
+
+test "folded words respect signed endpoints and logical shifts" do
+  expect(limits()).toEqual([1, low, high, 9, -330, -1, -1, 1, -9223372036854775807])
+  expect(min(high, low)).toEqual(low)
+  expect(max(low, high)).toEqual(high)
+  expect(abs(-1.5f)).toEqual(1.5f)
+end
+
+test "a failed constant calculation is still catchable at runtime" do
+  expect(failures()).toEqual([
+    "BLAST_OVERFLOW", "BLAST_OVERFLOW", "BLAST_OVERFLOW", "BLAST_OVERFLOW",
+    "0", "BLAST_ZERO", "BLAST_ZERO", "BLAST_RANGE", "BLAST_RANGE"
+  ])
+
+  const safe = true ? 7 : high + 1
+
+  expect(safe).toEqual(7)
+end
+
+test "a known result never suppresses an earlier failure" do
+  expect(outcome { || (high + 1) * 0 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || bitOr(-1, 0 % 0) }).toEqual("BLAST_ZERO")
+  expect(outcome { || bitAnd(shiftRight(1, 64), 0) }).toEqual("BLAST_RANGE")
+  expect(outcome { || quotient(low, -1) % 1 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || (0 % 0) + (high + 1) }).toEqual("BLAST_ZERO")
+
+  let reason = ""
+
+  try
+    bitAnd(0, bad())
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("the input still runs")
+end
