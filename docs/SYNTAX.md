@@ -52,6 +52,26 @@ print(completed([73, 75, 77, 0, 0]))
 
 This prints `3` after skipping trailing zeros. A reachable `break` needs a return after the loop if execution could then reach the end of the function. A `break` in an inner loop only leaves that loop. Blast checks the types of both branches even when one condition is a literal. See the [control flow tests](../tests/compiler/control.blast) for examples with `try` and `finally`.
 
+### Changing a value in a condition
+
+A call that returns `bool` can change a value and choose a branch in one step. Here `add` returns `true` the first time each ID appears.
+
+```blast
+import "std:collections" { set }
+
+let seen = set<int>()
+
+for id of [3, 1, 3, 2, 1]
+  if mut seen.add(id)
+    print(id)
+  end
+end
+```
+
+This prints 3, 1 and 2. Write `if !mut seen.add(id)` to print the repeats instead. In `while advance(mut cursor)`, the call runs once per check, including the last check that returns `false`.
+
+Keep the call first. Parentheses and `!` are fine. For two changes, give each result a name or use separate branches to control when the second call runs. A write inside [another call](../tests/ui/borrow/condition-input.blast) or [after a short-circuit operator](../tests/ui/borrow/condition-twice.blast) is an error. A call that can replace an optional value also [clears the earlier presence check](../tests/ui/presence/condition-changed.blast). See the [condition tests](../tests/compiler/conditions.blast).
+
 ## Named arguments and defaults
 
 Give an argument its parameter name when a bare number or Boolean would be hard to read. Keep obvious arguments positional. For example, the [digit classifier](../examples/digits.blast) calls `display().predict(input, limit: 65_536)`.

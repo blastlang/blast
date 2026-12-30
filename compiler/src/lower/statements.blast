@@ -70,8 +70,9 @@ import "./expressions" {
   batchSize,
   expression,
   optionalInput,
-  afterMutation,
-  method,
+  directValue,
+  receiver,
+  change,
   awaitedGroup,
   missingAwait,
   raise
@@ -126,47 +127,6 @@ func groupBinding(mut s: State, editable: bool)
     slot(mut s)
     bind(mut s, name, name.raw, result.kind, editable, true, s.reg)
     store(mut s, s.reg, result.code)
-  end
-end
-
-func receiver(mut s: State)
-  advance(mut s.src.cursor)
-
-  s.receiver = true
-
-  expression(mut s, 1, "")
-
-  s.receiver = false
-end
-
-func change(mut s: State, target: Value)
-  if peek(s.src.cursor) !== "."
-    complain(token(s.src.cursor), "BLAST_MUT Call a mutating method on a writable value.")
-  end
-
-  s.mutableCall = true
-  s.depth = 1
-
-  method(mut s, target, true)
-
-  s.depth = 0
-  s.mutableCall = false
-end
-
-func directValue(mut s: State, kind: text)
-  const first = s.src.cursor.pos
-
-  if peek(s.src.cursor) === "mut"
-    receiver(mut s)
-    change(mut s, s.result)
-    afterMutation(mut s, first, kind)
-  else
-    s.mutableCall = token(s.src.cursor).kind === "name" &&
-      (s.src.cursor.tokens[first + 1].raw === "(" || s.src.cursor.tokens[first + 1].raw === "<")
-
-    expression(mut s, 1, kind)
-
-    s.mutableCall = false
   end
 end
 
@@ -391,11 +351,11 @@ func effect(mut s: State, terminator: text)
   const isCall = start.kind === "name" &&
     (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "(" || s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "<" || start.raw === "console")
 
-  s.mutableCall = isCall
-
-  expression(mut s, 1, "")
-
-  s.mutableCall = false
+  if isCall
+    directValue(mut s, "")
+  else
+    expression(mut s, 1, "")
+  end
 
   const target = s.result
   const t = token(s.src.cursor)
@@ -543,7 +503,7 @@ func guard(mut s: State, yes: text, no: text)
       complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
     end
   else
-    expression(mut s, 1, "bool")
+    directValue(mut s, "bool")
     requireType(t, s.result.kind, "bool")
   end
 
@@ -765,7 +725,7 @@ func counterLoop(mut s: State, tag: text)
 
   const condition = token(s.src.cursor)
 
-  expression(mut s, 1, "bool")
+  directValue(mut s, "bool")
   requireType(condition, s.result.kind, "bool")
   need(mut s.src.cursor, ";")
   branchTo(mut s, s.result.code, start, exit)

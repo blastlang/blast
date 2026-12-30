@@ -1,0 +1,146 @@
+import "std:collections" { bitSet, queue, set }
+import "std:perf" { liveObjects }
+
+func newItem?(values: int[], item: int)
+  let seen = set(values)
+
+  if mut seen.add(item)
+    return true
+  end
+
+  return false
+end
+
+func advance(mut cursor: int, stop: int): bool
+  cursor += 1
+
+  return cursor < stop
+end
+
+func replace<T>(mut value: T?, next: T?): bool
+  const hadValue = value.present?
+
+  value = next
+
+  return hadValue
+end
+
+test "the branch observes the result of this insertion" do
+  expect(newItem?([4, 2], 3)).toEqual(true)
+  expect(newItem?([4, 2], 2)).toEqual(false)
+
+  let seen = set<int>()
+  let repeated = bitSet(5)
+  let trace: text[] = []
+
+  for n of [4, 1, 4, 4, 1]
+    if mut seen.add(n)
+      mut trace.push(`first ${n}`)
+    else if !(mut repeated.add(n))
+      mut trace.push(`again ${n}`)
+    else
+      mut trace.push(`second ${n}`)
+    end
+  end
+
+  expect(trace).toEqual(["first 4", "first 1", "second 4", "again 4", "second 1"])
+  expect(seen.values()).toEqual([4, 1])
+  expect(repeated.values()).toEqual([1, 4])
+end
+
+test "the condition mutates one list element once and preserves older copies" do
+  let groups = [set([1, 2]), set([1, 2, 3, 5])]
+  let n = 1
+
+  const saved = groups
+
+  while mut groups[1].remove(n)
+    n += 1
+  end
+
+  expect(n).toEqual(4)
+  expect(groups[0].values()).toEqual([1, 2])
+  expect(groups[1].values()).toEqual([5])
+  expect(saved[1].values()).toEqual([1, 2, 3, 5])
+
+  if !mut groups[0].remove(2) && groups[0].empty?
+    n = -1
+  end
+
+  expect(groups[0].values()).toEqual([1])
+  expect(n).toEqual(4)
+end
+
+test "a loop updates even on its final check and a negated call keeps its effect" do
+  let i = 0
+  let trace: int[] = []
+
+  while advance(mut i, stop: 3)
+    expect(trace.length < 2).toEqual(true)
+
+    mut trace.push(i)
+  end
+
+  expect(i).toEqual(3)
+  expect(trace).toEqual([1, 2])
+
+  if !advance(mut i, 4)
+    mut trace.push(i)
+  end
+
+  for (let j = 10; advance(mut i, 7); j += 1)
+    expect(j < 12).toEqual(true)
+
+    mut trace.push(j)
+  end
+
+  expect(trace).toEqual([1, 2, 4, 10, 11])
+  expect(i).toEqual(7)
+end
+
+test "a replaced optional needs fresh evidence and an optional result needs a fallback" do
+  let name: text? = "ready"
+  let seen: text[] = []
+
+  if replace<text>(mut name, nil) && name.nil?
+    mut seen.push("cleared")
+  end
+
+  if !replace(mut name, "new") && name.present?
+    mut seen.push(name)
+  end
+
+  let items = queue([true, false, true])
+
+  while mut items.dequeue() ?? false
+    mut seen.push("on")
+  end
+
+  expect(items.peek()).toEqual(true)
+  expect(seen).toEqual(["cleared", "new", "on"])
+end
+
+func checked(id: int): text
+  let group = bitSet(4)
+
+  try
+    if mut group.add(id)
+      return "joined"
+    end
+  catch error
+    return error.message
+  end
+
+  return "duplicate"
+end
+
+test "a failure while deciding the branch reaches the handler and releases temporaries" do
+  const before = liveObjects()
+
+  for i of 0..<24
+    expect(checked(3)).toEqual("joined")
+    expect(checked(4)).toEqual("Bit set index 4 is outside 0..<4.")
+  end
+
+  expect(liveObjects()).toEqual(before)
+end

@@ -303,7 +303,7 @@ func overlaps(left: text, right: text): bool
 end
 
 func nestedWrite(t: Token)
-  complain(t, "BLAST_MUT Use a mutable call as a statement, bind its result or return it directly.")
+  complain(t, "BLAST_MUT Use a mutable call first in a statement, binding, return or condition.")
 end
 
 func trailingBlock(s: State, pos: int): bool
@@ -419,7 +419,7 @@ func callInputs(
     end
 
     if exclusive
-      if !s.mutableCall || s.depth !== 1
+      if s.mutableDepth !== s.depth
         nestedWrite(t)
       end
 
@@ -2260,8 +2260,43 @@ func needsOptional?(s: State, hint: text)
     (at >= 2 && tokens[at - 2].raw === "mut" && hint === "")
 end
 
-func prefix(mut s: State, hint: text, data: text)
+export func receiver(mut s: State)
+  advance(mut s.src.cursor)
+
+  s.receiverDepth = s.depth + 1
+
+  expression(mut s, 1, "")
+
+  s.receiverDepth = -1
+end
+
+export func change(mut s: State, target: Value)
+  if peek(s.src.cursor) !== "."
+    complain(token(s.src.cursor), "BLAST_MUT Call a mutating method on a writable value.")
+  end
+
+  s.mutableDepth = s.depth
+
+  method(mut s, target, true)
+
+  s.mutableDepth = -1
+end
+
+// Only grouping and negation pass the right to write to their operand.
+// Arguments, indexes and subsequent operators always start as reads.
+func prefix(mut s: State, hint: text, data: text, direct: bool)
   const t = token(s.src.cursor)
+
+  if t.raw === "mut"
+    if !direct
+      nestedWrite(t)
+    end
+
+    receiver(mut s)
+    change(mut s, s.result)
+
+    return
+  end
 
   if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
     matchExpression(mut s, hint, data)
@@ -2331,7 +2366,7 @@ func prefix(mut s: State, hint: text, data: text)
   else if t.raw === "parallel"
     missingAwait(s, t)
   else if t.raw === "("
-    parseExpression(mut s, 1, context, data)
+    parseExpression(mut s, 1, context, data, direct)
     need(mut s.src.cursor, ")")
   else if t.raw === "!" || t.raw === "-" || t.raw === "+"
     if (
@@ -2344,7 +2379,7 @@ func prefix(mut s: State, hint: text, data: text)
       return
     end
 
-    expression(mut s, 8, "")
+    parseExpression(mut s, 8, "", direct: direct && t.raw === "!")
 
     if t.raw === "!"
       requireType(t, s.result.kind, "bool")
@@ -2400,9 +2435,15 @@ func prefix(mut s: State, hint: text, data: text)
   else if t.kind === "name" && (((peek(s.src.cursor) === "(" ||
     trailingBlock(s, s.src.cursor.pos)) && !callsLocal(s, t.raw)) ||
     (peek(s.src.cursor) === "<" && local(s, t.raw) < 0 && typeApplication(s, t.raw)))
+    if direct
+      s.mutableDepth = s.depth
+    end
+
     call(mut s, t, hint)
-  else if t.raw === "mut"
-    nestedWrite(t)
+
+    if direct
+      s.mutableDepth = -1
+    end
   else if t.kind === "name"
     const i = local(s, t.raw)
 
@@ -2856,7 +2897,7 @@ func searchItem(mut s: State, base: Value, t: Token)
   drop(mut s, item)
 end
 
-export func method(mut s: State, base: Value, changes: bool)
+func method(mut s: State, base: Value, changes: bool)
   if peek(s.src.cursor) === "?."
     advance(mut s.src.cursor)
   else
@@ -3651,7 +3692,7 @@ func member(mut s: State, hint: text)
   end
 
   if t.raw !== "[" && callsMethod(s, base.kind)
-    if s.receiver && s.depth === 1
+    if s.receiverDepth === s.depth
       return
     end
 
@@ -3866,7 +3907,7 @@ func member(mut s: State, hint: text)
         end
 
         misspelled(field, "BLAST_FIELD", "Use .length to count entries in a table.", ["length"])
-      else if element(base.kind) !== "" && !s.receiver
+      else if element(base.kind) !== "" && s.receiverDepth !== s.depth
         const field = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
         misspelled(field, "BLAST_FIELD", "Unknown list property " + field.raw + ".", [
@@ -4017,7 +4058,7 @@ func postfix(mut s: State, hint: text)
       const op = token(s.src.cursor)
 
       if (op.raw === "." || op.raw === "?.") && op.offset + op.raw.byteLength === s.src.memberOffset
-        const writing = s.receiver && s.depth === 1
+        const writing = s.receiverDepth === s.depth
 
         if writing && s.result.place.empty?
           throw toJSON({members: []})
@@ -4575,7 +4616,7 @@ func choose(mut s: State, hint: text, data: text)
   take(mut s, kind, s.reg)
 end
 
-func parseExpression(mut s: State, level: int, hint: text, data: text = "")
+func parseExpression(mut s: State, level: int, hint: text, data: text = "", direct: bool = false)
   if s.depth > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
   end
@@ -4584,26 +4625,14 @@ func parseExpression(mut s: State, level: int, hint: text, data: text = "")
 
   const start = s.src.cursor.pos
 
-  prefix(mut s, hint, data)
-
-  if s.depth === 1
-    s.mutableCall = false
-  end
-
+  prefix(mut s, hint, data, direct)
   expressionTail(mut s, start, level, hint, data)
 
   s.depth -= 1
 end
 
-// Receiver methods and ordinary functions share the same operators.
-// Only the leading call can take mutable arguments.
-export func afterMutation(mut s: State, start: int, hint: text)
-  s.depth += 1
-
-  expressionTail(mut s, start, 1, hint, "")
-
-  s.depth -= 1
-
+export func directValue(mut s: State, hint: text)
+  parseExpression(mut s, 1, hint, direct: true)
   promote(mut s, hint)
 end
 
