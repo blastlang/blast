@@ -1,0 +1,86 @@
+import "./program" { Instruction, Routine }
+
+// Four words of immutable buffer metadata and two exact components.
+export const numberWords = 6
+
+export func localWriter?(name: text)
+  return match name
+    "bl_fraction_into", "bl_neg_into", "bl_exact_into", "bl_round_into" => true
+    _ => false
+  end
+end
+
+// Only these argument positions consume a number without keeping a
+// reference or writing through it. In particular, a second occurrence
+// of the same operand in a different position must still be checked.
+export func readsNumber?(step: Instruction, index: int)
+  if step.op !== "call"
+    return false
+  end
+
+  return match step.target
+    "bl_get" => index === 0 && (step.args[1] === "0" || step.args[1] === "1")
+    "bl_decimal_text" => index === 0
+    "bl_compare" => index === 0 || index === 1
+    "bl_decimal_float", "bl_neg", "bl_neg_into" => index === 2
+    "bl_quotient", "bl_round", "bl_round_into" => index === 2 || index === 3
+    "bl_exact", "bl_exact_into" => index === 3 || index === 4
+    _ => false
+  end
+end
+
+// Check the completed stream without trusting the optimizer's lifetime
+// calculation. No source may reference the underlying area, and the last
+// write in this block must still be the value read by each consumer.
+export func storageIssue(fn: Routine): text
+  let areas: bool[by text] = []
+  let values: text[by text] = []
+  let current: text[by text] = []
+
+  for slot of fn.slots
+    if slot.name.startsWith?("number_") && slot.words === numberWords
+      mut areas.setAt(slot.name, true)
+    end
+  end
+
+  for step of fn.steps
+    if step.op === "label"
+      current = []
+
+      continue
+    end
+
+    const writer = step.op === "call" && localWriter?(step.target)
+    const last = step.args.length - 1
+    const dest = writer ? step.args[last] : ""
+
+    if writer && (!areas.has?(dest) || step.result.empty?)
+      return "Local arithmetic needs a six-word number slot and a result."
+    end
+
+    for i in step.args
+      const arg = step.args[i]
+
+      if areas.has?(arg) && (!writer || i !== last)
+        return "A number slot can only be used as a destination."
+      end
+
+      if const area = values.get(arg)
+        if area === dest || current.getOr(area, "") !== arg
+          return "Local number read outside its lifetime."
+        end
+
+        if !readsNumber?(step, i)
+          return "Local number used outside a read-only operation."
+        end
+      end
+    end
+
+    if writer
+      mut values.setAt(step.result, dest)
+      mut current.setAt(dest, step.result)
+    end
+  end
+
+  return ""
+end

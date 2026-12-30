@@ -289,6 +289,60 @@ test "the first external call must already have a known signature" do
   expect(malformed("rt_typo", [])).toEqual(prefix + "Unknown call target rt_typo.")
 end
 
+test "local arithmetic has one private destination for each live result" do
+  const prefix = "BLAST_IR Invalid instruction stream in example. "
+  const badArea = prefix + "Local arithmetic needs a six-word number slot and a result."
+  const escape = prefix + "Local number used outside a read-only operation."
+  const stale = prefix + "Local number read outside its lifetime."
+  const exposed = prefix + "A number slot can only be used as a destination."
+
+  const pair = Instruction(
+    op: "call", target: "bl_fraction_into", args: ["x", "1", "number_0"], result: "pair"
+  )
+
+  const read = Instruction(op: "call", target: "bl_get", args: ["pair", "0"], result: "partial")
+  const done = Instruction(op: "return", args: ["0"])
+  const slot = Slot(name: "number_0", words: 6)
+
+  const fn = Routine(
+    name: "example",
+    parameters: ["x"],
+    slots: [slot],
+    steps: [pair, read, finish()]
+  )
+
+  expect(problem(fn)).toEqual("")
+  expect(problem(fn.with(slots: [slot.with(words: 5)]))).toEqual(badArea)
+  expect(problem(fn.with(steps: [pair.with(result: ""), done]))).toEqual(badArea)
+  expect(problem(fn.with(steps: [pair.with(args: ["x", "1", "x"]), done]))).toEqual(badArea)
+
+  expect(problem(fn.with(steps: [pair, done.with(args: ["number_0"])]))).toEqual(exposed)
+  expect(problem(fn.with(steps: [pair, done.with(args: ["pair"])]))).toEqual(escape)
+  expect(problem(fn.with(steps: [pair, read.with(args: ["pair", "2"]), done]))).toEqual(escape)
+  expect(problem(fn.with(steps: [pair, read.with(args: ["x", "pair"]), done]))).toEqual(escape)
+
+  const overwrite = pair.with(result: "other")
+
+  const alias = Instruction(
+    op: "call", target: "bl_neg_into", args: ["0", "0", "pair", "number_0"], result: "negative"
+  )
+
+  expect(problem(fn.with(steps: [pair, overwrite, read, finish()]))).toEqual(stale)
+  expect(problem(fn.with(steps: [pair, alias, done]))).toEqual(stale)
+
+  expect(problem(fn.with(steps: [
+    pair,
+    edge(["use"]),
+    label("use"),
+    read,
+    finish()
+  ]))).toEqual(stale)
+
+  const next = read.with(args: ["other", "1"], result: "later")
+
+  expect(problem(fn.with(steps: [pair, read, overwrite, next, finish()]))).toEqual("")
+end
+
 test "integer operands must spell a complete signed word" do
   let fn = routine("example", [])
 

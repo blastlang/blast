@@ -1,0 +1,126 @@
+import "std:math" { quotient }
+import "std:perf" { heapAllocs, managedBytes, liveObjects, bufferCopies }
+
+func total(rows: int): int
+  let result = 0
+
+  rows.times do |i|
+    const span = quotient((i.ms + 2.ms) * 3 - 1.ms, 1.ms)
+    const cents = quotient((i + 1) * 1.25 + 0.5, 0.25)
+    const rem = quotient(-(i.ms % 7.ms), 1.ms)
+
+    if i.ms >= 3.ms
+      result += span + cents + rem
+    end
+  end
+
+  return result
+end
+
+test "transient quantities and prices do not allocate per input" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+  const calls = heapAllocs()
+  const copies = bufferCopies()
+  const answer = total(1200)
+  const count = heapAllocs() - calls
+  const moved = bufferCopies() - copies
+
+  // Each input from 3 to 1199 contributes 8i + 12 minus i modulo 7.
+  expect(answer).toEqual(5_765_949)
+  expect(count).toEqual(0)
+  expect(moved).toEqual(0)
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func price(cents: int, split: int): int
+  return quotient(decimal.divide(cents * 0.01, split * 1.0, places: 2, rounding: "halfEven"), 0.01)
+end
+
+test "rounding uses two live input values and a distinct result" do
+  const before = heapAllocs()
+  const even = price(175, 2)
+  const odd = price(173, 2)
+  const negative = price(-175, 2)
+  const calls = heapAllocs() - before
+
+  expect(even).toEqual(88)
+  expect(odd).toEqual(86)
+  expect(negative).toEqual(-88)
+  expect(calls).toEqual(0)
+end
+
+func delay(i: int): Duration
+  return i.ms + 0.25.ms
+end
+
+func capture(i: int): () => Duration
+  const value = -i.ms
+
+  return { || value }
+end
+
+test "a returned value, list entry, captured number and worker result survive later calls" do
+  const value = delay(7)
+  const read = capture(11)
+
+  let times: Duration[] = []
+
+  128.times do |i|
+    mut times.push(i.ms / 3)
+  end
+
+  const saved = times
+
+  times[127] = 0.s
+
+  const durations = await parallel(0..512, limit: 5) do |i|
+    return i.ms * 2 + 0.125.ms
+  end
+
+  expect(value).toEqual(7.25.ms)
+  expect(read()).toEqual(-11.ms)
+  expect(times[127]).toEqual(0.s)
+  expect(saved[127]).toEqual(127.ms / 3)
+  expect(durations[0]).toEqual(0.125.ms)
+  expect(durations[257]).toEqual(514.125.ms)
+  expect(durations[512]).toEqual(1024.125.ms)
+end
+
+func observed(run: () => int): text
+  try
+    return text(run())
+  catch error
+    return error.code
+  end
+end
+
+func remainder(x: int, divisor: int): int
+  return quotient((x.s + 1.s) % divisor.s, 1.s)
+end
+
+func negative(x: int): int
+  return quotient(-x.s, 1.s)
+end
+
+test "checked operations report the first error and release unrelated owners" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect(observed { || remainder(9223372036854775807, 0) }).toEqual("BLAST_OVERFLOW")
+    expect(observed { || remainder(10, 0) }).toEqual("BLAST_ZERO")
+    expect(observed { || negative(-9223372036854775808) }).toEqual("BLAST_OVERFLOW")
+    expect(observed { || price(300, 0) }).toEqual("BLAST_ZERO")
+    expect(observed { || negative(-10) }).toEqual("10")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+print(total(1200))
+print(price(175, 2))
+print(delay(7))
+print(observed { || remainder(30, 0) })

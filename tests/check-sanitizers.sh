@@ -87,6 +87,7 @@ for sanitizer in address thread; do
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/blocks.blast tests/compiler/query-blocks.blast tests/compiler/type-defaults.blast \
     tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/roots.blast \
+    tests/compiler/temporary-numbers.blast \
     tests/compiler/methods.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     library/time_tests.blast tests/compiler/ticks.blast \

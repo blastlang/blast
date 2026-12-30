@@ -5,6 +5,7 @@ import "./verify" { immediate }
 // walks the array backwards and follows tagged local addresses. Only
 // entries that can ever hold a heap owner need space in the frame.
 type Roots
+  count: int
   offsets: int[by text] = []
   locals: bool[by text] = []
   tags: text[by text] = []
@@ -17,7 +18,7 @@ end
 // A tag may precede the first assignment. Check all uses before deciding
 // which stores to keep, including assignments on other paths and in loops.
 func analyze(fn: Routine, count: int): Roots?
-  let roots = Roots()
+  let roots = Roots(count)
 
   for slot of fn.slots
     if slot.words === 1 && slot.name !== "roots" && slot.name !== "frame"
@@ -116,7 +117,7 @@ func layout(steps: Instruction[], roots: Roots, count: int): int[by int]
   return active
 end
 
-export func compactRoots(fn: Routine): Routine?
+func registrations(fn: Routine): Roots?
   if !fn.source.empty? || fn.steps.empty? || fn.slots.empty? ||
     fn.slots[0].name !== "frame" || fn.slots[0].words !== 6
     return nil
@@ -141,15 +142,28 @@ export func compactRoots(fn: Routine): Routine?
     return nil
   end
 
-  const roots = analyze(fn, count)
+  return analyze(fn, count)
+end
+
+export func privateRootOffsets(fn: Routine): int[by text]
+  if const roots = registrations(fn)
+    return roots.offsets
+  end
+
+  return []
+end
+
+export func compactRoots(fn: Routine): Routine?
+  const roots = registrations(fn)
 
   if roots === nil
     return nil
   end
 
-  const active = layout(fn.steps, roots, count)
+  const enter = fn.steps[0]
+  const active = layout(fn.steps, roots, roots.count)
 
-  if active.length === count
+  if active.length === roots.count
     return nil
   end
 

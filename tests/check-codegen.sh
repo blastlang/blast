@@ -89,6 +89,27 @@ done
 ./blast test tests/compiler/folding.blast
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
+./blast test --mutate --json compiler/src/ir/temporaries_tests.blast > "$work/temporaries.json"
+for name in 'producer?' 'ownership?' 'localWriter?' 'readsNumber?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/temporaries.json"
+  done
+done
+./blast test tests/compiler/temporary-numbers.blast
+./blast tests/compiler/temporary-numbers.blast > "$work/observed"
+printf '%s\n' '5765949' '88' '0.00725 s' 'BLAST_ZERO' | cmp - "$work/observed"
+./blast emit tests/compiler/temporary-numbers.blast > "$work/numbers"
+grep -q 'call bl_round_into(' "$work/numbers"
+# The loop needs two reusable buffers. A duration returned from delay
+# needs storage that outlives the call.
+awk '
+  /^func blast_f0\(/ { inside=1 }
+  /^end$/ { inside=0 }
+  inside && /slot number_[0-9]+ 6$/ { slots++ }
+  inside && /call bl_(fraction|exact|neg)\(/ { exit 1 }
+  !inside && /call bl_exact\(/ { owned++ }
+  END { if (slots!=2 || !owned) exit 1 }
+' "$work/numbers" || { cat "$work/numbers" >&2; exit 1; }
 ./blast test --mutate --json compiler/src/ir/roots_tests.blast > "$work/roots.json"
 for value in true false; do
   grep -Fq '"name":"immortal?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/roots.json"

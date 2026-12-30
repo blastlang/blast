@@ -1,0 +1,132 @@
+import "./number_slots" { numberWords, readsNumber? }
+import "./program" { Instruction, Routine, Slot }
+import "./roots" { privateRootOffsets }
+
+// Direct numerical operands often exist just long enough for another
+// arithmetic operation to read them. A value reaching another block, a
+// local variable or an unknown consumer keeps its ordinary heap lifetime.
+func producer?(step: Instruction)
+  if step.op !== "call" || step.result.empty?
+    return false
+  end
+
+  return match step.target
+    "bl_fraction", "bl_exact", "bl_neg", "bl_round" => true
+    _ => false
+  end
+end
+
+func ownership?(step: Instruction)
+  return step.op === "call" && step.result.empty? &&
+    (step.target === "bl_keep" || step.target === "bl_drop")
+end
+
+func lastReads(fn: Routine, roots: int[by text]): int[by text]
+  let last: int[by text] = []
+  let start = 0
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if step.result.startsWith?("number_")
+      return []
+    end
+
+    if step.op === "label"
+      start = i
+
+      continue
+    end
+
+    for j in step.args
+      const arg = step.args[j]
+
+      if const prior = last.get(arg)
+        if prior < start
+          mut last.remove(arg)
+        else if readsNumber?(step, j)
+          mut last.setAt(arg, i)
+        else if ownership?(step) || (step.op === "store" && j === 1 && roots.has?(step.args[0]))
+          // These operations go away for values held in local storage.
+          continue
+        else
+          mut last.remove(arg)
+        end
+      end
+    end
+
+    if producer?(step)
+      mut last.setAt(step.result, i)
+    end
+  end
+
+  return last
+end
+
+// Bound the stack cost independently of expression length. A call must
+// read all of its operands before their storage becomes available again.
+func reserve(mut ends: int[], start: int, stop: int): int
+  for i in ends
+    if ends[i] < start
+      ends[i] = stop
+
+      return i
+    end
+  end
+
+  if ends.length === 4
+    return -1
+  end
+
+  mut ends.push(stop)
+
+  return ends.length - 1
+end
+
+export func localNumbers(fn: Routine): Routine?
+  if !fn.source.empty? || fn.bounded || !fn.steps.any?(producer?) ||
+    fn.parameters.any? { |name| name.startsWith?("number_") } ||
+    fn.slots.any? { |slot| slot.name.startsWith?("number_") }
+    return nil
+  end
+
+  const roots = privateRootOffsets(fn)
+  const last = lastReads(fn, roots)
+
+  if last.empty?
+    return nil
+  end
+
+  let ends: int[] = []
+  let placed: bool[by text] = []
+  let output = fn.with(steps: [])
+
+  for i in fn.steps
+    let step = fn.steps[i]
+
+    if const stop = last.get(step.result)
+      const area = reserve(mut ends, i, stop)
+
+      if area >= 0
+        step.target += "_into"
+
+        mut step.args.push("number_" + text(area))
+        mut placed.setAt(step.result, true)
+      end
+    else if ownership?(step) && placed.has?(step.args[0])
+      continue
+    else if step.op === "store" && placed.has?(step.args[1])
+      // A formerly watched result can share a root with other values.
+      // Still clear that entry, even when the array cannot be compacted.
+      step.args[1] = "0"
+    end
+
+    mut output.steps.push(step)
+  end
+
+  for i in ends
+    mut output.slots.push(Slot(name: "number_" + text(i), words: numberWords))
+  end
+
+  return output
+end

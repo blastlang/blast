@@ -1,0 +1,139 @@
+import "./program" { Instruction, Routine, Slot }
+import "./roots" { compactRoots }
+import "./temporaries" { localNumbers }
+import "./verify_tests" { problem }
+
+func call(target: text, args: text[], result: text = ""): Instruction
+  return Instruction(op: "call", target, args, result)
+end
+
+func done(value: text): Instruction
+  return Instruction(op: "return", args: [value])
+end
+
+func block(steps: Instruction[]): Routine
+  return Routine(name: "example", parameters: ["x", "y"], slots: [], steps)
+end
+
+test "successive local calculations reuse slots only after the last read" do
+  const negative = ["0", "0", "a"]
+  const count = call("bl_quotient", ["0", "0", "c", "y"], "answer")
+
+  const input = block([
+    call("bl_fraction", ["x", "1"], "a"),
+    call("bl_neg", negative, "b"),
+    call("bl_drop", ["a"]),
+    call("bl_exact", ["0", "0", "43", "b", "y", "0"], "c"),
+    call("bl_drop", ["b"]), count, call("bl_drop", ["c"]), done("answer")
+  ])
+
+  const output = input.with(
+    slots: [Slot(name: "number_0", words: 6), Slot(name: "number_1", words: 6)],
+    steps: [
+      call("bl_fraction_into", ["x", "1", "number_0"], "a"),
+      call("bl_neg_into", ["0", "0", "a", "number_1"], "b"),
+      call("bl_exact_into", ["0", "0", "43", "b", "y", "0", "number_0"], "c"),
+      count, done("answer")
+    ]
+  )
+
+  expect(localNumbers(input)).toEqual(output)
+  expect(problem(output)).toEqual("")
+  expect(localNumbers(output)).toEqual(nil)
+  expect(localNumbers(input.with(source: "debug.blast"))).toEqual(nil)
+  expect(localNumbers(input.with(parameters: ["x", "y", "number_0"]))).toEqual(nil)
+end
+
+test "no allocation may move to the stack if a reference can leave this block" do
+  const make = call("bl_fraction", ["x", "1"], "a")
+
+  for escape of [
+    done("a"),
+    call("future", ["a"]),
+    call("bl_put", ["y", "0", "a"]),
+    call("bl_keep", ["a"], "borrow"),
+    call("bl_get", ["a", "a"], "item"),
+    call("bl_quotient", ["0", "a", "a", "y"], "out"),
+    Instruction(op: "store", args: ["y", "a"]),
+    Instruction(op: "eq", args: ["a", "y"], result: "same")
+  ]
+    expect(localNumbers(block([make, escape]))).toEqual(nil)
+  end
+
+  const later = block([
+    make, Instruction(op: "jump", target: "next", args: []),
+    Instruction(op: "label", target: "next", args: []),
+    call("bl_decimal_text", ["a"], "rendered"), done("rendered")
+  ])
+
+  expect(localNumbers(later)).toEqual(nil)
+end
+
+test "a private temporary no longer occupies an error root but a dynamic owner keeps its clears" do
+  const entry = call("bl_enter_protected", ["frame", "0", "0", "0", "roots", "2"])
+  const make = call("bl_fraction", ["x", "1"], "a")
+  const root = Instruction(op: "offset", args: ["roots", "1"], result: "r")
+  const owner = Instruction(op: "store", args: ["r", "a"])
+  const clear = owner.with(args: ["r", "0"])
+
+  const fn = block([
+    entry, make, root, owner, call("bl_compare", ["a", "y"], "order"),
+    clear, call("bl_drop", ["a"]), owner.with(args: ["r", "y"]), clear, done("order")
+  ])
+
+  const input = fn.with(slots: [Slot(name: "frame", words: 6), Slot(name: "roots", words: 2)])
+  const placed = localNumbers(input) ?? input
+  const result = compactRoots(placed) ?? placed
+
+  expect(result.slots).toEqual([
+    input.slots[0], Slot(name: "roots", words: 1), Slot(name: "number_0", words: 6)
+  ])
+
+  expect(result.steps[0].args[5]).toEqual("1")
+  expect(result.steps[2].args).toEqual(["roots", "0"])
+  expect(result.steps[3]).toEqual(clear)
+  expect(result.steps[6]).toEqual(owner.with(args: ["r", "y"]))
+  expect(result.steps[7]).toEqual(clear)
+  expect(problem(result)).toEqual("")
+
+  let alone = input
+
+  alone.steps[7] = clear
+
+  const temporary = localNumbers(alone) ?? alone
+  const plain = compactRoots(temporary) ?? temporary
+
+  expect(plain.steps[0].target).toEqual("bl_enter")
+  expect(plain.slots).toEqual([input.slots[0], Slot(name: "number_0", words: 6)])
+  expect(problem(plain)).toEqual("")
+
+  let exposed = input
+
+  exposed.steps[5] = Instruction(op: "load", args: ["r"], result: "read")
+
+  expect(localNumbers(exposed)).toEqual(nil)
+end
+
+test "four simultaneous results bound the extra stack space even in a long function" do
+  let input: Instruction[] = []
+
+  for i of 0..<6
+    mut input.push(call("bl_fraction", ["x", "1"], "a" + text(i)))
+  end
+
+  for i of 0..<6
+    mut input.push(call("bl_get", ["a" + text(i), "0"], "w" + text(i)))
+    mut input.push(call("bl_drop", ["a" + text(i)]))
+  end
+
+  mut input.push(done("w0"))
+
+  const fn = block(input)
+  const output = localNumbers(fn) ?? fn
+
+  expect(output.slots.length).toEqual(4)
+  expect(output.steps[3].target).toEqual("bl_fraction_into")
+  expect(output.steps[4]).toEqual(input[4])
+  expect(output.steps[5]).toEqual(input[5])
+  expect(problem(output)).toEqual("")
+end

@@ -2,6 +2,7 @@ import "std:io" { fail }
 import "std:text" { byteAt, byteLength, findText, sliceBytes, startsWith }
 
 import "./flow" { verifyFlow }
+import "./number_slots" { localWriter?, storageIssue }
 import "./runtime" { runtimeSignatures }
 import "./program" { Unit, Routine, Instruction }
 
@@ -281,6 +282,7 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
 
   let ended = false
   let block = 0
+  let localNumbers = false
 
   for i in fn.steps
     const step = fn.steps[i]
@@ -292,6 +294,10 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
 
     signature(fn, step, symbols, runtime)
     arguments(fn, step, locals, symbols)
+
+    if op === "call" && !localNumbers && localWriter?(step.target)
+      localNumbers = true
+    end
 
     if op === "offset" || step.target === "bl_new"
       checkStorage(fn, step, locals, layouts)
@@ -324,6 +330,14 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
 
   if !ended
     invalid(fn.name, "Missing final terminator.")
+  end
+
+  if localNumbers
+    const reason = storageIssue(fn)
+
+    if !reason.empty?
+      invalid(fn.name, reason)
+    end
   end
 
   if fn.bounded

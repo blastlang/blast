@@ -123,6 +123,12 @@ The [simplifier](../compiler/src/ir/simplify.blast) substitutes known words befo
 
 An identity such as `value * 0` can replace the result once the operands have run. Calls, checked reads and possible failures in the operands stay in order. The compiler follows references from each rewritten routine so a discarded branch can also release an otherwise unused callee or source location. The [execution checks](../tests/compiler/folding.blast) cover error ordering and the [generated code checks](../tests/check-codegen.sh) inspect the remaining operations.
 
+### Temporary numbers
+
+A duration, price or other exact number can be a short-lived operand. The [compiler](../compiler/src/ir/temporaries.blast) can place it in the current stack frame if every reader is in the same basic block and no reader can retain it. Returning it, saving it in a collection or passing it to an unknown consumer preserves ordinary ownership.
+
+Each slot has a four-word header and two words for the fraction. The [runtime](../library/native/numbers.h) writes the same reduced result and checks the same errors in either location. Four slots cap extra space at 192 bytes per function. A slot can serve another calculation after its last read. The [verifier](../compiler/src/ir/number_slots.blast) checks the finished instructions for overwritten operands, escaping references and mismatched destinations. The [tests](../tests/compiler/temporary-numbers.blast) cover allocations, rounding, errors and values that must survive the call.
+
 ### Local scalar optionals
 
 A scalar optional can use every bit pattern in the payload. A value that crosses a call or lives in a collection therefore uses a managed box for presence. An absent value uses the zero address.
