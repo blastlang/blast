@@ -279,3 +279,34 @@ test "an operation on the result stays attached to the closing end" do
 
   expect(formatted(action)).toEqual(action)
 end
+
+test "callbacks stay attached to the call and the next operation" do
+  const chain = "const values = [1, 2].map do |n|\nreturn n + 1\nend.select do |n|\nreturn n.odd?\nend\nprintJSON(values)"
+  const nested = "const next = items.map do |n|\nreturn match n\n1 => 2\n_ => n\nend\nend.select do |n|\nreturn n > 0\nend"
+  const expected = "const values = [1, 2].map do |n|\n  return n + 1\nend.select do |n|\n  return n.odd?\nend\n\nprintJSON(values)\n"
+  const branches = "const next = items.map do |n|\n  return match n\n    1 => 2\n    _ => n\n  end\nend.select do |n|\n  return n > 0\nend\n"
+
+  expect(formatted(chain)).toEqual(expected)
+  expect(formatted(expected)).toEqual(expected)
+  expect(formatted(nested)).toEqual(branches)
+  expect(formatted(branches)).toEqual(branches)
+end
+
+test "an if in a callback belongs to the callback even inside a match arm" do
+  const source = "const values = match 1\n1 => [1, 2].map do |n|\nconst v = n * 2\nif v > 2\nreturn v - 1\nend\nreturn v\nend\n-1 => [5]\n_ => [0]\nend"
+  const expected = "const values = match 1\n  1 => [1, 2].map do |n|\n    const v = n * 2\n\n    if v > 2\n      return v - 1\n    end\n\n    return v\n  end\n\n  -1 => [5]\n  _ => [0]\nend\n"
+
+  expect(formatted(source)).toEqual(expected)
+  expect(formatted(expected)).toEqual(expected)
+end
+
+test "a condition and a callback have separate bodies" do
+  const condition = "if [1, 2].any? do |n|\n    return n > 1\n  end\n\n  print(\"ok\")\nend\n"
+  const zero = "const answer = do ||\n  return 42\nend\n"
+  const suffix = "const ok = [1, 2].count do |n|\n  return n > 1\nend === 1\n"
+
+  for example of [condition, zero, suffix]
+    expect(formatted(example.replaceAll("  ", ""))).toEqual(example)
+    expect(formatted(example)).toEqual(example)
+  end
+end

@@ -84,6 +84,7 @@ for sanitizer in address thread; do
     tests/compiler/scan.blast tests/compiler/appends.blast tests/compiler/json-input.blast tests/compiler/decoding.blast \
     tests/compiler/arguments.blast tests/compiler/workers.blast tests/compiler/settled.blast \
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
+    tests/compiler/blocks.blast \
     tests/compiler/methods.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     examples/history.blast bench/replay.blast; do

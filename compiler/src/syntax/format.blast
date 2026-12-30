@@ -159,6 +159,8 @@ func endOfLine(tokens: Token[], start: int, matching: bool = false): int
 
       if tokens[i].raw === "|"
         return through(tokens, i, "|", "|")
+      else if tokens[i].raw === "||"
+        return i + 1
       end
 
       return i
@@ -214,8 +216,16 @@ func opensBlock(tokens: Token[], start: int, stop: int): bool
     return tokens[stop - 1].raw !== ";" && tokens[stop - 1].raw !== "}"
   end
 
-  return word === "try" || word === "catch" || word === "finally" || word === "if" || word === "while" || word === "for" || word === "func" || word === "else" ||
-    tokens[stop - 1].raw === "do" || tokens[stop - 1].raw === "|"
+  return word === "try" || word === "catch" || word === "finally" || word === "if" ||
+    word === "while" || word === "for" || word === "func" || word === "else"
+end
+
+func opensCallback(tokens: Token[], stop: int): bool
+  const tail = tokens[stop - 1].raw
+
+  return tail === "do" ||
+    tail === "|" ||
+    (tail === "||" && stop > 1 && tokens[stop - 2].raw === "do")
 end
 
 func boundary(tokens: Token[], start: int, matching: bool = false): int
@@ -232,12 +242,12 @@ func boundary(tokens: Token[], start: int, matching: bool = false): int
     return i + 2
   end
 
-  if head === "end" && matching
+  if head === "end"
     const next = tokens[i + 1]
 
-    if next.raw === "=>" || next.raw === "." || next.raw === "?." ||
-      (next.line === tokens[i].line && (next.raw === "(" || next.raw === "["))
-      return endOfLine(tokens, i, true)
+    if next.raw === "." || next.raw === "?." || (matching && next.raw === "=>") ||
+      (next.line === tokens[i].line && (next.raw === "(" || next.raw === "[" || continuation(next.raw)))
+      return endOfLine(tokens, i, matching)
     end
   end
 
@@ -584,7 +594,7 @@ func classify(tokens: Token[], start: int, stop: int, indent: text, nl: text): R
   const first = tokens[start].raw
   const closes = first === "end" || first === "else" || first === "catch" || first === "finally"
   const matches = matchDepth(tokens, start, stop)
-  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matches
+  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matches + (opensCallback(tokens, stop) ? 1 : 0)
   const body = wrapped(tokens, start, stop, indent, nl)
   const wide = findText(body, nl, 0) >= 0
   const kind = group(tokens, start, stop)
@@ -922,17 +932,18 @@ export func formatSource(input: text, file: text): text
   let out = ""
   let indent = ""
   let start = 0
-  let matches = 0
+  let matches: int[] = []
   let previous = Row(kind: Group.statement, body: "", opens: 0, closes: false, wide: false)
 
   while start < tokens.length - 1
     const token = tokens[start]
+    const matching = matches.last === byteLength(indent)
 
-    let stop = boundary(tokens, start, matches > 0)
+    let stop = boundary(tokens, start, matching)
 
     // A guard on its own line continues the pattern. Outside a match,
     // an if following a call on the previous line is a new statement.
-    if matches > 0 && token.raw !== "end" && stop < tokens.length && tokens[stop].raw === "if"
+    if matching && token.raw !== "end" && stop < tokens.length && tokens[stop].raw === "if"
       stop = endOfLine(tokens, stop + 1, true)
     end
 
@@ -953,11 +964,19 @@ export func formatSource(input: text, file: text): text
 
     const current = classify(tokens, start, stop, indent, nl)
 
-    if token.raw === "end" && matches > 0
-      matches -= 1
+    if token.raw === "end" && matching
+      mut matches.dropLast()
     end
 
-    matches += current.matches
+    // A callback inside an arm has ordinary statements. Remember the
+    // indentation of the arms so its if and end stay in the callback.
+    if current.matches > 0
+      const outer = byteLength(indent) + (opensBlock(tokens, start, stop) ? 2 : 0)
+
+      for level of 1..current.matches
+        mut matches.push(outer + level * 2)
+      end
+    end
 
     if start === 0
       const prefix = sliceBytes(source, 0, token.offset)
@@ -1023,6 +1042,10 @@ test "an operator continues the statement and a block header opens the body" do
   expect(continues(tokens[6], tokens[7])).toEqual(true)
   expect(opensBlock(tokens, 0, 2)).toEqual(true)
   expect(opensBlock(tokens, 2, 5)).toEqual(false)
+  expect(opensCallback(tokens, 2)).toEqual(false)
+  expect(opensCallback(scan("items.each do", "each"), 4)).toEqual(true)
+  expect(opensCallback(scan("items.map do |n|", "map"), 7)).toEqual(true)
+  expect(opensCallback(scan("start do ||", "start"), 3)).toEqual(true)
 end
 
 test "a legacy text type can share a spelling with a method" do

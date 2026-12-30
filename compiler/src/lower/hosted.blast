@@ -114,17 +114,37 @@ func functionBody(mut s: State, idx: int)
     complain(decl.token, "Inconsistent body boundary.")
   end
 
-  if decl.result === "void"
+  finishBody(mut s, decl.token, decl.name)
+  finish(mut s)
+end
+
+func finishBody(mut s: State, at: Token, name: text)
+  if s.returns === "void"
     exitCode(mut s, "0")
   else
     unreachable(mut s)
 
     if !s.exits && reachableEnds(s.body).contains?(s.body.steps.length - 1)
-      complain(decl.token, "BLAST_RETURN Every path through " + decl.name + " must return a value.")
+      complain(at, "BLAST_RETURN Every path through " + name + " must return a value.")
     end
   end
+end
 
-  finish(mut s)
+// A statement block starts a fresh function frame. Give the expression
+// parser this entry point so blocks can contain calls with more blocks.
+func statements(input: State, at: Token): State
+  let s = input
+
+  block(mut s)
+  need(mut s.src.cursor, "end")
+
+  if s.returns === "#infer"
+    s.returns = "void"
+  end
+
+  finishBody(mut s, at, "this block")
+
+  return s
 end
 
 func testBody(mut s: State, idx: int)
@@ -301,7 +321,7 @@ func moduleCode(
   main: bool,
   options: Options
 )
-  const config = options.with(indexed: main && options.indexed)
+  const config = options.with(indexed: main && options.indexed, statements: statements)
 
   let s = state(src, registered, prefix, config)
 

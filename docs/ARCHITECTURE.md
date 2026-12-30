@@ -212,6 +212,10 @@ The last row was inserted after every other row, even when the index was rebuilt
 
 The [function emitter](../compiler/src/ir/functions.blast) gathers the locals a block actually reads. It places snapshots of those values in an environment owned by the closure. Nested blocks can retain an outer capture after the caller returns. The [value runtime](../library/native/values.h) releases chains of environments iteratively.
 
+The [hosted compiler](../compiler/src/lower/hosted.blast) gives the expression parser an entry point for statement blocks. Each `do` callback has its own return type, local variables and loop boundaries. Named functions and statement blocks share the same check for a missing return. A return from a protected body can establish an inferred type. The handler keeps a managed result alive through `finally` and releases it if cleanup replaces it.
+
+The [group emitter](../compiler/src/ir/groups.blast) turns a worker's returns into writes to its own output slot. A cancellation check runs before each write. While checking, the worker registers a managed result for cleanup so a canceled task can release it without publishing it.
+
 Handlers and parallel workers finish while the caller is still active. The [callback emitter](../compiler/src/ir/callbacks.blast) packs the addresses they use into a stack buffer. It also passes inputs such as a range start or cancellation signal there. A callback with no inputs needs no buffer. The compiler checks every visible binding for access and borrowing rules before deciding which ones to pass. The [capture tests](../tests/compiler/captures.blast) cover nested updates, snapshots, assertions and cancellation.
 
 Each `Lazy<T>` owns a zero-argument loader until its first read. The [runtime](../library/native/lazy.h) lets one reader claim the work and runs the loader outside the wait lock. It saves either the returned value or a caught error, releases the closure and publishes the final state. Later readers use that state to distinguish a successful `nil` from a failure or an unused handle. The [concurrent tests](../tests/runtime/lazy.blast) use exclusive file creation to detect a second load.

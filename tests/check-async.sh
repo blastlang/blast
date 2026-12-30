@@ -57,6 +57,7 @@ for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/batches.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/blocks.blast
 done
 BLAST_THREADS=3 ./blast test --mutate --json tests/compiler/cancellation.blast > "$work/report"
 for value in true false; do

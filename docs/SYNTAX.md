@@ -149,7 +149,49 @@ printJSON(names)
 
 The first line is `["Oak"]`. A closure keeps a read-only snapshot of the values it uses. The second line is `["Oak","Elm"]`. The changes belong to the original list. A captured value can outlive the call that created it. An exclusive loop borrow cannot escape.
 
-A brace block contains one expression. Use a named function for a sequence of statements. Function values currently take ordinary parameters and run synchronously. A result of `void` means there is no value to use. For an optional function or a list of functions, group the whole signature as `((int) => text)?` or `((int) => text)[]`. Function equality checks whether two values refer to the same function object. See [the tests](../tests/compiler/functions.blast).
+A brace block contains one expression. Function values take ordinary parameters and run synchronously. A result of `void` means there is no value to use. For an optional function or a list of functions, group the whole signature as `((int) => text)?` or `((int) => text)[]`. Function equality checks whether two values refer to the same function object. See [the tests](../tests/compiler/functions.blast).
+
+### Blocks with statements
+
+Use `do` and `end` for a callback that needs local variables, branches, loops or error handling. A `return` delivers the result of this call to the block. The surrounding function keeps running.
+
+```blast
+const inputs = ["12", "oops", "0", "-1"]
+
+const counts: int[] = inputs.filterMap do |input|
+  try
+    const count = int(input)
+
+    return count.negative? ? nil : count
+  catch error when error.code === "BLAST_INPUT"
+    return nil
+  end
+end
+
+printJSON(counts)
+```
+
+This prints `[12,0]`. The list annotation tells `filterMap` to expect an `int?` from the block. A negative number or a failed conversion returns `nil`, so the query skips that item. Other errors propagate.
+
+Give the inputs types when saving a block without a function annotation. Omit the parameter list for a block with no inputs.
+
+```blast
+const total = do |n: int|
+  let sum = 0
+
+  for i of 1..n
+    sum += i
+  end
+
+  return sum
+end
+
+print(total(4))
+```
+
+This prints `10`. The expected function type supplies the result type when available. Otherwise the first `return` determines it. Give an optional result type before returning `nil`. A value must reach the caller on every path that completes normally. A block without a return value is a `void` function.
+
+Captured bindings are read-only snapshots. Local variables inside the block can change. The loop forms `.each`, `.eachBatch` and `.times` keep their existing rules for [editing values and skipping an iteration](#functions-and-loops). See the [block tests](../tests/compiler/blocks.blast) for nested functions, `lazy do`, query chains and worker cancellation.
 
 ## Lazy values
 
@@ -1003,7 +1045,7 @@ end
 
 `throw "message"` raises a failure. `catch error` binds an `Error` with `code`, `message`, `hint`, `file`, `line`, `column` and optional `task`. Use `throw error` to propagate it. Use `catch` alone to ignore the details. `finally` runs on normal completion, a return, a loop exit and a catchable failure. A failure in `finally` replaces the pending outcome. Test assertions and process exits cannot be converted into passing tests with `catch`.
 
-Use `await` in a script, a test or an `async func`. A direct `await fileSize(path)` runs on the calling thread. Async functions take ordinary values. Mutable parameters and async methods are unsupported.
+Use `await` in a script, a test, an `async func` or a [parallel statement block](#collect-every-result). A direct `await fileSize(path)` runs on the calling thread. Async functions take ordinary values. Mutable parameters and async methods are unsupported.
 
 The [file comparison example](../examples/async.blast) runs two reads together. Arguments are evaluated left to right before dispatch. Each result has its own type in a destructuring assignment. Use `const sizes = await parallel(fileSize(a), fileSize(b))` for a homogeneous list. Tasks that each return an `int[]` produce an `int[][]`. Use a standalone `await parallel(...)` for operations returning `void`.
 
@@ -1071,7 +1113,30 @@ printJSON(values)
 
 This prints `[17,0]`. The failure at `jobs[1]` has code `BLAST_INPUT`. To keep a fallback for each failure, use `jobs.map { |job| job.valueOr(-1) }`. To handle both cases explicitly, see [the quantity example](../examples/settled.blast).
 
-Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. It calls one async function directly. Captured bindings are read-only. Results follow traversal order, including a table's insertion order. Empty inputs start no workers. A group of void calls returns no value with `parallel` and a list of `Completion` values with `parallel.settled`.
+Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. The brace form calls one async function directly. Use `do` for a sequence of statements on each worker. Inside it, write `await` for each async call and `return` for the item's result.
+
+```blast
+const inputs = ["12", "oops", "0", "-1"]
+
+const jobs = await parallel.settled(inputs, limit: 2) do |input|
+  const count = int(input)
+
+  if count.negative?
+    throw "Quantity must be positive or zero."
+  end
+
+  return count
+end
+
+for job of jobs
+  match job
+    success(value) => printJSON({value})
+    failure(error) => printJSON({task: error.task, message: error.message})
+  end
+end
+```
+
+Captured bindings are read-only. Results follow traversal order, including a table's insertion order. Empty inputs start no workers. A group of void calls returns no value with `parallel` and a list of `Completion` values with `parallel.settled`. A worker checks cancellation on entry and again after its cleanup, before publishing a successful result.
 
 A positive `limit` bounds the workers in this group, including the caller. It also works with fixed calls such as `await parallel(parse(a), parse(b), limit: 1)`. A nonpositive limit raises `BLAST_LIMIT`. Use [batches](#batches) to bound the number of inputs and results kept together. See [orders in batches](../examples/batches.blast) for both controls in one program. Each batch starts a new group with its own task positions.
 

@@ -51,6 +51,7 @@ import "../check/symbols" {
   findDecl,
   readType,
   readTypeArguments,
+  skipBody,
   managed,
   indexOf,
   nativeType,
@@ -124,6 +125,8 @@ import "../ir/functions" { beginClosure, endClosure, namedFunction, invokeFuncti
 import "../project/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../project/modules" { qualify }
 import "../syntax/cursor" {
+  Cursor,
+  blockOpening,
   identifier,
   token,
   peek,
@@ -335,7 +338,7 @@ end
 func trailingBlock(s: State, pos: int): bool
   const tokens = s.src.cursor.tokens
 
-  return pos > 0 && pos + 1 < tokens.length && tokens[pos].raw === "{" &&
+  return pos > 0 && pos + 1 < tokens.length && blockOpening(tokens[pos].raw) &&
     tokens[pos].line === tokens[pos - 1].line
 end
 
@@ -472,7 +475,7 @@ func callInputs(
         context = expectedType(types[i], params, hints)
       end
 
-      if context === "" && peek(s.src.cursor) === "{"
+      if context === "" && blockOpening(peek(s.src.cursor))
         context = blockHint(types[i], params, solved)
       end
 
@@ -677,6 +680,15 @@ end
 // In wrap(value).size() it cannot establish the type of value.
 func afterGroup(tokens: Token[], start: int): int
   const open = tokens[start].raw
+
+  if open === "do"
+    let cursor = Cursor(tokens, pos: start + 1)
+
+    skipBody(mut cursor, true)
+
+    return cursor.pos
+  end
+
   const close = open === "(" ? ")" : open === "[" ? "]" : "}"
 
   let depth = 1
@@ -704,7 +716,7 @@ end
 func resultHint(s: State, hint: text): text
   const open = peek(s.src.cursor)
 
-  if hint === "" || (open !== "(" && open !== "[" && open !== "{")
+  if hint === "" || (open !== "(" && open !== "[" && !blockOpening(open))
     return hint
   end
 
@@ -732,7 +744,7 @@ func resultHint(s: State, hint: text): text
         i = afterGroup(tokens, i)
       end
 
-      if i >= 0 && name === "sortBy" && tokens[i].raw === "{"
+      if i >= 0 && name === "sortBy" && blockOpening(tokens[i].raw)
         i = afterGroup(tokens, i)
       end
     end
@@ -1769,31 +1781,15 @@ end
 
 func awaitContext(s: State, t: Token)
   if !s.canAwait
-    complain(t, "BLAST_AWAIT Use await in an async func, test or top-level script.")
+    complain(t, "BLAST_AWAIT Use await in an async func, parallel task, test or top-level script.")
   end
 end
 
 func groupBlock(s: State): bool
   const tokens = s.src.cursor.tokens
+  const next = afterGroup(tokens, s.src.cursor.pos - 1)
 
-  let depth = 1
-  let i = s.src.cursor.pos
-
-  while i + 1 < tokens.length
-    if tokens[i].raw === "("
-      depth += 1
-    else if tokens[i].raw === ")"
-      depth -= 1
-
-      if depth === 0
-        return tokens[i + 1].raw === "{"
-      end
-    end
-
-    i += 1
-  end
-
-  return false
+  return next >= 0 && blockOpening(tokens[next].raw)
 end
 
 func readCancellation(mut s: State): text
@@ -1858,7 +1854,7 @@ func groupControls(mut s: State, mut controls: Controls)
 end
 
 func blockNames(mut s: State, mut item: Token, mut key: Token)
-  need(mut s.src.cursor, "{")
+  advance(mut s.src.cursor)
   need(mut s.src.cursor, "|")
   blockParameters(mut s, mut item, mut key)
 end
@@ -1883,7 +1879,16 @@ func blockParameters(mut s: State, mut item: Token, mut key: Token)
   need(mut s.src.cursor, "|")
 end
 
-func awaitEach(mut s: State, at: Token, settled: bool)
+func statementBlock(mut body: State, at: Token, expected: text)
+  if const statements = body.options.statements
+    body.returns = expected === "" ? "#infer" : expected
+    body = statements(body, at)
+  else
+    complain(at, "BLAST_BOUNDED A function value is unavailable here.")
+  end
+end
+
+func awaitEach(mut s: State, at: Token, settled: bool, hint: text)
   expression(mut s, 1, "")
 
   const source = s.result
@@ -1896,6 +1901,9 @@ func awaitEach(mut s: State, at: Token, settled: bool)
   end
 
   need(mut s.src.cursor, ")")
+
+  const opening = token(s.src.cursor)
+  const multiline = opening.raw === "do"
 
   let item = at
   let key = at
@@ -1910,6 +1918,19 @@ func awaitEach(mut s: State, at: Token, settled: bool)
   let group = Group(at, source, name, settled, controls)
 
   openGroup(mut s, mut worker, mut group, item, key)
+
+  if multiline
+    let expected = element(payload(hint))
+
+    if settled
+      expected = baseName(expected) === "std:async::Outcome" ? typeInputs(expected)[0] : ""
+    end
+
+    statementBlock(mut worker, opening, expected)
+    closeGroup(mut s, mut worker, group)
+
+    return
+  end
 
   const child = token(worker.src.cursor)
 
@@ -1927,7 +1948,7 @@ func awaitEach(mut s: State, at: Token, settled: bool)
   closeGroup(mut s, mut worker, group)
 end
 
-export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
+export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[], hint: text = "")
   const t = token(s.src.cursor)
 
   awaitContext(s, t)
@@ -1948,6 +1969,8 @@ export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
     advance(mut s.src.cursor)
   end
 
+  const context = resultHint(s, hint)
+
   need(mut s.src.cursor, "(")
 
   if groupBlock(s)
@@ -1955,7 +1978,7 @@ export func awaitedGroup(mut s: State, separate: bool, mut outputs: Value[])
       complain(t, "BLAST_ASYNC Bind results from a collection to one name.")
     end
 
-    awaitEach(mut s, t, settled)
+    awaitEach(mut s, t, settled, context)
 
     return
   end
@@ -2019,7 +2042,7 @@ func awaited(mut s: State, at: Token, hint: text)
   if t.raw === "parallel"
     let outputs: Value[] = []
 
-    awaitedGroup(mut s, false, mut outputs)
+    awaitedGroup(mut s, false, mut outputs, hint)
 
     return
   end
@@ -2166,6 +2189,7 @@ end
 func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
   const kind = payload(hint)
   const inferred = callable(kind)
+  const multiline = peek(s.src.cursor) === "do"
   const name = s.prefix + "block" + text(s.serial)
 
   s.serial += 1
@@ -2182,11 +2206,15 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
     mut types.dropLast()
   end
 
-  need(mut s.src.cursor, "{")
+  need(mut s.src.cursor, multiline ? "do" : "{")
 
   const required = types.length
 
   if deferred && (peek(s.src.cursor) === "|" || peek(s.src.cursor) === "}")
+    if multiline
+      complain(token(s.src.cursor), "BLAST_LAZY A lazy block takes no inputs. Use lazy do.")
+    end
+
     complain(
       token(s.src.cursor),
       "BLAST_LAZY Provide an expression without parameters inside lazy { ... }."
@@ -2237,9 +2265,16 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
     end
 
     need(mut s.src.cursor, "|")
-  else if !deferred && !inferred
+  else if !deferred && !inferred && !multiline
     complain(at, "BLAST_FUNCTION Use { || expression } or supply a function type.")
   else if !deferred && required === 1
+    if multiline
+      complain(
+        at,
+        "BLAST_FUNCTION This block needs one input. Write do |item| before its statements."
+      )
+    end
+
     complain(at, "BLAST_FUNCTION This block needs one input. Write { |item| expression }.")
   else if !deferred && required > 1
     complain(
@@ -2257,6 +2292,14 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
   let body = state(s.src, s.decls, name + "_", s.options)
 
   beginClosure(s, mut body, at, name, names, types)
+
+  if multiline
+    statementBlock(mut body, at, result)
+    endClosure(mut s, mut body, signature(types, body.returns))
+
+    return
+  end
+
   expression(mut body, 1, result)
   need(mut body.src.cursor, "}")
 
@@ -2278,7 +2321,7 @@ func delay(mut s: State, at: Token, hint: text)
   const expected = baseName(kind) === "Lazy" ? typeInputs(kind)[0] : "#infer"
   const loader = signature([], expected)
 
-  if peek(s.src.cursor) === "{"
+  if blockOpening(peek(s.src.cursor))
     closure(mut s, at, loader, true)
   else
     need(mut s.src.cursor, "(")
@@ -2372,7 +2415,7 @@ func needsOptional?(s: State, hint: text)
     return true
   end
 
-  if next === "." || next === "[" || next === "(" || next === "{" || next === "?" ||
+  if next === "." || next === "[" || next === "(" || blockOpening(next) || next === "?" ||
     precedence(next) > 0
     return false
   end
@@ -2451,8 +2494,8 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
 
   // Only a known callback type can distinguish an unmarked block from
   // an ordinary brace literal. Keep data literals on their existing path.
-  if t.raw === "{" && (blockHeader(s.src.cursor.tokens, s.src.cursor.pos) ||
-    callable(payload(hint)))
+  if t.raw === "do" || (t.raw === "{" && (blockHeader(s.src.cursor.tokens, s.src.cursor.pos) ||
+    callable(payload(hint))))
     closure(mut s, t, hint, false)
 
     return
@@ -2493,7 +2536,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
 
   if t.raw === "await"
     awaited(mut s, t, hint)
-  else if t.raw === "lazy" && (peek(s.src.cursor) === "{" || peek(s.src.cursor) === "(") &&
+  else if t.raw === "lazy" && (blockOpening(peek(s.src.cursor)) || peek(s.src.cursor) === "(") &&
     local(s, t.raw) < 0 && findDecl(s.decls, qualify(s.src, t.raw)) < 0
     delay(mut s, t, hint)
   else if t.raw === "parallel"
@@ -3330,7 +3373,7 @@ func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
       if s.result.kind === "nil" || s.result.kind === "void"
         complain(start, "BLAST_QUERY Give reduce a typed initial value.")
       end
-    else if start.raw === "{" && values[0].kind !== ""
+    else if blockOpening(start.raw) && values[0].kind !== ""
       const seed = values[0].kind
       const item = source === "Range" ? "int" : element(source)
       const key = keyType(source)
@@ -3364,7 +3407,23 @@ end
 func reduction(mut s: State, at: Token, base: Value, hint: text)
   const inputs = reductionInputs(mut s, at, base.kind, hint)
   const initial = inputs[0]
-  const fn = inputs[1]
+
+  let fn = inputs[1]
+
+  if fn.kind === "" && peek(s.src.cursor) === "do"
+    const kind = base.kind === "Range" ? "int" : element(base.kind)
+    const key = keyType(base.kind)
+
+    closure(
+      mut s,
+      token(s.src.cursor),
+      signature([initial.kind, kind], initial.kind),
+      false,
+      key === "" ? "int" : key
+    )
+
+    fn = s.result
+  end
 
   let q = queryState("reduce", text(s.serial), base, at)
   let item = at
@@ -3475,7 +3534,7 @@ func query(mut s: State, base: Value, hint: text)
 
       need(mut s.src.cursor, ")")
 
-      if sorting && peek(s.src.cursor) !== "{"
+      if sorting && !blockOpening(peek(s.src.cursor))
         complain(at, "BLAST_QUERY Follow sortBy(descending: ...) with a key block.")
       end
     end
@@ -3500,17 +3559,18 @@ func query(mut s: State, base: Value, hint: text)
   key.raw = ""
 
   const block = peek(s.src.cursor) === "{"
+  const statements = peek(s.src.cursor) === "do"
   const extreme = q.name === "min" || q.name === "max"
   const context = queryHint(s, at.raw, hint)
 
-  if q.name === "compact" && (block || peek(s.src.cursor) === "(")
+  if q.name === "compact" && (block || statements || peek(s.src.cursor) === "(")
     complain(
       at,
       "BLAST_QUERY Use .compact by itself or .filterMap { |item| item.note } to transform items."
     )
   end
 
-  if extreme && block
+  if extreme && (block || statements)
     complain(at, "BLAST_QUERY Use " + q.name + "By to select an item by a score.")
   end
 
@@ -3525,6 +3585,14 @@ func query(mut s: State, base: Value, hint: text)
 
   if block
     blockNames(mut s, mut item, mut key)
+  else if statements
+    const kind = base.kind === "Range" ? "int" : element(base.kind)
+    const index = keyType(base.kind)
+    const expected = signature([kind], context === "" ? "#infer" : context)
+
+    closure(mut s, token(s.src.cursor), expected, false, index === "" ? "int" : index)
+
+    fn = s.result
   else if peek(s.src.cursor) === "("
     advance(mut s.src.cursor)
     expression(mut s, 1, "")
@@ -3546,7 +3614,15 @@ func query(mut s: State, base: Value, hint: text)
     if !callable(fn.kind)
       complain(at, "BLAST_QUERY Pass a function or give " + at.raw + " a block.")
     end
+  else if q.name !== "sum" &&
+    q.name !== "compact" &&
+    q.name !== "unique" &&
+    q.name !== "tally" &&
+    !extreme
+    complain(at, "BLAST_QUERY Give " + at.raw + " a block such as " + queryExample(at.raw) + ".")
+  end
 
+  if fn.kind !== ""
     contract = typeInputs(fn.kind)
 
     if contract.length < 2 || contract.length > 3
@@ -3556,12 +3632,6 @@ func query(mut s: State, base: Value, hint: text)
     if contract.length === 3
       key.raw = "#key" + q.tag
     end
-  else if q.name !== "sum" &&
-    q.name !== "compact" &&
-    q.name !== "unique" &&
-    q.name !== "tally" &&
-    !extreme
-    complain(at, "BLAST_QUERY Give " + at.raw + " a block such as " + queryExample(at.raw) + ".")
   end
 
   openQuery(mut s, mut q, item, key)
@@ -3811,12 +3881,15 @@ func member(mut s: State, hint: text)
     end
   end
 
-  if (
-    t.raw !== "[" &&
-    s.src.cursor.pos + 2 < s.src.cursor.tokens.length &&
+  if t.raw !== "[" && s.src.cursor.pos + 2 < s.src.cursor.tokens.length &&
     s.src.cursor.tokens[s.src.cursor.pos + 2].raw === "do"
-  )
-    return
+    const method = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+
+    // Declared types can have ordinary methods or function fields
+    // with these names. Built-in receivers use the loop checker.
+    if (method === "each" || method === "times") && findDecl(s.decls, base.kind) < 0
+      return
+    end
   end
 
   if base.kind === "Range"
@@ -4239,7 +4312,7 @@ func postfix(mut s: State, hint: text)
         end
       end
 
-      if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "{"
+      if peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)
         complain(
           token(s.src.cursor),
           "BLAST_OPTIONAL Check for nil or supply a fallback with ?? before calling this function."
@@ -4250,7 +4323,7 @@ func postfix(mut s: State, hint: text)
         token(s.src.cursor),
         "BLAST_OPTIONAL Use ?. to read an optional value or ?? to supply a fallback."
       )
-    else if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "{"
+    else if peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)
       indirect(mut s, s.src.cursor.tokens[start - 1])
     else
       member(mut s, hint)

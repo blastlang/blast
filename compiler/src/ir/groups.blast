@@ -4,7 +4,7 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   State, Value, value, bind, slot, stack, op, store, invoke, effect, site,
-  stringConstant, keep, drop, take, watch, exitCode, finish
+  stringConstant, keep, drop, take, watch, forget, exitCode, finish
 }
 import "./callbacks" { joinWorker, shareBindings, packCaptures, sharedInput, sharedSignal }
 import "./program" { routine }
@@ -103,19 +103,65 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
   end
 end
 
+// A statement worker has ordinary function returns, including returns
+// resumed after finally. Check cancellation before publishing any value.
+// The worker owns its result until it hands it to the group.
+func publishReturns(mut worker: State, controlled: bool)
+  const steps = worker.body.steps
+  const owned = managed(worker.returns)
+
+  worker.body.steps = []
+
+  for step of steps
+    if step.op !== "return"
+      mut worker.body.steps.push(step)
+
+      continue
+    end
+
+    const word = step.args[0]
+
+    if controlled
+      if owned
+        watch(mut worker, word)
+      end
+
+      effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
+
+      if owned
+        forget(mut worker, word)
+      end
+    end
+
+    if worker.returns !== "void"
+      store(mut worker, "out", word)
+    end
+
+    exitCode(mut worker, "0")
+  end
+end
+
 export func closeGroup(mut s: State, mut worker: State, group: Group)
-  let kind = worker.result.kind
+  const controlled = group.controls.signal !== ""
 
-  if group.controls.signal !== ""
-    effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
+  let kind = worker.returns
+
+  if kind !== ""
+    publishReturns(mut worker, controlled)
+  else
+    kind = worker.result.kind
+
+    if controlled
+      effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
+    end
+
+    if kind !== "void"
+      keep(mut worker, worker.result)
+      store(mut worker, "out", worker.result.code)
+    end
+
+    exitCode(mut worker, "0")
   end
-
-  if kind !== "void"
-    keep(mut worker, worker.result)
-    store(mut worker, "out", worker.result.code)
-  end
-
-  exitCode(mut worker, "0")
 
   const inputs = packCaptures(
     mut s, mut worker, group.name + "_inputs", group.input, group.controls.signal

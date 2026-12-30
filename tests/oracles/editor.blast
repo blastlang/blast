@@ -489,6 +489,58 @@ func completeAt(uri: text, version: int, source: text, line: int, column: int)
   request(version + 1, "textDocument/completion", {textDocument: {uri}, position})
 end
 
+func blockCompletions()
+  const uri = "untitled:Blocks"
+
+  start(true)
+
+  open(uri, `const prefix = "#"
+
+const rows = ["42"].map do |raw, i|
+  const number = int(raw)
+
+  return prefix + text(number + i)
+end
+
+printJSON(rows)`)
+
+  locate(20, uri, 3, 22)
+  locate(21, uri, 5, 11)
+  hover(22, uri, 5, 32)
+  hover(23, uri, 8, 11)
+
+  completeAt(uri, 2, "const ids = [\"a\"].map do |raw|\n  return raw.tr", 1, 15)
+
+  completeAt(
+    uri,
+    3,
+    "const ids = await parallel([\"a\": 1]) do |value, key|\n  return key.tr",
+    1,
+    15
+  )
+
+  completeAt(uri, 4, "const check = do |n: int|\n  return n.od", 1, 13)
+  close(uri)
+  done()
+end
+
+func checkBlockCompletions(rows: JSON[])
+  const uri = "untitled:Blocks"
+
+  require(rows.length === 14, "Unexpected callback response count.")
+  initialized(rows[0])
+  diagnostics(rows[1], uri, 1, 0)
+  definition(result(rows[2], 20), uri, span(2, 28, 31))
+  definition(result(rows[3], 21), uri, span(0, 6, 12))
+  require(result(rows[4], 22).contents.value.text() === "i: int", "Missing index type.")
+  require(result(rows[5], 23).contents.value.text() === "rows: text[]", "Missing block result.")
+  require(labels(result(rows[7], 3)) === ["trim"], "Missing query input.")
+  require(labels(result(rows[9], 4)) === ["trim"], "Missing worker key.")
+  require(labels(result(rows[11], 5)) === ["odd?"], "Missing function input.")
+  diagnostics(rows[12], uri, 4, 0)
+  finished(rows[13])
+end
+
 func caseCompletions()
   const uri = "untitled:Cases"
 
@@ -1396,6 +1448,12 @@ else if args[1] === "offsets"
     offsets()
   else
     checkOffsets(replies())
+  end
+else if args[1] === "blocks"
+  if args[0] === "send"
+    blockCompletions()
+  else
+    checkBlockCompletions(replies())
   end
 else if args[1] === "cases"
   if args[0] === "send"

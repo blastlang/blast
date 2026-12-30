@@ -372,7 +372,10 @@ func effect(mut s: State, terminator: text)
 
   if endsStatement(s.src.cursor) && terminator === ";" && !assignmentOperator(op)
     const last = s.src.cursor.tokens[s.src.cursor.pos - 1].raw
-    const blockCall = last === "}" && (start.raw === "await" || target.kind === "void")
+
+    const blockCall = (last === "}" || last === "end") &&
+      (start.raw === "await" || target.kind === "void")
+
     const actions = dispatch && last === "end" && target.kind === "void"
 
     if dispatch && last === "end" && !actions
@@ -1334,9 +1337,24 @@ func exitStatement(mut s: State, t: Token)
   let word = "0"
 
   if endsStatement(s.src.cursor)
+    if s.returns === "#infer"
+      s.returns = "void"
+    end
+
     requireType(t, "void", s.returns)
   else
-    directValue(mut s, s.returns)
+    const infer = s.returns === "#infer"
+
+    directValue(mut s, infer ? "" : s.returns)
+
+    if infer
+      if s.result.kind === "nil"
+        complain(t, "BLAST_FUNCTION Give the block an optional result type before returning nil.")
+      end
+
+      s.returns = s.result.kind
+    end
+
     requireType(t, s.result.kind, s.returns)
 
     if s.result.kind === "void"
@@ -1498,6 +1516,12 @@ func tryStatement(mut s: State, at: Token)
   end
 
   let exits = !h.statuses.has?("0")
+
+  // Only one protected callback can deliver a return value. Its type
+  // is now known even if the first return was inside the catch.
+  if h.statuses.has?("1") && managed(s.returns)
+    bind(mut s, at, "#result" + h.tag, s.returns, false, true, h.result)
+  end
 
   if peek(s.src.cursor) === "finally"
     advance(mut s.src.cursor)
