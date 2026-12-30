@@ -126,6 +126,7 @@ fi
 /bin/sh tests/check-codegen.sh
 /bin/sh tests/check-debug.sh
 /bin/sh tests/check-calendar.sh
+/bin/sh tests/check-statistics.sh
 ./blast test --mutate --json bench/frames.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"

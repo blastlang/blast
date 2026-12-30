@@ -1,0 +1,116 @@
+import "std:io" { fail, readText }
+import "std:math" { abs, sqrt }
+import "std:statistics" { Observation, LinearFit, fitLine }
+
+type Reference
+  slope: float
+  intercept: float
+  slopeError: float
+  interceptError: float
+  residualDeviation: float
+  squaredError: float
+  rSquared: float
+end
+
+func compare(name: text, fit: LinearFit, target: Reference)
+  const labels = [
+    "slope", "intercept", "slopeError", "interceptError", "residualDeviation",
+    "squaredError", "rSquared"
+  ]
+
+  const values = [
+    fit.slope, fit.intercept, fit.slopeError, fit.interceptError,
+    fit.residualDeviation, fit.squaredError, fit.rSquared ?? -1f
+  ]
+
+  const expected = [
+    target.slope, target.intercept, target.slopeError, target.interceptError,
+    target.residualDeviation, target.squaredError, target.rSquared
+  ]
+
+  let worst = 0f
+  let field = ""
+
+  for i in values
+    const error = abs((values[i] - expected[i]) / expected[i])
+
+    if error > 1e-11f
+      fail(`${name} ${labels[i]} expected ${expected[i]}, got ${values[i]}.`)
+    end
+
+    if error > worst
+      worst = error
+      field = labels[i]
+    end
+  end
+
+  printJSON({name, count: fit.count, worstRelativeError: worst, field, fit})
+end
+
+// Consecutive triplets of residuals have zero sum and zero first moment.
+// Neither coefficient changes. Each triplet adds six to the error sum.
+func translated()
+  const base = 1_000_000_000_000f
+  const pattern = [1f, -2f, 1f]
+
+  const points = (0..<30_000).map { |i|
+    Observation(x: base + float(i), y: 4f + 1.25f * float(i) + pattern[i % 3])
+  }
+
+  const fit = fitLine(points)
+  const n = 30_000f
+  const center = base + 14_999.5f
+  const spread = n * (n * n - 1f) / 12f
+  const deviation = sqrt(60_000f / (n - 2f))
+  const explained = 1.5625f * spread
+
+  if fit.count !== 30_000 || abs(fit.predict(base + 8f) - 14f) > 1e-10f
+    fail("The translated line lost its local prediction.")
+  end
+
+  compare("translated", fit, Reference(
+    slope: 1.25f, intercept: 4f - 1.25f * base,
+    slopeError: deviation / sqrt(spread),
+    interceptError: deviation * sqrt(1f / n + center * center / spread),
+    residualDeviation: deviation, squaredError: 60_000f,
+    rSquared: explained / (explained + 60_000f)
+  ))
+end
+
+// NIST StRD, Norris, Calibration of Ozone Monitors. Use just the input
+// observations from a local Norris.dat. Its columns are ordered y, x.
+func norris(path: text)
+  let points: Observation[] = []
+  let data = false
+
+  for line of readText(path).lines()
+    const parts = line.split()
+
+    if parts.length === 3 && parts[0] === "Data:" && parts[1] === "y" && parts[2] === "x"
+      data = true
+    else if data && !parts.empty?
+      if parts.length !== 2
+        fail("Expected two Norris columns.")
+      end
+
+      mut points.push(Observation(x: float(parts[1]), y: float(parts[0])))
+    end
+  end
+
+  if points.length !== 36
+    fail("Expected all 36 Norris observations.")
+  end
+
+  compare("Norris", fitLine(points), Reference(
+    slope: 1.00211681802045f, intercept: -0.262323073774029f,
+    slopeError: 0.000429796848199937f, interceptError: 0.232818234301152f,
+    residualDeviation: 0.884796396144373f, squaredError: 26.6173985294224f,
+    rSquared: 0.999993745883712f
+  ))
+end
+
+if args.empty?
+  translated()
+else
+  norris(args[0])
+end

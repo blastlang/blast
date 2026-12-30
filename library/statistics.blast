@@ -1,0 +1,247 @@
+import "std:math" { abs, hypot, sqrt }
+
+// Keep the small part lost to rounding when combining unequal terms.
+type Sum
+  main: float = 0f
+  correction: float = 0f
+
+  mut func add(n: float)
+    const next = this.main + n
+
+    if abs(this.main) >= abs(n)
+      this.correction += (this.main - next) + n
+    else
+      this.correction += (n - next) + this.main
+    end
+
+    this.main = next
+  end
+
+  func value(): float
+    return this.main + this.correction
+  end
+end
+
+// Subtract a nearby origin before scaling so spacing survives translation.
+// When the range crosses zero, subtracting an endpoint could overflow.
+type Axis
+  origin: float
+  scale: float
+  center: float = 0f
+
+  func relative(n: float): float
+    return (n - this.origin) / this.scale
+  end
+
+  func delta(n: float): float
+    return this.relative(n) - this.center
+  end
+
+  func average(): float
+    return this.origin + this.scale * this.center
+  end
+end
+
+func axis(low: float, high: float): Axis
+  if low === high
+    return Axis(origin: low, scale: 1f)
+  else if low >= 0f
+    return Axis(origin: low, scale: high - low)
+  else if high <= 0f
+    return Axis(origin: high, scale: high - low)
+  end
+
+  return Axis(origin: 0f, scale: high > -low ? high : -low)
+end
+
+func normalized(values: float[]): Axis
+  if values.empty?
+    throw "Expected at least one observation."
+  end
+
+  let low = values[0]
+  let high = low
+
+  for value of values
+    if value < low
+      low = value
+    else if value > high
+      high = value
+    end
+  end
+
+  let result = axis(low, high)
+  let total = Sum()
+
+  for value of values
+    mut total.add(result.relative(value))
+  end
+
+  result.center = total.value() / float(values.length)
+
+  return result
+end
+
+export func mean(values: float[]): float
+  return normalized(values).average()
+end
+
+export func sampleDeviation(values: float[]): float
+  if values.length < 2
+    throw "Sample deviation needs at least two observations."
+  end
+
+  const x = normalized(values)
+
+  let total = Sum()
+
+  for value of values
+    const delta = x.delta(value)
+
+    mut total.add(delta * delta)
+  end
+
+  return sqrt(total.value() / float(values.length - 1)) * x.scale
+end
+
+export type Observation
+  x: float
+  y: float
+end
+
+export type LinearFit
+  count: int
+  slope: float
+  intercept: float
+  slopeError: float
+  interceptError: float
+  residualDeviation: float
+  squaredError: float
+  rSquared: float?
+
+  private predictor: Axis
+  private response: Axis
+
+  func predict(x: float): float
+    if this.slope === 0f
+      return this.response.average()
+    end
+
+    const origin = this.predictor.origin
+
+    if (x < 0f && origin > 0f) || (x > 0f && origin < 0f)
+      return this.intercept + x * this.slope
+    end
+
+    // Center before multiplying, without dividing a distant point by
+    // a tiny training range. A translated predictor keeps its low bits.
+    const centered = (x - origin) - this.predictor.scale * this.predictor.center
+
+    return this.response.average() + this.slope * centered
+  end
+end
+
+// Combine opposite scales first. Equal, tiny axis ranges can still
+// describe an ordinary finite slope.
+func rescale(value: float, numerator: float, denominator: float): float
+  if (abs(value) <= 1f && numerator >= 1f) || (abs(value) >= 1f && numerator <= 1f)
+    return value * numerator / denominator
+  end
+
+  return value * (numerator / denominator)
+end
+
+// Scale the centered coordinates separately. Form residuals directly,
+// avoiding cancellation in the difference between two sums of squares.
+export func fitLine(points: Observation[]): LinearFit
+  const count = points.length
+
+  if count < 3
+    throw "A fitted line with error estimates needs at least three observations."
+  end
+
+  let lowX = points[0].x
+  let highX = lowX
+  let lowY = points[0].y
+  let highY = lowY
+
+  for point of points
+    if point.x < lowX
+      lowX = point.x
+    else if point.x > highX
+      highX = point.x
+    end
+
+    if point.y < lowY
+      lowY = point.y
+    else if point.y > highY
+      highY = point.y
+    end
+  end
+
+  if lowX === highX
+    throw "A fitted line needs at least two distinct predictor values."
+  end
+
+  let x = axis(lowX, highX)
+  let y = axis(lowY, highY)
+  let sumX = Sum()
+  let sumY = Sum()
+
+  for point of points
+    mut sumX.add(x.relative(point.x))
+    mut sumY.add(y.relative(point.y))
+  end
+
+  x.center = sumX.value() / float(count)
+  y.center = sumY.value() / float(count)
+
+  let xx = Sum()
+  let xy = Sum()
+  let yy = Sum()
+
+  for point of points
+    const dx = x.delta(point.x)
+    const dy = y.delta(point.y)
+
+    mut xx.add(dx * dx)
+    mut xy.add(dx * dy)
+    mut yy.add(dy * dy)
+  end
+
+  const gradient = xy.value() / xx.value()
+
+  let residuals = Sum()
+
+  for point of points
+    const error = y.delta(point.y) - gradient * x.delta(point.x)
+
+    mut residuals.add(error * error)
+  end
+
+  const squares = residuals.value()
+  const deviation = sqrt(squares / float(count - 2)) * y.scale
+  const slope = rescale(gradient, y.scale, x.scale)
+
+  if gradient !== 0f && slope === 0f
+    throw "The fitted slope is too small to represent."
+  end
+
+  const intercept = y.average() - x.average() * slope
+  const slopeError = deviation / sqrt(xx.value()) / x.scale
+  const interceptError = hypot(deviation / sqrt(float(count)), x.average() * slopeError)
+
+  let rSquared: float? = nil
+
+  if yy.value() > 0f
+    const correlation = xy.value() / sqrt(xx.value()) / sqrt(yy.value())
+
+    rSquared = squares === 0f || abs(correlation) >= 1f ? 1f : correlation * correlation
+  end
+
+  return LinearFit(
+    count, slope, intercept, slopeError, interceptError, residualDeviation: deviation,
+    squaredError: squares * y.scale * y.scale, rSquared,
+    predictor: x, response: y
+  )
+end
