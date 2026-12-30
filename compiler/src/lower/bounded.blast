@@ -13,6 +13,7 @@ import "../ir/builder" {
   exitCode,
   unreachable
 }
+import "../ir/flow" { reachableEnds }
 import "../ir/program" { Routine, Unit, routine, emptyUnit }
 import "../project/modules" { Source }
 import "../syntax/cursor" { need, token }
@@ -142,19 +143,21 @@ func scalarBody(src: Source, decls: Decl[], item: Decl, config: Options): Routin
   block(mut s)
   need(mut s.src.cursor, "end")
 
-  if !s.exits || s.src.cursor.pos !== item.finish
-    complain(item.token, "BLAST_RETURN Every path through " + item.name + " must return a value.")
-  end
-
-  if s.unit.data.length !== 0 || s.unit.routines.length !== 0 || s.threaded || s.measured
-    refuse(item.token, "This calculation requested a runtime capability.")
-  end
+  const fallback = s.body.steps.length
 
   unreachable(mut s)
   mark(mut s, "invalidOutput")
   exitCode(mut s, "1")
   mark(mut s, "invalidBool")
   exitCode(mut s, "4")
+
+  if s.src.cursor.pos !== item.finish || (!s.exits && reachableEnds(s.body).contains?(fallback))
+    complain(item.token, "BLAST_RETURN Every path through " + item.name + " must return a value.")
+  end
+
+  if s.unit.data.length !== 0 || s.unit.routines.length !== 0 || s.threaded || s.measured
+    refuse(item.token, "This calculation requested a runtime capability.")
+  end
 
   return s.body
 end

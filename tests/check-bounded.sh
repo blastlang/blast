@@ -104,6 +104,8 @@ reject() {
   grep -qF '"code":"'"${2:-BLAST_BOUNDED}"'"' "$work/error" || { cat "$work/error" >&2; exit 1; }
 }
 reject 'export func f(a:int):int while (true) return a; end return 0; end'
+reject 'export func f(a:int):int if (false) return a; end end' BLAST_RETURN
+reject 'export func f(a:bool):int if (a) return 3; end end' BLAST_RETURN
 reject 'export func f(a:int):int return f(a); end'
 reject 'export func f(a:int):int return int("4"); end'
 reject 'export func f(a:int):int return a / 2; end'

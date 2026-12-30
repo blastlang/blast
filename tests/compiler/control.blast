@@ -1,0 +1,133 @@
+import "std:perf" { liveObjects, managedBytes }
+
+func zero?(values: int[]): bool
+  let i = 0
+
+  while true
+    if i === values.length
+      return false
+    end
+
+    if values[i] === 0
+      return true
+    end
+
+    i += 1
+  end
+end
+
+func seek(skip: bool): int
+  let n = 0
+
+  while true
+    while skip
+      n += 1
+
+      break
+    end
+
+    if false
+      break
+    end
+
+    return n
+  end
+end
+
+func finished(): int
+  if true
+    return 7
+  end
+end
+
+func nested(limit: int, mut trail: int[]): text
+  let i = 0
+
+  while true
+    i += 1
+
+    try
+      try
+        if i <= limit
+          throw "again"
+        end
+
+        return "done " + text(i)
+      catch error
+        if error.message === "again"
+          continue
+        end
+
+        throw error
+      finally
+        mut trail.push(i)
+      end
+    finally
+      mut trail.push(-i)
+    end
+  end
+end
+
+func guarded(n: int): int
+  try
+    while true
+      if n < 0
+        throw "negative"
+      end
+
+      return n
+    end
+  catch
+    return 0
+  end
+end
+
+func recover(override: bool): int
+  while true
+    try
+      throw "stop"
+    catch
+      break
+    finally
+      if override
+        return 42
+      end
+    end
+  end
+
+  return 11
+end
+
+test "a literal loop may return at its own boundary" do
+  expect(zero?([])).toEqual(false)
+  expect(zero?([3, 1, 0])).toEqual(true)
+  expect(zero?([3, 1, -1])).toEqual(false)
+  expect(zero?([0])).toEqual(true)
+  expect(seek(true)).toEqual(1)
+  expect(seek(false)).toEqual(0)
+  expect(finished()).toEqual(7)
+end
+
+test "continue and return run every enclosing cleanup exactly once" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    let trail: int[] = []
+
+    const result = nested(2, mut trail)
+
+    expect(result).toEqual("done 3")
+    expect(trail).toEqual([1, -1, 2, -2, 3, -3])
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a loop inside a handler and a handler inside a loop keep their own exits" do
+  expect(guarded(17)).toEqual(17)
+  expect(guarded(-9)).toEqual(0)
+  expect(recover(false)).toEqual(11)
+  expect(recover(true)).toEqual(42)
+end

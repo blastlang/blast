@@ -8,6 +8,10 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test --mutate --json tests/compiler/control.blast > "$work/control.json"
+for value in true false; do
+  grep -Fq '"name":"zero?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/control.json"
+done
 ./blast test tests/compiler/reductions.blast
 ./blast test tests/compiler/sorting.blast
 

@@ -4,6 +4,7 @@ import "./builder" {
   State, Loop, bind, state, finish, stringConstant, site, slot, stack, op, effect,
   invoke, store, jump, mark, branchTo, exitCode, unreachable, releaseAt, releaseTo
 }
+import "./flow" { reachableEnds }
 import "./program" { routine, merge }
 
 // A protected callback returns a control-flow status. The return value
@@ -14,6 +15,7 @@ export type Handler
   result: text
   error: text
   depth: int
+  statuses: bool[by text] = []
 end
 
 export func setup(mut s: State, at: Token, mut h: Handler)
@@ -148,7 +150,7 @@ export func beginHandler(mut s: State, mut worker: State, at: Token, name: text,
   end
 end
 
-export func endHandler(mut s: State, mut worker: State, h: Handler, at: Token)
+export func endHandler(mut s: State, mut worker: State, mut h: Handler, at: Token)
   const name = worker.body.name
 
   exitCode(mut worker, "0")
@@ -158,6 +160,17 @@ export func endHandler(mut s: State, mut worker: State, h: Handler, at: Token)
   exitCode(mut worker, "3")
   mark(mut worker, "leaveBlock")
   exitCode(mut worker, "4")
+
+  // The callback only returns literal control codes. Keep both try and
+  // catch outcomes so resume cannot invent a break from an enclosing loop.
+  for i of reachableEnds(worker.body)
+    const last = worker.body.steps[i]
+
+    if last.op === "return"
+      mut h.statuses.setAt(last.args[0], true)
+    end
+  end
+
   finish(mut worker)
   joinWorker(mut s, worker)
 
@@ -213,7 +226,7 @@ export func resume(mut s: State, h: Handler, at: Token)
 
   const status = s.reg
 
-  if s.returns !== ""
+  if s.returns !== "" && h.statuses.has?("1")
     op(mut s, "eq", [status, "1"])
     branchTo(mut s, s.reg, "return" + h.tag, "continue" + h.tag)
     mark(mut s, "return" + h.tag)
@@ -236,12 +249,17 @@ export func resume(mut s: State, h: Handler, at: Token)
     const loop = s.loops[i - 1]
 
     if !loop.isBlock
-      transfer(mut s, status, h.tag, "2", loop.exit, loop.depth)
-      transfer(mut s, status, h.tag, "3", loop.step, loop.depth)
+      if h.statuses.has?("2")
+        transfer(mut s, status, h.tag, "2", loop.exit, loop.depth)
+      end
+
+      if h.statuses.has?("3")
+        transfer(mut s, status, h.tag, "3", loop.step, loop.depth)
+      end
     end
   end
 
-  while i > 0
+  while i > 0 && h.statuses.has?("4")
     i -= 1
 
     const outer = s.loops[i]
@@ -251,5 +269,10 @@ export func resume(mut s: State, h: Handler, at: Token)
 
       break
     end
+  end
+
+  if !h.statuses.has?("0")
+    unreachable(mut s)
+    mark(mut s, "afterTry" + h.tag)
   end
 end

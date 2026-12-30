@@ -32,6 +32,26 @@ print(laps.sum)
 
 Use `of` to walk values and `in` to walk indexes or table keys. `laps.each do |seconds, i|` gives you both. The [range tests](../tests/compiler/ranges.blast) cover empty ranges, early exits and integer limits.
 
+A function that promises a value cannot reach its closing `end` without returning one. A `while true` loop can return from inside the loop.
+
+```blast
+func completed(laps: int[]): int
+  let count = laps.length
+
+  while true
+    if count === 0 || laps[count - 1] !== 0
+      return count
+    end
+
+    count -= 1
+  end
+end
+
+print(completed([73, 75, 77, 0, 0]))
+```
+
+This prints `3` after skipping trailing zeros. A reachable `break` needs a return after the loop if execution could then reach the end of the function. A `break` in an inner loop only leaves that loop. Blast checks the types of both branches even when one condition is a literal. See the [control flow tests](../tests/compiler/control.blast) for examples with `try` and `finally`.
+
 ## Named arguments and defaults
 
 Give an argument its parameter name when a bare number or Boolean would be hard to read. Keep obvious arguments positional. For example, the [digit classifier](../examples/digits.blast) calls `display().predict(input, limit: 65_536)`.

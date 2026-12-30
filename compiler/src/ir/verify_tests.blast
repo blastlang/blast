@@ -1,4 +1,5 @@
 import "./program" { Data, Instruction, Slot, Routine, Unit, routine, emptyUnit }
+import "./flow" { reachableEnds }
 import "./verify" { verify }
 
 export func problem(fn: Routine): text
@@ -112,6 +113,23 @@ test "every path to a use must pass through the definition" do
           label("skip"), edge(other), label("use"), finish()
         ]
 
+        // A simple path through these four blocks visits write and skip
+        // at most once each, even if either has a back edge.
+        const writeReached = start.contains?("write") ||
+          (start.contains?("skip") && other.contains?("write"))
+
+        const skipReached = start.contains?("skip") ||
+          (start.contains?("write") && assigned.contains?("skip"))
+
+        const useReached = direct || (writeReached && assigned.contains?("use")) ||
+          (skipReached && other.contains?("use"))
+
+        const ends = reachableEnds(fn)
+
+        expect(ends.contains?(0)).toEqual(true)
+        expect(ends.contains?(3)).toEqual(writeReached)
+        expect(ends.contains?(5)).toEqual(skipReached)
+        expect(ends.contains?(7)).toEqual(useReached)
         expect(problem(fn)).toEqual(missing ? badValue() : "")
 
         fn.slots = [Slot(name: "slot", words: 1)]
@@ -189,6 +207,7 @@ test "long control flow uses an explicit traversal stack" do
   end
 
   mut fn.steps.push(finish())
+  expect(reachableEnds(fn).length).toEqual(1001)
   expect(problem(fn)).toEqual("")
 end
 

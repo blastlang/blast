@@ -1231,7 +1231,7 @@ func exitStatement(mut s: State, t: Token)
   s.serial += 1
 end
 
-func protectedBody(mut s: State, h: Handler, at: Token)
+func protectedBody(mut s: State, mut h: Handler, at: Token)
   const name = s.prefix + at.raw + "_" + h.tag
 
   let worker = state(s.src, s.decls, name + "_", s.options)
@@ -1251,18 +1251,14 @@ func protectedBody(mut s: State, h: Handler, at: Token)
 
   beginHandler(mut s, mut worker, at, name, binding)
   block(mut worker)
-  endHandler(mut s, mut worker, h, at)
-
-  s.exits = worker.exits
+  endHandler(mut s, mut worker, mut h, at)
 end
 
 func tryStatement(mut s: State, at: Token)
   let h = Handler(tag: "", escape: "", result: "", error: "", depth: 0)
 
   setup(mut s, at, mut h)
-  protectedBody(mut s, h, at)
-
-  let exits = s.exits
+  protectedBody(mut s, mut h, at)
 
   const catches = peek(s.src.cursor) === "catch"
 
@@ -1270,13 +1266,12 @@ func tryStatement(mut s: State, at: Token)
     instruction(mut s, "load", [h.error])
     branchTo(mut s, s.reg, "catch" + h.tag, "finally" + h.tag)
     mark(mut s, "catch" + h.tag)
-    protectedBody(mut s, h, token(s.src.cursor))
-
-    exits = exits && s.exits
-
+    protectedBody(mut s, mut h, token(s.src.cursor))
     jump(mut s, "finally" + h.tag)
     mark(mut s, "finally" + h.tag)
   end
+
+  let exits = !h.statuses.has?("0")
 
   if peek(s.src.cursor) === "finally"
     advance(mut s.src.cursor)
