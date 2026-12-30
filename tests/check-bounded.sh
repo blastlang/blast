@@ -47,7 +47,10 @@ awk '
       for (i=4;i<=NF;i++) args=args "int64_t, "
       print "  extern int blast_" $1 "(" args "void *);"
     }
-    if (arity[$1]!=NF-3) exit 2
+    if (arity[$1]!=NF-3) {
+      print "Inconsistent argument count for " $1 " in vector " NR > "/dev/stderr"
+      exit 2
+    }
     addr=($3=="null"?"NULL":"out")
     result=($3=="unchanged" || $3=="null"?"sentinel":integer($3))
     print "  memset(storage, 0xa5, sizeof storage);"
@@ -61,7 +64,7 @@ awk '
     print "  if (memcmp(storage, expected, sizeof storage)) return " NR ";"
   }
   END {
-    if (NR<74 || NR>254) exit 3
+    if (NR<95 || NR>254) exit 3
     print "  return 0;\n}"
   }
 ' tests/oracles/bounded.txt > "$work/driver.c"
@@ -111,6 +114,9 @@ reject 'export func f(a:bool):int if (a) return 3; end end' BLAST_RETURN
 reject 'export func f(a:int):int return f(a); end'
 reject 'export func f(a:int):int return int("4"); end'
 reject 'export func f(a:int):int return a / 2; end'
+reject 'export func f(a:int):bool return a.ms.negative?; end'
+reject 'export func f(a:int):bool return a.any?; end'
+reject 'export func f(a:bool):bool return a.even?; end' BLAST_TYPE
 reject 'export func f(a:int):int const r = 0..a; return a; end'
 reject 'export func f(a:int):int return match a 3 => 1 end end' BLAST_MATCH
 reject 'export func f(a:int):int return match a 0 => throw "empty"; _ => a end end'

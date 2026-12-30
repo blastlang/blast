@@ -1,0 +1,117 @@
+import "std:bits" { floatFromBits }
+import "std:perf" { heapAllocs, liveObjects }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+export func questions(n: int): bool[]
+  return [n.negative?, n.zero?, n.positive?, n.even?, n.odd?, n.powerOfTwo?]
+end
+
+func aligned?(size: int)
+  return size.even? && size.powerOfTwo?
+end
+
+func parity(n: int?): bool?
+  return n?.even?
+end
+
+func sign(amount: decimal?): bool?
+  return amount?.positive?
+end
+
+test "integer questions include both endpoints and negative odd values" do
+  expect(questions(low)).toEqual([true, false, false, true, false, false])
+  expect(questions(-3)).toEqual([true, false, false, false, true, false])
+  expect(questions(0)).toEqual([false, true, false, true, false, false])
+  expect(questions(1)).toEqual([false, false, true, false, true, true])
+  expect(questions(2)).toEqual([false, false, true, true, false, true])
+  expect(questions(high)).toEqual([false, false, true, false, true, false])
+
+  const values = [low, -3, -2, 0, 1, 2, 5, 6, high]
+
+  expect(values.select { |n| n.odd? }).toEqual([-3, 1, 5, high])
+  expect(values.select { |n| n.even?() }).toEqual([low, -2, 0, 2, 6])
+  expect(-3.negative?).toEqual(true)
+  expect((-3).odd?).toEqual(true)
+  expect(0x10.powerOfTwo?).toEqual(true)
+  expect(-9223372036854775808.powerOfTwo?).toEqual(false)
+end
+
+test "a power of two has one positive bit, including one itself" do
+  expect((0..17).select { |n| n.powerOfTwo? }).toEqual([1, 2, 4, 8, 16])
+  expect(aligned?(1)).toEqual(false)
+  expect(aligned?(2)).toEqual(true)
+  expect(aligned?(6)).toEqual(false)
+
+  let n = 1
+
+  62.times do
+    n += n
+
+    expect(n.powerOfTwo?).toEqual(true)
+    expect((-n).powerOfTwo?).toEqual(false)
+    expect((n + 1).powerOfTwo?).toEqual(false)
+    expect((n - 1).powerOfTwo?).toEqual(n === 2)
+  end
+
+  expect(n).toEqual(4611686018427387904)
+end
+
+test "floating point sign includes subnormals and one zero" do
+  const values = [-1e308f, -5e-324f, -0f, floatFromBits(low), 0f, floatFromBits(1), 1e308f]
+
+  expect(values.select { |x| x.negative? }).toEqual([-1e308f, -5e-324f])
+  expect(values.count { |x| x.zero? }).toEqual(3)
+  expect(values.select { |x| x.positive? }).toEqual([5e-324f, 1e308f])
+  expect((-1f * 0f).negative?).toEqual(false)
+  expect(-0f.zero?).toEqual(true)
+end
+
+test "exact signs preserve dimensions, fractional values and missing results" do
+  expect(parity(nil)).toEqual(nil)
+  expect(parity(-1)).toEqual(false)
+  expect(parity(low)).toEqual(true)
+  expect(sign(nil)).toEqual(nil)
+  expect(sign(-0.0)).toEqual(false)
+  expect(sign(0.0001)).toEqual(true)
+  expect((-1 / 8).negative?).toEqual(true)
+  expect((0.3 - 0.2 - 0.1).zero?).toEqual(true)
+  expect((-1.ms / 10).negative?).toEqual(true)
+  expect(1.mm.positive?).toEqual(true)
+  expect(-1.hz.negative?).toEqual(true)
+  expect((36.kmh - 10.mps).zero?).toEqual(true)
+  expect((2.m * 3.m).positive?).toEqual(true)
+  expect((-5.mps / 2.s).negative?).toEqual(true)
+end
+
+test "temporary fractions are released after each question" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    const n = i - 32
+
+    expect((n.ms - 1.ms).positive?).toEqual(i > 33)
+    expect((n / 2).negative?).toEqual(i < 32)
+    expect((n * 0.1).zero?).toEqual(i === 32)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "scalar predicates need no managed allocation" do
+  const before = heapAllocs()
+
+  let count = 0
+
+  for i of -128..128
+    if i.positive? && i.even? && i.powerOfTwo?
+      count += 1
+    end
+  end
+
+  const allocated = heapAllocs() - before
+
+  expect(count).toEqual(7)
+  expect(allocated).toEqual(0)
+end

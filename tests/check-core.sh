@@ -124,6 +124,10 @@ BLAST_DIAGNOSTICS=editor "$work/layouts"
 ./blast test tests/compiler/url.blast
 ./blast test tests/compiler/ranges.blast
 ./blast test tests/compiler/floats.blast
+./blast test --mutate --json tests/compiler/questions.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"aligned?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/ordering.blast > "$work/report"
 for name in 'earlier?' 'Window.includes?'; do
   for value in true false; do
@@ -160,7 +164,7 @@ for value in true false; do
   grep -Fq '"name":"affordable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json compiler/src/check/patterns.blast > "$work/report"
-for name in apart coversValues exact optional; do
+for name in apart coversValues exact numericKind optional; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

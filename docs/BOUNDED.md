@@ -29,6 +29,8 @@ One self-contained file can define multiple exported functions. Each accepts at 
 
 Use [`match`](SYNTAX.md#matching-ordinary-values) for integers and Booleans. Integer ranges in patterns compile to comparisons. Each nested `match` counts as one branch level. Guards run only for matching patterns. See [`band`](../tests/compiler/bounded.blast) for a guarded remainder and nested Boolean decision.
 
+The [integer predicates](SYNTAX.md#numeric-predicates) compile to scalar instructions. For example, `return size.powerOfTwo?` checks whether a buffer size is a positive power of two. It returns false for zero and every negative input, including the smallest signed integer.
+
 Private module constants may hold an `int` or `bool`. Their values go directly into the calculation. Only functions appear in the exported ABI.
 
 Generic functions, imports, calls, recursion, loops, heap values, decimal arithmetic, global scripts and test blocks belong in hosted files. The compiler rejects type parameters even when the function body leaves them unused. The [telemetry harness](../bench/telemetry.blast) imports the same calculation for higher-level testing. The [native caller](../tests/check-bounded.sh) also executes the actual exported object against [separate vectors](../tests/oracles/bounded.txt).

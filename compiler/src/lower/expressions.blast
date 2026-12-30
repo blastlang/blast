@@ -22,6 +22,7 @@ import "../check/members" {
   jsonMethods,
   jsonQuestions,
   members,
+  numericQuestions,
   rangeProperties,
   textMethods
 }
@@ -40,7 +41,7 @@ import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
   declared as callSignature, indexed as indexCall, intrinsic, provided, requested
 }
-import "../check/numbers" { exact, literalRatio }
+import "../check/numbers" { exact, literalRatio, numericKind }
 import "../check/symbols" {
   Decl,
   Variant,
@@ -62,7 +63,14 @@ import "../ir/slices" { checkIndex, requireIndex, slice }
 import "../ir/records" { defaultValue, required, scalar }
 import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
-import "../ir/arithmetic" { numeric, convertFloat, literalNumber, quantity, fraction }
+import "../ir/arithmetic" {
+  numeric,
+  numericQuestion,
+  convertFloat,
+  literalNumber,
+  quantity,
+  fraction
+}
 import "../ir/builder" {
   take, watch, watchSlot, forget, State, state,
   Value,
@@ -2857,9 +2865,28 @@ export func method(mut s: State, base: Value, changes: bool)
 
   const t = token(s.src.cursor)
   const name = identifier(s.src.cursor)
+  const number = numericKind(base.kind)
 
-  if changes && (base.kind === "text" || base.kind === "bytes" || element(base.kind) !== "")
+  if changes &&
+    (number || base.kind === "text" || base.kind === "bytes" || element(base.kind) !== "")
     complain(t, "BLAST_MUT Remove mut before this read-only method.")
+  end
+
+  if number
+    const names = numericQuestions(base.kind)
+
+    if !names.contains?(name)
+      misspelled(t, "BLAST_TYPE", "Unknown method " + name + " on " + base.kind + ".", names)
+    end
+
+    noArguments(mut s)
+    numericQuestion(mut s, base, name)
+
+    if s.options.indexed
+      mut s.references.push(variable(t, nil, "bool"))
+    end
+
+    return
   end
 
   if name === "get" && (
@@ -3438,7 +3465,10 @@ func callsMethod(s: State, kind: text): bool
     return false
   end
 
-  return endsWith(field, "?")
+  // A missing question mark should offer the predicate instead of
+  // treating a name like "even" as a metric unit.
+  return endsWith(field, "?") ||
+    (numericKind(kind) && numericQuestions(kind).contains?(field + "?"))
 end
 
 func rangeMember(mut s: State, base: Value)

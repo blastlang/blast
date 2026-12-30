@@ -169,6 +169,12 @@ x4a2
 [0,2,4,-1]
 [-1]
 [0,1,2]
+[true,false,false,true,false,false]
+[false,false,true,false,true,true]
+[false,false,true,false,true,false]
+sample
+true
+[true,true,true,true]
 0
 RESULT
 

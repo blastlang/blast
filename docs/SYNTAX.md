@@ -214,6 +214,21 @@ Integer division with `/` produces an exact decimal. A nonterminating result nee
 
 Mixing `float` with an exact number in arithmetic requires a conversion. `float(0.1)` rounds to binary64. Converting an integer with `float(n)` requires an exact representation. `int(x)` requires a whole, in-range float. See [numeric limits](../library/README.md#numbers) and [fit a line](../examples/fit.blast).
 
+### Numeric predicates
+
+`zero?`, `negative?` and `positive?` work on integers, decimals, floats and quantities. You can ask about a duration without spelling out a unit for zero.
+
+```blast
+const sizes = [-2, 0, 1, 3, 4, 8]
+const delay = 1.s - 1000.ms
+
+printJSON(sizes.select { |n| n.powerOfTwo? })
+printJSON(sizes.select { |n| n.odd? })
+print(delay.zero?)
+```
+
+This prints `[1,4,8]`, `[1,3]` and `true`. Integers also have `even?`. Zero is even. A power of two must be positive, so `1` qualifies and `-2` does not. For an optional integer, `size?.even?` returns `nil` when the value is missing. Use `size?.even? ?? false` when a missing value should fail the check. See the [predicate tests](../tests/compiler/questions.blast).
+
 ## Records and methods
 
 ```blast

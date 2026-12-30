@@ -24,6 +24,52 @@ export func literalNumber(mut s: State, t: Token, negative: bool)
   s.result.denominator = ratio.bottom
 end
 
+export func numericQuestion(mut s: State, input: Value, name: text)
+  const word = input.code
+
+  if name === "even?" || name === "odd?"
+    instruction(mut s, "and", [word, "1"])
+
+    if name === "even?"
+      instruction(mut s, "eq", [s.reg, "0"])
+    end
+  else if name === "powerOfTwo?"
+    // Use a non-power for nonpositive inputs before subtracting. This
+    // keeps the minimum signed integer in range even in bounded code.
+    instruction(mut s, "sgt", [word, "0"])
+    instruction(mut s, "select", [s.reg, word, "3"])
+
+    const candidate = s.reg
+
+    if s.options.bounded
+      instruction(mut s, "checkedSub", [candidate, "1"])
+    else
+      instruction(mut s, "add", [candidate, "-1"])
+    end
+
+    instruction(mut s, "and", [candidate, s.reg])
+    instruction(mut s, "eq", [s.reg, "0"])
+  else
+    // Floats are finite with one encoding of zero. Exact values have a
+    // positive denominator, so only the numerator determines their sign.
+    let sign = word
+
+    if exact(input.kind)
+      invoke(mut s, "bl_get", [word, "0"])
+
+      sign = s.reg
+    end
+
+    const compare = name === "zero?" ? "eq" : name === "positive?" ? "sgt" : "slt"
+
+    instruction(mut s, compare, [sign, "0"])
+  end
+
+  s.result = value("bool", s.reg)
+
+  drop(mut s, input)
+end
+
 export func fraction(mut s: State, x: Value)
   if x.kind === "int"
     invoke(mut s, "bl_fraction", [x.code, "1"])

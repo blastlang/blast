@@ -178,6 +178,7 @@ const weight = parseFloat("0.125") ?? 0f
 printJSON({distance, samples, weight})
 ```
 
+- All numbers and quantities answer `zero?`, `negative?` and `positive?`. The [integer predicates](../docs/SYNTAX.md#numeric-predicates) also include `even?`, `odd?` and `powerOfTwo?`. They need no import.
 - Integers are signed 64-bit values. Use `quotient` with two integers, two exact decimals or two quantities of the same type. It gives the whole count rounded toward zero. The remainder operator `%` keeps the dividend's type and sign. A zero divisor is an error.
 - Duration units include `ns`, `us`, `ms`, `s`, `min` and `h`. At 48 kHz, `quotient(1.ms, 1 / 48.khz)` is 48. Exact quantities can hold a fractional period, including one that has no finite decimal expansion. See the [quantity tests](../tests/compiler/quantities.blast).
 - `abs`, `min`, `max` and `clamp` preserve the input type. Use one numeric type per call, including compatible units such as `clamp(850.ms, 0.ms, 1.s)`. Both bounds are inclusive. Reversed bounds and an unrepresentable absolute value are errors. Lists, ordered tables and ranges also support [minimum and maximum queries](../tests/compiler/ordering.blast).
