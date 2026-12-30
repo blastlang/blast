@@ -337,7 +337,68 @@ Word bl_invoke(SITE, Word function, Word inputs) {
   return run(HERE, bl_get(function, 1), inputs);
 }
 
-Word bl_equal(Word a, Word b) {
+// Shared buffers make a value a directed acyclic graph. Remember the
+// exact pairs of shared subtrees visited during a single comparison.
+typedef struct {
+  Word left, right;
+} ComparedPair;
+
+typedef struct {
+  ComparedPair *rows;
+  size_t capacity, used;
+} Compared;
+
+static UWord bucket(Word key, bool text);
+
+static ComparedPair *pair_slot(Compared table, Word a, Word b) {
+  size_t mask = table.capacity - 1;
+  UWord hash = bucket(a, false) + 3 * bucket(b, false);
+  size_t i = hash & mask;
+
+  while (table.rows[i].left && (table.rows[i].left != a || table.rows[i].right != b))
+    i = (i + 1) & mask;
+
+  return &table.rows[i];
+}
+
+static bool compared(Compared *table, ComparedPair *first, Word a, Word b) {
+  if (owners(buffer(a)) == 1 && owners(buffer(b)) == 1) return false;
+
+  if (!table->capacity) {
+    *table = (Compared){first, 16, 0};
+    memset(first, 0, 16 * sizeof(*first));
+  }
+
+  ComparedPair *slot = pair_slot(*table, a, b);
+
+  if (slot->left) return true;
+
+  if (table->used >= table->capacity / 2) {
+    Compared prior = *table;
+
+    if (prior.capacity > SIZE_MAX / 2 / sizeof(*slot)) no_memory();
+    table->capacity *= 2;
+    table->rows = calloc(table->capacity, sizeof(*slot));
+
+    if (!table->rows) no_memory();
+
+    for (size_t i = 0; i < prior.capacity; ++i) {
+      ComparedPair pair = prior.rows[i];
+
+      if (pair.left) *pair_slot(*table, pair.left, pair.right) = pair;
+    }
+
+    if (prior.rows != first) free(prior.rows);
+    slot = pair_slot(*table, a, b);
+  }
+
+  *slot = (ComparedPair){a, b};
+  ++table->used;
+  return false;
+}
+
+// A negative answer means the managed fields still need comparison.
+static inline int compare_leaf(Word a, Word b) {
   if (a == b) return 1;
   if (!a || !b || bl_len(a) != bl_len(b)) return 0;
 
@@ -349,12 +410,75 @@ Word bl_equal(Word a, Word b) {
       layout == WORD(lazy_managed_layout)) return 0;
   if (layout <= 0) return memcmp(TEXT(a), TEXT(b), byte_count(layout, bl_len(a))) == 0;
 
-  for (Word i = 0; i < bl_len(a); ++i) {
-    Word left = bl_get(a, i);
-    Word right = bl_get(b, i);
+  return -1;
+}
 
-    if (left != right && (!owned(layout, i) || !bl_equal(left, right))) return 0;
+typedef struct {
+  Word a, b, next;
+} Comparison;
+
+// Keep only unfinished siblings. Lists linked through the last field
+// need no continuation, regardless of their length.
+static Word compare_fields(Word a, Word b) {
+  Comparison first[12], *stack = first;
+  ComparedPair pairs[16];
+  Compared seen = {0};
+  size_t depth = 0, capacity = sizeof(first) / sizeof(*first);
+  Word result = 0, i = 0;
+
+  for (;;) {
+    while (i < bl_len(a)) {
+      Word left = bl_get(a, i);
+      Word right = bl_get(b, i);
+
+      ++i;
+      if (left == right) continue;
+      if (!owned(buffer(a)->layout, i - 1)) goto done;
+
+      int leaf = compare_leaf(left, right);
+
+      if (!leaf) goto done;
+      if (leaf > 0 || compared(&seen, pairs, left, right)) continue;
+
+      if (i < bl_len(a)) {
+        if (depth == capacity) {
+          if (capacity > SIZE_MAX / 2 / sizeof(*stack)) no_memory();
+          capacity *= 2;
+
+          bool local = stack == first;
+          Comparison *next = realloc(local ? NULL : stack, capacity * sizeof(*stack));
+
+          if (!next) no_memory();
+          if (local) memcpy(next, first, sizeof(first));
+          stack = next;
+        }
+
+        stack[depth++] = (Comparison){a, b, i};
+      }
+
+      a = left;
+      b = right;
+      i = 0;
+    }
+
+    if (!depth) break;
+
+    Comparison resume = stack[--depth];
+
+    a = resume.a;
+    b = resume.b;
+    i = resume.next;
   }
 
-  return 1;
+  result = 1;
+done:
+  if (stack != first) free(stack);
+  if (seen.rows != pairs) free(seen.rows);
+  return result;
+}
+
+Word bl_equal(Word a, Word b) {
+  int leaf = compare_leaf(a, b);
+
+  return leaf < 0 ? compare_fields(a, b) : leaf;
 }

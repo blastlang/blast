@@ -22,6 +22,8 @@ import "./builder" {
   watchSlot,
   forget,
   exitCode,
+  site,
+  finish,
   drop,
   display,
   stringConstant
@@ -154,7 +156,7 @@ func fields(mut s: State, at: Token, shape: Variant, types: text[], hidden: text
     prefix = ","
 
     invoke(mut s, "bl_get", ["input", text(offset + i)])
-    encode(mut s, at, "buffer", value(types[shape.start + i], s.reg))
+    encode(mut s, at, "buffer", value(types[shape.start + i], s.reg), "from")
   end
 
   jsonText(mut s, "buffer", "}")
@@ -237,7 +239,7 @@ func collectionBody(mut s: State, at: Token, kind: text)
   end
 
   invoke(mut s, "bl_get", [items, i])
-  encode(mut s, at, "buffer", value(element(kind), s.reg))
+  encode(mut s, at, "buffer", value(element(kind), s.reg), "from")
   op(mut s, "add", [i, "1"])
   store(mut s, "index", s.reg)
   jump(mut s, "loop")
@@ -247,7 +249,7 @@ end
 
 // Each module emits at most one writer for a concrete record, list or
 // table type. Nested fields share the caller's output buffer.
-export func encode(mut s: State, at: Token, buffer: text, x: Value)
+export func encode(mut s: State, at: Token, buffer: text, x: Value, source: text = "")
   const kind = x.kind
 
   if jsonParameter(kind)
@@ -269,7 +271,7 @@ export func encode(mut s: State, at: Token, buffer: text, x: Value)
     branchTo(mut s, x.code, "some" + tag, "none" + tag)
     mark(mut s, "some" + tag)
     unwrap(mut s, x)
-    encode(mut s, at, buffer, s.result)
+    encode(mut s, at, buffer, s.result, source)
     jump(mut s, "encoded" + tag)
     mark(mut s, "none" + tag)
     jsonText(mut s, buffer, "null")
@@ -323,8 +325,18 @@ export func encode(mut s: State, at: Token, buffer: text, x: Value)
     mut s.encoders.push(kind)
 
     const saved = s.body
+    const roots = s.roots
+    const words = s.taskWords
 
-    s.body = routine(s.prefix + "json" + text(id), ["buffer", "input"])
+    // Writers can now call themselves through a field. Count each
+    // call and unwind through the owner of the partial output.
+    s.body = routine(s.prefix + "json" + text(id), ["parent", "from", "buffer", "input"])
+    s.roots = []
+    s.taskWords = 0
+
+    stack(mut s, "frame", 6)
+    stringConstant(mut s, "encode " + typeName(kind))
+    perform(mut s, "bl_enter", ["frame", "parent", "from", s.reg])
 
     if enumeration >= 0
       enumBody(mut s, at, enumeration)
@@ -335,10 +347,20 @@ export func encode(mut s: State, at: Token, buffer: text, x: Value)
     end
 
     exitCode(mut s, "0")
-    mut s.unit.routines.push(s.body)
+    finish(mut s)
 
     s.body = saved
+    s.roots = roots
+    s.taskWords = words
   end
 
-  perform(mut s, s.prefix + "json" + text(id), [buffer, x.code])
+  let location = source
+
+  if location === ""
+    site(mut s, at)
+
+    location = s.location
+  end
+
+  perform(mut s, s.prefix + "json" + text(id), ["frame", location, buffer, x.code])
 end

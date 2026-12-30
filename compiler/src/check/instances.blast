@@ -2,12 +2,13 @@ import "std:text" { byteLength, endsWith }
 
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
+import "./layout" { validateLayouts }
 import "./numbers" { exact }
 import "./optional" { optional, payload }
 import "./parameters" {
   Parameters, applied, arity, baseName, callable, jsonParameter, label, opaque, substitute, typeInputs
 }
-import "./symbols" { Decl, enumIndex, findDecl, indexOf, nativeType, tagged }
+import "./symbols" { Decl, enumIndex, findDecl, indexOf, nativeType }
 
 export func template(decl: Decl): bool
   return (decl.params?.origin ?? 0) < 0
@@ -256,75 +257,6 @@ export func specializeMethod(mut decls: Decl[], kind: text, name: text, at: Toke
   end
 end
 
-func checkLayout(decls: Decl[], mut sizes: int[], mut heights: int[], index: int, depth: int)
-  const record = decls[index]
-
-  if sizes[index] === -1
-    complain(record.token, "BLAST_LAYOUT Cyclic layouts are forbidden.")
-  end
-
-  if sizes[index] > 0
-    return
-  end
-
-  if depth > 64
-    complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.")
-  end
-
-  mut sizes.setAt(index, -1)
-
-  let size = 1
-  let height = 0
-  let width = 1
-  let member = 0
-
-  for i in record.types
-    // Only one case is stored. Start a new width at each case boundary.
-    while member < record.variants.length && record.variants[member].start === i
-      width = 1
-      member += 1
-    end
-
-    let base = payload(record.types[i])
-    let layers = 0
-
-    while element(base) !== ""
-      base = payload(element(base))
-      layers += 1
-    end
-
-    const named = findDecl(decls, base)
-    const child = named >= 0 && (decls[named].role === "type" || tagged(decls[named])) ? named : -1
-
-    if child >= 0
-      checkLayout(decls, mut sizes, mut heights, child, depth + 1)
-    end
-
-    const path = layers + (child >= 0 ? heights[child] + 1 : 0)
-
-    if path > 64
-      complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.")
-    end
-
-    if path > height
-      height = path
-    end
-
-    width += child >= 0 && layers === 0 ? sizes[child] : 1
-
-    if width > size
-      size = width
-    end
-
-    if size > 4096
-      complain(record.token, "BLAST_LAYOUT Record layout is too large.")
-    end
-  end
-
-  mut sizes.setAt(index, size)
-  mut heights.setAt(index, height)
-end
-
 func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
   const i = enumIndex(decls, payload(kind))
 
@@ -344,32 +276,6 @@ func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
     )
   else if !decl.variants[member].names.empty?
     complain(initial, "BLAST_ENUM A default case must have no fields.")
-  end
-end
-
-export func validateLayouts(decls: Decl[])
-  let sizes: int[] = []
-  let heights: int[] = []
-
-  for decl of decls
-    mut sizes.push(0)
-    mut heights.push(0)
-  end
-
-  for index in decls
-    const decl = decls[index]
-
-    if decl.role === "type" || tagged(decl)
-      checkLayout(decls, mut sizes, mut heights, index, 0)
-    end
-
-    if decl.role === "type"
-      for name of decl.names
-        if findDecl(decls, decl.key + "." + name) >= 0
-          complain(decl.token, "BLAST_NAME A field and method cannot share the name " + name + ".")
-        end
-      end
-    end
   end
 end
 

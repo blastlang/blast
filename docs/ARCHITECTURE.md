@@ -57,6 +57,14 @@ The [type checker](../compiler/src/check/parameters.blast) gives each parameter 
 
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
+### Recursive layouts
+
+The [layout pass](../compiler/src/check/layout.blast) groups mutually reachable records and enums. Each reference within a group occupies one managed slot. Between groups it measures nesting and record widths, charging only the widest case of an enum. The existing limits are 64 levels and 4,096 words.
+
+To establish that a value can be built, the checker starts with constructors that need no other named value. An optional field can be absent and a collection can be empty. Each newly available type satisfies one requirement per use. A record needs all its required fields. An enum needs one complete case. The [layout checks](../compiler/src/check/layout_tests.blast) compare that result with all six possible first-construction orders for three types, including both forward and reverse declaration order.
+
+The [value runtime](../library/native/values.h) releases children iteratively. Equality keeps unfinished siblings on a work stack and remembers pairs of shared nodes for the duration of one comparison. A link in the last field needs no additional stack entry. The [JSON writer](../compiler/src/ir/json.blast) and [reader](../compiler/src/ir/decoding.blast) register their routines before descending into fields. Both participate in ordinary call-depth checks and cleanup on errors.
+
 ## Arguments
 
 The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.

@@ -1,0 +1,158 @@
+import "std:json" { parseJSON }
+
+import "../project/modules" { Source }
+import "../syntax/lexer" { scan }
+import "../syntax/cursor" { Cursor }
+import "./symbols" { Decl, collect }
+import "./instances" { validateDecls }
+
+// Use the editor's structured error channel so each generated file can be
+// checked in the same process. Any other diagnostic is a test failure.
+func check(source: text): text
+  const file = "shapes.blast"
+  const tokens = scan(source, file)
+
+  let src = Source(
+    file,
+    owner: 0,
+    text: source,
+    cursor: Cursor(tokens, pos: 0),
+    bindings: [],
+    annotations: []
+  )
+
+  let decls: Decl[] = []
+
+  collect(mut src, mut decls, true, false)
+
+  try
+    validateDecls(mut decls)
+  catch error
+    const report = parseJSON(error.message)
+    const diagnostic = report.diagnostics[0]
+
+    if diagnostic.code.text() !== "BLAST_LAYOUT" || report.stage.text() !== "types"
+      throw error
+    end
+
+    return diagnostic.message.text()
+  end
+
+  return ""
+end
+
+func declaration(index: int, rule: int): text
+  const name = "Shape" + text(index)
+  const next = "Shape" + text((index + 1) % 3)
+  const prev = "Shape" + text((index + 2) % 3)
+
+  if rule === 5
+    return `enum ${name}\n  first(value: ${next})\n  second(value: ${prev})\nend\n`
+  else if rule === 6
+    return `enum ${name}\n  pair(a: ${next}, b: ${name})\n  single(value: ${prev})\nend\n`
+  else if rule === 9
+    return `enum ${name}\n  pair(a: ${name}, b: ${name})\n  leaf\nend\n`
+  end
+
+  const fields = [
+    `a: ${name}?`,
+    `a: ${name}`,
+    `a: ${prev}[][by int]`,
+    `a: ${next}`,
+    `a: ${next}\n  b: ${prev}`,
+    "",
+    "",
+    `a: ${next}\n  b: ${prev}?`,
+    `a: ${next}\n  b: ${next}`
+  ]
+
+  return `type ${name}\n  ${fields[rule]}\nend\n`
+end
+
+// Try all six construction orders for the first value of each type.
+// No first value can require a previously built instance of itself.
+func possible(rules: int[]): bool
+  for order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    let ready = [false, false, false]
+
+    for i of order
+      const rule = rules[i]
+      const next = ready[(i + 1) % 3]
+      const prev = ready[(i + 2) % 3]
+
+      ready[i] = rule === 0 || rule === 2 || rule === 9 ||
+        ((rule === 3 || rule === 7 || rule === 8) && next) ||
+        (rule === 4 && next && prev) ||
+        (rule === 5 && (next || prev)) ||
+        (rule === 6 && prev)
+    end
+
+    if ready === [true, true, true]
+      return true
+    end
+  end
+
+  return false
+end
+
+func checkGraphs()
+  for a of 0..<10
+    for b of 0..<10
+      for c of 0..<10
+        const rules = [a, b, c]
+        const expected = possible(rules)
+        const x = declaration(0, a)
+        const y = declaration(1, b)
+        const z = declaration(2, c)
+
+        for source of [x + y + z, z + y + x]
+          const issue = check(source)
+
+          if (issue === "") !== expected || (!expected && !issue.contains?("no finite value"))
+            throw `Unexpected result for ${toJSON(rules)}\n${source}${issue}`
+          end
+        end
+      end
+    end
+  end
+end
+
+func checkLimits()
+  let chain = "type Row0\n  value: int\nend\n"
+  let reverse = chain
+
+  for level of 1..65
+    const next = `type Row${level}\n  row: Row${level - 1}\nend\n`
+
+    chain += next
+    reverse = next + reverse
+
+    if level >= 64
+      const want = level === 64 ? "" : "Record nesting exceeds 64 levels."
+
+      if check(chain) !== want || check(reverse) !== want
+        throw "Unexpected result for " + text(level) + " levels"
+      end
+    end
+  end
+
+  // A pair costs three words. Ten layers of two children plus a header
+  // give 4095. The enclosing record adds one more header.
+  let pairs = "type Pair0\n  a: int\n  b: int\nend\n"
+
+  for level of 1..10
+    pairs += `type Pair${level}\n  a: Pair${level - 1}\n  b: Pair${level - 1}\nend\n`
+  end
+
+  const wrapper = pairs + "type Wrapper\n  root: Pair10\n"
+
+  if check(wrapper + "end\n") !== "" ||
+    check(wrapper + "  extra: bool\nend\n") !== "Record layout is too large."
+    throw "Unexpected result at the 4096 word limit"
+  end
+end
+
+checkGraphs()
+checkLimits()
+
+print("2000 recursive layouts and the record nesting and width boundaries passed.")

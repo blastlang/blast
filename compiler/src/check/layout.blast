@@ -1,0 +1,285 @@
+import "../syntax/diagnostics" { complain }
+import "./collections" { element }
+import "./optional" { optional, payload }
+import "./symbols" { Decl, tagged }
+
+type Field
+  child: int
+  layers: int
+  required: bool
+end
+
+type Layout
+  declaration: int
+  fields: Field[]
+end
+
+type Graph
+  active: int[] = []
+  position: int[]
+  group: int[]
+  widths: int[]
+  heights: int[]
+  recursive: bool = false
+end
+
+func fields(types: text[], indices: int[by text]): Field[]
+  let result: Field[] = []
+
+  for kind of types
+    let base = payload(kind)
+    let layers = 0
+
+    while element(base) !== ""
+      base = payload(element(base))
+      layers += 1
+    end
+
+    const child = indices.getOr(base, -1)
+    const required = child >= 0 && layers === 0 && !optional(kind)
+
+    mut result.push(Field(child, layers, required))
+  end
+
+  return result
+end
+
+// A reference inside a recursive group occupies one managed slot. Keep
+// the ordinary width and nesting checks between separate groups.
+func measure(mut graph: Graph, shapes: Layout[], decls: Decl[], index: int)
+  const shape = shapes[index]
+  const record = decls[shape.declaration]
+
+  let size = 1
+  let height = 0
+  let width = 1
+  let member = 0
+
+  for i in shape.fields
+    while member < record.variants.length && record.variants[member].start === i
+      width = 1
+      member += 1
+    end
+
+    const field = shape.fields[i]
+    const child = field.child
+
+    let path = field.layers
+    let slots = 1
+
+    if child >= 0
+      path += 1
+
+      if graph.group[child] === graph.group[index]
+        graph.recursive = true
+      else
+        path += graph.heights[child]
+
+        if field.layers === 0
+          slots = graph.widths[child]
+        end
+      end
+    end
+
+    if path > 64
+      complain(record.token, "BLAST_LAYOUT Record nesting exceeds 64 levels.")
+    end
+
+    if path > height
+      height = path
+    end
+
+    width += slots
+
+    if width > size
+      size = width
+    end
+
+    if size > 4096
+      complain(record.token, "BLAST_LAYOUT Record layout is too large.")
+    end
+  end
+
+  graph.widths[index] = size
+  graph.heights[index] = height
+end
+
+// Return the earliest active declaration reachable through this subtree.
+// A completed component has all its external dependencies measured.
+func visit(mut graph: Graph, shapes: Layout[], decls: Decl[], index: int, depth: int): int
+  if depth > 64
+    complain(
+      decls[shapes[index].declaration].token,
+      "BLAST_LAYOUT Record nesting exceeds 64 levels."
+    )
+  end
+
+  const start = graph.active.length
+
+  graph.position[index] = start
+
+  mut graph.active.push(index)
+
+  let earliest = start
+
+  for field of shapes[index].fields
+    const child = field.child
+
+    if child < 0 || graph.group[child] >= 0
+      continue
+    end
+
+    let reached = graph.position[child]
+
+    if reached < 0
+      const ancestor = visit(mut graph, shapes, decls, child, depth + 1)
+
+      reached = ancestor
+    end
+
+    if reached < earliest
+      earliest = reached
+    end
+  end
+
+  if earliest === start
+    for i of start..<graph.active.length
+      graph.group[graph.active[i]] = index
+    end
+
+    while graph.active.length > start
+      const next = graph.active[graph.active.length - 1]
+
+      mut graph.active.dropLast()
+      measure(mut graph, shapes, decls, next)
+    end
+  end
+
+  return earliest
+end
+
+// A record needs every required field. An enum needs one whole case.
+// Starting with empty constructors rules out cycles that never reach a
+// finite value, even if one of their fields happens to be optional.
+func checkFinite(shapes: Layout[], decls: Decl[])
+  let users: int[][] = []
+  let ready: int[] = []
+  let known: bool[] = []
+  let owners: int[] = []
+  let missing: int[] = []
+
+  for shape of shapes
+    mut users.push([])
+    mut known.push(false)
+  end
+
+  for i in shapes
+    const shape = shapes[i]
+    const variants = decls[shape.declaration].variants
+    const choices = variants.empty? ? 1 : variants.length
+
+    let start = 0
+
+    for choice of 0..<choices
+      const stop = choice + 1 < choices ? variants[choice + 1].start : shape.fields.length
+
+      let count = 0
+
+      for j of start..<stop
+        const field = shape.fields[j]
+
+        if field.required
+          mut users[field.child].push(owners.length)
+
+          count += 1
+        end
+      end
+
+      if count === 0 && !known[i]
+        known[i] = true
+
+        mut ready.push(i)
+      end
+
+      mut owners.push(i)
+      mut missing.push(count)
+
+      start = stop
+    end
+  end
+
+  let next = 0
+
+  while next < ready.length
+    for choice of users[ready[next]]
+      const parent = owners[choice]
+
+      missing[choice] -= 1
+
+      if missing[choice] === 0 && !known[parent]
+        known[parent] = true
+
+        mut ready.push(parent)
+      end
+    end
+
+    next += 1
+  end
+
+  for i in shapes
+    if !known[i]
+      const record = decls[shapes[i].declaration]
+
+      complain(
+        record.token,
+        "BLAST_LAYOUT " + record.name + " has no finite value. Use an optional field, a collection or a case that ends the recursion."
+      )
+    end
+  end
+end
+
+export func validateLayouts(decls: Decl[])
+  let indices: int[by text] = []
+  let symbols: bool[by text] = []
+
+  for decl of decls
+    mut symbols.setAt(decl.key, true)
+
+    if decl.role === "type" || tagged(decl)
+      mut indices.setAt(decl.key, indices.length)
+    end
+  end
+
+  let shapes: Layout[] = []
+  let graph = Graph(position: [], group: [], widths: [], heights: [])
+
+  for index in decls
+    const decl = decls[index]
+
+    if decl.role === "type" || tagged(decl)
+      mut shapes.push(Layout(declaration: index, fields: fields(decl.types, indices)))
+      mut graph.position.push(-1)
+      mut graph.group.push(-1)
+      mut graph.widths.push(0)
+      mut graph.heights.push(0)
+    end
+
+    if decl.role === "type"
+      for name of decl.names
+        if symbols.has?(decl.key + "." + name)
+          complain(decl.token, "BLAST_NAME A field and method cannot share the name " + name + ".")
+        end
+      end
+    end
+  end
+
+  for i in shapes
+    if graph.group[i] < 0
+      visit(mut graph, shapes, decls, i, 0)
+    end
+  end
+
+  if graph.recursive
+    checkFinite(shapes, decls)
+  end
+end

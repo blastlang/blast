@@ -46,6 +46,8 @@ cat > "$work/expected" <<'RESULT'
 {"bounds":[-9223372036854775808,9223372036854775807],"rates":[-0.125,1.5],"values":[0,-0.5,1.25],"empty":[[],[]]}
 {"label":"東京","ready":false,"rows":[1,null,true]}!
 [0,"Tea",{"label":"東京","ready":false,"rows":[1,null,true]},[3,"four"],[]]
+{"tree":{"item":8,"children":[{"item":5,"children":[]}]},"total":42,"same":true}
+BLAST_DEPTH
 {"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
 [11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}

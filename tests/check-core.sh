@@ -48,6 +48,12 @@ for name in 'Box.contains?' 'same?'; do
 done
 ./blast test tests/compiler/json.blast
 ./blast test tests/compiler/decoding.blast
+./blast test --mutate --json tests/compiler/recursive.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"number?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+./blast build compiler/src/check/layout_tests.blast -o "$work/layouts"
+BLAST_DIAGNOSTICS=editor "$work/layouts"
 ./blast test tests/compiler/url.blast
 ./blast test tests/compiler/ranges.blast
 ./blast test tests/compiler/floats.blast

@@ -1,0 +1,258 @@
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects, managedBytes }
+
+type Tree<T>
+  data: T
+  children: Tree<T>[] = []
+end
+
+type Directory
+  name: text
+  entries: Directory[by text] = []
+end
+
+type Cell
+  rows: Cell?[][by text][] = []
+end
+
+type Link
+  next: Link?
+  value: int
+end
+
+type Group
+  items: Item[]
+end
+
+type Item
+  name: text
+  group: Group
+end
+
+enum List<T>
+  empty
+  step(value: T, rest: List<T>)
+end
+
+enum Expression
+  number(value: int)
+  plus(left: Expression, right: Expression)
+end
+
+func number?(expr: Expression): bool
+  return match expr
+    number => true
+    plus => false
+  end
+end
+
+func evaluate(expr: Expression): int
+  return match expr
+    number(value) => value
+    plus(left, right) => evaluate(left) + evaluate(right)
+  end
+end
+
+func chain(count: int, seed: int): Link
+  let result = Link(value: seed)
+
+  for i of 0..<count
+    result = Link(next: result, value: i)
+  end
+
+  return result
+end
+
+func shared(count: int, seed: int): Expression
+  let tree = Expression.number(value: seed)
+
+  for i of 0..<count
+    tree = Expression.plus(left: tree, right: tree)
+  end
+
+  return tree
+end
+
+func decode<T: JSONData>(source: text): T
+  return parseJSON<T>(source)
+end
+
+test "a typed tree can be edited without changing a sibling or a snapshot" do
+  const leaf = Tree(data: "leaf")
+  const branch = Tree(data: "branch", children: [leaf])
+
+  let root = Tree(data: "root", children: [branch, branch])
+
+  const original = root
+
+  root.children[0].children[0].data = "first"
+
+  expect(root.children[0].children[0].data).toEqual("first")
+  expect(root.children[1].children[0].data).toEqual("leaf")
+  expect(original.children[0].children[0].data).toEqual("leaf")
+  expect(root === original).toEqual(false)
+
+  root.children[0] = branch
+
+  expect(root).toEqual(original)
+end
+
+test "mutual records, optional table cells and generic enum cases can terminate" do
+  const first = Item(name: "child", group: Group(items: []))
+  const entry = Item(name: "root", group: Group(items: [first]))
+  const matrix = Cell(rows: [["a": [Cell(), nil]]])
+  const link = List.step(value: 7, rest: List<int>.empty)
+
+  expect(entry.group.items[0].name).toEqual("child")
+  expect(toJSON(matrix)).toEqual(`{"rows":[{"a":[{"rows":[]},null]}]}`)
+  expect(toJSON(link)).toEqual(`{"step":{"value":7,"rest":"empty"}}`)
+  expect(decode<Item>(toJSON(entry))).toEqual(entry)
+  expect(decode<Cell>(toJSON(matrix))).toEqual(matrix)
+  expect(decode<List<int>>(toJSON(link))).toEqual(link)
+end
+
+test "a recursive match inspects only the active case" do
+  const left = Expression.number(value: 17)
+  const right = Expression.number(value: 25)
+  const sum = Expression.plus(left, right)
+  const raw = `{"plus":{"left":{"number":{"value":17}},"right":{"number":{"value":25}}}}`
+
+  expect(number?(left)).toEqual(true)
+  expect(number?(sum)).toEqual(false)
+  expect(evaluate(sum)).toEqual(42)
+  expect(toJSON(sum)).toEqual(raw)
+  expect(decode<Expression>(raw)).toEqual(sum)
+  expect(evaluate(decode<Expression>(raw))).toEqual(42)
+end
+
+func compareDeep()
+  const a = chain(20000, 19)
+  const b = chain(20000, 19)
+  const c = chain(20000, -1)
+  const left = shared(1024, 7)
+  const right = shared(1024, 7)
+  const other = shared(1024, 2)
+
+  if a !== b || a === c || left !== right || left === other
+    throw "Unexpected comparison"
+  end
+
+  const mixed = Expression.plus(left: right, right: other)
+  const both = Expression.plus(left, right)
+
+  if mixed === both || both === mixed
+    throw "A match on only one side cannot establish equality"
+  end
+end
+
+test "deep and shared values compare and release without recursive stack use" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  compareDeep()
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "an edit that reads its own ancestor inserts the previous value" do
+  let tree = Tree(data: "seed")
+
+  mut tree.children.push(tree)
+
+  expect(tree.children[0].children.length).toEqual(0)
+
+  tree.data = "next"
+
+  mut tree.children.setAt(0, tree)
+
+  expect(tree.children[0].data).toEqual("next")
+  expect(tree.children[0].children[0].data).toEqual("seed")
+
+  let folder = Directory(name: "one")
+
+  mut folder.entries.setAt("before", folder)
+
+  folder.name = "two"
+
+  mut folder.entries.setAt("before", folder)
+
+  expect(folder.entries["before"].entries["before"].name).toEqual("one")
+  expect(folder.entries["before"].entries["before"].entries.length).toEqual(0)
+
+  let item = Link(value: 3)
+
+  item.next = item
+
+  expect(item.next?.next.nil?).toEqual(true)
+  expect(decode<Link>(toJSON(item))).toEqual(item)
+end
+
+test "an unsuccessful insert releases the retained ancestor" do
+  let tree = Tree(data: "root")
+  let code = ""
+
+  try
+    mut tree.children.setAt(0, tree)
+  catch error
+    code = error.code
+  end
+
+  expect(code).toEqual("BLAST_INDEX")
+  expect(tree.children.length).toEqual(0)
+end
+
+func wrongField(): text
+  try
+    const row = decode<Tree<int>>(`{"data":0,"children":[{"data":1},{"data":false}]}`)
+
+    return text(row.data)
+  catch error
+    return error.message
+  end
+end
+
+func encode(count: int): text
+  try
+    return toJSON(chain(count, 42))
+  catch error
+    return error.code
+  end
+end
+
+test "readers keep field paths and writers release partial output on deep input" do
+  const tree = decode<Tree<int>>(`{"data":1,"children":[{"data":2}]}`)
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  expect(tree.children[0].children.length).toEqual(0)
+  expect(encode(0)).toEqual(`{"next":null,"value":42}`)
+
+  8.times do |i|
+    expect(wrongField()).toEqual("Expected int at $.children[1].data.")
+    expect(encode(1024)).toEqual("BLAST_DEPTH")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "parallel edits keep independent descendants of the same parent" do
+  const root = Tree(data: 0, children: [Tree(data: 11)])
+
+  let copies = [root, root, root, root]
+
+  parallel for mut tree of copies
+    tree.children[0].data += 7
+
+    mut tree.children.push(tree)
+  end
+
+  expect(root.children[0].data).toEqual(11)
+
+  for tree of copies
+    expect(tree.children[0].data).toEqual(18)
+    expect(tree.children[1].children.length).toEqual(1)
+    expect(tree.children[1].children[0].data).toEqual(18)
+  end
+end

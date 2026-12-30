@@ -361,6 +361,42 @@ In a match, `moved(y, x)` binds both fields by name. Use `moved(x: left)` to bin
 
 Methods follow the last case in the enum. See [generic methods, snapshots and error recovery](../tests/compiler/variants.blast). Equality compares the case and its fields. `text(event)` shows the case name. JSON writes a case with fields as `{"moved":{"x":7,"y":3}}` and a case without fields as its name. `parse` and `values` are available when every case has no fields. See [plain enums](../tests/compiler/enums.blast) for examples. The [bounded profile](BOUNDED.md) accepts scalar functions only.
 
+## Recursive values
+
+A folder can contain folders. An empty list gives the tree a place to stop.
+
+```blast
+type Folder
+  name: text
+  children: Folder[] = []
+end
+
+func count(folder: Folder): int
+  let total = 1
+
+  for child of folder.children
+    total += count(child)
+  end
+
+  return total
+end
+
+let root = Folder(name: "app", children: [Folder(name: "src")])
+
+const saved = root
+
+mut root.children.push(Folder(name: "tests"))
+
+print(count(saved))
+print(count(root))
+```
+
+This prints `2` and then `3`. Even `mut root.children.push(root)` would insert a snapshot of the previous root. Changes to the parent cannot turn that snapshot into a reference back to itself.
+
+A chain can stop at `next: Link?`. An enum can stop at any case whose fields can all be constructed. A [required cycle](../tests/ui/records/cyclic-layout.blast) and an [enum with no terminating case](../tests/ui/variants/cyclic-case.blast) both produce `BLAST_LAYOUT`. The same rule applies across types and after substituting type parameters.
+
+Recursive functions and generated JSON writers share the 256-call limit. Use a loop with a [stack](../library/README.md#stacks-and-queues) when the input can grow beyond it. The [recursive tests](../tests/compiler/recursive.blast) cover typed JSON, expression trees, shared children and parallel edits.
+
 ## Collections and missing values
 
 ```blast

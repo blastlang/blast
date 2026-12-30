@@ -67,13 +67,16 @@ for sanitizer in address thread; do
   instrument "$sanitizer" tests/runtime/streams.blast
   /bin/sh tests/check-streams.sh "$work/instrumented"
   for program in \
-    tests/compiler/nested.blast tests/compiler/ownership.blast tests/compiler/constants.blast \
+    tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
+    tests/compiler/constants.blast \
     tests/compiler/arguments.blast tests/compiler/workers.blast tests/compiler/settled.blast \
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/functions.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     examples/history.blast bench/replay.blast; do
     library=core
-    if [ "$program" = tests/compiler/arguments.blast ]; then library=json; fi
+    case "$program" in
+      tests/compiler/arguments.blast|tests/compiler/recursive.blast) library=json ;;
+    esac
     instrument "$sanitizer" "$program" test "$library"
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
     test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
