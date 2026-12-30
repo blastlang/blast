@@ -48,6 +48,54 @@ export func rt_rangeGet(span: Interval, index: int): int?
   return value
 end
 
+// Check offsets before converting a closed endpoint to an exclusive one.
+// An empty slice can start immediately after the last item.
+export func rt_sliceStop(size: int, first: int, last: int, inclusive: bool): int
+  if first < 0 || first > size || last < 0 || last > size || (inclusive && last === size)
+    return -1
+  end
+
+  if first > last
+    return first
+  end
+
+  return inclusive ? last + 1 : last
+end
+
+// A range can have more than 2^63 positions. To check an exclusive
+// boundary, test the position immediately before it.
+func validOffset(span: Interval, index: int, boundary: bool): bool
+  if index < 0
+    return false
+  end
+
+  if boundary && index === 0
+    return true
+  end
+
+  const offset = boundary ? index - 1 : index
+
+  return span.start <= 9223372036854775807 - offset && rt_rangeContains(span, span.start + offset)
+end
+
+export func rt_rangeSlice(span: Interval, first: int, last: int, inclusive: bool): Interval?
+  if !validOffset(span, first, true) || !validOffset(span, last, !inclusive)
+    return nil
+  end
+
+  if first > last || (first === last && !inclusive)
+    return rt_range(0, 0, false)
+  end
+
+  const start = span.start + first
+
+  if !inclusive && span.start > 9223372036854775807 - last
+    return rt_range(start, 9223372036854775807, true)
+  end
+
+  return rt_range(start, span.start + last, inclusive)
+end
+
 export func rt_rangeCount(start: int, stop: int, inclusive: bool): int
   if start >= stop
     return start === stop && inclusive ? 1 : 0

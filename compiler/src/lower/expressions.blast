@@ -38,7 +38,7 @@ import "../check/queries" { checkQuery, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
-  declared as callSignature, intrinsic, provided, requested
+  declared as callSignature, indexed as indexCall, intrinsic, provided, requested
 }
 import "../check/numbers" { exact, literalRatio }
 import "../check/symbols" {
@@ -57,6 +57,7 @@ import "../check/symbols" {
 }
 import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
 import "../ir/ordering" { compareWords, orderedCall }
+import "../ir/slices" { checkIndex, requireIndex, slice }
 import "../ir/records" { defaultValue, required, scalar }
 import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
@@ -2633,6 +2634,49 @@ func jsonMethod(mut s: State, base: Value, t: Token)
   jsonRead(mut s, base, t, op, types[i], key)
 end
 
+func getItem(mut s: State, base: Value, at: Token)
+  if requested(s.src)
+    throw toJSON({call: indexCall(base.kind)})
+  end
+
+  need(mut s.src.cursor, "(")
+
+  const label = token(s.src.cursor)
+
+  if label.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+    const position = parameterIndex(mut s, at, label, -1, ["index"])
+
+    advance(mut s.src.cursor)
+    advance(mut s.src.cursor)
+  end
+
+  expression(mut s, 1, "int")
+  need(mut s.src.cursor, ")")
+
+  const index = s.result
+
+  if index.kind === "Range"
+    slice(mut s, at, base, index, false)
+
+    return
+  end
+
+  checkIndex(at, index.kind)
+
+  if element(base.kind) !== ""
+    invoke(mut s, "bl_find_index", [base.code, index.code])
+    selected(mut s, element(base.kind), s.reg)
+  else
+    const fn = base.kind === "text" ? "rt_charAt" : base.kind === "bytes" ? "rt_byteGet" : "rt_rangeGet"
+
+    site(mut s, at)
+    invoke(mut s, fn, ["frame", s.location, base.code, index.code])
+    take(mut s, base.kind === "text" ? "text?" : "int?", s.reg)
+  end
+
+  drop(mut s, base)
+end
+
 func textMethod(mut s: State, base: Value, t: Token)
   const methods = textMethods()
 
@@ -2730,6 +2774,16 @@ export func method(mut s: State, base: Value, changes: bool)
     complain(t, "BLAST_MUT Remove mut before this read-only method.")
   end
 
+  if name === "get" && (
+    base.kind === "text" || base.kind === "bytes" ||
+    (element(base.kind) !== "" && keyType(base.kind) === "")
+  )
+    advance(mut s.src.cursor)
+    getItem(mut s, base, t)
+
+    return
+  end
+
   if base.kind === "text"
     textMethod(mut s, base, t)
 
@@ -2780,24 +2834,6 @@ export func method(mut s: State, base: Value, changes: bool)
 
   if element(base.kind) !== "" && name === "contains?"
     containsItem(mut s, base, t)
-
-    return
-  end
-
-  if element(base.kind) !== "" && name === "get"
-    advance(mut s.src.cursor)
-
-    if requested(s.src)
-      throw toJSON({call: collectionCall(name, base.kind)})
-    end
-
-    need(mut s.src.cursor, "(")
-    expression(mut s, 1, "int")
-    requireType(t, s.result.kind, "int")
-    need(mut s.src.cursor, ")")
-    invoke(mut s, "bl_find_index", [base.code, s.result.code])
-    selected(mut s, element(base.kind), s.reg)
-    drop(mut s, base)
 
     return
   end
@@ -3322,21 +3358,22 @@ func rangeMember(mut s: State, base: Value)
 
   if t.raw === "["
     expression(mut s, 1, "int")
-    requireType(t, s.result.kind, "int")
+
+    if s.result.kind === "Range"
+      need(mut s.src.cursor, "]")
+      slice(mut s, t, base, s.result, true)
+
+      return
+    end
+
+    checkIndex(t, s.result.kind)
     need(mut s.src.cursor, "]")
     site(mut s, t)
     invoke(mut s, "rt_rangeGet", ["frame", s.location, base.code, s.result.code])
 
     const item = s.reg
-    const tag = text(s.serial)
 
-    s.serial += 1
-
-    branchTo(mut s, item, "inRange" + tag, "outOfRange" + tag)
-    mark(mut s, "outOfRange" + tag)
-    perform(mut s, "bl_error", ["frame", s.location, "1", "0"])
-    unreachable(mut s)
-    mark(mut s, "inRange" + tag)
+    requireIndex(mut s, item)
     invoke(mut s, "bl_get", [item, "0"])
 
     s.result = value("int", s.reg)
@@ -3352,12 +3389,22 @@ func rangeMember(mut s: State, base: Value)
 
   advance(mut s.src.cursor)
 
-  if name === "get" || name === "contains?"
-    const fn = name === "get" ? "rt_rangeGet" : "rt_rangeContains"
-    const kind = name === "get" ? "int?" : "bool"
-    const names = ["this", name === "get" ? "index" : "value"]
+  if name === "get"
+    getItem(mut s, base, at)
 
-    arguments(mut s, at, -1, fn, ["Range", "int"], [false, false], kind, base, names)
+    return
+  else if name === "contains?"
+    arguments(
+      mut s,
+      at,
+      -1,
+      "rt_rangeContains",
+      ["Range", "int"],
+      [false, false],
+      "bool",
+      base,
+      ["this", "value"]
+    )
 
     return
   end
@@ -3621,7 +3668,16 @@ func member(mut s: State, hint: text)
     advance(mut s.src.cursor)
     expression(mut s, 1, key)
 
-    if key !== "text" || s.result.kind !== "int"
+    if key === "int" && s.result.kind === "Range"
+      need(mut s.src.cursor, "]")
+      slice(mut s, t, base, s.result, true)
+
+      return
+    end
+
+    if key === "int"
+      checkIndex(t, s.result.kind)
+    else if s.result.kind !== "int"
       requireType(t, s.result.kind, key)
     end
 
@@ -3647,16 +3703,9 @@ func member(mut s: State, hint: text)
     drop(mut s, index)
 
     if base.kind === "text"
-      const tag = text(s.serial)
       const result = s.reg
 
-      s.serial += 1
-
-      branchTo(mut s, result, "inText" + tag, "outOfText" + tag)
-      mark(mut s, "outOfText" + tag)
-      perform(mut s, "bl_error", ["frame", s.location, "1", "0"])
-      unreachable(mut s)
-      mark(mut s, "inText" + tag)
+      requireIndex(mut s, result)
       take(mut s, "text", result)
       drop(mut s, base)
 

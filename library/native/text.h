@@ -126,7 +126,7 @@ Word rt_countScalars(SITE, Word text, Word first, Word stop) {
 Word rt_sliceBytes(SITE, Word text, Word a, Word b) {
   if (b < a || !boundary(text, a) || !boundary(text, b)) FAIL(6);
 
-  return bl_text(TEXT(text) + a, b - a);
+  return bl_slice(text, a, b);
 }
 
 Word rt_findText(SITE, Word text, Word needle, Word start) {
@@ -187,11 +187,9 @@ Word rt_findByte(SITE, Word input, Word byte, Word start) {
 }
 
 Word rt_slice(SITE, Word input, Word start, Word end) {
-  if ((UWord)start > (UWord)end || (UWord)end > (UWord)bl_len(input)) FAIL(52);
+  Word out = bl_slice(input, start, end);
 
-  Word out = bl_new(-2, end - start);
-
-  memcpy(TEXT(out), TEXT(input) + start, end - start);
+  if (!out) FAIL(52);
   return out;
 }
 

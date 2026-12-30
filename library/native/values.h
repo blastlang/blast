@@ -254,6 +254,25 @@ Word bl_find_index(Word list, Word index) {
   return (UWord)index < (UWord)bl_len(list) ? bl_slot(list, index) : 0;
 }
 
+// A full slice can share the existing buffer. A partial slice retains
+// only the selected entries so the rest of its source can be released.
+Word bl_slice(Word input, Word first, Word stop) {
+  if ((UWord)first > (UWord)stop || (UWord)stop > (UWord)bl_len(input)) return 0;
+  if (first == 0 && stop == bl_len(input)) return bl_keep(input);
+
+  Word layout = buffer(input)->layout;
+  Word count = stop - first;
+  Word result = bl_new(layout, count);
+
+  memcpy(TEXT(result), TEXT(input) + byte_count(layout, first), byte_count(layout, count));
+
+  if (layout == 1) {
+    for (Word i = 0; i < count; ++i) bl_keep(bl_get(result, i));
+  }
+
+  return result;
+}
+
 Word bl_last(Word list) {
   return bl_find_index(list, bl_len(list) - 1);
 }

@@ -1,0 +1,197 @@
+import "std:bytes" { fromText, pack }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func window<T>(items: T[], span: Range): T[]
+  return items[span]
+end
+
+func take<T>(items: T[], span: Range): T[]?
+  return items.get(index: span)
+end
+
+test "a saved range and a literal select the same positions" do
+  const values = ["ant", "bee", "cat", "dog"]
+  const pair = 1..<3
+  const empty: int[] = []
+  const options: int?[] = [1, nil, 0, 4]
+
+  expect(window(values, pair)).toEqual(["bee", "cat"])
+  expect(values[1..2]).toEqual(["bee", "cat"])
+  expect(values[1..2][1]).toEqual("cat")
+  expect(values[1..2].join("/")).toEqual("bee/cat")
+  expect(take(values, 1..2)).toEqual(["bee", "cat"])
+  expect(take(values, 0..4)).toEqual(nil)
+  expect(values.get(index: 1)).toEqual("bee")
+  expect(empty.get(0..<0)).toEqual([])
+  expect(options[1..2]).toEqual([nil, 0])
+  expect(options.get(1..<2)).toEqual([nil])
+  expect(values[2..1]).toEqual([])
+  expect(values[3..<0]).toEqual([])
+  expect(values[4..<4]).toEqual([])
+  expect(values.get(4..4)).toEqual(nil)
+end
+
+test "text counts Unicode scalars and bytes count octets" do
+  const word = "A🌍e\u0301\u0000é"
+  const data = fromText(word)
+
+  expect(word[1..3]).toEqual("🌍e\u0301")
+  expect(word.get(2..<3)).toEqual("e")
+  expect(word.get(3..4)).toEqual("\u0301\u0000")
+  expect(word[4..<6]).toEqual("\u0000é")
+  expect(word.get(6..<6)).toEqual("")
+  expect(word.get(6..6)).toEqual(nil)
+  expect(word.get(7..<7)).toEqual(nil)
+  expect("".get(0..<0)).toEqual("")
+  expect(word.get(index: 4)).toEqual("\u0000")
+  expect(data[1..4].text()).toEqual("🌍")
+  expect(data.get(1..<3)).toEqual(pack([240, 159]))
+  expect(data[1..2].validUtf8?()).toEqual(false)
+  expect(data.get(index: 8)).toEqual(0)
+  expect(data.get(data.length)).toEqual(nil)
+  expect(data[data.length..<data.length]).toEqual(pack([]))
+end
+
+test "a range slice stays lazy even when the source length would overflow" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const all = low..high
+  const last = high - 1..high
+
+  expect(all[0..<3]).toEqual(low..<low + 3)
+  expect(all[high - 1..high]).toEqual(-2..-1)
+  expect(all[0..high].last).toEqual(-1)
+  expect(all.get(high..high)).toEqual(-1..-1)
+  expect(last[1..<2]).toEqual(high..high)
+  expect(last[0..<2].length).toEqual(2)
+  expect(last[2..<2].empty?).toEqual(true)
+  expect(last.get(2..2)).toEqual(nil)
+  expect(last.get(-1..0)).toEqual(nil)
+  expect(last.get(1..high)).toEqual(nil)
+  expect((high..<high)[0..<0].empty?).toEqual(true)
+  expect((high..low).get(0..0)).toEqual(nil)
+  expect((4..11)[1..5][1..<3].sum).toEqual(13)
+end
+
+test "full copies detach on write and a partial slice keeps only its own rows" do
+  let rows = [["a"], ["b"], ["c"]]
+
+  const start = heapAllocs()
+  const bytes = managedBytes()
+
+  let same = rows[0..<3]
+
+  const full = heapAllocs() - start
+  const copies = bufferCopies()
+
+  let part = rows[1..2]
+
+  const partial = heapAllocs() - start
+  const retained = managedBytes() - bytes
+  const detached = bufferCopies() - copies
+
+  expect(full).toEqual(0)
+  expect(partial).toEqual(1)
+  expect(retained).toEqual(49)
+  expect(detached).toEqual(0)
+
+  mut rows[1].push("original")
+  mut same[1].push("whole")
+  mut part[1].push("part")
+
+  expect(rows).toEqual([["a"], ["b", "original"], ["c"]])
+  expect(same).toEqual([["a"], ["b", "whole"], ["c"]])
+  expect(part).toEqual([["b"], ["c", "part"]])
+  expect(window([["x"], ["y"], ["z"]], 1..1)[0]).toEqual(["y"])
+end
+
+func required(span: Range, kind: int): text
+  try
+    if kind === 0
+      return toJSON([10, 11, 12][span])
+    else if kind === 1
+      return "á🌍!"[span]
+    else if kind === 2
+      return pack([10, 11, 12])[span].text()
+    end
+
+    return text((10..12)[span])
+  catch error
+    return error.code
+  end
+end
+
+test "bad offsets fail at the index and optional reads return nil" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  for span of [low..0, -1..<0, 0..-1, 0..3, 0..<4, 4..1, 0..high, 0..<high, high..low]
+    for kind of 0..3
+      expect(required(span, kind)).toEqual("BLAST_INDEX")
+    end
+
+    expect([10, 11, 12].get(span)).toEqual(nil)
+    expect("á🌍!".get(span)).toEqual(nil)
+    expect(pack([10, 11, 12]).get(span)).toEqual(nil)
+    expect((10..12).get(span)).toEqual(nil)
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "all small windows agree with selection by position" do
+  const alphabet = ["a", "é", "े", "🌎", "\u0000", "b", "ø", "四", "𐀀"]
+
+  for size of 0..16
+    const items = (0..<size).map { |i| i + 7 }
+    const source = 7..<7 + size
+    const units = items.map { |v| alphabet[v % alphabet.length] }
+    const word = units.join()
+    const data = pack(items)
+
+    for first of -1..size + 1
+      for last of -1..size + 1
+        for span of [first..last, first..<last]
+          const endLimit = span.inclusive? ? size - 1 : size
+
+          if first < 0 || first > size || last < 0 || last > endLimit
+            expect(items.get(span)).toEqual(nil)
+            expect(source.get(span)).toEqual(nil)
+            expect(word.get(span)).toEqual(nil)
+            expect(data.get(span)).toEqual(nil)
+
+            continue
+          end
+
+          const positions = items.select { |v, i| span.contains?(i) }
+          const expected = positions.map { |v| alphabet[v % alphabet.length] }.join()
+
+          expect(items[span]).toEqual(positions)
+          expect(word[span]).toEqual(expected)
+          expect(data[span]).toEqual(pack(positions))
+          expect(source[span].map { |i| i }).toEqual(positions)
+          expect(items.get(span)).toEqual(positions)
+          expect(word.get(span)).toEqual(expected)
+          expect(data.get(span)).toEqual(pack(positions))
+          expect(source.get(span)?.length).toEqual(positions.length)
+        end
+      end
+    end
+  end
+end
+
+func extract(index: int): int[][]
+  return (0..<1024).map { |i| [i, i + 1] }[index..index]
+end
+
+test "keeping one nested row releases the rest of the temporary input" do
+  const baseline = liveObjects()
+  const row = extract(91)
+  const held = liveObjects() - baseline
+
+  expect(held).toEqual(2)
+  expect(row).toEqual([[91, 92]])
+end

@@ -571,7 +571,9 @@ log.info("order.paid", order, total, name: secret(customer))
 
 | Operation | Result |
 |---|---|
-| `items.get(i)`, `items.first`, `items.last` | Optional value for a list, range or text. `items[i]` requires a valid index. |
+| `items.get(i)`, `items[i]` | Read a list, range, text or bytes at one index. A missing position gives `nil` with `get` or raises `BLAST_INDEX` with brackets. |
+| `items.get(1..3)`, `items[1..<4]` | Take a [slice](#slices) of the same type. Both examples select positions 1, 2 and 3. |
+| `items.first`, `items.last` | Optional first or last value for a list, range or text. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
 | `items.unique`, `items.uniqueBy { \|x\| x.id }` | Keep the [first item for each key](#keeping-distinct-items) in input order. |
@@ -613,6 +615,28 @@ The [invoice example](../examples/invoices.blast) groups records, then uses `map
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+### Slices
+
+Pass a range to pick consecutive positions. The first position is zero. Use `..` to include the last position or `..<` to stop just before it.
+
+```blast
+const stops = ["pier", "market", "park", "station"]
+const middle = 1..<3
+
+printJSON(stops[middle])
+printJSON(stops.get(3..4))
+print("A🌍e\u0301"[1..2])
+print((20..50)[2..4])
+```
+
+This prints `["market","park"]`, `null`, `🌍e` and `22..24`. A list slice keeps its element type. A range slice stays a range, so taking a window from a large range never builds the whole sequence. An empty range slice is `0..<0`.
+
+Text positions count Unicode scalars, including combining marks. Byte positions count raw bytes and can split a UTF-8 character. Tables use their declared key type. For a window of table values in insertion order, use `table.values()[middle]`.
+
+Both boundaries must be valid. A start or an exclusive stop can be just past the last item. An inclusive stop must name an item. Negative positions are invalid. With valid bounds, a reversed range or a half-open range with equal ends selects an empty sequence. For example, `stops.get(4..<4)` is present and empty. An invalid slice raises `BLAST_INDEX` with brackets or returns `nil` with `get`.
+
+A slice is a value. Bind it to a `let` before editing it. Later changes to either list leave the other one intact. See the [slice tests](../tests/compiler/slices.blast) for examples with nested lists, optional items and integer limits.
 
 ### Reducing a collection
 

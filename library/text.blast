@@ -1,5 +1,7 @@
 import "std:text" { byteAt, byteLength, codePoint, countScalars, findText, sliceBytes }
 
+import "./range" { rt_sliceStop }
+
 func changeASCII(s: text, first: int, offset: int): text
   let start = 0
   let result = ""
@@ -171,26 +173,36 @@ export func rt_textLength(s: text): int
   return countScalars(s, 0, byteLength(s))
 end
 
-export func rt_charAt(s: text, index: int): text?
-  if index < 0 || index >= byteLength(s)
+// Byte length is an upper bound on the number of scalars. Check it
+// before walking, then stop at the first missing scalar.
+export func rt_textSlice(s: text, first: int, last: int, inclusive: bool): text?
+  const size = byteLength(s)
+  const endIndex = rt_sliceStop(size, first, last, inclusive)
+
+  if endIndex < 0
     return nil
   end
 
   let pos = 0
-  let current = 0
+  let start = 0
 
-  while pos < byteLength(s)
-    const stop = next(s, pos)
-
-    if index === current
-      return sliceBytes(s, pos, stop)
+  for i of 0..<endIndex
+    if pos === size
+      return nil
     end
 
-    pos = stop
-    current += 1
+    pos = next(s, pos)
+
+    if i < first
+      start = pos
+    end
   end
 
-  return nil
+  return sliceBytes(s, start, pos)
+end
+
+export func rt_charAt(s: text, index: int): text?
+  return rt_textSlice(s, index, index, true)
 end
 
 export func rt_lastChar(s: text): text?

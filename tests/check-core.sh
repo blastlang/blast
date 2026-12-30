@@ -18,6 +18,13 @@ for value in true false; do
 done
 ./blast test tests/compiler/reductions.blast
 ./blast test tests/compiler/unique.blast
+./blast test tests/compiler/slices.blast
+./blast test --mutate --json library/range_tests.blast > "$work/offsets.json"
+for name in rt_rangeEmpty rt_rangeContains validOffset; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/offsets.json"
+  done
+done
 ./blast test tests/compiler/sorting.blast
 
 # Change only the private sorting module. Each variant must compile, run
