@@ -105,6 +105,29 @@ At `cc8714a` the same four workloads ran twice with the same source fixtures, si
 
 Times are **mean / slowest** in microseconds over 180 samples per task and language. Peak RSS is mean / largest in bytes over twelve processes per language. All 864 results per language matched and every timed observation was positive. On this host the three scan means and the three follow means were within 0.4% of each other. The update took 5.3% longer on average in Blast than in Rust and 9.3% longer than in Blood. The small sample of machines and the spread within each run limit what we can infer from these comparisons.
 
+### Loop constants and repeatability
+
+At `701907d`, the Arm64 [constant pass](../compiler/src/codegen/invariants.blast) moved seven instructions out of each iteration of the generator and one out of the update. To check whether this mattered, we ran the comparison eight times. A used Blast `ff09d09` and B used `701907d`. We ran A B B A, then B A A B. All eight runs used identical workload files, seeds and language orders.
+
+The host was an Apple M4 Max, macOS 27.2.1 arm64. Clock resolution was 42 ns. Every process observed a 41 ns minimum positive increment. Blast used native output, managed accounting off, with Apple Clang 21.0.0 and `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+Each cell shows **mean / slowest** in microseconds across 360 timed samples per task, language and group. Peak RSS shows mean / largest bytes across 24 processes. Each language passed all 1,728 result checks per group, including warmups. No timed observation was zero.
+
+| Group and workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| A · Generate | 2,838.34 / 3,993.88 | 2,768.89 / 3,979.13 | 2,741.78 / 3,820.46 |
+| A · Scan | 81.67 / 114.83 | 78.82 / 109.25 | 78.07 / 108.71 |
+| A · Follow | 3,135.86 / 4,246.54 | 3,130.29 / 4,441.88 | 3,096.06 / 4,088.33 |
+| A · Update | 99.98 / 160.08 | 102.16 / 165.42 | 100.80 / 145.17 |
+| A · Peak RSS | 8,355,840 / 8,355,840 | 8,396,800 / 8,404,992 | 8,420,011 / 8,421,376 |
+| B · Generate | 2,813.55 / 3,935.58 | 2,757.04 / 4,223.46 | 2,735.32 / 3,670.50 |
+| B · Scan | 79.94 / 109.00 | 78.09 / 124.25 | 79.70 / 479.25 |
+| B · Follow | 3,121.08 / 4,431.75 | 3,114.28 / 4,519.04 | 3,084.67 / 4,127.21 |
+| B · Update | 96.74 / 153.21 | 101.09 / 175.17 | 101.36 / 168.75 |
+| B · Peak RSS | 8,356,523 / 8,372,224 | 8,400,896 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+The checked update in B had the lowest mean in 16 of the 24 same-seed comparisons. Across all its samples Blast took 4.3% less time on average than Rust and 4.6% less than Blood. Rust and Blood both had lower means on generation, scan and follow. The unusually long 479.25 µs scan stayed in the results. Even the unchanged reference builds varied across runs, and the earlier comparison at `cc8714a` put the update in a different order. Recheck on another machine before generalizing.
+
 ## Packed pixels
 
 ```sh
@@ -127,6 +150,19 @@ The [same workload](../bench/pixels.blast) and runtime from `914a03c` ran with t
 | Pack RGB565 | 131.36 / 508.54 | 99.72 / 116.75 |
 
 Times are **mean / slowest** in microseconds over 612 samples per direction and compiler. All 24 reports passed. Every measured duration was positive. Both builds recorded zero managed allocations, buffer copies and retained bytes inside the measured passes. The two unusually long maximum times in the earlier build are included.
+
+### Logical immediates and inlining
+
+Two separate comparisons used the same exhaustive 65,536-word input and checker. Within each pair we built each program twice, ran each binary six times and alternated which compiler went first. The host was an Apple M4 Max on macOS 27.2.1 arm64. Blast used native code with managed accounting enabled. The runtime used Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing`. The clock reported 42 ns resolution.
+
+| Change and compiler | Expand RGB565 | Pack RGB565 | Executable bytes |
+|---|---:|---:|---:|
+| Before masks · `c47c960` | 119.92 / 439.00 | 107.55 / 335.71 | 195,912 |
+| With masks · `3e076f3` | 108.73 / 128.38 | 92.32 / 109.83 | 194,744 |
+| Before inlining · `3e076f3` | 117.22 / 442.25 | 99.53 / 376.25 | 194,744 |
+| With inlining · `ff09d09` | 49.98 / 69.38 | 27.07 / 34.08 | 194,696 |
+
+Times are **mean / slowest** in microseconds over 612 measured passes per direction and row. All 48 reports passed. All observations were positive. The measured conversions allocated and copied no managed buffers and retained zero extra bytes. The two rows for `3e076f3` show how much the same compiler varied between pairs. In the second pair, the mean fell by 57% for expansion and 73% for packing. The [inliner](ARCHITECTURE.md#small-native-calls) could put each converter directly inside its loop.
 
 ## Indexed updates and stable sorting
 
