@@ -146,6 +146,8 @@ func knownWord(op: text, left: text, right: text): text
     return integerResult("bl_add", left, right)
   else if op === "and"
     return integerResult("rt_bitAnd", left, right)
+  else if op === "or"
+    return integerResult("rt_bitOr", left, right)
   else if op === "xor" || op === "checkedAdd" || op === "checkedSub" ||
     op === "checkedMul" || op === "remainder"
     return integerResult(op, left, right)
@@ -209,6 +211,8 @@ test "word relations respect unsigned order and keep unknown operations" do
   expect(knownWord("and", low, high)).toEqual("0")
   expect(knownWord("and", "-3", "1")).toEqual("1")
   expect(knownWord("and", "word", "-1")).toEqual("word")
+  expect(knownWord("or", low, high)).toEqual("-1")
+  expect(knownWord("or", "word", "0")).toEqual("word")
   expect(knownWord("add", high, "1")).toEqual("")
   expect(knownWord("add", high, "-1")).toEqual("9223372036854775806")
   expect(knownWord("eq", "left", "right")).toEqual("")
@@ -219,6 +223,18 @@ test "word relations respect unsigned order and keep unknown operations" do
   expect(knownWord("checkedMul", low, "-1")).toEqual("")
   expect(knownWord("remainder", low, "-1")).toEqual("0")
   expect(knownWord("store", "word", "word")).toEqual("")
+end
+
+// These operations are total. Both arguments have run, so a literal
+// may move to the right without reordering source expressions. The
+// resulting instruction needs neither a runtime call nor an error site.
+func logical(step: Instruction): Instruction
+  const op = step.target === "rt_bitAnd" ? "and" : step.target === "rt_bitOr" ? "or" : "xor"
+  const a = step.args[2]
+  const b = step.args[3]
+  const args = immediate(a) && !immediate(b) ? [b, a] : [a, b]
+
+  return Instruction(op, args, result: step.result, line: step.line)
 end
 
 func rewrite(fn: Routine): Routine
@@ -279,6 +295,10 @@ func rewrite(fn: Routine): Routine
         mut aliases.setAt(step.result, known)
 
         continue
+      end
+
+      if step.target === "rt_bitAnd" || step.target === "rt_bitOr" || step.target === "rt_bitXor"
+        step = logical(step)
       end
     else if step.op === "select"
       const condition = step.args[0]

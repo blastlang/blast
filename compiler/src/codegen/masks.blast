@@ -1,0 +1,76 @@
+import "std:bits" {
+  bitAnd, bitNot, bitOr, rotateLeft, rotateRight, shiftLeft, shiftRight, trailingZeros
+}
+
+// A logical immediate is a rotated run of ones repeated every 2, 4,
+// 8, 16, 32 or 64 bits. Return the packed N:immr:imms, or -1 when
+// the value must be loaded into a register.
+export func logicalMask(value: int): int
+  if value === 0 || value === -1
+    return -1
+  end
+
+  const edges = bitAnd(value, bitNot(rotateLeft(value, 1)))
+  const first = trailingZeros(edges)
+  const aligned = rotateRight(value, first)
+  const ones = trailingZeros(bitNot(aligned))
+  const rest = shiftRight(aligned, ones)
+  const width = rest === 0 ? 64 : ones + trailingZeros(rest)
+
+  if !width.powerOfTwo? || rotateRight(aligned, width) !== aligned
+    return -1
+  end
+
+  const n = width === 64 ? 1 : 0
+  const rotation = bitAnd(-first, width - 1)
+  const size = bitAnd(-2 * width, 63) + ones - 1
+
+  return n * 4096 + rotation * 64 + size
+end
+
+test "the sign bit, repeated patterns and nonencodable constants" do
+  expect(logicalMask(0)).toEqual(-1)
+  expect(logicalMask(-1)).toEqual(-1)
+  expect(logicalMask(1)).toEqual(4096)
+  expect(logicalMask(-9223372036854775808)).toEqual(4096 + 64)
+  expect(logicalMask(9223372036854775807)).toEqual(4096 + 62)
+  expect(logicalMask(0x5555555555555555)).toEqual(60)
+  expect(logicalMask(0x00ff00ff00ff00ff)).toEqual(32 + 7)
+  expect(logicalMask(0x0123456789abcdef)).toEqual(-1)
+  expect(logicalMask(0x5)).toEqual(-1)
+  expect(logicalMask(0x00000000ff00ff00)).toEqual(-1)
+end
+
+test "all 5334 distinct rotated and repeated Arm64 logical immediates" do
+  const widths = [2, 4, 8, 16, 32, 64]
+  const fields = [60, 56, 48, 32, 0, 4096]
+
+  let count = 0
+
+  for i in widths
+    const width = widths[i]
+
+    for length of 1..<width
+      const block = shiftRight(-1, 64 - length)
+
+      let pattern = block
+      let offset = width
+
+      while offset < 64
+        pattern = bitOr(pattern, shiftLeft(block, offset))
+        offset += width
+      end
+
+      for rotation of 0..<width
+        const value = rotateRight(pattern, rotation)
+        const expected = fields[i] + 64 * rotation + length - 1
+
+        expect(logicalMask(value)).toEqual(expected)
+
+        count += 1
+      end
+    end
+  end
+
+  expect(count).toEqual(5334)
+end

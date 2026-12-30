@@ -32,6 +32,8 @@ done
 ./blast test tests/compiler/products.blast
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
+./blast test compiler/src/codegen/masks.blast
+./blast test tests/compiler/masks.blast
 ./blast test --mutate --json compiler/src/ir/folding.blast > "$work/folding.json"
 for name in 'sumFits?' 'differenceFits?' 'productFits?'; do
   for value in true false; do
@@ -174,6 +176,9 @@ x4a2
 [[63],[0,63,127,128,130]]
 [64,130,null]
 [6,125,62]
+[-9223372036854775808,-129,-9223372036854775681,0,0,0,0,0,-2147483648,9223372034707292159,-9223372034707292160,-9223372032559808513,0,-9151594822560186113,0,-9141386507638288913,0]
+[-81985529216486912,-129,-81985529216486802,0,1985229329,0,1985229329,0,-162254319,81985527069003246,-81985527069003247,-81985528891978258,6076499459549958161,-72133462638775553,9141386507638288913,-2,512]
+[81985529216486784,-1,81985529216486800,128,162254319,2147483648,2309737967,4294967296,-1985229329,-81985527069003248,81985529216486895,81985528891978256,72415231686559045,143910676933365247,-9141386507638288913,0,1504]
 [true,false,false,true,false,false]
 [false,false,true,false,true,true]
 [false,false,true,false,true,false]
@@ -187,6 +192,10 @@ source=tests/compiler/targets.blast
 ./blast emit "$source" > "$work/ir"
 grep -q '^refs ' "$work/ir"
 grep -q '^words ' "$work/ir"
+if grep -Eq 'call rt_bit(And|Or|Xor)\(' "$work/ir"; then
+  printf '%s\n' 'Logical instructions retained a runtime call.' >&2
+  exit 1
+fi
 grep -Fq 'call bl_append_int(' "$work/ir"
 grep -Fq 'call bl_append_slice(' "$work/ir"
 if grep -q 'unreferencedConstantMarker' "$work/ir"; then
@@ -201,6 +210,9 @@ grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
+    grep -Eq 'and x[0-9]+, x[0-9]+, #2016$' "$work/asm"
+    grep -Eq 'orr x[0-9]+, x[0-9]+, #71777214294589695$' "$work/asm"
+    grep -Eq 'eor x[0-9]+, x[0-9]+, #-9223372036854775808$' "$work/asm"
     grep -Fq 'cnt v0.8b, v0.8b' "$work/asm"
     grep -Fq 'addv b0, v0.8b' "$work/asm"
     grep -Eq 'rbit x[0-9]+, x[0-9]+' "$work/asm"
@@ -211,6 +223,9 @@ case "$(uname -m)" in
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Fq 'andl $4294967295, %eax' "$work/asm"
+    grep -Fq 'orq $-2147483648, %rax' "$work/asm"
+    grep -Fq 'xorq $127, %rax' "$work/asm"
     grep -Fq 'bsrq %rax, %rax' "$work/asm"
     grep -Fq 'bsfq %rax, %rax' "$work/asm"
     grep -Fq 'bswapq %rax' "$work/asm"

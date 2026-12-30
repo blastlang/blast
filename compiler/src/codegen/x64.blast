@@ -438,18 +438,6 @@ func inlineCall(mut m: Machine, step: Instruction)
     loadInto(mut m, args[2], 0)
   else if wordTransform(name)
     transform(mut m, step)
-  else if startsWith(name, "rt_bit")
-    loadInto(mut m, args[2], 0)
-
-    const b = read(mut m, args[3], 1)
-
-    if name === "rt_bitAnd"
-      pair(mut m, 0x21, "andq", 0, b)
-    else if name === "rt_bitOr"
-      pair(mut m, 0x09, "orq", 0, b)
-    else
-      pair(mut m, 0x31, "xorq", 0, b)
-    end
   else
     const base = read(mut m, args[0], 0)
 
@@ -831,13 +819,51 @@ func multiply(mut m: Machine, step: Instruction)
   condition(mut m, 0, failure)
 end
 
+func logical(mut m: Machine, op: text, right: text)
+  const code = op === "and" ? 0x20 : op === "or" ? 0x08 : 0x30
+
+  if immediate(right)
+    const n = int(right)
+
+    // A 64-bit immediate operation sign extends its operand. Only AND
+    // may zero the high word for a positive mask with bit 31 set.
+    if op === "and" && n > 2147483647 && n <= 0xffffffff
+      byte(mut m, 0x25)
+      word(mut m.image.code, n)
+
+      if m.listing
+        line(mut m, `andl $${right}, %eax`)
+      end
+
+      return
+    else if n >= -2147483648 && n <= 2147483647
+      byte(mut m, 0x48)
+
+      if n >= -128 && n <= 127
+        byte(mut m, 0x83)
+        byte(mut m, 0xc0 + code)
+        byte(mut m, bitAnd(n, 255))
+      else
+        byte(mut m, 0x05 + code)
+        word(mut m.image.code, n)
+      end
+
+      if m.listing
+        line(mut m, `${op}q $${right}, %rax`)
+      end
+
+      return
+    end
+  end
+
+  const b = read(mut m, right, 1)
+
+  pair(mut m, code + 1, op + "q", 0, b)
+end
+
 func binary(mut m: Machine, op: text, b: int, failure: text)
   if op === "add"
     pair(mut m, 0x01, "addq", 0, b)
-  else if op === "and"
-    pair(mut m, 0x21, "andq", 0, b)
-  else if op === "xor"
-    pair(mut m, 0x31, "xorq", 0, b)
   else if op === "offset"
     memory(mut m, 0x8d, 0, 0, b, 0)
   else if op === "checkedItem" || op === "checkedByte"
@@ -1045,7 +1071,12 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     loadInto(mut m, args[0], 0)
 
-    if op === "shiftLeft" || op === "shiftRight"
+    if op === "and" || op === "or" || op === "xor"
+      logical(mut m, op, args[1])
+      save(mut m, step.result, 0)
+
+      return
+    else if op === "shiftLeft" || op === "shiftRight"
       shift(mut m, step)
       save(mut m, step.result, 0)
 

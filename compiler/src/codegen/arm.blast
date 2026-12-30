@@ -10,6 +10,7 @@ import "../ir/verify" { immediate }
 import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
+import "./masks" { logicalMask }
 import "./select" { factors }
 import "./encoding" { word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
@@ -399,17 +400,6 @@ func inlineCall(mut m: Machine, step: Instruction, dst: int)
     loadInto(mut m, args[2], dst)
   else if wordTransform(name)
     transform(mut m, step, dst)
-  else if startsWith(name, "rt_bit")
-    const a = read(mut m, args[2], 0)
-    const b = read(mut m, args[3], 1)
-
-    if name === "rt_bitAnd"
-      three(mut m, 0x8a000000, "and", dst, a, b)
-    else if name === "rt_bitOr"
-      three(mut m, 0xaa000000, "orr", dst, a, b)
-    else
-      three(mut m, 0xca000000, "eor", dst, a, b)
-    end
   else
     let base = read(mut m, args[0], 0)
     let bytes = 32
@@ -819,16 +809,37 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
   condition(mut m, 1, failure)
 end
 
+func logical(mut m: Machine, step: Instruction, dst: int, a: int)
+  const op = step.op
+  const right = step.args[1]
+  const name = op === "and" ? "and" : op === "or" ? "orr" : "eor"
+  const code = op === "and" ? 0 : op === "or" ? 0x20000000 : 0x40000000
+
+  if immediate(right)
+    const mask = logicalMask(int(right))
+
+    if mask >= 0
+      emit(mut m, 0x92000000 + code + mask * 1024 + a * 32 + dst)
+
+      if m.listing
+        line(mut m, `${name} ${reg(dst)}, ${reg(a)}, #${right}`)
+      end
+
+      return
+    end
+  end
+
+  const b = read(mut m, right, 1)
+
+  three(mut m, 0x8a000000 + code, name, dst, a, b)
+end
+
 func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
   const op = step.op
   const failure = step.target
 
   if op === "add"
     three(mut m, 0x8b000000, "add", dst, a, b)
-  else if op === "and"
-    three(mut m, 0x8a000000, "and", dst, a, b)
-  else if op === "xor"
-    three(mut m, 0xca000000, "eor", dst, a, b)
   else if op === "offset"
     offset(mut m, dst, a, b)
   else if op === "checkedItem" || op === "checkedByte"
@@ -1114,7 +1125,12 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     const a = read(mut m, args[0], 0)
 
-    if op === "shiftLeft" || op === "shiftRight"
+    if op === "and" || op === "or" || op === "xor"
+      logical(mut m, step, dst, a)
+      save(mut m, step.result, dst)
+
+      return
+    else if op === "shiftLeft" || op === "shiftRight"
       shift(mut m, step, dst, a)
       save(mut m, step.result, dst)
 
