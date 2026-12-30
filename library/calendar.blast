@@ -1,0 +1,328 @@
+import "std:io" { readBytes }
+import "std:math" { quotient }
+import "std:text" { byteAt }
+import "std:time" { unixSeconds }
+
+import "./calendar/gregorian" {
+  dayNumber, january, leapYear?, monthDays, weekday as isoDay, wholeDays, yearOf
+}
+import "./calendar/rules" { Offset }
+import "./calendar/tzif" { Zone, decode, fixed }
+
+func digits(n: int, width: int): text
+  const value = text(n)
+
+  return "0".repeat(width - value.length) + value
+end
+
+export type Date
+  year: int
+  month: int
+  day: int
+
+  private func serial(): int
+    return dayNumber(this.year, this.month, this.day)
+  end
+
+  func iso(): text
+    this.serial()
+
+    return `${digits(this.year, 4)}-${digits(this.month, 2)}-${digits(this.day, 2)}`
+  end
+
+  func leapYear?
+    this.serial()
+
+    return leapYear?(this.year)
+  end
+
+  func weekday(): int
+    return isoDay(this.serial())
+  end
+
+  func daysUntil(other: Date): int
+    return other.serial() - this.serial()
+  end
+
+  func plusDays(count: int): Date
+    return fromDays(this.serial() + count)
+  end
+
+  func plusMonths(count: int): Date
+    this.serial()
+
+    const index = (this.year - 1) * 12 + this.month - 1 + count
+
+    if index < 0 || index >= 9999 * 12
+      throw "The date is outside years 1 through 9999."
+    end
+
+    const year = quotient(index, 12) + 1
+    const month = index % 12 + 1
+    const last = monthDays(year, month)
+
+    return Date(year, month, day: this.day < last ? this.day : last)
+  end
+
+  func plusYears(count: int): Date
+    return this.plusMonths(count * 12)
+  end
+
+  func at(hour: int, minute: int): DateTime
+    const local = DateTime(date: this, hour, minute)
+
+    local.seconds()
+
+    return local
+  end
+end
+
+export func date(year: int, month: int, day: int): Date
+  dayNumber(year, month, day)
+
+  return Date(year, month, day)
+end
+
+func number(input: text, start: int, stop: int): int
+  let result = 0
+
+  for i of start..<stop
+    const c = byteAt(input, i)
+
+    if c < 48 || c > 57
+      throw "Expected a decimal digit in the date or time."
+    end
+
+    result = result * 10 + c - 48
+  end
+
+  return result
+end
+
+func calendarDate(input: text): Date
+  if byteAt(input, 4) !== 45 || byteAt(input, 7) !== 45
+    throw "Expected YYYY-MM-DD."
+  end
+
+  return date(number(input, 0, 4), number(input, 5, 7), number(input, 8, 10))
+end
+
+export func parseDate(input: text): Date
+  if input.byteLength !== 10
+    throw "Expected YYYY-MM-DD."
+  end
+
+  return calendarDate(input)
+end
+
+func fromDays(days: int): Date
+  const year = yearOf(days)
+
+  let remaining = days - january(year)
+  let month = 1
+
+  while true
+    const length = monthDays(year, month)
+
+    if remaining < length
+      break
+    end
+
+    remaining -= length
+    month += 1
+  end
+
+  return Date(year, month, day: remaining + 1)
+end
+
+export type DateTime
+  date: Date
+  hour: int = 0
+  minute: int = 0
+  second: int = 0
+
+  private func seconds(): int
+    if this.hour < 0 || this.hour >= 24 || this.minute < 0 || this.minute >= 60 ||
+      this.second < 0 || this.second >= 60
+      throw "Expected a time from 00:00:00 through 23:59:59."
+    end
+
+    return this.date.serial() * 86_400 + this.hour * 3600 + this.minute * 60 + this.second
+  end
+
+  func iso(): text
+    this.seconds()
+
+    return `${this.date.iso()}T${digits(this.hour, 2)}:${digits(this.minute, 2)}:${digits(this.second, 2)}`
+  end
+
+  func plusDays(count: int): DateTime
+    this.seconds()
+
+    return this.with(date: this.date.plusDays(count))
+  end
+end
+
+export func parseDateTime(input: text): DateTime
+  if input.byteLength !== 19 || byteAt(input, 10) !== 84 ||
+    byteAt(input, 13) !== 58 || byteAt(input, 16) !== 58
+    throw "Expected a local date and time in the form YYYY-MM-DDTHH:MM:SS."
+  end
+
+  const value = DateTime(
+    date: calendarDate(input), hour: number(input, 11, 13),
+    minute: number(input, 14, 16), second: number(input, 17, 19)
+  )
+
+  value.seconds()
+
+  return value
+end
+
+func localTime(seconds: int): DateTime
+  const days = wholeDays(seconds)
+  const clock = seconds - days * 86_400
+
+  return DateTime(
+    date: fromDays(days), hour: quotient(clock, 3600),
+    minute: quotient(clock, 60) % 60, second: clock % 60
+  )
+end
+
+func offsetText(offset: int): text
+  if offset === 0
+    return "Z"
+  end
+
+  const sign = offset < 0 ? "-" : "+"
+  const value = offset < 0 ? -offset : offset
+  const hour = digits(quotient(value, 3600), 2)
+  const minute = digits(quotient(value, 60) % 60, 2)
+  const seconds = value % 60
+
+  return sign + hour + ":" + minute + (seconds === 0 ? "" : ":" + digits(seconds, 2))
+end
+
+export type ZonedTime
+  unixSeconds: int
+  local: DateTime
+  zone: text
+  offsetSeconds: int
+  abbreviation: text
+  daylight: bool
+
+  func iso(): text
+    return this.local.iso() + offsetText(this.offsetSeconds)
+  end
+end
+
+export type TimeZone
+  name: text
+  private rules: Zone
+
+  private func view(seconds: int, offset: Offset): ZonedTime
+    if offset.label === "-00"
+      throw "The time zone does not specify this local time."
+    end
+
+    return ZonedTime(
+      unixSeconds: seconds, local: localTime(seconds + offset.seconds),
+      zone: this.name, offsetSeconds: offset.seconds,
+      abbreviation: offset.label, daylight: offset.daylight
+    )
+  end
+
+  func at(seconds: int): ZonedTime
+    if seconds < -62_135_596_800 - 93_599 || seconds > 253_402_300_799 + 89_999
+      throw "The date is outside years 1 through 9999."
+    end
+
+    if const offset = this.rules.at(seconds)
+      return this.view(seconds, offset)
+    end
+
+    throw "The time zone does not specify this local time."
+  end
+
+  func now(): ZonedTime
+    return this.at(unixSeconds())
+  end
+
+  func matches(local: DateTime): ZonedTime[]
+    const wall = local.seconds()
+
+    let found: ZonedTime[] = []
+
+    for candidate of this.rules.candidates
+      const seconds = wall - candidate
+
+      if const offset = this.rules.at(seconds)
+        if offset.seconds === candidate && offset.label !== "-00"
+          mut found.push(this.view(seconds, offset))
+        end
+      end
+    end
+
+    return found
+  end
+
+  func resolve(local: DateTime): ZonedTime
+    const instants = this.matches(local)
+
+    if instants.empty?
+      throw "No matching instant for this local time in " + this.name + "."
+    else if instants.length > 1
+      throw "This local time repeats in " + this.name + ". Choose an instant from matches()."
+    end
+
+    return instants[0]
+  end
+end
+
+export func fixedOffset(seconds: int): TimeZone
+  if seconds <= -86_400 || seconds >= 86_400
+    throw "Expected a fixed offset smaller than one day."
+  end
+
+  const label = seconds === 0 ? "UTC" : "UTC" + offsetText(seconds)
+
+  return TimeZone(name: label, rules: fixed(label, seconds))
+end
+
+export func timeZoneData(name: text, data: bytes): TimeZone
+  return TimeZone(name, rules: decode(data))
+end
+
+func zoneName?(name: text)
+  if name.empty? || name.byteLength > 255
+    return false
+  end
+
+  for part of name.split("/")
+    if part.empty? || part === "." || part === ".."
+      return false
+    end
+
+    for c of part.chars()
+      if !"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+.".contains?(c)
+        return false
+      end
+    end
+  end
+
+  return true
+end
+
+export func timeZone(name: text): TimeZone
+  if name === "UTC"
+    return fixedOffset(0)
+  end
+
+  if !zoneName?(name)
+    throw "Expected an IANA time zone name."
+  end
+
+  const data = readBytes("/usr/share/zoneinfo/" + name)
+
+  return timeZoneData(name, data)
+end

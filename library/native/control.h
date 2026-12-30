@@ -213,6 +213,13 @@ Word rt_monotonicNanos(SITE) {
   return now;
 }
 
+Word rt_unixSeconds(SITE) {
+  struct timespec t;
+
+  if (clock_gettime(CLOCK_REALTIME, &t)) FAIL(17);
+  return (Word)t.tv_sec;
+}
+
 Word rt_sleep(SITE, Word duration) {
   Word n = bl_get(duration, 0), d = bl_get(duration, 1);
 

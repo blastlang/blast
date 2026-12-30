@@ -14,6 +14,7 @@
 | Understand what the compiler can infer and when a value is present | [Type inference and narrowing](TYPES.md) |
 | Update a project to a newer compiler | [Compatibility and migration](COMPATIBILITY.md) |
 | Extract structured data, documents and spreadsheets | [Files](FILES.md) |
+| Schedule a local event or resolve a repeated hour | [Dates, clocks and time zones](CALENDAR.md) |
 | Work with text, numbers and other built-in operations | [Standard library](../library/README.md) |
 | Create a project or share a package | [Projects and workspaces](WORKSPACES.md) |
 | Build a timing app and change a race rule | [Independent project trial](PROJECT-TRIAL.md) |

@@ -1,0 +1,285 @@
+import "std:text" { byteAt, sliceBytes }
+
+import "./calendar/gregorian" {
+  dayNumber,
+  january,
+  leapYear?,
+  monthDays,
+  weekday,
+  wholeDays,
+  yearOf
+}
+
+export type Offset
+  seconds: int
+  label: text
+  daylight: bool
+end
+
+// A TZif footer specifies transitions by month and weekday, Julian day
+// without February 29, or zero-based day of year. The hour can cross midnight.
+type Change
+  kind: text = ""
+  day: int = 0
+  month: int = 0
+  week: int = 0
+  time: int = 7200
+
+  func instant(year: int, before: int): int
+    let days = january(year)
+
+    if this.kind === "M"
+      const first = dayNumber(year, this.month, 1)
+      const delta = (this.day - weekday(first) + 7) % 7
+
+      let index = delta + (this.week - 1) * 7
+
+      if index >= monthDays(year, this.month)
+        index -= 7
+      end
+
+      days = first + index
+    else if this.kind === "J"
+      days += this.day - 1
+
+      if this.day >= 60 && leapYear?(year)
+        days += 1
+      end
+    else
+      days += this.day
+    end
+
+    return days * 86_400 + this.time - before
+  end
+end
+
+export type Schedule
+  standard: Offset
+  summer: Offset?
+  private start: Change
+  private stop: Change
+
+  func at(seconds: int): Offset
+    if const summer = this.summer
+      // Shift boundary years by a full Gregorian cycle so that both
+      // neighboring years exist, even when an offset reaches into year 0.
+      let point = seconds
+
+      if point < january(2) * 86_400
+        point += 146_097 * 86_400
+      else if point >= january(9999) * 86_400
+        point -= 146_097 * 86_400
+      end
+
+      const year = yearOf(wholeDays(point))
+
+      let choice = this.standard
+      let latest = january(year - 1) * 86_400 - 10 * 86_400
+
+      for y of (year - 1)..<(year + 2)
+        const begin = this.start.instant(y, this.standard.seconds)
+        const finish = this.stop.instant(y, summer.seconds)
+
+        if begin <= point && begin >= latest
+          choice = summer
+          latest = begin
+        end
+
+        if finish <= point && finish > latest
+          choice = this.standard
+          latest = finish
+        end
+      end
+
+      return choice
+    end
+
+    return this.standard
+  end
+end
+
+func letter?(c: int)
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+end
+
+func digit?(c: int)
+  return c >= 48 && c <= 57
+end
+
+type Parser
+  source: text
+  pos: int = 0
+
+  func peek(): int
+    return this.pos === this.source.byteLength ? -1 : byteAt(this.source, this.pos)
+  end
+
+  mut func need(c: int)
+    if this.peek() !== c
+      throw "Expected a time zone rule separator."
+    end
+
+    this.pos += 1
+  end
+
+  mut func name(): text
+    const quoted = this.peek() === 60
+
+    if quoted
+      this.pos += 1
+    end
+
+    const first = this.pos
+
+    while true
+      const c = this.peek()
+
+      if !letter?(c) && !(quoted && (digit?(c) || c === 43 || c === 45))
+        break
+      end
+
+      this.pos += 1
+    end
+
+    if this.pos - first < 3
+      throw "Expected a time zone abbreviation."
+    end
+
+    const name = sliceBytes(this.source, first, this.pos)
+
+    if quoted
+      mut this.need(62)
+    end
+
+    return name
+  end
+
+  mut func number(low: int, high: int): int
+    if !digit?(this.peek())
+      throw "Expected a time zone rule number."
+    end
+
+    let n = 0
+
+    while digit?(this.peek())
+      n = n * 10 + this.peek() - 48
+
+      if n > high
+        throw "Time zone rule number is too large."
+      end
+
+      this.pos += 1
+    end
+
+    if n < low
+      throw "Time zone rule number is too small."
+    end
+
+    return n
+  end
+
+  mut func clock(limit: int): int
+    const negative = this.peek() === 45
+
+    if negative || this.peek() === 43
+      this.pos += 1
+    end
+
+    const hour = mut this.number(0, limit)
+
+    let value = hour * 3600
+
+    for scale of [60, 1]
+      if this.peek() !== 58
+        break
+      end
+
+      this.pos += 1
+
+      const start = this.pos
+      const part = mut this.number(0, 59)
+
+      if this.pos - start !== 2
+        throw "Expected two digits after the colon."
+      end
+
+      value += part * scale
+    end
+
+    return negative ? -value : value
+  end
+
+  mut func change(): Change
+    mut this.need(44)
+
+    let rule = Change()
+
+    if this.peek() === 77
+      this.pos += 1
+
+      const month = mut this.number(1, 12)
+
+      mut this.need(46)
+
+      const week = mut this.number(1, 5)
+
+      mut this.need(46)
+
+      const day = mut this.number(0, 6)
+
+      rule = Change(kind: "M", month, week, day)
+    else if this.peek() === 74
+      this.pos += 1
+
+      const day = mut this.number(1, 365)
+
+      rule = Change(kind: "J", day)
+    else
+      const day = mut this.number(0, 365)
+
+      rule = Change(day)
+    end
+
+    if this.peek() === 47
+      this.pos += 1
+
+      const time = mut this.clock(167)
+
+      rule.time = time
+    end
+
+    return rule
+  end
+end
+
+export func schedule(source: text): Schedule
+  let input = Parser(source)
+
+  const label = mut input.name()
+  const west = mut input.clock(24)
+  const standard = Offset(label, seconds: -west, daylight: false)
+
+  if input.peek() === -1
+    return Schedule(standard, start: Change(), stop: Change())
+  end
+
+  const alternative = mut input.name()
+
+  let seconds = standard.seconds + 3600
+
+  if input.peek() !== 44
+    const offset = mut input.clock(24)
+
+    seconds = -offset
+  end
+
+  const summer = Offset(seconds, label: alternative, daylight: true)
+  const start = mut input.change()
+  const stop = mut input.change()
+
+  if input.peek() !== -1
+    throw "Unexpected text after the time zone rules."
+  end
+
+  return Schedule(standard, summer, start, stop)
+end

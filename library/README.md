@@ -33,7 +33,8 @@ This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) 
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
 | `std:process` | `envOr`, `exit` | Read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
-| `std:time` | `monotonicNanos`, `clockResolutionNanos`, `sleep` | Read elapsed time and clock resolution in nanoseconds. `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
+| `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
+| `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep` | Read the wall clock in whole seconds or measure elapsed time in nanoseconds. `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
 | `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `blackBox` | Measure runtime operations and keep an integer visible to an optimized benchmark. See [measurement limits](../docs/PERFORMANCE.md). |
 | `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | SHA-256 is available in the standard runtime. The remaining operations use an [OpenSSL provider](../docs/CRYPTOGRAPHY.md). |
 

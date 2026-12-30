@@ -1,0 +1,183 @@
+// Read the 64-bit block and recurrence from a TZif 2, 3 or 4 snapshot.
+// All offsets are seconds east of UTC. The time scale is Unix seconds.
+import "std:math" { quotient }
+
+import "./calendar/rules" { Offset, Schedule, schedule }
+
+type Header
+  start: int
+  stop: int
+  count: int
+  kinds: int
+  names: int
+  standard: int
+  universal: int
+end
+
+func header(input: bytes, at: int, width: int): Header
+  if at + 44 > input.length || input.u32BE(at) !== 0x545a6966 ||
+    input[at + 4] < 50 || input[at + 4] > 52 || input[at + 4] !== input[4]
+    throw "Expected TZif version 2, 3 or 4."
+  end
+
+  const universal = input.u32BE(at + 20)
+  const standard = input.u32BE(at + 24)
+  const leaps = input.u32BE(at + 28)
+  const count = input.u32BE(at + 32)
+  const kinds = input.u32BE(at + 36)
+  const names = input.u32BE(at + 40)
+  const start = at + 44
+  const stop = start + count * (width + 1) + kinds * 6 + names + standard + universal
+
+  if leaps !== 0
+    throw "Use a time zone on the Unix time scale without leap seconds."
+  end
+
+  if count > 262_144 || kinds < 1 || kinds > 256 || names < 1 || names > 65_536 ||
+    (standard !== 0 && standard !== kinds) || (universal !== 0 && universal !== kinds) ||
+    stop > input.length
+    throw "Invalid TZif table sizes."
+  end
+
+  return Header(start, stop, count, kinds, names, standard, universal)
+end
+
+func offsets(input: bytes, table: Header): Offset[]
+  const first = table.start + table.count * 9
+  const labels = first + table.kinds * 6
+  const indicators = labels + table.names
+
+  if input[indicators - 1] !== 0
+    throw "Unterminated TZif abbreviation."
+  end
+
+  let items: Offset[] = []
+
+  for i of 0..<table.kinds
+    const pos = first + i * 6
+    const raw = input.u32BE(pos)
+    const seconds = raw > 0x7fffffff ? raw - 4_294_967_296 : raw
+    const daylight = input[pos + 4]
+    const at = labels + input[pos + 5]
+    const standard = table.standard === 0 ? 0 : input[indicators + i]
+    const universal = table.universal === 0 ? 0 : input[indicators + table.standard + i]
+
+    if seconds < -89_999 || seconds > 93_599 || daylight > 1 || at >= indicators ||
+      standard > 1 || universal > standard
+      throw "Invalid TZif local time type."
+    end
+
+    const stop = input.findByte(0, at)
+    const label = input.slice(at, stop).text()
+
+    mut items.push(Offset(seconds, label, daylight: daylight === 1))
+  end
+
+  return items
+end
+
+export type Zone
+  private instants: int[]
+  private indices: int[]
+  private items: Offset[]
+  private future: Schedule?
+  candidates: int[]
+
+  func at(seconds: int): Offset?
+    let first = 0
+    let stop = this.instants.length
+
+    if stop === 0 || seconds >= this.instants[stop - 1]
+      if const future = this.future
+        return future.at(seconds)
+      else if stop > 0 && seconds > this.instants[stop - 1]
+        return nil
+      end
+    end
+
+    while first < stop
+      const mid = quotient(first + stop, 2)
+
+      if this.instants[mid] <= seconds
+        first = mid + 1
+      else
+        stop = mid
+      end
+    end
+
+    return first === 0 ? this.items[0] : this.items[this.indices[first - 1]]
+  end
+end
+
+export func fixed(label: text, seconds: int): Zone
+  const item = Offset(seconds, label, daylight: false)
+
+  return Zone(instants: [], indices: [], items: [item], candidates: [seconds])
+end
+
+// Trying the largest offset first yields the earliest instant first. Never
+// assume a one-hour change or that the two sides differ in daylight status.
+func include(mut values: int[], offset: int)
+  if values.contains?(offset)
+    return
+  end
+
+  let i = values.length
+
+  mut values.push(offset)
+
+  while i > 0 && values[i - 1] < offset
+    values[i] = values[i - 1]
+
+    i -= 1
+  end
+
+  values[i] = offset
+end
+
+export func decode(input: bytes): Zone
+  const legacy = header(input, 0, 4)
+  const table = header(input, legacy.stop, 8)
+  const items = offsets(input, table)
+  const tail = table.stop
+
+  if tail + 2 > input.length || input[tail] !== 10 || input[input.length - 1] !== 10 ||
+    input.length - tail > 4096
+    throw "Expected a TZif footer."
+  end
+
+  let instants: int[] = []
+  let indices: int[] = []
+  let candidates: int[] = []
+  let future: Schedule? = nil
+
+  for item of items
+    include(mut candidates, item.seconds)
+  end
+
+  for i of 0..<table.count
+    const point = input.i64BE(table.start + i * 8)
+    const index = input[table.start + table.count * 8 + i]
+
+    if (i > 0 && point <= instants[i - 1]) || index >= table.kinds
+      throw "Invalid TZif transition."
+    end
+
+    mut instants.push(point)
+    mut indices.push(index)
+  end
+
+  if tail + 2 < input.length
+    const rule = schedule(input.slice(tail + 1, input.length - 1).text())
+
+    include(mut candidates, rule.standard.seconds)
+
+    if const summer = rule.summer
+      include(mut candidates, summer.seconds)
+    end
+
+    future = rule
+  end
+
+  return Zone(instants, indices, items, future, candidates)
+end

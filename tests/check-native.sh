@@ -125,6 +125,7 @@ fi
 /bin/sh tests/check-core.sh
 /bin/sh tests/check-codegen.sh
 /bin/sh tests/check-debug.sh
+/bin/sh tests/check-calendar.sh
 /bin/sh tests/check-laps.sh
 /bin/sh tests/check-bounded.sh
 /bin/sh tests/check-telemetry.sh

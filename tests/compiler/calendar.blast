@@ -1,0 +1,211 @@
+import "std:bytes" { fromText, joinBytes, pack }
+import "std:calendar" {
+  Date, DateTime, TimeZone, date, fixedOffset, parseDate, parseDateTime, timeZone, timeZoneData
+}
+
+// Construct a Unix-scale TZif 3 file with one fixed type. The 32-bit and
+// 64-bit blocks have no transitions. The footer supplies the recurrence.
+func header(count: int, types: int, chars: int): bytes
+  return joinBytes([
+    fromText("TZif3"),
+    pack([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    pack([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    pack([0, 0, 0, count, 0, 0, 0, types, 0, 0, 0, chars])
+  ])
+end
+
+func legacy(): bytes
+  return joinBytes([header(0, 1, 4), pack([0, 0, 0, 0, 0, 0]), fromText("UTC\u0000")])
+end
+
+func zoneData(footer: text): bytes
+  return joinBytes([legacy(), legacy(), fromText("\n" + footer + "\n")])
+end
+
+func rejected(run: () => text): text
+  try
+    return run()
+  catch error
+    return error.code
+  end
+end
+
+test "dates use calendar days and clamp to the last valid day of a target month" do
+  const leap = date(2024, 2, 29)
+
+  expect(leap.leapYear?).toEqual(true)
+  expect(leap.weekday()).toEqual(4)
+  expect(leap.plusYears(1).iso()).toEqual("2025-02-28")
+  expect(leap.plusMonths(-14).iso()).toEqual("2022-12-29")
+  expect(date(2024, 1, 31).plusMonths(1)).toEqual(leap)
+  expect(date(2024, 1, 31).plusMonths(2).iso()).toEqual("2024-03-31")
+  expect(leap.plusDays(1).iso()).toEqual("2024-03-01")
+  expect(date(2000, 3, 1).plusDays(-1).iso()).toEqual("2000-02-29")
+  expect(date(1900, 3, 1).plusDays(-1).iso()).toEqual("1900-02-28")
+  expect(date(2025, 1, 1).daysUntil(date(2024, 1, 1))).toEqual(-366)
+  expect(date(1, 1, 1).plusDays(3_652_058).iso()).toEqual("9999-12-31")
+end
+
+test "Unix timestamps round toward the prior midnight before 1970" do
+  const utc = timeZone("UTC")
+
+  expect(utc.at(-62_135_596_800).iso()).toEqual("0001-01-01T00:00:00Z")
+  expect(utc.at(-1).iso()).toEqual("1969-12-31T23:59:59Z")
+  expect(utc.at(0).iso()).toEqual("1970-01-01T00:00:00Z")
+  expect(utc.at(2_147_483_648).iso()).toEqual("2038-01-19T03:14:08Z")
+  expect(utc.at(253_402_300_799).iso()).toEqual("9999-12-31T23:59:59Z")
+  expect(fixedOffset(20_700).at(0).iso()).toEqual("1970-01-01T05:45:00+05:45")
+  expect(fixedOffset(-1).at(0).iso()).toEqual("1969-12-31T23:59:59-00:00:01")
+  expect(utc.resolve(date(2000, 1, 1).at(0, 0)).unixSeconds).toEqual(946_684_800)
+end
+
+test "gaps are empty, repeated times are ordered and resolution needs one match" do
+  const ny = timeZoneData("Eastern", zoneData("EST5EDT,M3.2.0,M11.1.0"))
+  const gap = date(2024, 3, 10).at(2, 30)
+  const fold = date(2024, 11, 3).at(1, 30)
+  const choices = ny.matches(fold)
+
+  expect(ny.at(1_710_053_999).iso()).toEqual("2024-03-10T01:59:59-05:00")
+  expect(ny.at(1_710_054_000).iso()).toEqual("2024-03-10T03:00:00-04:00")
+  expect(ny.matches(gap).empty?).toEqual(true)
+  expect(choices.length).toEqual(2)
+  expect(choices[0].unixSeconds).toEqual(1_730_611_800)
+  expect(choices[1].unixSeconds).toEqual(1_730_615_400)
+  expect(choices[0].abbreviation).toEqual("EDT")
+  expect(choices[1].daylight).toEqual(false)
+  expect(rejected { || ny.resolve(gap).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || ny.resolve(fold).iso() }).toEqual("BLAST_FAILURE")
+
+  const noon = date(2024, 3, 9).at(12, 0)
+  const start = ny.resolve(noon)
+  const next = ny.resolve(noon.plusDays(1))
+
+  expect(next.unixSeconds - start.unixSeconds).toEqual(82_800)
+  expect(ny.at(start.unixSeconds + 86_400).local.hour).toEqual(13)
+end
+
+test "southern seasons allow half hours, midnight changes and dates after 2038" do
+  const island = timeZoneData("Island", zoneData("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0"))
+  const choices = island.matches(date(2024, 4, 7).at(1, 45))
+  const chile = timeZoneData("Chile", zoneData("<-04>4<-03>,M9.1.6/24,M4.1.6/24"))
+
+  expect(choices.length).toEqual(2)
+  expect(choices[1].unixSeconds - choices[0].unixSeconds).toEqual(1800)
+  expect(chile.at(1_725_767_999).iso()).toEqual("2024-09-07T23:59:59-04:00")
+  expect(chile.at(1_725_768_000).iso()).toEqual("2024-09-08T01:00:00-03:00")
+  expect(island.at(4_102_444_800).offsetSeconds).toEqual(39_600)
+  expect(island.resolve(date(2100, 7, 1).at(12, 0)).offsetSeconds).toEqual(37_800)
+end
+
+test "Julian rules and zero based rules differ in a leap year" do
+  const julian = timeZoneData("J", zoneData("STD0DST,J60/0,J300/0"))
+  const ordinal = timeZoneData("D", zoneData("STD0DST,59/0,299/0"))
+
+  expect(julian.at(1_709_164_800).daylight).toEqual(false)
+  expect(ordinal.at(1_709_164_800).daylight).toEqual(true)
+  expect(julian.at(1_709_251_200).daylight).toEqual(true)
+end
+
+test "local ISO input neither guesses a zone nor ignores a supplied offset" do
+  const value = parseDateTime("2000-02-29T03:04:05")
+
+  expect(parseDate("2000-02-29")).toEqual(value.date)
+  expect(value.iso()).toEqual("2000-02-29T03:04:05")
+  expect(parseDate("0001-01-01").iso()).toEqual("0001-01-01")
+
+  for invalid of ["0000-01-01", "2100-02-29", "2024-0+-01", "2024-06-3", "2024/06/03", "🌎-ab-cd"]
+    expect(rejected { || parseDate(invalid).iso() }).toEqual("BLAST_FAILURE")
+  end
+
+  for invalid of ["2000-01-01T25:02:03", "2000-01-01T12:59:61", "2000-01-01T12:02:03Z"]
+    expect(rejected { || parseDateTime(invalid).iso() }).toEqual("BLAST_FAILURE")
+  end
+end
+
+test "an unspecified offset cannot hide the first valid instant" do
+  // UTC was unspecified before the epoch. In this fixture the offset
+  // becomes minus seven hours exactly at the epoch.
+  const snapshot = joinBytes([
+    legacy(),
+    header(1, 2, 8),
+    pack([0, 0, 0, 0, 0, 0, 0, 0, 1]),
+    pack([0, 0, 0, 0, 0, 0, 255, 255, 157, 144, 0, 4]),
+    fromText("-00\u0000MST\u0000\nMST7\n")
+  ])
+
+  const zone = timeZoneData("Boundary", snapshot)
+
+  expect(rejected { || zone.at(-1).iso() }).toEqual("BLAST_FAILURE")
+  expect(zone.at(0).iso()).toEqual("1969-12-31T17:00:00-07:00")
+  expect(zone.resolve(date(1969, 12, 31).at(17, 0)).unixSeconds).toEqual(0)
+end
+
+test "signed 64-bit transitions include their first second and end with the table" do
+  const before = pack([255, 255, 255, 255, 255, 255, 255, 255])
+  const after = pack([0, 0, 0, 0, 128, 0, 0, 0])
+
+  const tail = joinBytes([
+    pack([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 16, 1, 4]),
+    fromText("UTC\u0000DST\u0000\n\n")
+  ])
+
+  const data = joinBytes([legacy(), header(2, 2, 8), before, after, tail])
+  const reversed = joinBytes([legacy(), header(2, 2, 8), after, before, tail])
+  const limited = timeZoneData("Limited", data)
+
+  expect(limited.at(-2).offsetSeconds).toEqual(0)
+  expect(limited.at(-1).offsetSeconds).toEqual(3600)
+  expect(limited.at(2_147_483_647).offsetSeconds).toEqual(3600)
+  expect(limited.at(2_147_483_648).offsetSeconds).toEqual(0)
+  expect(rejected { || limited.at(2_147_483_649).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || timeZoneData("reversed", reversed).name }).toEqual("BLAST_FAILURE")
+end
+
+async func convert(zone: TimeZone, seconds: int): text
+  return zone.at(seconds).iso()
+end
+
+test "each task keeps its own zone and recurrence" do
+  const west = timeZoneData("West", zoneData("<-02>2<-01>,M3.5.0/-1,M10.5.0/0"))
+  const east = fixedOffset(20_700)
+
+  const times = await parallel(
+    convert(west, 2_153_350_799),
+    convert(east, 0),
+    convert(west, 2_153_350_800)
+  )
+
+  expect(times).toEqual([
+    "2038-03-27T22:59:59-02:00", "1970-01-01T05:45:00+05:45", "2038-03-28T00:00:00-01:00"
+  ])
+end
+
+test "reject invalid civil values and unknown calendar input" do
+  expect(rejected { || date(1900, 2, 29).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || date(1, 1, 1).plusDays(-1).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || date(9999, 12, 31).plusMonths(1).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || date(2000, 4, 31).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || date(2000, 4, 30).at(24, 0).iso() }).toEqual("BLAST_FAILURE")
+
+  expect(rejected { || DateTime(
+    date: date(2024, 1, 1),
+    second: 60
+  ).iso() }).toEqual("BLAST_FAILURE")
+
+  expect(rejected { || Date(year: 0, month: 1, day: 1).iso() }).toEqual("BLAST_FAILURE")
+  expect(rejected { || fixedOffset(-86_400).name }).toEqual("BLAST_FAILURE")
+  expect(rejected { || timeZone("../UTC").name }).toEqual("BLAST_FAILURE")
+  expect(rejected { || timeZone("a//b").name }).toEqual("BLAST_FAILURE")
+end
+
+test "truncated zone tables and invalid recurrence rules fail before use" do
+  const snapshot = zoneData("UTC0")
+
+  for i of 0..<snapshot.length
+    expect(rejected { || timeZoneData("bad", snapshot.slice(0, i)).name }).toEqual("BLAST_FAILURE")
+  end
+
+  for footer of ["A", "EST5EDT", "ABC999", "ABC0DEF,M1.2.3,M13.1.0", "ABC0DEF,0/168,1"]
+    expect(rejected { || timeZoneData("bad", zoneData(footer)).name }).toEqual("BLAST_FAILURE")
+  end
+end

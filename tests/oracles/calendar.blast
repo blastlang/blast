@@ -1,0 +1,91 @@
+import "std:calendar" { date, parseDate, timeZone }
+import "std:io" { fail }
+import "std:streams" { reader }
+
+func dates(path: text)
+  const input = reader(path)
+  const first = date(1, 1, 1)
+
+  let total = 0
+
+  while const row = input.line()
+    const parts = row.split()
+    const iso = parts[0]
+    const day = int(parts[1])
+    const value = first.plusDays(total)
+
+    if value.iso() !== iso || value.weekday() !== day || parseDate(iso).daysUntil(first) !== -total
+      fail(`Expected ${iso} with weekday ${day} at offset ${total}, got ${value.iso()}.`)
+    end
+
+    total += 1
+  end
+
+  if total === 0
+    fail("Expected consecutive date rows from 0001-01-01.")
+  end
+
+  print(`${total} dates passed.`)
+end
+
+func compare(path: text)
+  const input = reader(path)
+
+  let zone = timeZone("UTC")
+  let count = 0
+
+  while const row = input.line()
+    const fields = row.split()
+    const name = fields[0]
+    const seconds = int(fields[1])
+    const offset = int(fields[2])
+    const local = fields[3]
+    const label = fields[4]
+
+    if name !== zone.name
+      zone = timeZone(name)
+    end
+
+    count += 1
+
+    if label === "-00"
+      try
+        zone.at(seconds)
+      catch error
+        if error.message === "The time zone does not specify this local time."
+          continue
+        end
+
+        throw error
+      end
+
+      fail("Expected an unspecified time in " + row)
+    end
+
+    const item = zone.at(seconds)
+
+    if item.local.iso() !== local || item.offsetSeconds !== offset || item.abbreviation !== label
+      fail(`Expected ${row}. Got ${item.iso()} ${item.abbreviation}.`)
+    end
+
+    if !zone.matches(item.local).any? { |other| other.unixSeconds === seconds }
+      fail("Round trip lost the timestamp in " + row)
+    end
+  end
+
+  if count === 0
+    fail("Expected at least one time zone observation.")
+  end
+
+  print(`${count} zone observations passed.`)
+end
+
+if args[0] === "dates"
+  dates(args[1])
+else if args[0] === "zones"
+  compare(args[1])
+else if args[0] === "now"
+  print(timeZone("UTC").now().unixSeconds)
+else
+  fail("Choose now, dates or zones.")
+end

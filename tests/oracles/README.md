@@ -10,6 +10,8 @@ The [editor client](editor.blast) sends framed requests to [the language server]
 
 The draft session loads 128 imports and a script. It moves declarations, leaves a call and a signature unfinished, drops an `end` and changes an unsaved dependency. The client checks that surviving names use the new positions, broken expressions stay unresolved and a removed export stops resolving until the on-disk file returns.
 
+The [calendar reader](calendar.blast) takes `dates PATH` for consecutive rows starting at `0001-01-01 1` (date and Monday-based weekday) or `zones PATH` for rows like `America/Santiago 1725768000 -10800 2024-09-08T01:00:00 -03` (name, Unix seconds, eastward offset in seconds, local time, abbreviation). Generate dates with an independent calendar and zone rows with a separate decoder of the same zone database. Compare both sides of every transition and verify the reverse mapping includes the original instant. [Small fixtures](../check-calendar.sh) also check that wrong reference data fails.
+
 Import cases mark the cursor with `|` and list expected public names and edits. The client opens a dependency with different declarations from the version on disk. The server must complete the unsaved default, hide private helpers and leave aliases intact.
 
 ## TypeScript translations
