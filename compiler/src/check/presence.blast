@@ -1,11 +1,13 @@
-// Each list names immutable locals known to have a value on one exit
-// from a Boolean expression. Local indexes are valid only in their scope.
+import "../syntax/diagnostics" { Token }
+
+// Each list names locals known to have a value on one exit from a
+// Boolean expression. A write can invalidate a mutable local's proof.
 export type Presence
   yes: int[]
   no: int[]
 end
 
-func either(left: int[], right: int[]): int[]
+export func either(left: int[], right: int[]): int[]
   let result = left
 
   for id of right
@@ -19,6 +21,50 @@ end
 
 export func common(left: int[], right: int[]): int[]
   return left.select { |id| right.contains?(id) }
+end
+
+export func written(known: int[], local: int, present: bool): int[]
+  if local < 0 || known.contains?(local) === present
+    return known
+  end
+
+  if !present
+    return known.select { |id| id !== local }
+  end
+
+  let result = known
+
+  mut result.push(local)
+
+  return result
+end
+
+// At a back edge all paths matter, including break, continue and an
+// interrupted write. A direct assignment or a mutable argument can
+// replace a slot. Updating a field or entry leaves the outer value live.
+export func replaces?(tokens: Token[], at: int): bool
+  if at > 0 && (tokens[at - 1].raw === "." || tokens[at - 1].raw === "?.")
+    return false
+  end
+
+  const next = tokens[at + 1].raw
+
+  if next === "." || next === "[" || next === "?."
+    return false
+  end
+
+  let left = at - 1
+  let right = at + 1
+
+  while left >= 0 && tokens[left].raw === "("
+    left -= 1
+  end
+
+  while tokens[right].raw === ")"
+    right += 1
+  end
+
+  return (left >= 0 && tokens[left].raw === "mut") || tokens[right].raw === "="
 end
 
 export func given(known: int[], proof: Presence?, outcome: bool): int[]

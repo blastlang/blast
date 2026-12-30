@@ -41,7 +41,26 @@ print(usable?(0, nil))
 
 The first call prints `true`. The second prints `false`. Reaching the last line proves both values are present. In `a && b` the right operand can rely on `a` being true. In `a || b` it can rely on `a` being false. An early `return`, `throw` or `continue` removes that path from the following statements. A loop may execute zero times.
 
-A check applies to the particular immutable binding. Use `const saved = row.value` to check a snapshot of a mutable field. A closure created inside a successful guard can capture the checked binding. Repeating the field access can read a different value. Zero, empty text and `false` are present values.
+## Changing optionals
+
+A check applies to the particular local. Use `const saved = row.value` to check a snapshot of a mutable field. A closure created inside a successful guard captures the checked value. Zero, empty text and `false` are present values.
+
+```blast
+let count: int? = nil
+
+count ??= 2
+
+const snapshot = { || count + 1 }
+
+count += 5
+
+print(count)
+print(snapshot())
+```
+
+This prints `7` and `3`. A concrete assignment or default establishes presence. A [new assignment](../tests/ui/presence/fill-write.blast) can change it. When a [mutable argument](../tests/ui/presence/fill-mut-call.blast) allows a function to replace the optional, check the value again after the call.
+
+A loop may repeat after [an earlier write](../tests/ui/presence/fill-loop-back.blast), and an error handler may see a [partly completed update](../tests/ui/presence/fill-recover.blast). Check the current value inside those blocks. The [working examples](../tests/compiler/narrow.blast) include a loop that tests presence on every entry and a table that stays present while its entries change.
 
 ## Change one thing
 

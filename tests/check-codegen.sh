@@ -40,6 +40,8 @@ first
 fill
 second
 [null,8,0]
+{"a":2,"b":1}
+[16,10,11,-1]
 816
 [false,true,true,true,false]
 [38,37,41,26,38]

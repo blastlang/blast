@@ -1,0 +1,51 @@
+import "../syntax/lexer" { scan }
+import "./presence" { Presence, common, given, replaces?, written }
+
+func changes(source: text): int
+  const tokens = scan(source, "writes.blast")
+
+  let count = 0
+
+  for i in tokens
+    if tokens[i].raw === "value" && replaces?(tokens, i)
+      count += 1
+    end
+  end
+
+  return count
+end
+
+test "direct writes and mutable arguments can change whether a slot is present" do
+  for source of [
+    "value = nil", "((value)) = other", "clear(mut value)", "swap(mut value, mut other)",
+    "clear(input: mut (value))", "clear(mut value).name", "take(mut value) ?? 0"
+  ]
+    expect(changes(source)).toEqual(1)
+  end
+
+  for source of [
+    "value ??= 1", "value += 1", "value === nil", "value.present?",
+    "value[0] = nil", "value.name = nil", "mut value.push(1)",
+    "swap(mut value[1], mut value[2])", "item.value = nil", "read(value)", "value"
+  ]
+    expect(changes(source)).toEqual(0)
+  end
+end
+
+test "a replacement changes only the target fact and branches keep separate histories" do
+  const before = [1, 4]
+  const guard = Presence(yes: [2, 4], no: [3])
+  const yes = given(before, guard, true)
+  const no = given(before, guard, false)
+  const edited = written(yes, 1, false)
+
+  expect(before).toEqual([1, 4])
+  expect(yes).toEqual([1, 4, 2])
+  expect(no).toEqual([1, 4, 3])
+  expect(edited).toEqual([4, 2])
+  expect(written(edited, 2, true)).toEqual(edited)
+  expect(written(edited, -1, true)).toEqual(edited)
+  expect(written(edited, 7, false)).toEqual(edited)
+  expect(written(edited, 3, true)).toEqual([4, 2, 3])
+  expect(common(edited, no)).toEqual([4])
+end

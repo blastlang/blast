@@ -93,7 +93,15 @@ import "../ir/builder" {
 }
 import "../ir/json" { beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText }
 import "../ir/decoding" { decode }
-import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
+import "../ir/optional" {
+  present,
+  promote,
+  unwrap,
+  selected,
+  testMissing,
+  testPresence,
+  replaceLocal
+}
 import "../ir/queries" { queryState, openQuery, closeQuery }
 import "../ir/ranges" { Walk, literalBounds, rangeBounds, searchRange, rangeItem, rangeProperty }
 import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
@@ -562,6 +570,10 @@ func sendCall(
     if modes[i]
       writable(mut s, values[i].place)
       mut inputs.push(s.reg)
+
+      if values[i].optionalLocal >= 0
+        replaceLocal(mut s, t, values[i].optionalLocal, false)
+      end
     else
       mut inputs.push(values[i].code)
     end
@@ -2198,6 +2210,42 @@ func callsLocal(s: State, name: text): bool
   return index >= 0 && callable(payload(s.locals[index].kind))
 end
 
+// A presence test, a replacement and a mutable optional argument use
+// the whole slot even when a previous check proved it has a value.
+func needsOptional?(s: State, hint: text)
+  const next = peek(s.src.cursor)
+  const at = s.src.cursor.pos
+  const tokens = s.src.cursor.tokens
+
+  let after = at
+
+  while tokens[after].raw === ")"
+    after += 1
+  end
+
+  if tokens[after].raw === "=" || tokens[after].raw === "??=" ||
+    next === "?." || next === "??" || presenceQuestion(s)
+    return true
+  end
+
+  if (next === "===" || next === "!==") && tokens[at + 1].raw === "nil"
+    return true
+  end
+
+  if at >= 3 && tokens[at - 3].raw === "nil" &&
+    (tokens[at - 2].raw === "===" || tokens[at - 2].raw === "!==")
+    return true
+  end
+
+  if next === "." || next === "[" || next === "(" || next === "{" || next === "?" ||
+    precedence(next) > 0
+    return false
+  end
+
+  return optional(hint) || s.bindingInput === at - 1 ||
+    (at >= 2 && tokens[at - 2].raw === "mut" && hint === "")
+end
+
 func prefix(mut s: State, hint: text, data: text)
   const t = token(s.src.cursor)
 
@@ -2422,11 +2470,17 @@ func prefix(mut s: State, hint: text, data: text)
 
     if symbol.editable
       s.result.place = symbol.slot
-    else if optional(symbol.kind)
-      const next = peek(s.src.cursor)
+    end
 
-      if s.known.contains?(i) && next !== "?." && next !== "??" && !presenceQuestion(s)
+    if optional(symbol.kind)
+      if s.known.contains?(i) && !needsOptional?(s, hint)
         unwrap(mut s, s.result)
+
+        if symbol.editable
+          // Managed payloads share the optional's slot. Scalar payloads
+          // live in word zero of a box that may still have other owners.
+          s.result.place = managed(s.result.kind) ? symbol.slot : symbol.slot + ".0"
+        end
       else
         s.result.optionalLocal = i
       end
@@ -4508,6 +4562,19 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
       choose(mut s, hint, data)
     end
   end
+end
+
+// Preserve whether the source was already optional before converting a
+// concrete value into the representation needed for assignment.
+export func optionalInput(mut s: State, hint: text): bool
+  parseExpression(mut s, 1, hint)
+
+  const certain = s.result.kind === payload(hint) ||
+    (s.result.optionalLocal >= 0 && s.known.contains?(s.result.optionalLocal))
+
+  promote(mut s, hint)
+
+  return certain
 end
 
 export func expression(mut s: State, level: int, hint: text, data: text = "")

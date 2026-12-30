@@ -544,7 +544,7 @@ printJSON(settings)
 
 This prints `{"retries":0,"label":"Local"}`. You can fill a local, field or existing collection entry. Blast evaluates each index once. A missing key or invalid position fails before the fallback runs. A present value skips the write and leaves shared storage alone. The right side can itself be optional, so a missing fallback can leave the destination `nil`. See the [assignment tests](../tests/compiler/fill.blast).
 
-Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check an immutable binding once. When a missing value returns early, the rest of the function sees the payload.
+Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check a local once. When a missing value returns early, the rest of the function sees the payload until something can replace it.
 
 ```blast
 func firstPrice(prices: int[]): text
@@ -562,7 +562,24 @@ print(firstPrice([0]))
 print(firstPrice([42]))
 ```
 
-This prints `unlisted`, `free` and `42`. In `price.present? && price > 0` the right side runs only for a present price. A check carries past a branch only when every path to that point proves the value exists. A loop body might never execute. For a changing `let` or a field, first bind the value you want to check with `const`. The [presence tests](../tests/compiler/presence.blast) exercise the same rules with records and Boolean values.
+This prints `unlisted`, `free` and `42`. In `price.present? && price > 0` the right side runs only for a present price. A check carries past a branch only when every path to that point proves the value exists. The [presence tests](../tests/compiler/presence.blast) exercise the same rules with records and Boolean values.
+
+A concrete default lets you use a local directly. Here the first calculation keeps the supplied zero and the second uses the default.
+
+```blast
+func attempts(configured: int?): int
+  let retries = configured
+
+  retries ??= 3
+
+  return retries + 1
+end
+
+print(attempts(0))
+print(attempts(nil))
+```
+
+This prints `1` and `4`. A possibly missing assignment or passing the optional itself as a `mut` argument requires a new check. A loop that can replace the value needs its own check on each iteration. Changes to the entries of a list or table leave the container present. For a field, bind the value to a local before checking it. See [changing optionals](TYPES.md#changing-optionals).
 
 Use a conditional binding to check a result and give the present value a name. `if const` binds a read-only value. `if let` binds a writable copy. The name is local to the successful branch. Use `while` to check a fresh result on each iteration.
 

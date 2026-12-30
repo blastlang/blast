@@ -1,0 +1,163 @@
+import "std:perf" { liveObjects }
+
+type Window
+  width: int
+end
+
+func clear(mut n: int?)
+  n = nil
+end
+
+func increment(mut n: int)
+  n += 1
+end
+
+func cost(input: int?): int
+  let fee = input
+
+  if fee.nil?
+    return 0
+  end
+
+  return fee + 1
+end
+
+func price(input: int?, free: bool): int
+  let amount = input
+
+  if amount === nil
+    if free
+      amount = 0
+    else
+      amount ??= 3
+    end
+  end
+
+  return amount * 2
+end
+
+test "all continuing paths establish presence before the next use" do
+  expect(cost(nil)).toEqual(0)
+  expect(cost(0)).toEqual(1)
+  expect(price(nil, false)).toEqual(6)
+  expect(price(nil, true)).toEqual(0)
+  expect(price(8, true)).toEqual(16)
+
+  let saved: int? = nil
+
+  saved ??= 7
+
+  if const value = (saved)
+    expect(value).toEqual(7)
+  else
+    throw "lost the default"
+  end
+
+  expect(saved + 1).toEqual(8)
+  expect(nil === saved).toEqual(false)
+  expect(saved !== nil).toEqual(true)
+  expect(saved.present?).toEqual(true)
+  expect(saved ?? 0).toEqual(7)
+
+  ((saved)) = nil
+
+  expect(saved.nil?).toEqual(true)
+
+  (saved) ??= 42
+
+  expect(saved + 1).toEqual(43)
+end
+
+export func counts(labels: text[]): int[by text]
+  let results: int[by text]? = nil
+
+  results ??= []
+
+  for label of labels
+    const count = results.get(label) ?? 0
+
+    mut results.setAt(label, count + 1)
+  end
+
+  return results
+end
+
+test "an edit to a field or entry preserves the outer binding" do
+  let view: Window? = nil
+
+  view ??= Window(width: 20)
+
+  const original = view
+
+  view.width += 4
+
+  expect(view.width).toEqual(24)
+  expect(original.width).toEqual(20)
+  expect(counts(["a", "b", "a"])).toEqual(["a": 2, "b": 1])
+end
+
+export func copies(): int[]
+  let n: int? = nil
+
+  n ??= 10
+
+  const saved: int? = n
+  const read = { || n + 1 }
+
+  n += 3
+
+  increment(mut n)
+
+  const changed = n + 2
+
+  clear(mut n)
+
+  return [changed, saved ?? -1, read(), n ?? -1]
+end
+
+test "narrowed scalar writes preserve snapshots and closures" do
+  const before = liveObjects()
+
+  100.times do
+    expect(copies()).toEqual([16, 10, 11, -1])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+func descend(input: int?): int[]
+  let n = input
+  let result: int[] = []
+
+  while n.present? && n >= 0
+    mut result.push(n)
+
+    n = n === 0 ? nil : n - 1
+  end
+
+  return result
+end
+
+test "the loop guard is checked on each entry" do
+  expect(descend(nil)).toEqual([])
+  expect(descend(-1)).toEqual([])
+  expect(descend(3)).toEqual([3, 2, 1, 0])
+end
+
+test "a read-only counter and protected block retain the earlier check" do
+  let limit: int? = nil
+  let result = 0
+
+  limit ??= 4
+
+  for (let i = 0; i < limit; i += 1)
+    try
+      result += i + limit
+    catch error
+      throw error
+    end
+  end
+
+  expect(result).toEqual(22)
+  expect(limit * 2).toEqual(8)
+end

@@ -1,5 +1,5 @@
 import "../check/optional" { maybe, optional, payload }
-import "../check/presence" { Presence }
+import "../check/presence" { Presence, written }
 import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
@@ -41,6 +41,20 @@ export func unwrap(mut s: State, input: Value)
 
     s.result = value(kind, s.reg)
   end
+end
+
+// A retained proof must be valid on every entry, including the next
+// loop iteration or an error handler. Check the resolved destination
+// here as well as scanning the tokens before entering the region.
+export func replaceLocal(mut s: State, at: Token, id: int, present: bool)
+  if !present && s.preserved.contains?(id)
+    complain(
+      at,
+      "BLAST_OPTIONAL This write can invalidate a presence check. Check the value again inside the block."
+    )
+  end
+
+  s.known = written(s.known, id, present)
 end
 
 export func testMissing(mut s: State, at: Token, left: Value, right: Value)

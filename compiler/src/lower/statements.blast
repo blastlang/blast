@@ -3,10 +3,10 @@ import "std:text" { split, sliceBytes }
 import "../check/collections" { element, keyType }
 import "../check/numbers" { exact }
 import "../check/optional" { optional }
-import "../check/presence" { common, given }
+import "../check/presence" { common, either, given, replaces?, written }
 import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
-import "../check/symbols" { managed, readType }
+import "../check/symbols" { managed, readType, skipBody }
 import "../ir/arithmetic" { numeric }
 import "../ir/batches" { Batches, beginBatches, endBatches }
 import "../ir/builder" {
@@ -50,7 +50,7 @@ import "../ir/handlers" {
   returnValue,
   resume
 }
-import "../ir/optional" { unwrap }
+import "../ir/optional" { replaceLocal, unwrap }
 import "../ir/program" { Instruction, routine }
 import "../ir/ranges" { Walk, prepareRange, rangeBounds, rangeHead, rangePosition, rangeStep }
 import "../ir/tables" { setEntry, writableItems }
@@ -69,6 +69,7 @@ import "./expressions" {
   integerOp,
   batchSize,
   expression,
+  optionalInput,
   afterMutation,
   method,
   awaitedGroup,
@@ -449,7 +450,18 @@ func effect(mut s: State, terminator: text)
     end
 
     advance(mut s.src.cursor)
-    expression(mut s, 1, target.kind)
+
+    if replace && target.optionalLocal >= 0
+      const present = optionalInput(mut s, target.kind)
+
+      // A fallback can only run on the absent path. Ordinary assignment
+      // replaces the previous value even if it was present.
+      if present || op === "="
+        replaceLocal(mut s, t, target.optionalLocal, present)
+      end
+    else
+      expression(mut s, 1, target.kind)
+    end
 
     const calculate = !replace &&
       (exact(target.kind) || exact(s.result.kind) || target.kind === "float" || s.result.kind === "float" || op === "/=")
@@ -516,7 +528,16 @@ func guard(mut s: State, yes: text, no: text)
     identifier(s.src.cursor)
     advance(mut s.src.cursor)
     need(mut s.src.cursor, "=")
+
+    s.bindingInput = s.src.cursor.pos
+
+    while s.src.cursor.tokens[s.bindingInput].raw === "("
+      s.bindingInput += 1
+    end
+
     directValue(mut s, "")
+
+    s.bindingInput = -1
 
     if !optional(s.result.kind)
       complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
@@ -636,16 +657,67 @@ func branch(mut s: State)
   s.exits = !reaches
 end
 
-// A loop can execute zero times. A fact established by its body
-// never proves that a value is present after the loop.
-func iteration(mut s: State, known: int[])
+// A previous iteration or an interrupted handler can leave a binding
+// empty. Inspect the complete region before allowing a read at its start.
+func stable(s: State, skip: int = 0): int[]
+  if s.known.empty?
+    return s.known
+  end
+
+  let names: int[by text] = []
+
+  for id of s.known
+    if s.locals[id].editable
+      mut names.setAt(s.locals[id].name, id)
+    end
+  end
+
+  if names.empty?
+    return s.known
+  end
+
+  const start = s.src.cursor.pos + skip
+
+  let cursor = s.src.cursor
+  let known = s.known
+
+  cursor.pos = start
+
+  skipBody(mut cursor, true)
+
+  for i of start..<cursor.pos
+    const t = cursor.tokens[i]
+
+    if t.kind === "name" && names.has?(t.raw) && replaces?(cursor.tokens, i)
+      known = written(known, names[t.raw], false)
+    end
+  end
+
+  return known
+end
+
+func preserve(mut s: State, skip: int = 0)
+  s.known = stable(s, skip)
+  s.preserved = either(s.preserved, s.known)
+end
+
+// A loop can execute zero times. Its condition can establish new facts
+// on every entry. No fact established by the body survives the loop.
+func iteration(mut s: State, known: int[]? = nil)
+  const outer = s.preserved
+
+  if known.nil?
+    preserve(mut s)
+  end
+
   const before = s.known
 
-  s.known = known
+  s.known = known ?? before
 
   block(mut s)
 
   s.known = before
+  s.preserved = outer
 
   mut s.loops.dropLast()
 end
@@ -656,9 +728,11 @@ func whileLoop(mut s: State, tag: text)
   const exit = "exit" + tag
   const condition = s.src.cursor.pos
   const depth = s.locals.length
+  const outer = s.preserved
 
   jump(mut s, head)
   mark(mut s, head)
+  preserve(mut s)
   guard(mut s, start, exit)
 
   const known = given(s.known, s.result.proof, true)
@@ -670,6 +744,8 @@ func whileLoop(mut s: State, tag: text)
   restore(mut s, depth)
   jump(mut s, head)
   mark(mut s, exit)
+
+  s.preserved = outer
 end
 
 func counterLoop(mut s: State, tag: text)
@@ -679,9 +755,11 @@ func counterLoop(mut s: State, tag: text)
   const step = "step" + tag
   const exit = "exit" + tag
   const first = token(s.src.cursor)
+  const outer = s.preserved
 
   binding(mut s)
   requireType(first, s.locals[count].kind, "int")
+  preserve(mut s)
   jump(mut s, head)
   mark(mut s, head)
 
@@ -692,17 +770,25 @@ func counterLoop(mut s: State, tag: text)
   need(mut s.src.cursor, ";")
   branchTo(mut s, s.result.code, start, exit)
 
-  const proof = s.result.proof
+  const before = s.known
+  const known = given(before, s.result.proof, true)
 
   mark(mut s, step)
   effect(mut s, ")")
+
+  // The step is emitted first but cannot establish a fact on the first
+  // iteration or on the path where the condition is false immediately.
+  s.known = before
+
   jump(mut s, head)
   mark(mut s, start)
   mut s.loops.push(Loop(isBlock: false, step, exit, depth: s.locals.length))
-  iteration(mut s, given(s.known, proof, true))
+  iteration(mut s, known)
   jump(mut s, step)
   mark(mut s, exit)
   restore(mut s, count)
+
+  s.preserved = outer
 end
 
 func bindingMode(mut s: State, concurrent: bool, mut mode: text)
@@ -824,7 +910,7 @@ func iterationBlock(mut s: State, start: Token)
       depth: batches.boundary
     ))
 
-    iteration(mut s, s.known)
+    iteration(mut s)
     endBatches(mut s, batches)
   else
     iterate(mut s, tag, start, method, "const", first, second)
@@ -885,7 +971,7 @@ func iterateRange(
   end
 
   mut s.loops.push(Loop(isBlock: direction === "each", step, exit, depth))
-  iteration(mut s, s.known)
+  iteration(mut s)
   restore(mut s, depth)
   jump(mut s, step)
   mark(mut s, step)
@@ -1084,7 +1170,7 @@ func iterate(
     exclusive
   ))
 
-  iteration(mut s, s.known)
+  iteration(mut s)
   restore(mut s, boundary)
   jump(mut s, step)
   mark(mut s, step)
@@ -1329,6 +1415,10 @@ func protectedBody(mut s: State, mut h: Handler, at: Token)
 end
 
 func tryStatement(mut s: State, at: Token)
+  const outer = s.preserved
+
+  preserve(mut s, 1)
+
   let h = Handler(tag: "", escape: "", result: "", error: "", depth: 0)
 
   setup(mut s, at, mut h)
@@ -1364,6 +1454,7 @@ func tryStatement(mut s: State, at: Token)
   resume(mut s, h, at)
   restore(mut s, h.depth)
 
+  s.preserved = outer
   s.exits = exits
 end
 

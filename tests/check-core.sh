@@ -134,6 +134,11 @@ done
 ./blast test tests/compiler/binary.blast
 ./blast test tests/compiler/utf8.blast
 ./blast test tests/compiler/fill.blast
+./blast test tests/compiler/narrow.blast
+./blast test --mutate --json compiler/src/check/presence_tests.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"replaces?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/presence.blast > "$work/report"
 for name in 'canShip?' 'available?'; do
   for value in true false; do
