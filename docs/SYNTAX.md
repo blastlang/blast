@@ -580,6 +580,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
 | `table.mapValues { \|x, key\| label(x, key) }` | A table of results with the same keys in the same order. |
 | `items.groupBy { \|x\| x.customer }` | A table of lists, ordered by the first appearance of each text or integer key. |
+| `items.tally`, `items.tallyBy { \|x\| x.customer }` | [Count occurrences](#counting-occurrences) in a table keyed by text or integers. |
 | `items.flatMap { \|x\| x.lines }` | Concatenate the returned lists in order, removing one level of nesting. |
 | `items.compact` | Drop missing entries from a list or table of optional values. A table keeps its remaining keys. |
 | `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
@@ -657,6 +658,21 @@ The first step combines `2` and `3` to get `23`. The next two steps give `230` a
 Use `.sum` for a sum. Use `.reduce` when the next step needs the previous result. The starting value can have a different type from the items. Every step must return its type. On empty input, the starting value is the result, and the block never runs. A thrown error stops the reduction.
 
 You can reuse a function as in `digits.reduce(2, appendDigit)` or name the arguments as in `digits.reduce(initial: 2, combine: appendDigit)`. Give an untyped `nil` or `[]` a type through a variable or a result annotation. The [reduction tests](../tests/compiler/reductions.blast) include nested collections and captured values.
+
+### Counting occurrences
+
+Use `tally` when the values are the keys you want to count. Use `tallyBy` to choose a key for each item.
+
+```blast
+const parts = ["Gear", "Seal", "gear", "Gear"]
+
+printJSON(parts.tally)
+printJSON(parts.tallyBy { |part| part.lowerASCII() })
+```
+
+The first line prints `{"Gear":2,"Seal":1,"gear":1}`. The second prints `{"gear":3,"seal":1}`. A key keeps the position where it first appeared. Counts are integers and an empty input gives an empty table.
+
+A table counts its values. Its original key is available as the second block parameter. Lists and ranges pass a zero-based position instead. Each block runs once per item, in order. A tally stores one counter per distinct key. Use `groupBy` when you also need the items in each group. See the [tally tests](../tests/compiler/tally.blast).
 
 ### Keeping distinct items
 

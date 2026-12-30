@@ -106,6 +106,9 @@ check_query_edit 'printJSON([1, 2].flatMap(n => [n, n + 1]))' 'flatMap { |n| [n,
 check_query_edit 'printJSON([1].group_by { |n| n % 2 })' groupBy
 check_query_edit 'printJSON([1].unique())' unique
 check_query_edit 'printJSON([1].unique { |n| n % 2 })' uniqueBy
+check_query_edit 'printJSON([1].tally())' tally
+check_query_edit 'printJSON([1].tally { |n| n % 2 })' tallyBy
+check_query_edit 'printJSON([1].tally { |n| n > 2 })' ''
 check_query_edit 'printJSON([1].uniqueBy(n => n % 2))' 'uniqueBy { |n| n % 2 }'
 check_query_edit 'printJSON([1].unique { |n| n > 2 })' ''
 check_query_edit 'printJSON([1: 7].transform_values { |n| n + 1 })' mapValues

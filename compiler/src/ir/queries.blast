@@ -160,19 +160,25 @@ func appendSelected(mut s: State, q: Query, item: text)
   end
 end
 
-// A projection is evaluated once, even for duplicates. The original
-// row, including its table key, belongs to the first occurrence.
-func appendUnique(mut s: State, q: Query, key: Value): text
+func requireQueryKey(q: Query, key: Value)
   if opaque(key.kind)
     requireKey(q.at, key.kind)
   else if !validKey(key.kind)
-    if q.name === "unique"
-      complain(q.at, "BLAST_QUERY Use unique on text or int values, or choose a key with uniqueBy.")
+    if q.name === "unique" || q.name === "tally"
+      complain(
+        q.at,
+        "BLAST_QUERY Use " + q.name + " on text or int values, or choose a key with " + q.name + "By."
+      )
     end
 
-    complain(q.at, "BLAST_QUERY A uniqueBy block must return a text or int key.")
+    complain(q.at, "BLAST_QUERY A " + q.name + " block must return a text or int key.")
   end
+end
 
+// A projection is evaluated once, even for duplicates. The original
+// row, including its table key, belongs to the first occurrence.
+func appendUnique(mut s: State, q: Query, key: Value): text
+  requireQueryKey(q, key)
   op(mut s, "load", [q.seen])
 
   const index = s.reg
@@ -238,28 +244,46 @@ func appendPresent(mut s: State, q: Query, item: Value): text
   return kind + "[]"
 end
 
-// The partial table and every group are private to this walk. A hit can
-// append through the existing slot. The first item establishes key order.
-func appendGroup(mut s: State, q: Query, key: Value): text
-  if opaque(key.kind)
-    requireKey(q.at, key.kind)
-  else if !validKey(key.kind)
-    complain(q.at, "BLAST_QUERY A groupBy block must return a text or int key.")
+// Both operations build a private table. A new key starts at zero,
+// which is also the empty address for a list that has yet to be built.
+func groupSlot(mut s: State, q: Query, key: Value): text
+  requireQueryKey(q, key)
+  op(mut s, "load", [q.result])
+  invoke(mut s, "bl_group_slot", [s.reg, key.code])
+
+  return s.reg
+end
+
+func appendTally(mut s: State, q: Query, key: Value): text
+  const row = groupSlot(mut s, q, key)
+
+  op(mut s, "load", [row])
+
+  // A single list or table cannot have more than INT64_MAX rows.
+  // An integer range can, so keep its count checked.
+  if q.source.kind === "Range"
+    invoke(mut s, "bl_add", ["frame", s.location, s.reg, "1"])
+  else
+    op(mut s, "add", [s.reg, "1"])
   end
 
+  store(mut s, row, s.reg)
+  drop(mut s, key)
+
+  return tableType("int", key.kind)
+end
+
+func appendGroup(mut s: State, q: Query, key: Value): text
   const kind = itemKind(q.source.kind)
+  const row = groupSlot(mut s, q, key)
 
   checkContainer(q.at, kind + "[]")
   op(mut s, "load", [q.item])
 
   const item = s.reg
 
-  op(mut s, "load", [q.result])
-  invoke(mut s, "bl_table_find", [s.reg, key.code])
-
-  const row = s.reg
-
-  branchTo(mut s, row, "append" + q.tag, "create" + q.tag)
+  op(mut s, "load", [row])
+  branchTo(mut s, s.reg, "append" + q.tag, "create" + q.tag)
   mark(mut s, "append" + q.tag)
   effect(mut s, "push", ["frame", s.location, row, item])
   jump(mut s, "advance" + q.tag)
@@ -270,8 +294,7 @@ func appendGroup(mut s: State, q: Query, key: Value): text
 
   keep(mut s, value(kind, item))
   effect(mut s, "bl_put", [list, "0", item])
-  effect(mut s, "bl_table_set", ["frame", s.location, q.result, key.code, list, "0"])
-  effect(mut s, "bl_drop", [list])
+  store(mut s, row, list)
   jump(mut s, "advance" + q.tag)
   mark(mut s, "advance" + q.tag)
   drop(mut s, key)
@@ -489,6 +512,10 @@ export func closeQuery(mut s: State, q: Query)
     const groups = appendGroup(mut s, q, item)
 
     kind = groups
+  else if q.name === "tally" || q.name === "tallyBy"
+    const totals = appendTally(mut s, q, item)
+
+    kind = totals
   else if q.seen !== ""
     const distinct = appendUnique(mut s, q, item)
 

@@ -18,6 +18,7 @@ for value in true false; do
 done
 ./blast test tests/compiler/reductions.blast
 ./blast test tests/compiler/unique.blast
+./blast test tests/compiler/tally.blast
 ./blast test tests/compiler/slices.blast
 ./blast test --mutate --json library/range_tests.blast > "$work/offsets.json"
 for name in rt_rangeEmpty rt_rangeContains validOffset; do

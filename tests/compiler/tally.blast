@@ -1,0 +1,172 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+type Sale
+  item: text
+  count: int
+end
+
+func itemName(sale: Sale): text
+  return sale.item.lowerASCII()
+end
+
+func count<K: Key>(keys: K[]): int[by K]
+  return keys.tally
+end
+
+func tally<T, K: Key>(items: T[], key: (T) => K): int[by K]
+  return items.tallyBy(key)
+end
+
+func active(value: int, id: text): text
+  return value === 0 ? "none" : id.lowerASCII()
+end
+
+test "tallies store one count per key in the order each first appeared" do
+  const empty: text[] = []
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const words = ["", "🌍", "x", "x\u0000", "", "🌍", "🌍", "e\u0301", "é"]
+  const totals = count(words)
+
+  expect(totals.keys()).toEqual(["", "🌍", "x", "x\u0000", "e\u0301", "é"])
+  expect(totals.values()).toEqual([2, 3, 1, 1, 1, 1])
+  expect(totals.values().sum).toEqual(words.length)
+  expect([low, high, low, 0, -1, high, high].tally).toEqual([low: 2, high: 3, 0: 1, -1: 1])
+  expect(count(empty)).toEqual([])
+  expect((high..low).tally).toEqual([])
+  expect((high - 2..high).tally.keys()).toEqual([high - 2, high - 1, high])
+  expect((low..low + 2).tally.values()).toEqual([1, 1, 1])
+end
+
+test "keys can come from a field, an index, a table key or a named function" do
+  const sales = [
+    Sale(item: "A", count: 12),
+    Sale(item: "b", count: 12),
+    Sale(item: "a", count: 3)
+  ]
+
+  const status = ["North": 1, "west": 0, "NORTH": 1, "S": 0, "east": 7]
+  const period = 3
+
+  expect(tally(sales, itemName)).toEqual(["a": 2, "b": 1])
+  expect(sales.tallyBy { |sale| sale.count }).toEqual([12: 2, 3: 1])
+  expect([true, false, true].tallyBy { |ready| ready ? "yes" : "no" }).toEqual(["yes": 2, "no": 1])
+  expect(sales.tallyBy { |sale, i| i % 2 }).toEqual([0: 2, 1: 1])
+  expect((7..13).tallyBy { |n| n % period }).toEqual([1: 3, 2: 2, 0: 2])
+  expect((7..13).tallyBy { |n, i| i % period }).toEqual([0: 3, 1: 2, 2: 2])
+  expect(status.tally).toEqual([1: 2, 0: 2, 7: 1])
+  expect(status.tallyBy(active)).toEqual(["north": 2, "none": 2, "east": 1])
+  expect(status.tallyBy { |n, k| k.lowerASCII() }.keys()).toEqual(["north", "west", "s", "east"])
+end
+
+func checked(value: int, stop: int): text
+  if value === stop
+    throw "stop"
+  end
+
+  return "key/" + text(value % 19)
+end
+
+test "failing projections release keys and partial groups before leaving the walk" do
+  const start = liveObjects()
+  const bytes = managedBytes()
+
+  for stop of [0, 1, 31, 127]
+    8.times do
+      let count = 0
+
+      try
+        const totals = (0..200).tallyBy { |i| checked(i, stop) }
+
+        count = totals.length
+      catch error
+        expect(error.message).toEqual("stop")
+
+        count -= 1
+      end
+
+      try
+        const groups = (0..200).map { |i| [i] }.groupBy { |row| checked(row[0], stop) }
+
+        count += groups.length
+      catch error
+        expect(error.message).toEqual("stop")
+
+        count -= 1
+      end
+
+      expect(count).toEqual(-2)
+    end
+  end
+
+  expect(liveObjects()).toEqual(start)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a million items need only the output table and its index" do
+  const warm = heapAllocs()
+  const keys = (0..<16).tally
+  const once = heapAllocs() - warm
+  const before = liveObjects()
+  const bytes = managedBytes()
+  const start = heapAllocs()
+  const copies = bufferCopies()
+  const totals = (0..<1_000_000).tallyBy { |n| n % 16 }
+  const held = liveObjects() - before
+  const retained = managedBytes() - bytes
+  const calls = heapAllocs() - start
+  const copied = bufferCopies() - copies
+
+  expect(held).toEqual(4)
+  expect(retained).toEqual(668)
+  expect(copied).toEqual(0)
+  expect(calls).toEqual(once)
+  expect(totals.keys()).toEqual(keys.keys())
+  expect(totals.length).toEqual(16)
+
+  for i of 0..<16
+    expect(totals[i]).toEqual(62_500)
+  end
+end
+
+test "growing groups retain managed rows in order while tallies count the same keys" do
+  const input = (0..<3072).map { |i| Sale(item: "sku/" + text(i % 1024), count: i) }
+  const groups = input.groupBy { |sale| sale.item }
+  const totals = input.tallyBy { |sale| sale.item }
+
+  expect(groups.length).toEqual(1024)
+  expect(totals.length).toEqual(1024)
+
+  for i of 0..<1024
+    const key = "sku/" + text(i)
+
+    expect(groups.keys()[i]).toEqual(key)
+    expect(totals.keys()[i]).toEqual(key)
+    expect(totals[key]).toEqual(3)
+    expect(groups[key].map { |row| row.count }).toEqual([i, i + 1024, i + 2048])
+  end
+
+  let edited = groups
+
+  mut edited["sku/1"].push(Sale(item: "more", count: -1))
+
+  expect(edited["sku/1"].length).toEqual(4)
+  expect(groups["sku/1"].length).toEqual(3)
+end
+
+test "an early error can interrupt a range larger than an integer count" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  let result = ""
+
+  try
+    const incomplete = (low..high).tallyBy { |value| checked(value, low + 3) }
+
+    result = toJSON(incomplete)
+  catch error
+    result = error.message
+  end
+
+  expect(result).toEqual("stop")
+end

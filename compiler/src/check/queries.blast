@@ -9,11 +9,11 @@ export func queryName(name: text): bool
     name === "any?" || name === "all?" || name === "none?" || name === "sum" ||
     name === "min" || name === "max" || name === "minBy" || name === "maxBy" ||
     name === "sort" || name === "sortBy" || name === "reduce" ||
-    name === "unique" || name === "uniqueBy"
+    name === "unique" || name === "uniqueBy" || name === "tally" || name === "tallyBy"
 end
 
 export func queryExample(name: text): text
-  if name === "groupBy"
+  if name === "groupBy" || name === "tallyBy"
     return "{ |order| order.customer }"
   else if name === "filterMap"
     return "{ |item| item.note }"
@@ -144,9 +144,11 @@ export func checkQuery(c: Cursor, table: bool): bool
     return true
   end
 
-  if at.raw === "unique" && (next === "{" ||
+  if (at.raw === "unique" || at.raw === "tally") && (next === "{" ||
     (next === "(" && c.pos + 3 < c.tokens.length && c.tokens[c.pos + 3].raw !== ")"))
-    propose(at, "types", "BLAST_QUERY", "Use uniqueBy to choose a key.", "uniqueBy")
+    const method = at.raw + "By"
+
+    propose(at, "types", "BLAST_QUERY", "Use " + method + " to choose a key.", method)
   end
 
   if at.raw === "sort"
@@ -196,7 +198,8 @@ export func checkQuery(c: Cursor, table: bool): bool
       return true
     end
 
-    if name === "compact" || name === "unique" || name === "min" || name === "max" || name === "sum"
+    if name === "compact" || name === "unique" || name === "tally" ||
+      name === "min" || name === "max" || name === "sum"
       const closing = c.pos + 3
 
       if closing < c.tokens.length && c.tokens[closing].raw === ")"
@@ -232,7 +235,7 @@ export func checkQuery(c: Cursor, table: bool): bool
   if next === "{"
     misspelled(at, "BLAST_QUERY", "Unknown collection query " + at.raw + ".", [
       "map", "mapValues", "select", "find", "count", "groupBy", "flatMap", "filterMap",
-      "any?", "all?", "none?", "sum", "minBy", "maxBy", "sortBy", "uniqueBy", "reduce"
+      "any?", "all?", "none?", "sum", "minBy", "maxBy", "sortBy", "uniqueBy", "tallyBy", "reduce"
     ])
   end
 
@@ -248,6 +251,8 @@ test "only collection queries take precedence over ordinary methods" do
   expect(queryName("sortBy")).toEqual(true)
   expect(queryName("unique")).toEqual(true)
   expect(queryName("uniqueBy")).toEqual(true)
+  expect(queryName("tally")).toEqual(true)
+  expect(queryName("tallyBy")).toEqual(true)
   expect(queryName("reduce")).toEqual(true)
   expect(queryName("filterMap")).toEqual(true)
   expect(queryName("filter")).toEqual(false)

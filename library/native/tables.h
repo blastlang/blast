@@ -189,6 +189,20 @@ Word bl_mark_key(Word table, Word key, Word item) {
   return 1;
 }
 
+// The private result table cannot be shared while a query is running.
+// Use the slot before the next insertion, which may move the column.
+Word bl_group_slot(Word table, Word key) {
+  Word *entry = probe(table, key);
+  Word row = *entry;
+
+  if (!row) {
+    insert_row(table, entry - PTR(bl_data(bl_get(table, 2))), key, 0);
+    row = bl_len(bl_get(table, 1));
+  }
+
+  return bl_slot(bl_get(table, 1), row - 1);
+}
+
 Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
   Word original = *PTR(address);
   Word *entry = probe(original, key);
