@@ -1,0 +1,139 @@
+import "std:bits" { bitAnd, shiftRight }
+import "std:io" { fail }
+import "std:math" { quotient }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+// Add terms of one sign only. The highest bit still needed never
+// exceeds the magnitude of the final product. The low endpoint already
+// holds its unsigned magnitude for the logical shifts below.
+func byAddition(value: int, factor: int): int
+  let part = factor < 0 ? -value : value
+  let bits = factor < 0 && factor !== low ? -factor : factor
+  let total = 0
+
+  while bits !== 0
+    if bitAnd(bits, 1) !== 0
+      total += part
+    end
+
+    bits = shiftRight(bits, 1)
+
+    if bits !== 0
+      part += part
+    end
+  end
+
+  return total
+end
+
+func outcome(calculate: () => int): text
+  try
+    return text(calculate())
+  catch error
+    if error.code !== "BLAST_OVERFLOW"
+      throw error
+    end
+
+    return error.code
+  end
+end
+
+func check(factor: int, scaled: (int) => int)
+  let values = [low, low + 1, -3, -2, -1, 0, 1, 2, 3, high - 1, high]
+
+  if factor > 1 || factor < -1
+    for limit of [low, high]
+      const edge = quotient(limit, factor)
+
+      mut values.push(edge - 1)
+      mut values.push(edge)
+      mut values.push(edge + 1)
+    end
+  end
+
+  for value of values
+    const expected = outcome { || byAddition(value, factor) }
+    const actual = outcome { || scaled(value) }
+    const dynamic = outcome { || value * factor }
+
+    if actual !== expected || dynamic !== expected
+      fail(`${value} * ${factor} expected ${expected}, got ${actual} and ${dynamic}.`)
+    end
+  end
+end
+
+func bias(n: int): int
+  return n < 0 ? -4 : 4
+end
+
+func scale(mut values: int[])
+  for mut value of values
+    value = value * 3 + bias(value)
+
+    if value === 4
+      value = 0
+    end
+  end
+end
+
+func edit(): int[][]
+  let values = [-2, 0, 5, 3074457345618258603, 11]
+
+  const original = values
+
+  try
+    scale(mut values)
+  catch error
+    if error.code !== "BLAST_OVERFLOW"
+      throw error
+    end
+
+    return [original, values]
+  end
+
+  throw "An out-of-range product did not raise an error."
+end
+
+export func checkProducts()
+  check(0) { |x| x * 0 }
+  check(1) { |x| 1 * x }
+  check(-1) { |x| x * -1 }
+  check(2) { |x| 2 * x }
+  check(3) { |x| x * 3 }
+  check(4) { |x| x * 4 }
+  check(5) { |x| 5 * x }
+  check(7) { |x| x * 7 }
+  check(-129) { |x| x * -129 }
+  check(-128) { |x| -128 * x }
+  check(127) { |x| x * 127 }
+  check(128) { |x| x * 128 }
+  check(129) { |x| 129 * x }
+  check(-2147483649) { |x| x * -2147483649 }
+  check(-2147483648) { |x| -2147483648 * x }
+  check(2147483647) { |x| 2147483647 * x }
+  check(2147483648) { |x| x * 2147483648 }
+  check(4611686018427387904) { |x| x * 4611686018427387904 }
+  check(4611686018427387905) { |x| 4611686018427387905 * x }
+  check(low) { |x| low * x }
+  check(high) { |x| x * high }
+
+  const snapshots = edit()
+
+  if snapshots[0] !== [-2, 0, 5, 3074457345618258603, 11] ||
+    snapshots[1] !== [-10, 0, 19, 3074457345618258603, 11]
+    fail("A checked write changed the snapshot or the wrong element.")
+  end
+end
+
+test "constant and runtime products agree with repeated addition at the exact limits" do
+  expect(byAddition(low, 0)).toEqual(0)
+  expect(byAddition(low, 1)).toEqual(low)
+  expect(byAddition(1, low)).toEqual(low)
+  expect(byAddition(-3074457345618258602, 3)).toEqual(-9223372036854775806)
+  expect(outcome { || byAddition(-3074457345618258603, 3) }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || byAddition(low, -1) }).toEqual("BLAST_OVERFLOW")
+
+  checkProducts()
+end

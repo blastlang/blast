@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic indexedLoad indexedWrite dynamicWrite fuses pairable accumulator; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -29,6 +29,7 @@ for name in 'createsBox?' 'permits?' inspect; do
   done
 done
 ./blast test tests/compiler/scalars.blast
+./blast test tests/compiler/products.blast
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
 
@@ -147,8 +148,14 @@ grep -q '__detach' "$work/asm"
 grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"
 case "$(uname -m)" in
-  arm64|aarch64) grep -Fq 'ldar x17, [' "$work/asm" ;;
-  x86_64) grep -Fq 'cmpq $1, %rdx' "$work/asm" ;;
+  arm64|aarch64)
+    grep -Fq 'ldar x17, [' "$work/asm"
+    grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
+    grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
+  x86_64)
+    grep -Fq 'cmpq $1, %rdx' "$work/asm"
+    grep -Eq 'movq %r[a-z0-9]+, (0)?\(%r[a-z0-9]+, ?%r[a-z0-9]+, ?8\)' "$work/asm"
+    grep -Fq 'imulq $-2147483648,' "$work/asm" ;;
 esac
 if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/asm"; then
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2

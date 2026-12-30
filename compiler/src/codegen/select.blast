@@ -4,6 +4,16 @@ import "../ir/program" { Instruction, Routine, routine }
 import "../ir/verify" { immediate }
 import "./division" { smallDivisor }
 
+// Both operands have already run. Prefer a literal on the right so
+// either spelling can use a machine instruction with an immediate.
+export func factors(args: text[]): text[]
+  if immediate(args[0]) && !immediate(args[1])
+    return [args[1], args[0]]
+  end
+
+  return args
+end
+
 func checked(name: text): text
   if name === "bl_add"
     return "checkedAdd"
@@ -54,12 +64,45 @@ func onFailure(mut failures: Instruction[], step: Instruction, kind: text): text
   return target
 end
 
+func usesAddress?(step: Instruction, operand: int): bool
+  return operand === 0 && (step.op === "load" || step.op === "store")
+end
+
+// An offset names an immutable base and word index. Fold all its uses
+// together, before register allocation, so both inputs stay live until
+// the last access. Passing the address itself still needs a real pointer.
+func indexedAddresses(steps: Instruction[]): int[by text]
+  let addresses: int[by text] = []
+
+  for i in steps
+    const step = steps[i]
+
+    if !addresses.empty?
+      for operand in step.args
+        const name = step.args[operand]
+
+        if addresses.has?(name) && !usesAddress?(step, operand)
+          mut addresses.remove(name)
+        end
+      end
+    end
+
+    if step.op === "offset"
+      mut addresses.setAt(step.result, i)
+    end
+  end
+
+  return addresses
+end
+
 // Materialize diagnostic arguments only on failure. The frame is stable
 // for the whole routine and a source location is immutable static data.
 export func selectInstructions(fn: Routine): Routine
   if fn.bounded
     return fn
   end
+
+  const indexed = indexedAddresses(fn.steps)
 
   let out = routine(fn.name, fn.parameters)
   let failures: Instruction[] = []
@@ -70,6 +113,27 @@ export func selectInstructions(fn: Routine): Routine
   out.declaration = fn.declaration
 
   for step of fn.steps
+    if step.op === "offset" && indexed.has?(step.result)
+      continue
+    end
+
+    if (step.op === "load" || step.op === "store") && indexed.has?(step.args[0])
+      const address = fn.steps[indexed[step.args[0]]]
+
+      let args = address.args
+
+      if step.op === "store"
+        mut args.push(step.args[1])
+      end
+
+      mut out.steps.push(Instruction(
+        op: step.op === "store" ? "storeIndex" : "loadIndex", result: step.result,
+        args, line: step.line
+      ))
+
+      continue
+    end
+
     if step.op === "call" && step.target === "bl_float_compare"
       mut out.steps.push(Instruction(
         op: "floatOrder", result: step.result, args: step.args, line: step.line

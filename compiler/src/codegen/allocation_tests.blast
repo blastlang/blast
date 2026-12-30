@@ -1,8 +1,9 @@
 import "../ir/program" { Instruction, Slot, routine }
 import "../ir/verify_tests" { problem }
-import "./allocation" { allocate, fuses, indexedLoad, indexedWrite, dynamicWrite, intrinsic }
+import "./allocation" { allocate, fuses, indexedWrite, dynamicWrite, intrinsic }
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
+import "./select" { selectInstructions }
 
 func write(cell: text, value: text): Instruction
   return Instruction(op: "store", args: [cell, value])
@@ -98,7 +99,7 @@ test "a discarded bounds read must refer to the same slot and the same index" do
   expect(indexedWrite(allocate(fn, false), fn.steps, 1)).toEqual(true)
 end
 
-test "an indexed read folds only when the address has no later use" do
+test "a reused word address keeps both inputs live through the last write" do
   let fn = routine("lookup", ["base", "i"])
 
   fn.steps = [
@@ -107,12 +108,40 @@ test "an indexed read folds only when the address has no later use" do
     Instruction(op: "return", args: ["value"])
   ]
 
-  expect(indexedLoad(allocate(fn, false), fn.steps, 0)).toEqual(true)
+  const once = selectInstructions(fn)
+
+  expect(once.steps.length).toEqual(2)
+  expect(once.steps[0].op).toEqual("loadIndex")
+  expect(once.steps[0].args).toEqual(["base", "i"])
 
   mut fn.steps.setAt(2, write("element", "0"))
   mut fn.steps.push(Instruction(op: "return", args: ["value"]))
 
-  expect(indexedLoad(allocate(fn, false), fn.steps, 0)).toEqual(false)
+  const twice = selectInstructions(fn)
+
+  expect(twice.steps.length).toEqual(3)
+  expect(twice.steps[1].op).toEqual("storeIndex")
+  expect(twice.steps[1].args).toEqual(["base", "i", "0"])
+
+  for arm of [true, false]
+    const frame = allocate(twice, arm)
+
+    expect(frame.last["base"]).toEqual(1)
+    expect(frame.last["i"]).toEqual(1)
+    expect(frame.locations.has?("element")).toEqual(false)
+  end
+
+  fn.steps[2] = write("base", "element")
+
+  expect(selectInstructions(fn).steps).toEqual(fn.steps)
+
+  fn.steps[2] = write("element", "element")
+
+  expect(selectInstructions(fn).steps).toEqual(fn.steps)
+
+  fn.steps[2] = Instruction(op: "call", args: ["element", "1"], target: "storePointer")
+
+  expect(selectInstructions(fn).steps).toEqual(fn.steps)
 end
 
 test "a comparison chain cannot hide a second entry or a call" do

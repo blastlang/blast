@@ -6,8 +6,9 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedLoad, indexedWrite, dynamicWrite }
+import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite }
 import "./division" { Division, division, smallDivisor }
+import "./select" { factors }
 import "./encoding" { wide, word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
 
@@ -657,6 +658,56 @@ func writable(mut m: Machine, item: Instruction, write: Instruction)
   mark(mut m, "__written" + write.result)
 end
 
+func multiply(mut m: Machine, step: Instruction)
+  const args = factors(step.args)
+  const failure = step.target === "" ? "__overflow" : step.target
+
+  m.overflow = m.overflow || step.target === ""
+
+  if immediate(args[1])
+    const n = int(args[1])
+
+    // IMUL sign extends the immediate, including the compact byte form.
+    if n >= -2147483648 && n <= 2147483647
+      const src = read(mut m, args[0], 0)
+      const small = n >= -128 && n <= 127
+
+      rex(mut m, 0, 0, src)
+      byte(mut m, small ? 0x6b : 0x69)
+      byte(mut m, 0xc0 + src % 8)
+
+      if small
+        byte(mut m, bitAnd(n, 255))
+      else
+        word(mut m.image.code, n)
+      end
+
+      if m.listing
+        line(mut m, `imulq $${n}, ${reg(src)}, %rax`)
+      end
+
+      condition(mut m, 0, failure)
+
+      return
+    end
+  end
+
+  loadInto(mut m, args[0], 0)
+
+  const b = read(mut m, args[1], 1)
+
+  rex(mut m, 0, 0, b)
+  byte(mut m, 0x0f)
+  byte(mut m, 0xaf)
+  byte(mut m, 0xc0 + b % 8)
+
+  if m.listing
+    line(mut m, `imulq ${reg(b)}, %rax`)
+  end
+
+  condition(mut m, 0, failure)
+end
+
 func binary(mut m: Machine, op: text, b: int, failure: text)
   if op === "add"
     pair(mut m, 0x01, "addq", 0, b)
@@ -681,22 +732,13 @@ func binary(mut m: Machine, op: text, b: int, failure: text)
     else
       memory(mut m, 0x8b, 0, 0, b, 32)
     end
-  else if op === "checkedAdd" || op === "checkedSub" || op === "checkedMul"
+  else if op === "checkedAdd" || op === "checkedSub"
     m.overflow = m.overflow || failure === ""
 
     if op === "checkedAdd"
       pair(mut m, 0x01, "addq", 0, b)
-    else if op === "checkedSub"
-      pair(mut m, 0x29, "subq", 0, b)
     else
-      rex(mut m, 0, 0, b)
-      byte(mut m, 0x0f)
-      byte(mut m, 0xaf)
-      byte(mut m, 0xc0 + b % 8)
-
-      if m.listing
-        line(mut m, `imulq ${reg(b)}, %rax`)
-      end
+      pair(mut m, 0x29, "subq", 0, b)
     end
 
     condition(mut m, 0, failure === "" ? "__overflow" : failure)
@@ -822,6 +864,28 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     if m.listing
       line(mut m, `cmovneq ${reg(yes)}, %rax`)
     end
+  else if op === "checkedMul"
+    multiply(mut m, step)
+  else if op === "loadIndex" || op === "storeIndex"
+    const base = read(mut m, args[0], 1)
+    const load = op === "loadIndex"
+    const index = args[1]
+
+    let data = 0
+
+    if !load
+      const src = read(mut m, args[2], 0)
+
+      data = src
+    end
+
+    if immediate(index) && int(index) >= -268435456 && int(index) < 268435456
+      memory(mut m, load ? 0x8b : 0x89, data, base, -1, int(index) * 8)
+    else
+      const scaled = read(mut m, index, 2)
+
+      memory(mut m, load ? 0x8b : 0x89, data, base, scaled, 0)
+    end
   else if op === "load" || op === "store" || op === "publish"
     if m.frame.cells.has?(args[0])
       const cell = m.frame.cells[args[0]]
@@ -894,9 +958,8 @@ export func x64(mut m: Machine, fn: Routine)
 
   while i < fn.steps.length
     const fused = fuses(m.frame, fn.steps, i)
-    const indexed = indexedLoad(m.frame, fn.steps, i)
     const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
-    const after = i + (fused || indexed || write ? 2 : 1)
+    const after = i + (fused || write ? 2 : 1)
     const pc = m.image.code.length
 
     let next = ""
@@ -910,13 +973,6 @@ export func x64(mut m: Machine, fn: Routine)
     else if write || (fn.source === "" && !fn.bounded && dynamicWrite(fn.steps[i]))
       writable(mut m, fn.steps[i], fn.steps[after - 1])
       mut shared.push(fn.steps[after - 1])
-    else if indexed
-      const base = read(mut m, fn.steps[i].args[0], 0)
-      const index = read(mut m, fn.steps[i].args[1], 1)
-      const name = fn.steps[i + 1].result
-
-      memory(mut m, 0x8b, 0, base, index, 0)
-      save(mut m, name, 0)
     else
       instruction(mut m, fn.steps[i], next)
     end
