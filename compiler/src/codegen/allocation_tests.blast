@@ -1,5 +1,8 @@
 import "../ir/program" { Instruction, Slot, routine }
-import "./allocation" { allocate, fuses, intrinsic }
+import "../ir/verify_tests" { problem }
+import "./allocation" { allocate, fuses, indexedLoad, intrinsic }
+import "./predicates" { accumulator, incoming, pairable }
+import "./division" { division, smallDivisor }
 
 func write(cell: text, value: text): Instruction
   return Instruction(op: "store", args: [cell, value])
@@ -24,11 +27,108 @@ test "calls use the right register rules and only disposable comparisons stay in
     Instruction(op: "return", args: ["0"])
   ]
 
+  expect(problem(fn)).toEqual("")
   expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(true)
 
   mut fn.steps.setAt(3, Instruction(op: "return", args: ["sign"]))
 
   expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(false)
+end
+
+test "an indexed read folds only when the address has no later use" do
+  let fn = routine("lookup", ["base", "i"])
+
+  fn.steps = [
+    Instruction(op: "offset", args: ["base", "i"], result: "element"),
+    read("element", "value"),
+    Instruction(op: "return", args: ["value"])
+  ]
+
+  expect(indexedLoad(allocate(fn, false), fn.steps, 0)).toEqual(true)
+
+  mut fn.steps.setAt(2, write("element", "0"))
+  mut fn.steps.push(Instruction(op: "return", args: ["value"]))
+
+  expect(indexedLoad(allocate(fn, false), fn.steps, 0)).toEqual(false)
+end
+
+test "a comparison chain cannot hide a second entry or a call" do
+  let fn = routine("paired", ["x", "y"])
+
+  fn.steps = [
+    Instruction(op: "slt", args: ["x", "0"], result: "a"),
+    Instruction(op: "branch", args: ["a"], target: "test", otherwise: "done"),
+    Instruction(op: "label", args: [], target: "test"),
+    Instruction(op: "sge", args: ["y", "1"], result: "b"),
+    Instruction(op: "branch", args: ["b"], target: "yes", otherwise: "done"),
+    Instruction(op: "label", args: [], target: "yes"),
+    Instruction(op: "return", args: ["1"]),
+    Instruction(op: "label", args: [], target: "done"),
+    Instruction(op: "return", args: ["0"])
+  ]
+
+  const frame = allocate(fn, true)
+  const edges = incoming(fn.steps)
+
+  expect(pairable(frame, fn.steps, edges, 0)).toEqual(true)
+
+  mut fn.steps.setAt(6, Instruction(op: "jump", args: [], target: "test"))
+
+  expect(pairable(frame, fn.steps, incoming(fn.steps), 0)).toEqual(false)
+
+  mut fn.steps.setAt(3, Instruction(op: "call", args: ["y"], target: "observe", result: "b"))
+
+  expect(pairable(frame, fn.steps, edges, 0)).toEqual(false)
+end
+
+test "only private conditional additions and subtractions can supply a zero operand" do
+  let fn = routine("tally", ["flag", "value"])
+
+  fn.slots = [Slot(name: "total", words: 1)]
+
+  fn.steps = [
+    write("total", "37"),
+    Instruction(op: "branch", args: ["flag"], target: "update", otherwise: "join"),
+    Instruction(op: "label", args: [], target: "update"),
+    read("total", "old"),
+    Instruction(op: "checkedAdd", args: ["old", "value"], result: "next"),
+    write("total", "next"),
+    Instruction(op: "jump", args: [], target: "join"),
+    Instruction(op: "label", args: [], target: "join"),
+    read("total", "sum"),
+    Instruction(op: "return", args: ["sum"])
+  ]
+
+  const frame = allocate(fn, true)
+  const edges = incoming(fn.steps)
+
+  expect(accumulator(frame, fn.steps, edges, 2)).toEqual(true)
+
+  fn.steps[4].op = "checkedSub"
+
+  expect(accumulator(frame, fn.steps, edges, 2)).toEqual(true)
+
+  fn.steps[4].op = "checkedMul"
+
+  expect(accumulator(frame, fn.steps, edges, 2)).toEqual(false)
+
+  fn.steps[4].op = "checkedAdd"
+
+  mut fn.steps.setAt(8, Instruction(op: "call", args: ["total"], target: "expose", result: "sum"))
+
+  expect(accumulator(allocate(fn, true), fn.steps, edges, 2)).toEqual(false)
+end
+
+test "only a representable nonzero constant selects a fixed remainder" do
+  expect(smallDivisor("divisor")).toEqual(0)
+  expect(smallDivisor("0")).toEqual(0)
+  expect(smallDivisor("-2147483648")).toEqual(2147483648)
+  expect(smallDivisor("2147483649")).toEqual(0)
+  expect(smallDivisor("-9223372036854775808")).toEqual(0)
+  expect(division(4096).factor).toEqual(0)
+  expect(division(4096).shift).toEqual(12)
+  expect(division(3).factor).toEqual(-6148914691236517205)
+  expect(division(2147483647).factor).toEqual(-9223372032559808509)
 end
 
 test "the old value survives a write and an immediate update reuses its cell" do

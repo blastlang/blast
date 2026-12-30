@@ -1,0 +1,68 @@
+import "std:io" { fail }
+
+import "../ir/verify" { immediate }
+
+// A zero divisor here asks the backend to keep the full checked path.
+// A negative divisor gives the same remainder as its positive magnitude.
+// Keep the magnitude within the range supported by both native backends.
+export func smallDivisor(name: text): int
+  if !immediate(name)
+    return 0
+  end
+
+  const n = int(name)
+
+  if n < -2_147_483_648 || n > 2_147_483_648
+    return 0
+  end
+
+  return n < 0 ? -n : n
+end
+
+export type Division
+  divisor: int
+  shift: int
+  factor: int
+end
+
+// For 2^s < d < 2^(s+1), let M = ceil(2^(64+s) / d). The error
+// in |x| * M / 2^(64+s) is strictly between 0 and 1/d for nonzero
+// signed x. Taking the floor therefore gives the exact quotient for
+// positive x. Add one for negative x, including exact multiples.
+//
+// M exceeds a signed word. Generate M - 2^64 by long division of
+// (d - 2^s) * 2^64 by d and negating the floor. Its magnitude fits
+// because d - 2^s < d/2. Both backends restore the missing x after
+// taking the high word of the signed product.
+export func division(divisor: int): Division
+  if divisor < 1 || divisor > 2_147_483_648
+    fail("BLAST_CODEGEN Invalid fixed divisor.")
+  end
+
+  let scale = 1
+  let shift = 0
+
+  while scale * 2 <= divisor
+    scale += scale
+    shift += 1
+  end
+
+  if scale === divisor
+    return Division(divisor, shift, factor: 0)
+  end
+
+  let rest = divisor - scale
+  let result = 0
+
+  64.times do
+    rest += rest
+    result += result
+
+    if rest >= divisor
+      rest -= divisor
+      result += 1
+    end
+  end
+
+  return Division(divisor, shift, factor: -result)
+end

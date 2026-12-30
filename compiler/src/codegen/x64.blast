@@ -6,7 +6,8 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses }
+import "./allocation" { intrinsic, fuses, indexedLoad }
+import "./division" { Division, division, smallDivisor }
 import "./encoding" { wide, word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
 
@@ -307,6 +308,10 @@ func inlineCall(mut m: Machine, step: Instruction)
     const src = read(mut m, args[name === "bl_len" ? 0 : 2], 0)
 
     memory(mut m, 0x8b, 0, src, -1, 8)
+  else if name === "bl_data"
+    const src = read(mut m, args[0], 0)
+
+    memory(mut m, 0x8d, 0, src, -1, 32)
   else if name === "rt_floatBits"
     loadInto(mut m, args[2], 0)
   else if startsWith(name, "rt_bit")
@@ -433,6 +438,71 @@ func bytesOf(mut m: Machine, data: int[])
   for value of data
     byte(mut m, value)
   end
+end
+
+func fixedRemainder(mut m: Machine, plan: Division)
+  if plan.divisor === 1
+    literal(mut m, 0, 0)
+
+    return
+  end
+
+  if plan.factor === 0
+    // Bias negative inputs by the mask before clearing their high bits.
+    bytesOf(mut m, [0x48, 0x99, 0x48, 0xc1, 0xea, 64 - plan.shift])
+
+    if m.listing
+      line(mut m, "cqto")
+      line(mut m, `shrq $${64 - plan.shift}, %rdx`)
+    end
+
+    pair(mut m, 0x01, "addq", 0, 2)
+    bytesOf(mut m, [0x48, 0x25])
+    word(mut m.image.code, plan.divisor - 1)
+
+    if m.listing
+      line(mut m, `andq $${plan.divisor - 1}, %rax`)
+    end
+
+    pair(mut m, 0x29, "subq", 0, 2)
+
+    return
+  end
+
+  // The one-operand multiply writes both rdx and rax. Keep the original
+  // dividend in rcx until the final subtraction.
+  move(mut m, 1, 0)
+  literal(mut m, 2, plan.factor)
+  bytesOf(mut m, [0x48, 0xf7, 0xea])
+
+  if m.listing
+    line(mut m, "imulq %rdx")
+  end
+
+  pair(mut m, 0x01, "addq", 2, 1)
+  bytesOf(mut m, [0x48, 0xc1, 0xfa, plan.shift])
+
+  if m.listing
+    line(mut m, `sarq $${plan.shift}, %rdx`)
+  end
+
+  move(mut m, 0, 1)
+  bytesOf(mut m, [0x48, 0xc1, 0xe8, 63])
+
+  if m.listing
+    line(mut m, "shrq $63, %rax")
+  end
+
+  pair(mut m, 0x01, "addq", 2, 0)
+  bytesOf(mut m, [0x48, 0x69, 0xd2])
+  word(mut m.image.code, plan.divisor)
+
+  if m.listing
+    line(mut m, `imulq $${plan.divisor}, %rdx, %rdx`)
+  end
+
+  move(mut m, 0, 1)
+  pair(mut m, 0x29, "subq", 0, 2)
 end
 
 // Use scalar SSE2 with the same word inputs and result as the portable
@@ -704,6 +774,17 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     loadInto(mut m, args[0], 0)
 
+    if op === "remainder"
+      const divisor = smallDivisor(args[1])
+
+      if divisor > 0
+        fixedRemainder(mut m, division(divisor))
+        save(mut m, step.result, 0)
+
+        return
+      end
+    end
+
     const b = read(mut m, args[1], 1)
 
     if startsWith(op, "float")
@@ -725,7 +806,8 @@ export func x64(mut m: Machine, fn: Routine)
 
   while i < fn.steps.length
     const fused = fuses(m.frame, fn.steps, i)
-    const after = i + (fused ? 2 : 1)
+    const indexed = indexedLoad(m.frame, fn.steps, i)
+    const after = i + (fused || indexed ? 2 : 1)
     const pc = m.image.code.length
 
     let next = ""
@@ -736,6 +818,13 @@ export func x64(mut m: Machine, fn: Routine)
 
     if fused
       decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+    else if indexed
+      const base = read(mut m, fn.steps[i].args[0], 0)
+      const index = read(mut m, fn.steps[i].args[1], 1)
+      const name = fn.steps[i + 1].result
+
+      memory(mut m, 0x8b, 0, base, index, 0)
+      save(mut m, name, 0)
     else
       instruction(mut m, fn.steps[i], next)
     end

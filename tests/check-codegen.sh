@@ -8,20 +8,23 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-codegen.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
-./blast test --mutate --json compiler/src/ir/verify_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical; do
+./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic indexedLoad fuses pairable accumulator; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control-flow examples and ten assertion-based mutation checks passed.'
-./blast test compiler/src/codegen/allocation_tests.blast
+printf '%s\n' 'IR control flow, register allocation and twenty assertion-based mutation checks passed.'
 
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
 cat > "$work/expected" <<'RESULT'
 816
 [false,true,true,true,false]
+[38,37,41,26,38]
+[38,22,26]
+["9223372036854775807","BLAST_OVERFLOW","-9223372036854775808","BLAST_OVERFLOW"]
+[[10,20,30],[10,20,40],[11,21,41]]
 [3,-3,3]
 [[8,13,4],[21,34,12]]
 ["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW"]

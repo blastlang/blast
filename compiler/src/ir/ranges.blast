@@ -93,25 +93,26 @@ export func prepareRange(mut s: State, mut walk: Walk, source: Value)
   store(mut s, walk.item, walk.first)
 end
 
+// Check for an empty range once. Later iterations branch straight to
+// the body after advancing. A closed final endpoint is never incremented.
 export func rangeHead(mut s: State, mut walk: Walk, tag: text, body: text, exit: text)
+  if walk.inclusive === "0" || walk.inclusive === "1"
+    op(mut s, walk.inclusive === "0" ? "slt" : "sle", [walk.first, walk.stop])
+    branchTo(mut s, s.reg, body, exit)
+  else
+    op(mut s, "slt", [walk.first, walk.stop])
+    branchTo(mut s, s.reg, body, "atLimit" + tag)
+    mark(mut s, "atLimit" + tag)
+    op(mut s, "eq", [walk.first, walk.stop])
+    branchTo(mut s, s.reg, "endpoint" + tag, exit)
+    mark(mut s, "endpoint" + tag)
+    branchTo(mut s, walk.inclusive, body, exit)
+  end
+
+  mark(mut s, body)
   op(mut s, "load", [walk.item])
 
   walk.current = s.reg
-
-  if walk.inclusive === "0" || walk.inclusive === "1"
-    op(mut s, walk.inclusive === "0" ? "slt" : "sle", [walk.current, walk.stop])
-    branchTo(mut s, s.reg, body, exit)
-
-    return
-  end
-
-  op(mut s, "slt", [walk.current, walk.stop])
-  branchTo(mut s, s.reg, body, "atLimit" + tag)
-  mark(mut s, "atLimit" + tag)
-  op(mut s, "eq", [walk.current, walk.stop])
-  branchTo(mut s, s.reg, "endpoint" + tag, exit)
-  mark(mut s, "endpoint" + tag)
-  branchTo(mut s, walk.inclusive, body, exit)
 end
 
 export func rangePosition(mut s: State, walk: Walk, at: Token)
@@ -119,7 +120,7 @@ export func rangePosition(mut s: State, walk: Walk, at: Token)
   invoke(mut s, "bl_sub", ["frame", s.location, walk.current, walk.first])
 end
 
-export func rangeStep(mut s: State, walk: Walk, tag: text, head: text, exit: text)
+export func rangeStep(mut s: State, walk: Walk, tag: text, body: text, exit: text)
   // Reaching stop implies that the closed endpoint has just been visited.
   // All other iterations are strictly below stop, so the increment fits.
   if walk.inclusive !== "0"
@@ -130,5 +131,18 @@ export func rangeStep(mut s: State, walk: Walk, tag: text, head: text, exit: tex
 
   op(mut s, "add", [walk.current, "1"])
   store(mut s, walk.item, s.reg)
-  jump(mut s, head)
+
+  if walk.inclusive === "1"
+    jump(mut s, body)
+  else
+    op(mut s, "slt", [s.reg, walk.stop])
+
+    if walk.inclusive === "0"
+      branchTo(mut s, s.reg, body, exit)
+    else
+      branchTo(mut s, s.reg, body, "atEnd" + tag)
+      mark(mut s, "atEnd" + tag)
+      branchTo(mut s, walk.inclusive, body, exit)
+    end
+  end
 end

@@ -101,7 +101,7 @@ func assign(mut a: Allocation, name: text, birth: int, last: int)
 end
 
 export func intrinsic(name: text): bool
-  return name === "bl_len" || name === "bl_get" || name === "bl_put" || name === "bl_slot" ||
+  return name === "bl_len" || name === "bl_get" || name === "bl_put" || name === "bl_slot" || name === "bl_data" ||
     name === "rt_byteLength" || name === "rt_floatBits" || name === "rt_bitAnd" || name === "rt_bitOr" || name === "rt_bitXor"
 end
 
@@ -326,12 +326,14 @@ export func allocate(fn: Routine, arm: bool): Frame
         continue
       end
 
-      // An immediately consumed result can be produced directly in the
-      // destination register if that cell is already live at this step.
-      if last === index + 1
-        const next = fn.steps[last]
+      // Write directly to a live cell. A loop increment often also feeds
+      // the comparison immediately after its store. There can be no
+      // intervening write, and the register must still belong to the cell.
+      if last === index + 1 || last === index + 2
+        const next = fn.steps[index + 1]
 
-        if next.op === "store" && next.args[1] === result && cells.getOr(next.args[0], -1) >= 0
+        if next.op === "store" && next.args[1] === result &&
+          cells.getOr(next.args[0], -1) >= 0 && a.last[next.args[0]] >= last
           mut a.locations.setAt(result, cells[next.args[0]])
 
           continue
@@ -366,6 +368,18 @@ export func allocate(fn: Routine, arm: bool): Frame
     bounded: fn.bounded,
     last: a.last
   )
+end
+
+// A disposable address followed by a read needs no temporary register.
+export func indexedLoad(frame: Frame, steps: Instruction[], index: int): bool
+  if steps[index].op !== "offset" || index + 1 >= steps.length
+    return false
+  end
+
+  const address = steps[index].result
+  const next = steps[index + 1]
+
+  return next.op === "load" && next.args[0] === address && frame.last[address] === index + 1
 end
 
 // A comparison consumed only by its immediate branch can stay in flags.

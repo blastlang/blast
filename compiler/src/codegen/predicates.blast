@@ -1,0 +1,68 @@
+import "../ir/program" { Instruction }
+import "./allocation" { Frame, fuses }
+
+export func incoming(steps: Instruction[]): int[by text]
+  let edges: int[by text] = []
+
+  for step of steps
+    if step.op === "branch" || step.op === "jump"
+      mut edges.setAt(step.target, edges.getOr(step.target, 0) + 1)
+
+      if step.op === "branch"
+        mut edges.setAt(step.otherwise, edges.getOr(step.otherwise, 0) + 1)
+      end
+    end
+  end
+
+  return edges
+end
+
+// The second block must consist entirely of a comparison and its branch.
+// Only this edge may enter it. In particular, never speculate a call,
+// a checked operation or a read from user data on a short-circuit path.
+export func pairable(frame: Frame, steps: Instruction[], edges: int[by text], i: int): bool
+  if i + 4 >= steps.length || steps[i + 2].op !== "label" || !fuses(frame, steps, i + 3)
+    return false
+  end
+
+  const first = steps[i + 1]
+  const middle = steps[i + 2].target
+  const second = steps[i + 4]
+
+  if edges.getOr(middle, 0) !== 1 || (first.target !== middle && first.otherwise !== middle)
+    return false
+  end
+
+  const skip = first.target === middle ? first.otherwise : first.target
+
+  return skip === second.target || skip === second.otherwise
+end
+
+// A conditional update of a private register may use a selected operand
+// instead of a branch. A skipped add or subtract by zero preserves both
+// the old value and the guarantee that skipped work cannot overflow.
+export func accumulator(frame: Frame, steps: Instruction[], edges: int[by text], start: int): bool
+  if start + 5 >= steps.length || steps[start].op !== "label" ||
+    steps[start + 1].op !== "load" || steps[start + 3].op !== "store" ||
+    steps[start + 4].op !== "jump" || steps[start + 5].op !== "label"
+    return false
+  end
+
+  const edge = steps[start - 1]
+  const body = steps[start].target
+  const join = steps[start + 5].target
+  const read = steps[start + 1]
+  const update = steps[start + 2]
+  const store = steps[start + 3]
+  const cell = read.args[0]
+
+  if edges.getOr(body, 0) !== 1 || steps[start + 4].target !== join ||
+    !((edge.target === body && edge.otherwise === join) || (edge.target === join && edge.otherwise === body))
+    return false
+  end
+
+  return (update.op === "checkedAdd" || update.op === "checkedSub") &&
+    update.args[0] === read.result && store.args[0] === cell && store.args[1] === update.result &&
+    frame.last[read.result] === start + 2 && frame.last[update.result] === start + 3 &&
+    frame.cells.has?(cell) && frame.locations[read.result] === frame.cells[cell]
+end

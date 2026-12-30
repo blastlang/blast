@@ -1,0 +1,85 @@
+import "std:io" { fail }
+
+// Keep the magnitude negative so INT64_MIN is representable. Remove
+// doubled chunks of the divisor without using division or remainder.
+func bySubtraction(value: int, divisor: int): int
+  const unit = divisor > 0 ? -divisor : divisor
+
+  let rest = value > 0 ? -value : value
+
+  while rest <= unit
+    let part = unit
+
+    while part >= -4_611_686_018_427_387_904 && part + part >= rest
+      part += part
+    end
+
+    rest -= part
+  end
+
+  return value > 0 ? -rest : rest
+end
+
+func check(value: int, divisors: int[])
+  const results = [
+    value % 1, value % -1, value % 2, value % -2,
+    value % 3, value % -3, value % 4, value % 5,
+    value % 6, value % 7, value % 8, value % 9,
+    value % 10, value % -15, value % 16, value % 17,
+    value % 100, value % 127, value % 128, value % 129,
+    value % 1000, value % 4095, value % 4096, value % 4097,
+    value % 65535, value % 65536, value % 65537, value % 1_073_741_824,
+    value % 2_147_483_647, value % -2_147_483_647, value % 2_147_483_648,
+    value % -9223372036854775808, value % 9223372036854775807
+  ]
+
+  if results.length !== divisors.length
+    fail("Missing constant remainder case.")
+  end
+
+  for i in divisors
+    const divisor = divisors[i]
+    const expected = bySubtraction(value, divisor)
+    const actual = results[i]
+    const dynamic = value % divisor
+
+    if actual !== expected || dynamic !== expected
+      fail(`${value} % ${divisor} expected ${expected}, got ${actual} and ${dynamic}.`)
+    end
+  end
+end
+
+export func checkRemainders()
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  const divisors = [
+    1, -1, 2, -2, 3, -3, 4, 5, 6, 7, 8, 9, 10, -15, 16, 17,
+    100, 127, 128, 129, 1000, 4095, 4096, 4097, 65535, 65536, 65537,
+    1_073_741_824, 2_147_483_647, -2_147_483_647, 2_147_483_648, low, high
+  ]
+
+  for value of [low, low + 1, -1, 0, 1, high - 1, high]
+    check(value, divisors)
+  end
+
+  for divisor of divisors
+    if divisor > 0 && divisor <= 2_147_483_648
+      for offset of -1..1
+        check(divisor * 3 + offset, divisors)
+        check(-divisor * 3 + offset, divisors)
+      end
+    end
+  end
+
+  let power = 1
+
+  63.times do |i|
+    check(low + power, divisors)
+    check(high - power, divisors)
+
+    if i < 62
+      power += power
+    end
+  end
+end

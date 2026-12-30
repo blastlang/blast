@@ -7,7 +7,9 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses }
+import "./allocation" { intrinsic, fuses, indexedLoad }
+import "./predicates" { accumulator, incoming, pairable }
+import "./division" { Division, division, smallDivisor }
 import "./encoding" { word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
 
@@ -272,28 +274,19 @@ func testZero(mut m: Machine, src: int, zero: bool, name: text)
   end
 end
 
+func ccName(code: int): text
+  const names = [
+    "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"
+  ]
+
+  return names[code]
+end
+
 func condition(mut m: Machine, code: int, name: text)
   branch(mut m, name, 19, 0x54000000 + code)
 
   if m.listing
-    const codes = [
-      "eq",
-      "ne",
-      "hs",
-      "lo",
-      "mi",
-      "pl",
-      "vs",
-      "vc",
-      "hi",
-      "ls",
-      "ge",
-      "lt",
-      "gt",
-      "le"
-    ]
-
-    line(mut m, "b." + codes[code] + " " + label(m, name))
+    line(mut m, "b." + ccName(code) + " " + label(m, name))
   end
 end
 
@@ -321,6 +314,10 @@ func inlineCall(mut m: Machine, step: Instruction, dst: int)
     const src = read(mut m, args[name === "bl_len" ? 0 : 2], 0)
 
     memory(mut m, true, dst, src, 8)
+  else if name === "bl_data"
+    const src = read(mut m, args[0], 0)
+
+    plus(mut m, dst, src, 32, false)
   else if name === "rt_floatBits"
     loadInto(mut m, args[2], dst)
   else if startsWith(name, "rt_bit")
@@ -496,7 +493,68 @@ func addImmediate(mut m: Machine, step: Instruction, dst: int, a: int, value: in
   condition(mut m, 6, step.target === "" ? "__overflow" : step.target)
 end
 
-func binary(mut m: Machine, op: text, dst: int, a: int, b: int, failure: text)
+func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
+  const divisor = plan.divisor
+  const shift = plan.shift
+
+  if divisor === 1
+    literal(mut m, dst, 0)
+
+    return
+  end
+
+  if plan.factor === 0
+    // Take the low bits of the unsigned magnitude, then restore the sign.
+    // The two conditional negations use the same comparison flags.
+    emit(mut m, 0xf100001f + a * 32)
+    emit(mut m, 0xda805410 + a * 65536 + a * 32)
+    emit(mut m, 0x92400210 + (shift - 1) * 1024)
+    emit(mut m, 0xda905600 + dst)
+
+    if m.listing
+      line(mut m, `cmp ${reg(a)}, #0`)
+      line(mut m, `cneg x16, ${reg(a)}, mi`)
+      line(mut m, `and x16, x16, #${divisor - 1}`)
+      line(mut m, `cneg ${reg(dst)}, x16, mi`)
+    end
+
+    return
+  end
+
+  literal(mut m, 17, plan.factor)
+  three(mut m, 0x9b407c00, "smulh", 16, a, 17)
+  three(mut m, 0x8b000000, "add", 16, 16, a)
+  emit(mut m, 0x9340fe10 + shift * 65536)
+  emit(mut m, 0x8b40fe10 + a * 65536)
+
+  if m.listing
+    line(mut m, `asr x16, x16, #${shift}`)
+    line(mut m, `add x16, x16, ${reg(a)}, lsr #63`)
+  end
+
+  // For 2^k - 1 the negated product needs only a shifted subtract.
+  if bitAnd(divisor, divisor + 1) === 0
+    emit(mut m, 0xcb100210 + (shift + 1) * 1024)
+
+    if m.listing
+      line(mut m, `sub x16, x16, x16, lsl #${shift + 1}`)
+    end
+
+    three(mut m, 0x8b000000, "add", dst, a, 16)
+  else
+    literal(mut m, 17, divisor)
+    emit(mut m, 0x9b118200 + a * 1024 + dst)
+
+    if m.listing
+      line(mut m, `msub ${reg(dst)}, x16, x17, ${reg(a)}`)
+    end
+  end
+end
+
+func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
+  const op = step.op
+  const failure = step.target
+
   if op === "add"
     three(mut m, 0x8b000000, "add", dst, a, b)
   else if op === "xor"
@@ -512,17 +570,22 @@ func binary(mut m: Machine, op: text, dst: int, a: int, b: int, failure: text)
     end
 
     condition(mut m, 2, failure)
+    // Compute the fixed displacement independently of a dependent index.
+    // Keep the unsigned bound check ahead of the actual element access.
+    plus(mut m, 16, a, 32, false)
 
     if op === "checkedByte"
-      three(mut m, 0x8b000000, "add", 16, a, b)
-      emit(mut m, 0x39408200 + dst)
+      emit(mut m, 0x38606a00 + b * 65536 + dst)
 
       if m.listing
-        line(mut m, `ldrb w${dst}, [x16, #32]`)
+        line(mut m, `ldrb w${dst}, [x16, ${reg(b)}]`)
       end
     else
-      offset(mut m, 16, a, b)
-      memory(mut m, true, dst, 16, 32)
+      emit(mut m, 0xf8607a00 + b * 65536 + dst)
+
+      if m.listing
+        line(mut m, `ldr ${reg(dst)}, [x16, ${reg(b)}, lsl #3]`)
+      end
     end
   else if op === "checkedAdd" || op === "checkedSub"
     m.overflow = m.overflow || failure === ""
@@ -563,30 +626,13 @@ func binary(mut m: Machine, op: text, dst: int, a: int, b: int, failure: text)
     emit(mut m, 0x9a9f07e0 + bitXor(code, 1) * 4096 + dst)
 
     if m.listing
-      const codes = [
-        "eq",
-        "ne",
-        "hs",
-        "lo",
-        "mi",
-        "pl",
-        "vs",
-        "vc",
-        "hi",
-        "ls",
-        "ge",
-        "lt",
-        "gt",
-        "le"
-      ]
-
       line(mut m, `cmp ${reg(a)}, ${reg(b)}`)
-      line(mut m, `cset ${reg(dst)}, ${codes[code]}`)
+      line(mut m, `cset ${reg(dst)}, ${ccName(code)}`)
     end
   end
 end
 
-func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
+func compare(mut m: Machine, step: Instruction)
   const a = read(mut m, step.args[0], 0)
   const right = step.args[1]
 
@@ -608,9 +654,69 @@ func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
       line(mut m, `cmp ${reg(a)}, ${reg(b)}`)
     end
   end
+end
 
-  const code = comparison(step.op)
+// An Arm conditional comparison installs a literal NZCV when skipped.
+// Pick one flag pattern that makes the requested comparison true.
+func flags(code: int): int
+  if code === 0 || code === 13
+    return 4
+  else if code === 2 || code === 8
+    return 2
+  else if code === 11
+    return 8
+  end
 
+  return 0
+end
+
+func conditionalCompare(mut m: Machine, steps: Instruction[], i: int)
+  const first = steps[i + 1]
+  const thenCompare = first.target === steps[i + 2].target
+  const gate = bitXor(comparison(steps[i].op), thenCompare ? 0 : 1)
+  const skip = thenCompare ? first.otherwise : first.target
+  const right = steps[i + 3]
+  const desired = bitXor(comparison(right.op), skip === steps[i + 4].target ? 0 : 1)
+  const nzcv = flags(desired)
+  const a = read(mut m, right.args[0], 0)
+
+  if immediate(right.args[1]) && int(right.args[1]) >= 0 && int(right.args[1]) < 32
+    const value = int(right.args[1])
+
+    emit(mut m, 0xfa400800 + value * 65536 + gate * 4096 + a * 32 + nzcv)
+
+    if m.listing
+      line(mut m, `ccmp ${reg(a)}, #${value}, #${nzcv}, ${ccName(gate)}`)
+    end
+
+    return
+  end
+
+  const b = read(mut m, right.args[1], 1)
+
+  emit(mut m, 0xfa400000 + b * 65536 + gate * 4096 + a * 32 + nzcv)
+
+  if m.listing
+    line(mut m, `ccmp ${reg(a)}, ${reg(b)}, #${nzcv}, ${ccName(gate)}`)
+  end
+end
+
+func accumulate(mut m: Machine, steps: Instruction[], start: int, code: int)
+  const gate = bitXor(code, steps[start - 1].target === steps[start].target ? 0 : 1)
+  const cell = m.frame.cells[steps[start + 1].args[0]]
+  const update = steps[start + 2]
+  const item = read(mut m, update.args[1], 0)
+
+  emit(mut m, 0x9a9f0010 + gate * 4096 + item * 32)
+
+  if m.listing
+    line(mut m, `csel x16, ${reg(item)}, xzr, ${ccName(gate)}`)
+  end
+
+  binary(mut m, update, cell, cell, 16)
+end
+
+func decide(mut m: Machine, code: int, edge: Instruction, next: text)
   if next === edge.target
     condition(mut m, bitXor(code, 1), edge.otherwise)
   else
@@ -710,6 +816,17 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   else
     const a = read(mut m, args[0], 0)
 
+    if op === "remainder"
+      const divisor = smallDivisor(args[1])
+
+      if divisor > 0
+        fixedRemainder(mut m, division(divisor), dst, a)
+        save(mut m, step.result, dst)
+
+        return
+      end
+    end
+
     if (op === "add" || op === "checkedAdd" || op === "checkedSub") && immediate(args[1])
       const value = int(args[1])
 
@@ -726,7 +843,7 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     if startsWith(op, "float")
       floating(mut m, step, dst, a, b)
     else
-      binary(mut m, op, dst, a, b, step.target)
+      binary(mut m, step, dst, a, b)
     end
   end
 
@@ -738,13 +855,17 @@ end
 export func arm64(mut m: Machine, fn: Routine)
   prologue(mut m, fn)
 
+  const edges = incoming(fn.steps)
+
   let i = 0
 
   while i < fn.steps.length
     const fused = fuses(m.frame, fn.steps, i)
-    const after = i + (fused ? 2 : 1)
+    const paired = fused && fn.source === "" && pairable(m.frame, fn.steps, edges, i)
+    const indexed = indexedLoad(m.frame, fn.steps, i)
     const pc = m.image.code.length
 
+    let after = i + (paired ? 5 : (fused || indexed ? 2 : 1))
     let next = ""
 
     if after < fn.steps.length && fn.steps[after].op === "label"
@@ -752,7 +873,34 @@ export func arm64(mut m: Machine, fn: Routine)
     end
 
     if fused
-      decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+      compare(mut m, fn.steps[i])
+
+      if paired
+        conditionalCompare(mut m, fn.steps, i)
+      end
+
+      const code = comparison(fn.steps[after - 2].op)
+
+      if fn.source === "" && accumulator(m.frame, fn.steps, edges, after)
+        accumulate(mut m, fn.steps, after, code)
+
+        after += 5
+      else
+        decide(mut m, code, fn.steps[after - 1], next)
+      end
+    else if indexed
+      const base = read(mut m, fn.steps[i].args[0], 0)
+      const index = read(mut m, fn.steps[i].args[1], 1)
+      const name = fn.steps[i + 1].result
+      const dst = result(m, name)
+
+      emit(mut m, 0xf8607800 + index * 65536 + base * 32 + dst)
+
+      if m.listing
+        line(mut m, `ldr ${reg(dst)}, [${reg(base)}, ${reg(index)}, lsl #3]`)
+      end
+
+      save(mut m, name, dst)
     else
       instruction(mut m, fn.steps[i], next)
     end

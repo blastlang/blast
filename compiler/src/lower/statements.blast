@@ -816,7 +816,6 @@ func iterateRange(
   jump(mut s, head)
   mark(mut s, head)
   rangeHead(mut s, mut walk, tag, start, exit)
-  mark(mut s, start)
 
   if first !== ""
     let current = walk.current
@@ -847,7 +846,7 @@ func iterateRange(
   restore(mut s, depth)
   jump(mut s, step)
   mark(mut s, step)
-  rangeStep(mut s, walk, tag, head, exit)
+  rangeStep(mut s, walk, tag, start, exit)
   mark(mut s, exit)
 end
 
@@ -921,10 +920,17 @@ func iterate(
     invoke(mut s, "bl_len", [buffer])
 
     length = s.reg
+
+    // The retained snapshot or the exclusive mutable borrow keeps the
+    // backing storage stable until this traversal finishes.
+    if mode === "mut" || (first !== "" && (direction !== "in" || key !== ""))
+      invoke(mut s, "bl_data", [buffer])
+
+      buffer = s.reg
+    end
   end
 
   const boundary = s.locals.length
-  const head = "head" + tag
   const start = "body" + tag
   const step = "step" + tag
   const exit = "exit" + tag
@@ -934,18 +940,14 @@ func iterate(
   const index = s.reg
 
   store(mut s, index, "0")
-  jump(mut s, head)
-  mark(mut s, head)
+  branchTo(mut s, length, start, exit)
+  mark(mut s, start)
   instruction(mut s, "load", [index])
 
   const i = s.reg
 
-  instruction(mut s, "ult", [i, length])
-  branchTo(mut s, s.reg, start, exit)
-  mark(mut s, start)
-
   if mode === "mut"
-    invoke(mut s, "bl_slot", [buffer, i])
+    instruction(mut s, "offset", [buffer, i])
     bind(mut s, t, first, kind, true, false, s.reg)
   else if first !== ""
     slot(mut s)
@@ -957,7 +959,8 @@ func iterate(
 
       store(mut s, address, i)
     else
-      invoke(mut s, "bl_get", [buffer, i])
+      instruction(mut s, "offset", [buffer, i])
+      instruction(mut s, "load", [s.reg])
 
       if managed(kind)
         perform(mut s, "bl_keep", [s.reg])
@@ -994,7 +997,8 @@ func iterate(
   mark(mut s, step)
   instruction(mut s, "add", [i, "1"])
   store(mut s, index, s.reg)
-  jump(mut s, head)
+  instruction(mut s, "ult", [s.reg, length])
+  branchTo(mut s, s.reg, start, exit)
   mark(mut s, exit)
   restore(mut s, count)
 end

@@ -63,6 +63,16 @@ The [verifier](../compiler/src/ir/verify.blast) runs before and after simplifica
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
+## Checked native loops
+
+The compiler checks for an empty range before executing its body. A half-open walk compares the next item with the limit. A closed walk finishes at the endpoint before incrementing, even when a `continue` reaches the largest signed integer. A list walk computes the data address once. The retained snapshot or exclusive mutable borrow keeps that address valid for the traversal.
+
+The [allocator](../compiler/src/codegen/allocation.blast) can keep a private one-word local in a register. Every use of its address must be a direct load or store. An escaping address stays on the stack. Live ranges cover loop back edges, and values needed across a call use preserved registers or stack storage. A read may share a register only until the next write. The [allocation tests](../compiler/src/codegen/allocation_tests.blast) cover saved copies, borrowed arguments and thirty live locals competing for registers.
+
+Arm64 can use one conditional comparison for a pair of integer tests. The [eligibility checks](../compiler/src/codegen/predicates.blast) exclude extra predecessors and work with side effects. A conditional add or subtract on a private register can select zero for the skipped operand. The arithmetic still checks for overflow. Debug builds retain the separate source steps.
+
+Both native backends use [fixed divisors](../compiler/src/codegen/division.blast) for remainder by a known nonzero integer of magnitude at most 2,147,483,648. The [reference calculation](../tests/compiler/remainders.blast) uses subtraction and doubling to check literal and runtime divisors. It keeps the magnitude negative so the smallest signed input fits. Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
+
 ## Source boundaries
 
 | Directory | Responsibility | Dependency rule |
