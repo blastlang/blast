@@ -1,0 +1,67 @@
+import "std:math" { quotient }
+import "std:time" { TickClock, tickClock }
+
+// This integer scale represents every period below and one nanosecond
+// exactly. The reference never divides two durations or reads the clock
+// to choose the next input.
+const second = 32_193_000_000_000
+const ns = 32_193
+
+func delay(i: int, period: int): int
+  return match i % 11
+    0 => period - ns
+    1 => ns
+    2 => period + ns
+    3 => 0
+    4 => 2 * second + ns
+    5 => 0
+    6 => period
+    7 => period * 13
+    _ => (i * 1031 % 41777) * 1000 * ns
+  end
+end
+
+func next(mut clock: TickClock, units: int): int
+  return mut clock.advance(units.s / second)
+end
+
+test "a clock follows an integer reference through rate changes, stalls and tick boundaries" do
+  const rates = [
+    30.hz, 73.hz, 120.hz, 144.hz, 240.hz, 60_000.hz / 1001, 24_000.hz / 1001, 44_100.hz, 48.khz
+  ]
+
+  const periods = [
+    1_073_100_000_000, 441_000_000_000, 268_275_000_000, 223_562_500_000,
+    134_137_500_000, 537_086_550_000, 1_342_716_375_000, 730_000_000, 670_687_500
+  ]
+
+  for budget of [1, 3, 8, 100_000]
+    let clock = tickClock(rates[0], limit: budget)
+    let pending = 0
+
+    4096.times do |i|
+      const index = quotient(i, 19) % rates.length
+      const period = periods[index]
+      const elapsed = delay(i, period)
+      const whole = quotient(pending + elapsed, period)
+      const expected = whole < budget ? whole : budget
+
+      if i % 19 === 0
+        mut clock.retime(rates[index])
+
+        expect(clock.period()).toEqual(period.s / second)
+        expect(clock.remaining()).toEqual(pending.s / second)
+      end
+
+      pending += elapsed - expected * period
+
+      const ticks = next(mut clock, elapsed)
+      const wait = pending < period ? period - pending : 0
+
+      expect(ticks).toEqual(expected)
+      expect(clock.behind?).toEqual(pending >= period)
+      expect(clock.remaining()).toEqual(pending.s / second)
+      expect(clock.untilNext()).toEqual(wait.s / second)
+    end
+  end
+end

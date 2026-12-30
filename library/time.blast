@@ -1,0 +1,112 @@
+import "std:math" { quotient }
+
+// For a sufficiently long pause, the number of whole ticks can exceed
+// an int. A single update still has a finite budget.
+func largeCount(total: Duration, interval: Duration): int?
+  try
+    return quotient(total, interval)
+  catch error when error.code === "BLAST_OVERFLOW"
+    return nil
+  end
+end
+
+func intervalFor(rate: Frequency): Duration
+  if !rate.positive?
+    throw "Supply a positive simulation rate."
+  end
+
+  return 1 / rate
+end
+
+// The caller supplies elapsed time. Ticks follow the simulation rate,
+// independently of the display or the source of time.
+export type TickClock
+  private interval: Duration
+  private limit: int
+  private pending: Duration
+
+  func period(): Duration
+    return this.interval
+  end
+
+  func remaining(): Duration
+    return this.pending
+  end
+
+  func behind?
+    return this.pending >= this.interval
+  end
+
+  func untilNext(): Duration
+    if this.behind?
+      return 0.s
+    end
+
+    return this.pending.zero? ? this.interval : this.interval - this.pending
+  end
+
+  mut func retime(rate: Frequency)
+    this.interval = intervalFor(rate)
+  end
+
+  private mut func takeBudget(total: Duration): int
+    this.pending = total - this.interval * this.limit
+
+    return this.limit
+  end
+
+  mut func advance(elapsed: Duration): int
+    if elapsed.negative?
+      throw "Elapsed time must be nonnegative."
+    end
+
+    if elapsed === this.interval && (this.limit === 1 || !this.behind?)
+      return 1
+    end
+
+    if elapsed.zero? && !this.behind?
+      return 0
+    end
+
+    const total = this.pending.zero? ? elapsed :
+      elapsed.zero? ? this.pending : this.pending + elapsed
+
+    if total < this.interval
+      this.pending = total
+
+      return 0
+    else if total === this.interval
+      this.pending = 0.s
+
+      return 1
+    end
+
+    // Both terms of a duration fit in an int. The whole tick count
+    // always fits for spans up to one second or ticks at least that long.
+    let due = 0
+
+    if total <= 1.s || this.interval >= 1.s
+      due = quotient(total, this.interval)
+    else if const count = largeCount(total, this.interval)
+      due = count
+    else
+      return mut this.takeBudget(total)
+    end
+
+    if due > this.limit
+      return mut this.takeBudget(total)
+    end
+
+    this.pending = total % this.interval
+
+    return due
+  end
+end
+
+export func tickClock(rate: Frequency, limit: int): TickClock
+  if limit < 1
+    throw "Supply a positive step budget."
+  end
+
+  return TickClock(interval: intervalFor(rate), limit, pending: 0.s)
+end

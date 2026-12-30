@@ -39,13 +39,44 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:process` | `envOr`, `exit` | Read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
 | `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
-| `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep` | Read the wall clock in whole seconds or measure elapsed time in nanoseconds. `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
+| `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep`, `TickClock`, `tickClock` | Read the wall clock in whole seconds, measure elapsed nanoseconds or [advance a simulation](#simulation-clocks). `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
 | `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `managedBytes`, `peakManagedBytes`, `blackBox` | Measure [managed storage](../docs/PERFORMANCE.md#managed-storage) and keep an integer visible to an optimized benchmark. |
 | `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | SHA-256 is available in the standard runtime. The remaining operations use an [OpenSSL provider](../docs/CRYPTOGRAPHY.md). |
 
 Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.
 
 Use `readChunk(limit)` for a stream on standard input. It returns up to `min(limit, 65536)` bytes after one successful read. An empty result means end of input. A nonpositive limit raises `BLAST_CHUNK`. A read can split a UTF-8 character. The [editor protocol](../compiler/src/driver/protocol.blast) joins bytes before decoding text.
+
+## Simulation clocks
+
+Use [`tickClock`](time.blast) when rendering, audio or other input arrives at a different rate from your simulation. Pass the actual elapsed duration to `advance` and run that many updates. The clock keeps any unfinished work.
+
+```blast
+import "std:time" { tickClock }
+
+let clock = tickClock(100.hz, limit: 3)
+
+const steps = mut clock.advance(75.ms)
+
+print(steps)
+print(clock.remaining())
+print(clock.behind?)
+
+mut clock.retime(50.hz)
+
+const extra = mut clock.advance(0.ms)
+
+print(extra)
+print(clock.untilNext())
+```
+
+At 100 Hz each tick takes 10 ms. The first call runs up against the three-tick limit and leaves 45 ms, so the first three lines are `3`, `0.045 s` and `true`. Changing to 50 Hz keeps those 45 ms. The next call takes two 20 ms ticks and leaves 5 ms. The last two lines are `2` and `0.015 s`.
+
+- `period()` returns the exact duration of one tick. A fractional frequency such as `60_000.hz / 1001` works without rounding to nanoseconds.
+- `remaining()` returns the accumulated duration. While `behind?` is true, `untilNext()` returns zero. Use `advance(0.s)` to take another batch without adding time.
+- `retime(rate)` changes how long each future tick takes. An invalid rate, negative elapsed duration or arithmetic failure leaves the previous clock state intact. Both the rate and the step limit must be positive.
+
+See the [integer reference](../tests/compiler/ticks.blast) for changing rates and the [simulation replay](../bench/frames.blast) for timestamped input.
 
 ## Async results
 

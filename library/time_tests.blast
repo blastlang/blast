@@ -1,0 +1,178 @@
+import "std:perf" { heapAllocs, bufferCopies }
+
+import "./time" { tickClock }
+
+test "a stall leaves debt and a zero-duration call can drain it" do
+  let clock = tickClock(100.hz, 3)
+
+  const first = mut clock.advance(70.ms)
+
+  expect(first).toEqual(3)
+  expect(clock.behind?).toEqual(true)
+  expect(clock.remaining()).toEqual(40.ms)
+
+  const second = mut clock.advance(0.ms)
+
+  expect(second).toEqual(3)
+  expect(clock.behind?).toEqual(true)
+
+  const last = mut clock.advance(4.ms)
+
+  expect(last).toEqual(1)
+  expect(clock.remaining()).toEqual(4.ms)
+  expect(clock.behind?).toEqual(false)
+end
+
+test "a fractional period resolves exactly across frames" do
+  let clock = tickClock(60_000.hz / 1001, 100_000)
+
+  const first = mut clock.advance(1.s)
+
+  expect(first).toEqual(59)
+  expect(clock.remaining() * 60_000).toEqual(941.s)
+
+  const rest = mut clock.advance(1000.s)
+
+  expect(rest).toEqual(59_941)
+  expect(clock.remaining()).toEqual(0.s)
+end
+
+test "an invalid update leaves the clock usable" do
+  let clock = tickClock(73.hz, 4)
+  let caught: text[] = []
+
+  try
+    mut clock.advance(-1.ns)
+  catch error
+    mut caught.push(error.message)
+  end
+
+  for rate of [0.hz, -1.hz]
+    try
+      tickClock(rate, 1)
+    catch error
+      mut caught.push(error.message)
+    end
+  end
+
+  try
+    tickClock(50.hz, 0)
+  catch error
+    mut caught.push(error.message)
+  end
+
+  const next = mut clock.advance(1 / 73.hz)
+
+  expect(caught).toEqual([
+    "Elapsed time must be nonnegative.",
+    "Supply a positive simulation rate.",
+    "Supply a positive simulation rate.",
+    "Supply a positive step budget."
+  ])
+
+  expect(next).toEqual(1)
+end
+
+test "retiming preserves elapsed time and leaves other copies independent" do
+  let clock = tickClock(100.hz, limit: 2)
+
+  expect(clock.period()).toEqual(10.ms)
+  expect(clock.untilNext()).toEqual(10.ms)
+
+  const ticks = mut clock.advance(23.ms)
+  const saved = clock
+
+  expect(ticks).toEqual(2)
+  expect(clock.untilNext()).toEqual(7.ms)
+
+  mut clock.retime(500.hz)
+
+  expect(clock.period()).toEqual(2.ms)
+  expect(clock.remaining()).toEqual(3.ms)
+  expect(clock.behind?).toEqual(true)
+  expect(clock.untilNext()).toEqual(0.s)
+  expect(saved.period()).toEqual(10.ms)
+  expect(saved.untilNext()).toEqual(7.ms)
+
+  const carried = mut clock.advance(0.s)
+
+  expect(carried).toEqual(1)
+  expect(clock.remaining()).toEqual(1.ms)
+
+  mut clock.retime(50.hz)
+
+  expect(clock.untilNext()).toEqual(19.ms)
+  expect(clock.remaining()).toEqual(1.ms)
+end
+
+test "step limits apply even when the number due is wider than an integer" do
+  let clock = tickClock(2.hz, limit: 2)
+
+  const first = mut clock.advance(9223372036854775807.s)
+
+  expect(first).toEqual(2)
+  expect(clock.remaining()).toEqual(9223372036854775806.s)
+  expect(clock.untilNext()).toEqual(0.s)
+
+  const second = mut clock.advance(0.s)
+
+  expect(second).toEqual(2)
+  expect(clock.remaining()).toEqual(9223372036854775805.s)
+end
+
+test "a failed rate change or unrepresentable duration leaves the prior state intact" do
+  let clock = tickClock(2.hz, limit: 1)
+  let errors: text[] = []
+
+  try
+    mut clock.retime(0.hz)
+  catch error
+    mut errors.push(error.message)
+  end
+
+  try
+    mut clock.advance(9223372036854775807.s)
+  catch error
+    mut errors.push(error.code)
+  end
+
+  expect(clock.period()).toEqual(500.ms)
+  expect(clock.remaining()).toEqual(0.s)
+
+  const steps = mut clock.advance(1.s / 10_000_000_000)
+
+  try
+    mut clock.advance(1.s / 1_000_000_007)
+  catch error
+    mut errors.push(error.code)
+  end
+
+  expect(steps).toEqual(0)
+  expect(clock.remaining()).toEqual(1.s / 10_000_000_000)
+  expect(errors).toEqual(["Supply a positive simulation rate.", "BLAST_OVERFLOW", "BLAST_OVERFLOW"])
+end
+
+test "steady and idle intervals use the existing clock without allocating" do
+  let clock = tickClock(60_000.hz / 1001, limit: 8)
+  let steps = 0
+
+  const period = clock.period()
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  4096.times do
+    const tick = mut clock.advance(period)
+    const idle = mut clock.advance(0.ms)
+
+    steps += tick + idle
+  end
+
+  const allocated = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  expect(steps).toEqual(4096)
+  expect(allocated).toEqual(0)
+  expect(copied).toEqual(0)
+  expect(clock.remaining()).toEqual(0.s)
+  expect(clock.untilNext()).toEqual(period)
+end

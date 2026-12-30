@@ -162,7 +162,9 @@ for value in true false; do
 done
 ./blast bench sets --json > "$work/samples.json"
 ./blast tests/oracles/sets.blast < "$work/samples.json"
-./blast test --mutate --json bench/frames.blast > "$work/frames.json"
+./blast test tests/compiler/ticks.blast
+./blast test bench/frames.blast
+./blast test --mutate --json library/time_tests.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"
 done

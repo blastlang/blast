@@ -414,7 +414,7 @@ In separate comparisons of compiler changes, the unchanged build had three readi
 ./blast bench frames --json | ./blast tests/oracles/frames.blast
 ```
 
-The [simulation](../bench/frames.blast) replays ten seconds of timestamped impulses on a moving body with gravity. The [clock](../bench/ticks.blast) takes a simulation frequency, a step budget and an exact elapsed duration per frame. A tick consumes every input up to and including its deadline. A later input waits. At most eight updates run in one call. Extra work and fractional time carry forward. The final calls add zero elapsed time to finish any overdue steps.
+The [simulation](../bench/frames.blast) replays ten seconds of timestamped impulses on a moving body with gravity. The [standard library clock](../library/README.md#simulation-clocks) takes a simulation frequency, a step budget and an exact elapsed duration per frame. A tick consumes every input up to and including its deadline. A later input waits. At most eight updates run in one call. Extra work and fractional time carry forward. The final calls add zero elapsed time to finish any overdue steps.
 
 The trajectory test checks all 28,614 states against integrated intervals of constant horizontal velocity and constant vertical acceleration. It combines six simulation rates with six display patterns. The same simulation rate must give the same trajectory regardless of display cadence. Changing the simulation rate changes the units of this example's per-tick acceleration.
 
