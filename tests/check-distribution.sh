@@ -126,6 +126,19 @@ reject_series 's/"workers":[0-9]*/"workers":0/' 'Unexpected group size'
 reject_series 's/"allocations":0/"allocations":1/' 'allocated or copied'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'allocated or copied'
 reject_series 's/"rows":4096/"rows":4095/' 'Unexpected replay workload'
+native bench ordering --json > "$work/series"
+native build tests/oracles/ordering.blast -o "$work/verify-ordering" > /dev/null
+verify="$work/verify-ordering"
+"$verify" < "$work/series"
+reject_series 's/"mean":[0-9.]*/"mean":-1/' 'reported mean'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+reject_series 's/"observations":\[/"observations":[0,/' 'four warmups'
+reject_series 's/"rows":65536/"rows":65535/' 'Unexpected ordering workload'
+reject_series 's/"name":"sortBy"/"name":"sort"/' 'Unexpected operation'
+reject_series 's/"allocations":0/"allocations":1/' 'Unique indexed writes'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'invalid copy count'
+reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'incomplete list storage'
+
 native bench frames --json > "$work/series"
 native build tests/oracles/frames.blast -o "$work/verify-frames" > /dev/null
 verify="$work/verify-frames"

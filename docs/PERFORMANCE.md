@@ -77,6 +77,23 @@ The six seeds and four workloads above ran on the same Apple M4 Max, macOS 27.2.
 
 Each time is mean / slowest in microseconds over 90 timed samples. RSS is mean / largest in bytes over six processes, rounded to whole bytes. All 432 results per language matched. Every timed sample was positive. Blast's means were within 3.3% of the lowest mean on each task. Its slowest observations were the largest on all four. The scan and update means were within 0.4% of Rust's. Differences this small need repeated runs on more hosts before drawing conclusions.
 
+## Indexed updates and stable sorting
+
+```sh
+./blast bench ordering
+./blast bench ordering --json | ./blast tests/oracles/ordering.blast
+```
+
+The [workload](../bench/ordering.blast) visits 65,536 indexes in the order `(i * 97391 + 371) % 65536`. The odd stride covers every slot. Each sample times one operation and a result barrier, then checks the whole result outside the interval.
+
+| Task | Input | Required answer |
+|---|---|---|
+| `scatter` | A uniquely owned integer list, written once at every index | Each element equals its index plus the sample number, with zero managed allocations. |
+| `sort` | The permutation shifted down by 32,768 | Every integer from −32,768 through 32,767 in ascending order. |
+| `sortBy` | The original row indexes with 257 possible scores | All indexes present once, increasing by score and then by original position. |
+
+The JSON report keeps four warmups and 51 measured observations per operation. The [checker](../tests/oracles/ordering.blast) recalculates the mean and checks the ranks of the median, 95th percentile and maximum. Counts of managed allocations and buffer copies cover the 51 measured runs. `resultBytes` is the change in managed bytes held while one result remains live. It excludes scratch storage that the operation already released. The report includes the build flags, host, clock resolution and C compiler. A zero duration can be below clock resolution.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.

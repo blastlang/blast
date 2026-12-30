@@ -1,0 +1,33 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["scatter", "sort", "sortBy"]
+const results = observations(summary, names.length)
+
+if summary.rows.int() !== 65_536
+  fail("Unexpected ordering workload.")
+end
+
+for i in results
+  const row = results[i]
+  const allocations = row.allocations.int()
+  const copies = row.bufferCopies.int()
+  const bytes = row.resultBytes.int()
+
+  if row.name.text() !== names[i] || copies < 0 || copies > allocations
+    fail("Unexpected operation or invalid copy count.")
+  end
+
+  if i === 0
+    if allocations !== 0 || bytes !== 0
+      fail("Unique indexed writes allocated or retained managed memory.")
+    end
+  else if allocations < 51 || bytes < 65_536 * 8
+    fail("Missing allocations or incomplete list storage.")
+  end
+end
+
+print("Verified 153 measurements across scattered writes and two stable sorts.")

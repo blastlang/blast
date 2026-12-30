@@ -129,6 +129,14 @@ fi
 /bin/sh tests/check-statistics.sh
 /bin/sh tests/check-tensor.sh
 /bin/sh tests/check-kernels.sh
+./blast test --mutate --json bench/ordering.blast > "$work/order.json"
+for name in 'sequence?' 'stable?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/order.json"
+  done
+done
+./blast bench ordering --json > "$work/samples.json"
+./blast tests/oracles/ordering.blast < "$work/samples.json"
 ./blast test --mutate --json bench/frames.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"
