@@ -1,0 +1,194 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func index<K: Key>(keys: K[]): int[by K]
+  let rows: int[by K] = []
+
+  for i in keys
+    mut rows.setAt(keys[i], i)
+  end
+
+  return rows
+end
+
+func matches?<K: Key>(rows: int[by K], keys: K[], length: int)
+  if rows.length !== length
+    return false
+  end
+
+  for i in keys
+    if i < length
+      if rows.getOr(keys[i], -1) !== i
+        return false
+      end
+    else if rows.has?(keys[i])
+      return false
+    end
+  end
+
+  return true
+end
+
+test "checks notice lost rows, stale entries and swapped values" do
+  expect(matches?([4: 0, 8: 1], [4, 8, 12], 2)).toEqual(true)
+  expect(matches?([4: 0], [4, 8, 12], 2)).toEqual(false)
+  expect(matches?([4: 1, 8: 0], [4, 8, 12], 2)).toEqual(false)
+  expect(matches?([4: 0, 12: 2], [4, 8, 12], 2)).toEqual(false)
+  expect(matches?([4: 0, 8: 1], [4, 8, 8], 2)).toEqual(false)
+end
+
+func shrink<K: Key>(keys: K[])
+  let rows = index(keys)
+
+  const original = rows
+
+  for offset of 1..keys.length
+    const count = keys.length - offset
+    const last = keys[count]
+    const expected = (0..<count).map { |i| keys[i] }
+
+    mut rows.remove(last)
+
+    if rows.keys() !== expected || !matches?(rows, keys, count) || rows !== index(expected)
+      throw "Incorrect removal at " + text(count)
+    end
+
+    mut rows.setAt(last, count)
+
+    if !matches?(rows, keys, count + 1)
+      throw "Incorrect reinsertion at " + text(count)
+    end
+
+    mut rows.remove(last)
+    mut rows.remove(last)
+  end
+
+  if !rows.empty? || !matches?(original, keys, keys.length)
+    throw "Incorrect empty table or snapshot."
+  end
+end
+
+test "removing and restoring the last row keeps canonical order through every shrink" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  shrink((0..<257).map { |i| (i * 71) % 257 - 128 })
+  shrink((0..<257).map { |i| "name/" + text(i * 33) + "\u0000" })
+  shrink([-9223372036854775808, 9223372036854775807, 0, -1])
+  shrink(["", "a", "a\u0000b", "b", "🌍"])
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "deletion through a projection cannot change a shared key or lookup index" do
+  for size of [64, 65, 66]
+    const keys = (0..<size).map { |i| "item-" + text(i) }
+    const rows = index(keys)
+    const baseline = rows.keys()
+
+    for target of [size - 1, 0, 1, 31, 63]
+      let changed = rows.mapValues { |n| [n, n + 1] }
+
+      mut changed.remove(keys[target])
+
+      const expected = keys.select { |key, i| i !== target }
+
+      expect(changed.keys()).toEqual(expected)
+      expect(matches?(rows, keys, keys.length)).toEqual(true)
+      expect(baseline).toEqual(keys)
+
+      for i in keys
+        if i === target
+          expect(changed.has?(keys[i])).toEqual(false)
+        else
+          expect(changed[keys[i]]).toEqual([i, i + 1])
+        end
+      end
+    end
+  end
+end
+
+test "a private index can remove rows without allocation while its capacity stays fixed" do
+  const keys = (0..<1024).map { |i| i * 73 }
+
+  let rows = index(keys)
+
+  const allocations = heapAllocs()
+  const copies = bufferCopies()
+
+  for i of 1..16
+    mut rows.remove(keys[keys.length - i])
+  end
+
+  const afterTail = heapAllocs()
+
+  for i of 0..<16
+    mut rows.remove(keys[i])
+  end
+
+  const afterMiddle = heapAllocs()
+  const detached = bufferCopies() - copies
+
+  expect(rows.length).toEqual(992)
+  expect(afterTail - allocations).toEqual(0)
+  expect(afterMiddle - afterTail).toEqual(0)
+  expect(detached).toEqual(0)
+end
+
+test "repeating a write or removing a missing key leaves a shared table attached" do
+  let rows = ["a": [1, 2], "b": [3]]
+
+  const original = rows
+  const before = bufferCopies()
+
+  mut rows.setAt("a", rows["a"])
+  mut rows.remove("missing")
+
+  const copies = bufferCopies() - before
+
+  mut rows.setAt("c", rows["b"])
+  mut rows["b"].push(4)
+
+  expect(copies).toEqual(0)
+  expect(rows).toEqual(["a": [1, 2], "b": [3, 4], "c": [3]])
+  expect(original).toEqual(["a": [1, 2], "b": [3]])
+end
+
+test "the same key and value twice still fail in a table literal" do
+  let result = ""
+
+  try
+    const repeated = ["a": 3, "a": 3]
+
+    result = toJSON(repeated)
+  catch error
+    result = error.code
+  end
+
+  expect(result).toEqual("BLAST_DUPLICATE_KEY")
+end
+
+test "parallel removals and new insertions detach from one shared table" do
+  const keys = (0..<64).map { |i| "name-" + text(i) }
+  const source = index(keys)
+
+  let rows = (0..<128).map { |i| source }
+
+  parallel for mut row of rows
+    mut row.remove("name-63")
+    mut row.remove("name-3")
+    mut row.setAt("new", 64)
+    mut row.setAt("name-63", 65)
+  end
+
+  expect(matches?(source, keys, 64)).toEqual(true)
+
+  for row of rows
+    expect(row.length).toEqual(64)
+    expect(row.has?("name-3")).toEqual(false)
+    expect(row["name-63"]).toEqual(65)
+    expect(row["new"]).toEqual(64)
+    expect(row.keys()[62]).toEqual("new")
+    expect(row.keys()[63]).toEqual("name-63")
+  end
+end

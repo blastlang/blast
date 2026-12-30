@@ -136,6 +136,12 @@ The [collection group emitter](../compiler/src/ir/groups.blast) shares a read-on
 
 A direct `await` is an ordinary call after type checking. There are no detached tasks or suspended stack frames. When the caller catches an error from `parallel`, the scheduler joins the group and chooses the lowest failing input index. With `parallel.settled` each worker uses the same [error boundary](../library/native/control.h) as `try` and moves either its result or its original error into a [typed case](../library/async.blast). The [async checks](../tests/check-async.sh) use two blocking reads to require actual overlap and count distinct worker IDs to verify the per-call limit.
 
+### Editing a table
+
+A [table](../library/native/tables.h) stores keys and values in insertion order. Its lookup index stores one-based row numbers. Zero marks an empty bucket. Each column may still belong to a snapshot, so a write detaches only the storage it changes. An unchanged value and a missing key on removal leave the storage shared.
+
+The last row was inserted after every other row, even when the index was rebuilt. A lookup for an earlier row can never depend on the last row's bucket. Removing the last row clears just that bucket if the index keeps its size. Removing an earlier row changes subsequent row numbers. The runtime rebuilds in insertion order and reuses an exclusively owned index of the right size. The [table edit tests](../tests/compiler/table-edits.blast) compare the surviving rows with a fresh table and check every lookup through repeated removals and reinsertions.
+
 ## Closures and lazy values
 
 The [function emitter](../compiler/src/ir/functions.blast) gathers the locals a block actually reads. It places snapshots of those values in an environment owned by the closure. Nested blocks can retain an outer capture after the caller returns. The [value runtime](../library/native/values.h) releases chains of environments iteratively.

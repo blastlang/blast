@@ -128,24 +128,41 @@ Word bl_table_read(SITE, Word table, Word key, Word error, Word fallback) {
   return fallback;
 }
 
+static bool index_fits(Word capacity, Word count) {
+  return count <= capacity / 2 && (capacity == 2 || count > capacity / 4);
+}
+
 static void reindex(Word table) {
   Word keys = bl_get(table, 0);
+  Word count = bl_len(keys);
+  Word index = bl_get(table, 2);
+  Word capacity = bl_len(index);
 
-  bl_drop(bl_get(table, 2));
-  bl_put(table, 2, table_index(bl_len(keys)));
+  if (index_fits(capacity, count) && owners(buffer(index)) == 1) {
+    memset(TEXT(index), 0, capacity * sizeof(Word));
+  } else {
+    bl_drop(index);
+    bl_put(table, 2, table_index(count));
+  }
 
-  for (Word i = 0; i < bl_len(keys); ++i) *probe(table, bl_get(keys, i)) = i + 1;
+  for (Word i = 0; i < count; ++i) *probe(table, bl_get(keys, i)) = i + 1;
 }
 
 Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
-  Word table = bl_reserve(address, 0);
-  Word row = *probe(table, key);
+  Word original = *PTR(address);
+  Word *entry = probe(original, key);
+  Word row = *entry;
 
   if (row) {
     if (literal) FAIL(30);
+    if (bl_get(bl_get(original, 1), row - 1) == item) return 0;
 
-    return setAt(HERE, bl_slot(table, 1), row - 1, item);
+    return setAt(HERE, bl_slot(bl_reserve(address, 0), 1), row - 1, item);
   }
+
+  // A snapshot may detach here. The bucket number stays stable.
+  Word position = entry - PTR(bl_data(bl_get(original, 2)));
+  Word table = bl_reserve(address, 0);
 
   push(HERE, bl_slot(table, 0), key);
   push(HERE, bl_slot(table, 1), item);
@@ -154,8 +171,9 @@ Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
 
   if (n * 2 > bl_len(bl_get(table, 2))) reindex(table);
   else {
-    bl_reserve(bl_slot(table, 2), 0);
-    *probe(table, key) = n;
+    Word index = bl_reserve(bl_slot(table, 2), 0);
+
+    bl_put(index, position, n);
   }
 
   return 0;
@@ -173,13 +191,28 @@ static void erase_row(Word address, Word index) {
 }
 
 Word bl_table_remove(Word address, Word key) {
-  Word row = *probe(*PTR(address), key);
+  Word original = *PTR(address);
+  Word *entry = probe(original, key);
+  Word row = *entry;
 
-  if (row) {
-    Word table = bl_reserve(address, 0);
+  if (!row) return 0;
 
-    erase_row(bl_slot(table, 0), row - 1);
-    erase_row(bl_slot(table, 1), row - 1);
+  Word position = entry - PTR(bl_data(bl_get(original, 2)));
+  Word table = bl_reserve(address, 0);
+
+  erase_row(bl_slot(table, 0), row - 1);
+  erase_row(bl_slot(table, 1), row - 1);
+
+  Word remaining = bl_len(bl_get(table, 0));
+  Word capacity = bl_len(bl_get(table, 2));
+
+  // Insertion and reindexing visit rows in order. No earlier row can
+  // depend on the last row's bucket to keep its probe chain intact.
+  if (row == remaining + 1 && index_fits(capacity, remaining)) {
+    Word index = bl_reserve(bl_slot(table, 2), 0);
+
+    bl_put(index, position, 0);
+  } else {
     reindex(table);
   }
 

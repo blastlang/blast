@@ -8,6 +8,10 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test --mutate --json tests/compiler/table-edits.blast > "$work/edits.json"
+for value in true false; do
+  grep -Fq '"name":"matches?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/edits.json"
+done
 ./blast test --mutate --json tests/compiler/control.blast > "$work/control.json"
 for value in true false; do
   grep -Fq '"name":"zero?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/control.json"
@@ -171,6 +175,7 @@ done
 for workers in 1 2 3 8 64; do
   BLAST_THREADS=$workers ./blast test tests/compiler/errors.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/nested.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/table-edits.blast
 done
 
 # Even a successful recovery block cannot turn a test failure into a pass.

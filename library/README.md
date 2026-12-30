@@ -118,7 +118,7 @@ This prints `{"added":true,"left":["fix","check"]}`. Use `set<int>()` or `set<te
 | `a.subset?(b)`, `a.disjoint?(b)` | Check whether all or none of the keys in `a` occur in `b`. |
 | `a.sameMembers?(b)` | Compare membership in any order. As with tables, `a === b` also compares insertion order. |
 
-Combining two sets leaves both inputs intact. The [set tests](../tests/compiler/sets.blast) cover duplicate keys, snapshots and repeated updates. The [implementation](collections.blast) uses a private table. Lookups use its hash index. Removing a key shifts later entries and rebuilds the index.
+Combining two sets leaves both inputs intact. The [set tests](../tests/compiler/sets.blast) cover duplicate keys, snapshots and repeated updates. The [implementation](collections.blast) uses a private table. Lookups use its hash index. Removing the last key normally clears one bucket. Removing an earlier key shifts later entries and rebuilds the index.
 
 ## Text
 
