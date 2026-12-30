@@ -62,6 +62,7 @@ import "../syntax/cursor" {
   token,
   assignmentOperator,
   endsStatement,
+  fileDeclaration,
   missingSemicolon
 }
 import "../syntax/diagnostics" { Token, complain }
@@ -1515,6 +1516,19 @@ export func block(mut s: State)
 
       advance(mut s.src.cursor)
       need(mut s.src.cursor, ";")
+    else if t.raw === "import"
+      complain(t, "BLAST_SYNTAX Put imports at the start of the file.")
+    else if fileDeclaration(t.raw)
+      const startsFunction = t.raw === "func" ||
+        (t.raw === "async" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "func")
+
+      if startsFunction && s.returns !== ""
+        complain(t, "BLAST_SYNTAX Finish the previous function with end before declaring another.")
+      else if s.body.name === "blast_script"
+        complain(t, "BLAST_SYNTAX Move this declaration before the script statements.")
+      end
+
+      complain(t, "BLAST_SYNTAX Put this declaration at the top level of the file.")
     else
       effect(mut s, ";")
     end

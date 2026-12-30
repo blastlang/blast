@@ -8,6 +8,8 @@ Use `./blast fmt` to format a file or directory. Consecutive assignments can sta
 
 ## Functions and loops
 
+Put imports first, then module constants, types, enums and functions. Write the statements that run the script below them. A local `const` can use the result of a call. A [module constant](#module-constants) needs a constant initializer. Test blocks can also follow the script.
+
 ```blast
 func lapLabel(driver: text, lap: int): text
   return `${driver} · lap ${lap}`
