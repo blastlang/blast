@@ -103,7 +103,9 @@ Conditional patterns branch on presence before reading any field. The successful
 
 The [block parser](../compiler/src/lower/blocks.blast) keeps one parameter per input, including a record pattern with several fields. It checks the entire input type before resolving individual names. An ordinary function supplies argument slots. A collection supplies an item, an optional position and, for reductions, an accumulator. A parallel worker reads its assigned item while the caller holds the collection. All three paths borrow the selected fields until a return or a capture needs an owner. The [block tests](../tests/compiler/block-fields.blast) exercise both lifetimes.
 
-In a [traversal](../compiler/src/lower/statements.blast) a read-only pattern borrows fields from the retained input. Writable field copies keep each selected value. Table loops get the key buffer once, before a mutable traversal can detach the values. Both tables share the immutable keys. A parallel worker reads its key at its original input position. The [iteration tests](../tests/compiler/iteration.blast) cover callbacks that outlive the loop and the worker error order.
+In a [traversal](../compiler/src/lower/statements.blast) the loop holds a snapshot of its input. Read-only items, fields and keys borrow from that snapshot, even when the body replaces the original collection. Returning an item or saving it in a closure gives it a new owner. A writable copy owns its value from the start. Text iteration also owns each character it creates.
+
+Table loops get the key buffer once, before a mutable traversal can detach the values. Both tables share the immutable keys. A parallel worker reads its key at its original input position. The [iteration tests](../tests/compiler/iteration.blast) cover callbacks that outlive the loop and the worker error order.
 
 ## Arguments
 

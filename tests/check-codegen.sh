@@ -41,6 +41,16 @@ grep -q 'call field_0_blast_f' "$work/fields"
 grep -q 'call field_1_blast_f' "$work/fields"
 ./blast test tests/compiler/products.blast
 ./blast test tests/compiler/loop-constants.blast
+./blast tests/compiler/borrowed-items.blast > "$work/observed"
+printf '%s\n' 10 11 | cmp - "$work/observed"
+./blast emit tests/compiler/borrowed-items.blast > "$work/borrowed"
+# Four traversals hold their input once. None needs an owner per item.
+awk '
+  /^body[0-9]+:$/ { loops++; inside=1 }
+  /^exit[0-9]+:$/ { inside=0 }
+  inside && /call bl_(keep|drop)\(/ { extra++ }
+  END { if (loops!=4 || extra) exit 1 }
+' "$work/borrowed" || { cat "$work/borrowed" >&2; exit 1; }
 ./blast test --mutate --json compiler/src/ir/unused_tests.blast > "$work/reads.json"
 for name in 'plainRead?' 'preservesMemory?' 'discardable?'; do
   for value in true false; do

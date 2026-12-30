@@ -116,6 +116,98 @@ test "immutable field bindings may outlive both iteration and collection" do
   expect(read[1]()).toEqual("1/two/2")
 end
 
+func savedEntries(): (() => Entry)[]
+  let reads: (() => Entry)[] = []
+
+  entries().each do |row|
+    const read: () => Entry = { || row }
+
+    mut reads.push(read)
+  end
+
+  return reads
+end
+
+func pick(at: int): Entry?
+  let rows = entries()
+
+  for row, i of rows
+    rows = []
+
+    if i === at
+      return row
+    end
+  end
+
+  return nil
+end
+
+test "an item can outlive the traversal through a return or a saved block" do
+  const reads = savedEntries()
+
+  expect(reads[2]().name).toEqual("three")
+  expect(reads[0]().items).toEqual([1])
+  expect(pick(2)?.items).toEqual([3])
+  expect(pick(3)).toEqual(nil)
+end
+
+test "a writable item detaches and a read-only item sees the old list" do
+  let rows = entries()
+  let seen: int[][] = []
+
+  for row, i of rows
+    mut rows[i].items.push(10)
+    mut seen.push(row.items)
+  end
+
+  for let row of rows
+    mut row.items.push(20)
+    mut seen.push(row.items)
+  end
+
+  expect(seen).toEqual([[1], [2], [3], [1, 10, 20], [2, 10, 20], [3, 10, 20]])
+  expect(rows[1].items).toEqual([2, 10])
+end
+
+test "a table keeps its keys alive while the body removes them" do
+  let counts = [text(10): 1, text(20): 2]
+  let seen: text[] = []
+
+  for key in counts
+    mut counts.remove(key)
+    mut seen.push(key)
+  end
+
+  expect(seen).toEqual(["10", "20"])
+  expect(counts.empty?).toEqual(true)
+end
+
+test "throwing releases the traversal once even after replacing the source" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    let rows = entries()
+
+    try
+      for row of rows
+        rows = []
+
+        if row.id === 2
+          throw text(row.items[0])
+        end
+      end
+
+      throw "missed row"
+    catch error
+      expect(error.message).toEqual("2")
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
 test "writable field bindings keep a snapshot through continue and break" do
   const source = entries()
   const before = liveObjects()
