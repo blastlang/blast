@@ -131,11 +131,15 @@ Each slot has a four-word header and two words for the fraction. The [runtime](.
 
 ### Local scalar optionals
 
-A scalar optional can use every bit pattern in the payload. A value that crosses a call or lives in a collection therefore uses a managed box for presence. An absent value uses the zero address.
+A scalar optional can use every bit pattern in the payload. Its ordinary representation uses a managed box for presence and the zero address for absence. This representation works across calls and in collections.
 
-The [scalar pass](../compiler/src/ir/scalars.blast) collects local loads before following the stores. A loop can read the previous value before the instruction that writes the next one. Each store of a fresh box or a known load links the source and destination. The pass checks every use of each connected group. An external input, a returned address, a capture, an unknown call or a writable alias keeps that group managed. An unrelated group can still use local storage.
+The [scalar pass](../compiler/src/ir/scalars.blast) collects local loads before following the stores. A loop can read the previous value before the instruction that writes the next one. Each store of a fresh box, a known load or a specialized call result links the source and destination. The pass checks every use of each connected group. An external input, a capture, an unknown call or a writable alias keeps that group managed. An unrelated group can still use local storage.
 
 If all paths need only presence and the contained word, each local stores those parts separately. A load snapshots both. Reassigning the source preserves that snapshot. Each allocation site supplies its own payload, including a present zero. A pure presence check needs only the flag. The unwinder must never release either word. The [IR tests](../compiler/src/ir/scalars_tests.blast) exercise these decisions.
+
+For a [direct call](../compiler/src/ir/optional_returns.blast), the compiler can generate a second entry point when every return supplies a private scalar or `nil`. The caller lends one word of its frame. The callee writes that word on every normal exit and returns the presence flag. The caller reads the payload before another call can reuse the word. A thrown error skips the read.
+
+The search considers functions of at most 192 instructions over four rounds, so small wrappers can forward the result. Indirect calls and escaping results keep the ordinary entry point. Reachability removes unused copies. The [lifetime tests](../tests/compiler/scalars.blast) exercise both forms of the same function.
 
 The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints available for scalar queries and [slices](../compiler/src/ir/slices.blast). Before adding an offset it checks that the offset is nonnegative and the sum fits. Before subtracting the start to find a position, it checks both endpoints. The [boundary tests](../library/range_tests.blast) compare the direct operations and the value library over 6,750 combinations.
 

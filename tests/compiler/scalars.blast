@@ -237,3 +237,138 @@ test "an external owner can still escape and recovery ignores scalar temporaries
   expect(liveObjects()).toEqual(count)
   expect(managedBytes()).toEqual(bytes)
 end
+
+func checked(mut visits: int, n: int): int?
+  visits += 1
+
+  if n === 13
+    throw "unavailable"
+  end
+
+  return n.negative? ? nil : n
+end
+
+func allowed(n: int): bool?
+  if n.negative?
+    return nil
+  end
+
+  return n.odd?
+end
+
+func weight(n: int): float?
+  return n.negative? ? nil : (n.zero? ? 0.0f : -2.5f)
+end
+
+func many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int): int?
+  if a.negative?
+    return nil
+  end
+
+  return a - b + c - d + e - f + g - h
+end
+
+test "direct calls keep distinct payloads through nil, zero and stack arguments" do
+  const data = [-9223372036854775808, 0, 9223372036854775807]
+  const before = heapAllocs()
+  const low = read(data, 0)
+  const off = allowed(0)
+  const empty = read(data, 3)
+  const half = weight(1)
+  const high = read(data, 2)
+  const on = allowed(7)
+  const blank = weight(-1)
+  const last = many(1, 2, 4, 8, 16, 32, 64, 128)
+  const hole = many(-1, 2, 4, 8, 16, 32, 64, 128)
+  const zero = read(data, 1)
+  const allocations = heapAllocs() - before
+
+  expect(zero ?? 17).toEqual(0)
+  expect(hole ?? 19).toEqual(19)
+  expect(last ?? 23).toEqual(-85)
+  expect(blank ?? 1.0f).toEqual(1.0f)
+  expect(on ?? false).toEqual(true)
+  expect(high ?? 0).toEqual(9223372036854775807)
+  expect(half ?? 3.0f).toEqual(-2.5f)
+  expect(empty ?? 29).toEqual(29)
+  expect(off ?? true).toEqual(false)
+  expect(low ?? 0).toEqual(-9223372036854775808)
+  expect(allocations).toEqual(0)
+end
+
+func holdRead(values: int[]): () => int?
+  const kept = read(values, 0)
+
+  return { || kept }
+end
+
+func chooseRead(values: int[], index: int, backup: int?): int?
+  if index.negative?
+    return backup
+  end
+
+  return read(values, index)
+end
+
+test "the same function can return to direct, indirect and escaping consumers" do
+  const before = liveObjects()
+
+  40.times do |i|
+    let data = [i, 0]
+    let mutable = read(data, 0)
+
+    const captured = holdRead(data)
+    const callback: (int[], int) => int? = read
+    const first = callback(data, 0)
+    const values: int?[] = [read(data, 0), read(data, 1), read(data, 2)]
+
+    edit(mut mutable, -3)
+
+    mut data.setAt(0, 7)
+
+    expect(read(data, 0) ?? -1).toEqual(7)
+    expect(captured()).toEqual(i)
+    expect(first).toEqual(i)
+    expect(values[0]).toEqual(i)
+    expect(values[1]).toEqual(0)
+    expect(values[2]).toEqual(nil)
+    expect(chooseRead(data, -1, mutable) ?? 0).toEqual(-3)
+    expect(chooseRead(data, 1, mutable) ?? 4).toEqual(0)
+    expect(chooseRead(data, 2, first) ?? 6).toEqual(6)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "an error between calls never exposes an old payload or changes the call count" do
+  let visits = 0
+  let trace = ""
+
+  const before = liveObjects()
+
+  40.times do |i|
+    try
+      const previous = checked(mut visits, i + 20)
+      const held = [i, i + 1]
+      const current = checked(mut visits, 13)
+
+      trace = text((previous ?? 0) + held[0] + (current ?? 0))
+    catch error
+      trace = error.message
+    end
+
+    expect(trace).toEqual("unavailable")
+
+    const missing = checked(mut visits, -1)
+    const present = checked(mut visits, 0)
+
+    expect(missing ?? 19).toEqual(19)
+    expect(present ?? 21).toEqual(0)
+  end
+
+  expect(visits).toEqual(160)
+
+  trace = ""
+
+  expect(liveObjects()).toEqual(before)
+end

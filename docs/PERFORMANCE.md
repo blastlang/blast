@@ -337,7 +337,7 @@ We alternated which build went first across 20 pairs. Each process ran five warm
 ./blast bench optionals --json | ./blast tests/oracles/optionals.blast
 ```
 
-Each [workload](../bench/optionals.blast) runs 100,000 iterations. `lookups` combines successful and missing lookups in a list, an integer table and a range. `ranges` uses literal ranges through indexing, endpoints and length. `history` reassigns an optional integer in a loop. The inputs and callbacks are ready before timing. Each workload checks its sum after every measurement. The [report checker](../tests/oracles/optionals.blast) checks the four warmups and 51 timed observations per loop and requires zero managed allocations, buffer copies and retained bytes.
+Each [workload](../bench/optionals.blast) runs 100,000 iterations. `lookups` combines successful and missing lookups in a list, an integer table and a range. `ranges` uses literal ranges through indexing, endpoints and length. `history` reassigns an optional integer in a loop. `returns` keeps four optional results live across calls. The inputs and callbacks are ready before timing. Each workload checks its sum after every measurement. The [report checker](../tests/oracles/optionals.blast) checks the four warmups and 51 timed observations per loop and requires zero managed allocations, buffer copies and retained bytes.
 
 The [lifetime tests](../tests/compiler/scalars.blast) also keep results across closures, writes and errors. The [compiler rules](ARCHITECTURE.md#local-scalar-optionals) preserve normal ownership when a result escapes.
 
@@ -365,6 +365,23 @@ We ran the same three workloads with the compiler from `855305d` and with local 
 The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolution. Both builds used native Blast, managed accounting on, and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Linux guests were running at the same time.
 
 History went from 60,000 managed allocations per sample to zero. Both builds made zero buffer copies and retained zero bytes. Every sample matched its expected sum. Lookups and ranges used no managed allocations in either build. Their means changed by less than 0.3%, and the slowest lookup took longer after the change. Both executables were 212,104 bytes.
+
+#### Returning an optional from a helper
+
+The `returns` loop combines a forwarded reading, an even sample, a correction and a lookup in `[1, 0, -7]`. Over 100,000 iterations their sums, including fallback values, are 6,666,433,340, 2,500,500,000, −1,250,024,993 and 125,000. Every sample returned 7,917,033,347.
+
+We compiled the same four workloads with `ee2a943` and with private scalar returns. In 18 pairs of processes each build ran first nine times. Each process ran four warmups and 51 timed samples per workload. The table shows **mean / slowest** in microseconds over 918 timed samples per cell.
+
+| Workload | Before | After |
+|---|---:|---:|
+| Returned optionals | 5,632.85 / 6,390.13 | 1,240.88 / 1,442.29 |
+| Optional history | 159.13 / 240.25 | 157.19 / 201.33 |
+| Lookups | 1,178.67 / 1,496.92 | 1,142.54 / 1,451.79 |
+| Ranges | 539.79 / 706.58 | 543.66 / 673.71 |
+
+The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolution. Both builds used native Blast, managed accounting on, and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Linux guests were running concurrently.
+
+Returned optionals went from 291,665 managed allocations per sample to zero. The other loops had zero managed allocations throughout. Both builds copied zero buffers and retained zero additional bytes. The executable grew from 213,144 to 213,192 bytes. These results describe this loop with local consumers. A caller that stores a result in a collection still needs an ordinary managed value.
 
 ### Collection blocks and exact durations
 

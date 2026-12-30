@@ -65,6 +65,70 @@ func history(count: int): int
   return total
 end
 
+func reading(i: int): int?
+  if i % 3 === 0
+    return nil
+  end
+
+  return i * 2 - 4
+end
+
+func offsetAt(table: int[], i: int): int?
+  return table.get(i)
+end
+
+func evenSample(i: int): int?
+  return i.odd? ? nil : i - 2
+end
+
+func forwarded(i: int): int?
+  return reading(i)
+end
+
+func correction(i: int): int?
+  let result: int? = nil
+
+  if i.negative?
+    result = i
+  else if i.positive?
+    result = 0
+  end
+
+  return result
+end
+
+func returns(input: int[], n: int): int
+  let total = 0
+
+  for i of 0..<n
+    const value = forwarded(i)
+    const sample = evenSample(i)
+    const adjustment = correction(i - 50000)
+    const offset = offsetAt(input, i % 4)
+
+    total += (value ?? 5) + (sample ?? 13) + (adjustment ?? 7) + (offset ?? 11)
+  end
+
+  return total
+end
+
+test "local consumers can keep four returned optionals alive across calls" do
+  const input = [1, 0, -7]
+  const before = heapAllocs()
+  const result = returns(input, 100000)
+  const usage = heapAllocs() - before
+
+  // Remove every third reading and add 5 for each gap. Even samples
+  // sum to 50000 * 49999 - 100000, plus 13 for each odd index.
+  const readings = 2 * (4999950000 - 3 * 33333 * 16667) - 4 * 66666 + 5 * 33334
+  const samples = 50000 * (49999 - 2 + 13)
+  const adjustments = 7 - 25000 * 50001
+  const offsets = 25000 * (1 - 7 + 11)
+
+  expect(result).toEqual(readings + samples + adjustments + offsets)
+  expect(usage).toEqual(0)
+end
+
 test "current and previous values use separate presence and payload words" do
   const before = heapAllocs()
   const result = history(100000)
@@ -105,21 +169,25 @@ end
 func measure(count: int): Series[]
   const items = [0, 1, 2, 3]
   const rows = [0: 7, 1: -7, 3: 0]
+  const input = [1, 0, -7]
   const search = { || lookups(items, rows, count) }
   const bounds = { || spans(count) }
   const transitions = { || history(count) }
+  const calls = { || returns(input, count) }
 
   let positions = Series(name: "lookups")
   let ranges = Series(name: "ranges")
   let updates = Series(name: "history")
+  let helpers = Series(name: "returns")
 
   55.times do |i|
     sample(mut positions, search, 580000)
     sample(mut ranges, bounds, 2024992)
     sample(mut updates, transitions, -1999639995)
+    sample(mut helpers, calls, 7917033347)
   end
 
-  return [positions, ranges, updates]
+  return [positions, ranges, updates, helpers]
 end
 
 if args.length !== 3

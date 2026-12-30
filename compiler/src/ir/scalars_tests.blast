@@ -1,4 +1,5 @@
-import "./program" { Instruction, Routine, Slot, routine }
+import "./program" { Data, Instruction, Routine, Slot, routine }
+import "./optional_returns" { optionalReturns }
 import "./scalars" { localScalars }
 
 func call(name: text, args: text[], result: text = ""): Instruction
@@ -216,4 +217,125 @@ test "a slot with an external owner only blocks connected uses" do
   mut body.push(save("a", "privateValue"))
 
   expect(localScalars(block(body))).toEqual(block(body))
+end
+
+func finish(value: text): Instruction
+  return Instruction(op: "return", args: [value])
+end
+
+func producer(): Routine
+  return routine("blast_f3", ["number"]).with(steps: [
+    Instruction(op: "branch", args: ["number"], target: "some", otherwise: "none"),
+    Instruction(op: "label", args: [], target: "some"),
+    call("bl_new", ["0", "1"], "box"), call("bl_put", ["box", "0", "number"]),
+    finish("box"),
+    Instruction(op: "label", args: [], target: "none"),
+    finish("0")
+  ])
+end
+
+test "private return paths write a payload for both presence and absence" do
+  const original = producer()
+
+  const forward = routine("blast_f1", ["x"]).with(steps: [
+    call("blast_f3", ["x"], "n"),
+    finish("n")
+  ])
+
+  let routines = [forward, original]
+
+  const names = optionalReturns(mut routines, [])
+
+  expect(routines.length).toEqual(4)
+  expect(routines[0]).toEqual(forward)
+  expect(routines[1]).toEqual(original)
+  expect(names["blast_f3"]).toEqual("optional_blast_f3")
+  expect(names["blast_f1"]).toEqual("optional_blast_f1")
+  expect(routines[2].parameters).toEqual(["number", "scalar_0out"])
+
+  expect(routines[2].steps).toEqual([
+    original.steps[0], original.steps[1], save("scalar_0out", "number"), finish("1"),
+    original.steps[5], save("scalar_0out", "0"), finish("0")
+  ])
+
+  expect(routines[3].steps).toEqual([
+    call("optional_blast_f3", ["x", "scalar_1tmp"], "n"),
+    load("scalar_1tmp", "scalar_n"),
+    save("scalar_0out", "scalar_n"),
+    finish("n")
+  ])
+end
+
+test "a caller snapshots two payloads and leaves a third call managed" do
+  const targets = ["blast_f3": "optional_blast_f3"]
+  const first = call("blast_f3", ["number"], "first")
+  const second = call("blast_f3", ["other"], "second")
+  const third = call("blast_f3", ["number"], "shared")
+
+  const input = block([
+    first, second, third, call("bl_get", ["second", "0"], "y"),
+    call("bl_get", ["first", "0"], "x"), call("bl_drop", ["first"]),
+    call("bl_drop", ["second"]), finish("shared")
+  ])
+
+  const result = localScalars(input, targets)
+
+  expect(result.slots.length).toEqual(3)
+  expect(result.slots[2]).toEqual(Slot(name: "scalar_1tmp", words: 1))
+
+  expect(result.steps).toEqual([
+    call("optional_blast_f3", ["number", "scalar_1tmp"], "first"),
+    load("scalar_1tmp", "scalar_first"),
+    call("optional_blast_f3", ["other", "scalar_1tmp"], "second"),
+    load("scalar_1tmp", "scalar_second"),
+    third,
+    Instruction(op: "add", args: ["scalar_second", "0"], result: "y"),
+    Instruction(op: "add", args: ["scalar_first", "0"], result: "x"),
+    finish("shared")
+  ])
+
+  expect(localScalars(result, targets)).toEqual(result)
+  expect(localScalars(input.with(source: "check"), targets).steps).toEqual(input.steps)
+  expect(localScalars(input.with(bounded: true), targets).steps).toEqual(input.steps)
+
+  const check = Instruction(op: "ne", args: ["first", "0"], result: "present")
+  const flag = localScalars(block([first, check, call("bl_drop", ["first"])]), targets)
+
+  expect(flag.steps).toEqual([call("optional_blast_f3", ["number", "scalar_1tmp"], "first"), check])
+end
+
+test "every return must be private and generated names must be free" do
+  const fn = producer()
+
+  let foreign = fn
+  let shared = fn
+
+  mut foreign.steps.setAt(6, finish("number"))
+  mut shared.steps.setAt(4, call("capture", ["box"]))
+
+  for excluded of [
+    foreign, shared, fn.with(name: "rt_private"), fn.with(bounded: true),
+    fn.with(source: "check"), fn.with(parameters: ["number", "scalar_0out"])
+  ]
+    let routines = [excluded]
+
+    const targets = optionalReturns(mut routines, [])
+
+    expect(targets.length).toEqual(0)
+    expect(routines).toEqual([excluded])
+  end
+
+  const data = [Data(name: "optional_blast_f3", kind: "string", text: "keep")]
+  const other = routine("optional_blast_f3", [])
+
+  let only = [fn]
+  let taken = [fn, other]
+
+  const reserved = optionalReturns(mut only, data)
+  const duplicate = optionalReturns(mut taken, [])
+
+  expect(reserved.length).toEqual(0)
+  expect(duplicate.length).toEqual(0)
+  expect(only).toEqual([fn])
+  expect(taken).toEqual([fn, other])
 end
