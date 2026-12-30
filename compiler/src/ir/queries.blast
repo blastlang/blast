@@ -358,6 +358,37 @@ func sum(mut s: State, q: Query, item: Value)
   store(mut s, q.result, s.reg)
 end
 
+func matchType(q: Query): text
+  if q.name === "findIndex"
+    return "int"
+  else if q.name === "findKey"
+    return keyType(q.source.kind)
+  end
+
+  return itemKind(q.source.kind)
+end
+
+// Walk until the first hit. Compute the position only when requested
+// and keep a managed key alive after its source table is released.
+func matchValue(mut s: State, q: Query)
+  if q.name === "findIndex"
+    if q.source.kind === "Range"
+      rangePosition(mut s, q.walk, q.at)
+    else
+      op(mut s, "load", [q.index])
+    end
+  else if q.name === "findKey" && q.key === ""
+    invoke(mut s, "bl_get", [q.source.code, "0"])
+    invoke(mut s, "bl_get", [s.reg, q.current])
+  else
+    op(mut s, "load", [q.name === "findKey" ? q.key : q.item])
+  end
+
+  present(mut s, value(matchType(q), s.reg))
+  keep(mut s, s.result)
+  store(mut s, q.result, s.result.code)
+end
+
 func matched(mut s: State, q: Query)
   if q.name === "count"
     op(mut s, "load", [q.result])
@@ -369,11 +400,8 @@ func matched(mut s: State, q: Query)
     end
 
     store(mut s, q.result, s.reg)
-  else if q.name === "find"
-    op(mut s, "load", [q.item])
-    present(mut s, value(itemKind(q.source.kind), s.reg))
-    keep(mut s, s.result)
-    store(mut s, q.result, s.result.code)
+  else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
+    matchValue(mut s, q)
     jump(mut s, "doneQuery" + q.tag)
 
     return
@@ -563,8 +591,8 @@ export func closeQuery(mut s: State, q: Query)
 
     if q.name === "count"
       kind = "int"
-    else if q.name === "find"
-      kind = maybe(itemKind(q.source.kind))
+    else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
+      kind = maybe(matchType(q))
     else if q.name === "select"
       kind = q.source.kind === "Range" ? "int[]" : q.source.kind
     end

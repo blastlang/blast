@@ -1,0 +1,192 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects }
+import "std:text" { indexOf }
+
+type Order
+  id: int
+  items: text[]
+end
+
+func locate<T>(items: T[], value: T): int?
+  return items.indexOf(value)
+end
+
+func keyFor<T, K: Key>(table: T[by K], value: T): K?
+  return table.keyOf(value)
+end
+
+func firstKey<T, K: Key>(table: T[by K], matches: (T, K) => bool): K?
+  return table.findKey(matches)
+end
+
+func ready?(n: int)
+  if n < 0
+    throw "read past the match"
+  end
+
+  return n === 2
+end
+
+func second?(value: int, position: int)
+  return value === 9 && position === 1
+end
+
+test "an index identifies an occurrence of nil, false or zero" do
+  const flags: bool?[] = [nil, false, true, nil]
+  const counts = [0, 8, 0]
+  const empty: int[] = []
+
+  expect(flags.indexOf(nil)).toEqual(0)
+  expect(flags.indexOf(false)).toEqual(1)
+  expect(flags.indexOf(value: true)).toEqual(2)
+  expect(flags.findIndex { |flag| flag.nil? }).toEqual(0)
+  expect(flags.findIndex { |flag, i| flag.nil? && i > 0 }).toEqual(3)
+  expect(flags.findIndex { |flag| false }).toEqual(nil)
+  expect(counts.indexOf(0)).toEqual(0)
+  expect(counts.indexOf(7)).toEqual(nil)
+  expect(counts.contains?(value: 0)).toEqual(true)
+  expect(empty.findIndex(ready?)).toEqual(nil)
+  expect(empty.indexOf(0)).toEqual(nil)
+end
+
+test "return the first match and stop before an invalid item" do
+  expect([0, 2, 2, -1].findIndex(ready?)).toEqual(1)
+  expect([1, 3, 4].findIndex(ready?)).toEqual(nil)
+  expect([9, 9, 9].findIndex(second?)).toEqual(1)
+  expect([8, 9, 9].findIndex { |n, i| i > 1 && n === 9 }).toEqual(2)
+  expect([9, 3].findIndex(second?)).toEqual(nil)
+  expect(["z": 0, "b": 2, "a": 2, "f": -1].findKey(ready?)).toEqual("b")
+end
+
+test "equal records and equal sublists compare by content" do
+  const one = Order(id: 1, items: ["pens"])
+  const two = Order(id: 2, items: ["pens"])
+  const orders = [one, two, one]
+  const selected: Order[]? = orders
+  const absent: Order[]? = nil
+
+  expect(locate(orders, Order(id: 2, items: ["pens"]))).toEqual(1)
+  expect(orders.indexOf(two.with(items: ["ink"]))).toEqual(nil)
+  expect(selected?.findIndex { |order| order.id === 1 }).toEqual(0)
+  expect(absent?.indexOf(one)).toEqual(nil)
+  expect([[4], [1, 2], [4]].indexOf([1, 2])).toEqual(1)
+  expect(keyFor(["first": one, "second": two], one)).toEqual("first")
+end
+
+test "a table returns its original key, including empty and negative keys" do
+  const empty: int[by text] = []
+  const choices: bool?[by int] = [-4: nil, 3: false, 0: true]
+  const tasks = ["": 4, "🟢": 0, "a": 0]
+
+  expect(empty.keyOf(1)).toEqual(nil)
+  expect(empty.findKey(ready?)).toEqual(nil)
+  expect(choices.keyOf(nil)).toEqual(-4)
+  expect(choices.keyOf(false)).toEqual(3)
+  expect(choices.findKey { |state| state.nil? }).toEqual(-4)
+  expect(choices.findKey { |state, key| key === 0 }).toEqual(0)
+  expect(tasks.keyOf(value: 4)).toEqual("")
+  expect(tasks.keyOf(0)).toEqual("🟢")
+  expect(tasks.findKey { |value| value > 5 }).toEqual(nil)
+  expect(firstKey(tasks, { |n: int, key: text| n === 0 && key !== "🟢" })).toEqual("a")
+
+  let edited = tasks
+
+  mut edited.remove("🟢")
+  mut edited.setAt("🟢", 0)
+
+  expect(edited.keyOf(0)).toEqual("a")
+  expect(tasks.keyOf(0)).toEqual("🟢")
+end
+
+test "a range reports offsets and handles the full signed domain" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const whole = low..high
+
+  expect((8..10).findIndex(second?)).toEqual(1)
+  expect((8..<9).findIndex(second?)).toEqual(nil)
+  expect((10..8).indexOf(9)).toEqual(nil)
+  expect((8..<8).findIndex(ready?)).toEqual(nil)
+  expect((high..high).indexOf(value: high)).toEqual(0)
+  expect((high..high).findIndex { |n| n === high }).toEqual(0)
+  expect(whole.findIndex { |n| n === low + 2 }).toEqual(2)
+  expect(whole.indexOf(low)).toEqual(0)
+  expect(whole.indexOf(-1)).toEqual(high)
+  expect((low..<high).indexOf(high)).toEqual(nil)
+  expect((1..high).indexOf(low)).toEqual(nil)
+
+  let result = ""
+
+  try
+    result = text(whole.indexOf(0) ?? -1)
+  catch error
+    result = error.code
+  end
+
+  expect(result).toEqual("BLAST_OVERFLOW")
+end
+
+test "text positions count Unicode scalars and preserve exact spelling" do
+  const value = "🌍e\u0301 ☕🌍\u0000🟢"
+
+  expect(value.indexOf("🌍")).toEqual(0)
+  expect(value.indexOf(needle: "e\u0301")).toEqual(1)
+  expect(value.indexOf("é")).toEqual(nil)
+  expect(indexOf(needle: "\u0301", text: value)).toEqual(2)
+  expect(value.indexOf("☕🌍")).toEqual(4)
+  expect(value.indexOf("\u0000🟢")).toEqual(6)
+  expect(value.indexOf("🟢")).toEqual(7)
+  expect(value.indexOf("🟢x")).toEqual(nil)
+  expect(value.indexOf("")).toEqual(0)
+  expect("".indexOf("")).toEqual(0)
+  expect("".indexOf("x")).toEqual(nil)
+
+  if const at = value.indexOf("☕")
+    expect(value[at]).toEqual("☕")
+  else
+    throw "unreachable"
+  end
+end
+
+test "a miss walks existing values without allocating, copying or counting the range" do
+  const items = (0..<100000).map { |i| i }
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const index = items.findIndex { |n| n < 0 }
+  const same = items.indexOf(-1)
+  const walked = (0..<100000).findIndex { |n| n > 99999 }
+  const used = heapAllocs() - before
+  const detached = bufferCopies() - copies
+
+  expect(index).toEqual(nil)
+  expect(same).toEqual(nil)
+  expect(walked).toEqual(nil)
+  expect(used).toEqual(0)
+  expect(detached).toEqual(0)
+end
+
+func owner(i: int): text?
+  const id = "row " + text(i)
+
+  return [id: 1, "next": 2].findKey { |n| n === 1 }
+end
+
+func interrupted(i: int): text
+  const id = "job " + text(i)
+
+  try
+    return [id: 0, "bad": -1].findKey(ready?) ?? "miss"
+  catch error
+    return error.message
+  end
+end
+
+test "results outlive temporary tables and throwing predicates release their inputs" do
+  const before = liveObjects()
+
+  100.times do |i|
+    expect(owner(i)).toEqual("row " + text(i))
+    expect(interrupted(i)).toEqual("read past the match")
+  end
+
+  expect(liveObjects()).toEqual(before)
+end

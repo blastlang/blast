@@ -104,6 +104,13 @@ check_query_edit 'print([1, 2].some((n) => n > 0))' 'any? { |n| n > 0 }'
 check_query_edit 'print((1..3).every(n => n < 5))' 'all? { |n| n < 5 }'
 check_query_edit 'printJSON([1, 2].flatMap(n => [n, n + 1]))' 'flatMap { |n| [n, n + 1] }'
 check_query_edit 'printJSON([1].group_by { |n| n % 2 })' groupBy
+check_query_edit 'printJSON([1].find_index { |n| n > 0 })' findIndex
+check_query_edit 'printJSON([1, 2].findIndex(n => n > 1))' 'findIndex { |n| n > 1 }'
+check_query_edit 'printJSON(["a": 1].findIndex { |n| n > 0 })' findKey
+check_query_edit 'printJSON((1..2).findKey { |n| n > 0 })' findIndex
+check_query_edit 'printJSON(["a": 1].indexOf(1))' keyOf
+check_query_edit 'printJSON([1].keyOf(1))' indexOf
+check_query_edit 'printJSON(["a": 1].indexOf("bad"))' ''
 check_query_edit 'printJSON([1].unique())' unique
 check_query_edit 'printJSON([1].unique { |n| n % 2 })' uniqueBy
 check_query_edit 'printJSON([1].tally())' tally

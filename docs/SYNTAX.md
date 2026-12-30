@@ -591,6 +591,8 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.get(1..3)`, `items[1..<4]` | Take a [slice](#slices) of the same type. Both examples select positions 1, 2 and 3. |
 | `items.first`, `items.last` | Optional first or last value for a list, range or text. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
+| `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
+| `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
 | `items.unique`, `items.uniqueBy { \|x\| x.id }` | Keep the [first item for each key](#keeping-distinct-items) in input order. |
 | `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
@@ -632,6 +634,24 @@ The [invoice example](../examples/invoices.blast) groups records, then uses `map
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+### Finding a position or key
+
+Choose `find` when you want the value itself. Use `indexOf` to locate an equal value and `findIndex` to test a condition. Both return an optional zero-based position. A missing entry in the list can have a position of its own.
+
+```blast
+const answers: bool?[] = [nil, true, false, nil]
+const jobs = ["import": 4, "render": 0, "send": 0]
+
+printJSON(answers.indexOf(nil))
+printJSON(answers.findIndex { |answer, i| i > 0 && answer.nil? })
+printJSON(jobs.keyOf(0))
+printJSON(jobs.findKey { |remaining, name| remaining === 0 && name !== "render" })
+```
+
+This prints `0`, `3`, `"render"` and `"send"`. These searches stop at the first match. A table returns its original key, including an empty string or a negative integer. Use `if const` to work with the result or `??` to supply a fallback.
+
+On a range, `(10..20).indexOf(12)` gives `2` by subtraction after checking the bounds. A matching offset beyond `int` raises `BLAST_OVERFLOW`. On text, `"🌍 fox".indexOf("fox")` gives `2` in Unicode scalars. The empty string matches at position zero. The [search tests](../tests/compiler/search.blast) cover repeated matches, exact Unicode spelling, optional values and errors inside a predicate.
 
 ### Slices
 

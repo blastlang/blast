@@ -62,6 +62,8 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `items.some(x => x.active)` | `items.any? { \|x\| x.active }` |
 | `items.every(x => x.active)` | `items.all? { \|x\| x.active }` |
 | `items.includes(value)` | `items.contains?(value)` |
+| `items.indexOf(value)` | `items.indexOf(value)` |
+| `items.findIndex(x => x.id === id)` | `items.findIndex { \|x\| x.id === id }` |
 | `items.find(x => x.id === id)?.name ?? "Unknown"` | `items.find { \|x\| x.id === id }?.name ?? "Unknown"` |
 | `const ids: string[] = []` | `const ids: text[] = []` |
 | `import Foo from "./bar"` | `import "./bar" Foo` |
@@ -69,6 +71,8 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `import { total as count } from "./orders"` | `import "./orders" { total as count }` |
 | `import { total } from "./orders"` | `import "./orders" { total }` |
 | `export const levels = [1, 2, 3] as const` | `export const levels = [1, 2, 3]` |
+
+Both [position searches](SYNTAX.md#finding-a-position-or-key) return `int?`. A miss gives `nil`. Zero is a valid position. On text, Blast counts Unicode scalars and TypeScript counts UTF-16 code units.
 
 The quoted path comes first. If `bar.blast` declares `export default type Widget`, the importer chooses a local name like `Foo` and constructs `Foo(...)`. Unexported declarations stay private. The [module rules](SYNTAX.md#modules-and-comments) keep default and named exports independent.
 

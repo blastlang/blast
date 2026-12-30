@@ -5,6 +5,7 @@ import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 
 export func queryName(name: text): bool
   return name === "map" || name === "mapValues" || name === "select" || name === "find" || name === "count" ||
+    name === "findIndex" || name === "findKey" ||
     name === "groupBy" || name === "flatMap" || name === "compact" || name === "filterMap" ||
     name === "any?" || name === "all?" || name === "none?" || name === "sum" ||
     name === "min" || name === "max" || name === "minBy" || name === "maxBy" ||
@@ -49,6 +50,10 @@ func familiar(name: text): text
     return "minBy"
   else if name === "max_by"
     return "maxBy"
+  else if name === "find_index"
+    return "findIndex"
+  else if name === "find_key"
+    return "findKey"
   end
 
   return ""
@@ -144,6 +149,28 @@ export func checkQuery(c: Cursor, table: bool): bool
     return true
   end
 
+  if at.raw === "findKey" && !table
+    propose(
+      at,
+      "types",
+      "BLAST_QUERY",
+      "Use findIndex to locate an item in a list or range.",
+      "findIndex"
+    )
+  else if at.raw === "findIndex" && table
+    propose(at, "types", "BLAST_QUERY", "Use findKey to return the matching table key.", "findKey")
+  else if at.raw === "keyOf" && !table
+    propose(
+      at,
+      "types",
+      "BLAST_QUERY",
+      "Use indexOf to locate a value in a list or range.",
+      "indexOf"
+    )
+  else if at.raw === "indexOf" && table
+    propose(at, "types", "BLAST_QUERY", "Use keyOf to return the key for a table value.", "keyOf")
+  end
+
   if (at.raw === "unique" || at.raw === "tally") && (next === "{" ||
     (next === "(" && c.pos + 3 < c.tokens.length && c.tokens[c.pos + 3].raw !== ")"))
     const method = at.raw + "By"
@@ -234,7 +261,7 @@ export func checkQuery(c: Cursor, table: bool): bool
 
   if next === "{"
     misspelled(at, "BLAST_QUERY", "Unknown collection query " + at.raw + ".", [
-      "map", "mapValues", "select", "find", "count", "groupBy", "flatMap", "filterMap",
+      "map", "mapValues", "select", "find", "findIndex", "findKey", "count", "groupBy", "flatMap", "filterMap",
       "any?", "all?", "none?", "sum", "minBy", "maxBy", "sortBy", "uniqueBy", "tallyBy", "reduce"
     ])
   end
@@ -255,6 +282,10 @@ test "only collection queries take precedence over ordinary methods" do
   expect(queryName("tallyBy")).toEqual(true)
   expect(queryName("reduce")).toEqual(true)
   expect(queryName("filterMap")).toEqual(true)
+  expect(queryName("findIndex")).toEqual(true)
+  expect(queryName("findKey")).toEqual(true)
+  expect(queryName("indexOf")).toEqual(false)
+  expect(queryName("keyOf")).toEqual(false)
   expect(queryName("filter")).toEqual(false)
   expect(queryName("get")).toEqual(false)
 end

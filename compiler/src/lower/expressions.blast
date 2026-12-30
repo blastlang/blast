@@ -2450,8 +2450,8 @@ func tableMethod(mut s: State, base: Value, t: Token)
     misspelled(
       t,
       "BLAST_NAME",
-      "Unknown table method " + name + ". Use has, get, getOr, keys, values, setAt or remove.",
-      ["has", "get", "getOr", "keys", "values"]
+      "Unknown table method " + name + ". Use has, get, getOr, keyOf, keys, values, setAt or remove.",
+      ["has", "get", "getOr", "keyOf", "keys", "values"]
     )
   end
 
@@ -2634,22 +2634,25 @@ func jsonMethod(mut s: State, base: Value, t: Token)
   jsonRead(mut s, base, t, op, types[i], key)
 end
 
-func getItem(mut s: State, base: Value, at: Token)
-  if requested(s.src)
-    throw toJSON({call: indexCall(base.kind)})
-  end
-
+func singleInput(mut s: State, at: Token, name: text)
   need(mut s.src.cursor, "(")
 
   const label = token(s.src.cursor)
 
   if label.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
-    const position = parameterIndex(mut s, at, label, -1, ["index"])
+    const position = parameterIndex(mut s, at, label, -1, [name])
 
     advance(mut s.src.cursor)
     advance(mut s.src.cursor)
   end
+end
 
+func getItem(mut s: State, base: Value, at: Token)
+  if requested(s.src)
+    throw toJSON({call: indexCall(base.kind)})
+  end
+
+  singleInput(mut s, at, "index")
   expression(mut s, 1, "int")
   need(mut s.src.cursor, ")")
 
@@ -2694,7 +2697,8 @@ func textMethod(mut s: State, base: Value, t: Token)
     "blank",
     "startsWith",
     "endsWith",
-    "contains"
+    "contains",
+    "indexOf"
   ]
 
   const id = indexOf(methods, t.raw)
@@ -2725,7 +2729,7 @@ func bytesMethod(mut s: State, base: Value, t: Token)
   primitiveCall(mut s, t, primitive("std:bytes::" + name), base)
 end
 
-func containsItem(mut s: State, base: Value, t: Token)
+func searchItem(mut s: State, base: Value, t: Token)
   const kind = element(base.kind)
 
   advance(mut s.src.cursor)
@@ -2734,14 +2738,20 @@ func containsItem(mut s: State, base: Value, t: Token)
     throw toJSON({call: collectionCall(t.raw, base.kind)})
   end
 
-  need(mut s.src.cursor, "(")
+  singleInput(mut s, t, "value")
+
+  if peek(s.src.cursor) === ")"
+    complain(t, "BLAST_QUERY Give " + t.raw + " a value to look for.")
+  end
+
   expression(mut s, 1, kind)
   requireType(t, s.result.kind, kind)
   need(mut s.src.cursor, ")")
 
   const item = s.result
+  const name = t.raw === "contains?" ? "any?" : t.raw === "keyOf" ? "findKey" : "findIndex"
 
-  let q = queryState("any?", text(s.serial), base, t)
+  let q = queryState(name, text(s.serial), base, t)
   let empty = t
 
   s.serial += 1
@@ -2826,14 +2836,17 @@ export func method(mut s: State, base: Value, changes: bool)
     return
   end
 
-  if keyType(base.kind) !== ""
-    tableMethod(mut s, base, t)
+  const table = keyType(base.kind) !== ""
+
+  if element(base.kind) !== "" &&
+    (table ? name === "keyOf" : name === "contains?" || name === "indexOf")
+    searchItem(mut s, base, t)
 
     return
   end
 
-  if element(base.kind) !== "" && name === "contains?"
-    containsItem(mut s, base, t)
+  if table
+    tableMethod(mut s, base, t)
 
     return
   end
@@ -3397,15 +3410,15 @@ func rangeMember(mut s: State, base: Value)
     getItem(mut s, base, at)
 
     return
-  else if name === "contains?"
+  else if name === "contains?" || name === "indexOf"
     arguments(
       mut s,
       at,
       -1,
-      "rt_rangeContains",
+      name === "contains?" ? "rt_rangeContains" : "rt_rangeIndexOf",
       ["Range", "int"],
       [false, false],
-      "bool",
+      name === "contains?" ? "bool" : "int?",
       base,
       ["this", "value"]
     )
@@ -3537,6 +3550,7 @@ func member(mut s: State, hint: text)
 
       if start.offset === s.src.callOffset && start.raw === "(" && queryName(name) &&
         (name !== "sort" || base.kind === "Range" || ordered(element(base.kind))) &&
+        (name !== "findKey" || table) && (name !== "findIndex" || !table) &&
         name !== "min" && name !== "max" && name !== "compact" && name !== "unique" && name !== "tally" &&
         (name !== "mapValues" || table)
         throw toJSON({call: callback(name, base.kind)})

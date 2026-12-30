@@ -105,6 +105,7 @@ x4a2
 [{"done":{"value":3}},{"skipped":{"reason":"blank"}},{"skipped":{"reason":"BLAST_INPUT"}},{"done":{"value":0}},"pending"]
 [[-2,-1],[0,1],[2]]
 {"seen":["a0","🚀","x2"],"checksum":280}
+{"first":0,"last":3,"name":"blue","other":"red","offset":3,"limit":9223372036854775807,"absent":null}
 {"sale":3,"void":1}
 {"1":3,"2":3,"0":2}
 {"a":2,"b":1}
