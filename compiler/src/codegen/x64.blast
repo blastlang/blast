@@ -512,25 +512,53 @@ func comparison(op: text): int
   return -1
 end
 
-func remainder(mut m: Machine, b: int, failure: text)
-  // idiv would trap on INT64_MIN / -1. Every remainder by -1 is zero.
-  m.zero = m.zero || failure === ""
-
-  pair(mut m, 0x85, "testq", b, b)
-  condition(mut m, 4, failure === "" ? "__zero" : failure)
-  literal(mut m, 2, 0)
-  rex(mut m, 0, 0, b)
-  byte(mut m, 0x83)
-  byte(mut m, 0xf8 + b % 8)
-  byte(mut m, 0xff)
+func negate(mut m: Machine)
+  bytesOf(mut m, [0x48, 0xf7, 0xd8])
 
   if m.listing
-    line(mut m, `cmpq $-1, ${reg(b)}`)
+    line(mut m, "negq %rax")
+  end
+end
+
+func signedDivision(mut m: Machine, step: Instruction, b: int)
+  const divide = step.op === "quotient"
+  const zero = divide ? step.otherwise : step.target
+
+  if !divide || zero !== ""
+    m.zero = m.zero || zero === ""
+
+    pair(mut m, 0x85, "testq", b, b)
+    condition(mut m, 4, zero === "" ? "__zero" : zero)
   end
 
-  const done = "__remainder" + text(m.image.code.length)
+  // idiv would trap on INT64_MIN / -1. Negation reports overflow
+  // through the normal error path. The remainder by -1 is always zero.
+  const special = !divide || step.target !== ""
+  const done = "__divided" + text(m.image.code.length)
 
-  condition(mut m, 4, done)
+  if special
+    if !divide
+      literal(mut m, 2, 0)
+    end
+
+    rex(mut m, 0, 0, b)
+    bytesOf(mut m, [0x83, 0xf8 + b % 8, 0xff])
+
+    if m.listing
+      line(mut m, `cmpq $-1, ${reg(b)}`)
+    end
+
+    if divide
+      condition(mut m, 5, done + "_normal")
+      negate(mut m)
+      condition(mut m, 0, step.target)
+      jump(mut m, done)
+      mark(mut m, done + "_normal")
+    else
+      condition(mut m, 4, done)
+    end
+  end
+
   byte(mut m, 0x48)
   byte(mut m, 0x99)
   rex(mut m, 0, 0, b)
@@ -542,8 +570,13 @@ func remainder(mut m: Machine, b: int, failure: text)
     line(mut m, "idivq " + reg(b))
   end
 
-  mark(mut m, done)
-  move(mut m, 0, 2)
+  if special
+    mark(mut m, done)
+  end
+
+  if !divide
+    move(mut m, 0, 2)
+  end
 end
 
 func bytesOf(mut m: Machine, data: int[])
@@ -552,15 +585,23 @@ func bytesOf(mut m: Machine, data: int[])
   end
 end
 
-func fixedRemainder(mut m: Machine, plan: Division)
+func fixedDivision(mut m: Machine, step: Instruction, plan: Division)
+  const divide = step.op === "quotient"
+  const negative = startsWith(step.args[1], "-")
+
   if plan.divisor === 1
-    literal(mut m, 0, 0)
+    if !divide
+      literal(mut m, 0, 0)
+    else if negative
+      negate(mut m)
+      condition(mut m, 0, step.target)
+    end
 
     return
   end
 
   if plan.factor === 0
-    // Bias negative inputs by the mask before clearing their high bits.
+    // Bias negative inputs by the mask before shifting or masking.
     bytesOf(mut m, [0x48, 0x99, 0x48, 0xc1, 0xea, 64 - plan.shift])
 
     if m.listing
@@ -569,6 +610,21 @@ func fixedRemainder(mut m: Machine, plan: Division)
     end
 
     pair(mut m, 0x01, "addq", 0, 2)
+
+    if divide
+      bytesOf(mut m, [0x48, 0xc1, 0xf8, plan.shift])
+
+      if m.listing
+        line(mut m, `sarq $${plan.shift}, %rax`)
+      end
+
+      if negative
+        negate(mut m)
+      end
+
+      return
+    end
+
     bytesOf(mut m, [0x48, 0x25])
     word(mut m.image.code, plan.divisor - 1)
 
@@ -603,6 +659,16 @@ func fixedRemainder(mut m: Machine, plan: Division)
 
   if m.listing
     line(mut m, "shrq $63, %rax")
+  end
+
+  if divide
+    pair(mut m, 0x01, "addq", 0, 2)
+
+    if negative
+      negate(mut m)
+    end
+
+    return
   end
 
   pair(mut m, 0x01, "addq", 2, 0)
@@ -861,7 +927,10 @@ func logical(mut m: Machine, op: text, right: text)
   pair(mut m, code + 1, op + "q", 0, b)
 end
 
-func binary(mut m: Machine, op: text, b: int, failure: text)
+func binary(mut m: Machine, step: Instruction, b: int)
+  const op = step.op
+  const failure = step.target
+
   if op === "add"
     pair(mut m, 0x01, "addq", 0, b)
   else if op === "offset"
@@ -893,8 +962,8 @@ func binary(mut m: Machine, op: text, b: int, failure: text)
     end
 
     condition(mut m, 0, failure === "" ? "__overflow" : failure)
-  else if op === "remainder"
-    remainder(mut m, b, failure)
+  else if op === "remainder" || op === "quotient"
+    signedDivision(mut m, step, b)
   else
     const code = comparison(op)
 
@@ -1081,11 +1150,11 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       save(mut m, step.result, 0)
 
       return
-    else if op === "remainder"
+    else if op === "remainder" || op === "quotient"
       const divisor = smallDivisor(args[1])
 
       if divisor > 0
-        fixedRemainder(mut m, division(divisor))
+        fixedDivision(mut m, step, division(divisor))
         save(mut m, step.result, 0)
 
         return
@@ -1097,7 +1166,7 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     if startsWith(op, "float")
       floating(mut m, step, b)
     else
-      binary(mut m, op, b, step.target)
+      binary(mut m, step, b)
     end
   end
 

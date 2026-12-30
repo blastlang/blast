@@ -360,7 +360,7 @@ if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/a
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
   exit 1
 fi
-if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits)' "$work/asm"; then
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits|quotient)' "$work/asm"; then
   printf '%s\n' 'A word operation unexpectedly used the portable fallback.' >&2
   exit 1
 fi

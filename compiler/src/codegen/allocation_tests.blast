@@ -235,7 +235,43 @@ test "only private conditional additions and subtractions can supply a zero oper
   expect(accumulator(allocate(fn, true), fn.steps, edges, 2)).toEqual(false)
 end
 
-test "only a representable nonzero constant selects a fixed remainder" do
+test "integer division only keeps reachable failures at the original source site" do
+  let fn = routine("divide", ["n", "d"])
+
+  for d of ["d", "0", "-1", "1", "-8", "2147483649", "-9223372036854775808"]
+    fn.steps = [Instruction(
+      op: "call", result: "q", target: "rt_quotient",
+      args: ["frame", "&site", "n", d], line: 41
+    )]
+
+    const steps = selectInstructions(fn).steps
+    const first = steps[0]
+
+    expect(first.op).toEqual("quotient")
+    expect(first.args).toEqual(["n", d])
+    expect(first.result).toEqual("q")
+    expect(first.line).toEqual(41)
+    expect(!first.target.empty?).toEqual(d === "d" || d === "-1")
+    expect(!first.otherwise.empty?).toEqual(d === "d" || d === "0")
+
+    for i in steps
+      if steps[i].op === "label"
+        const kind = steps[i].target === first.target ? "2" : "3"
+
+        expect(steps[i + 1].target).toEqual("bl_error")
+        expect(steps[i + 1].args).toEqual(["frame", "&site", kind, "0"])
+        expect(steps[i + 1].line).toEqual(41)
+        expect(steps[i + 2].op).toEqual("stop")
+      end
+    end
+
+    fn.steps[0].args[1] = "site"
+
+    expect(selectInstructions(fn).steps).toEqual(fn.steps)
+  end
+end
+
+test "only a representable nonzero constant selects a fixed divisor" do
   expect(smallDivisor("divisor")).toEqual(0)
   expect(smallDivisor("0")).toEqual(0)
   expect(smallDivisor("-2147483648")).toEqual(2147483648)

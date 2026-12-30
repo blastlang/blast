@@ -575,6 +575,71 @@ func addImmediate(mut m: Machine, step: Instruction, dst: int, a: int, value: in
   condition(mut m, 6, step.target === "" ? "__overflow" : step.target)
 end
 
+// The high half of the signed product gives the quotient after
+// restoring the implicit high bit and correcting negative inputs.
+func reciprocal(mut m: Machine, plan: Division, dst: int, a: int)
+  const shift = plan.shift
+  const factor = constantRegister(mut m, 17, plan.factor)
+
+  three(mut m, 0x9b407c00, "smulh", 16, a, factor)
+  three(mut m, 0x8b000000, "add", 16, 16, a)
+  emit(mut m, 0x9340fe10 + shift * 65536)
+  emit(mut m, 0x8b40fe00 + a * 65536 + dst)
+
+  if m.listing
+    line(mut m, `asr x16, x16, #${shift}`)
+    line(mut m, `add ${reg(dst)}, x16, ${reg(a)}, lsr #63`)
+  end
+end
+
+func fixedQuotient(mut m: Machine, step: Instruction, plan: Division, dst: int, a: int)
+  const negative = startsWith(step.args[1], "-")
+  const out = negative ? 16 : dst
+
+  if plan.divisor === 1
+    if !negative
+      move(mut m, dst, a)
+
+      return
+    end
+
+    emit(mut m, 0xeb0003e0 + a * 65536 + dst)
+
+    if m.listing
+      line(mut m, `negs ${reg(dst)}, ${reg(a)}`)
+    end
+
+    condition(mut m, 6, step.target)
+
+    return
+  end
+
+  if plan.factor === 0
+    // Bias only negative dividends. Arithmetic shift alone rounds down.
+    const k = plan.shift
+
+    emit(mut m, 0x937ffc10 + a * 32)
+    emit(mut m, 0x8b500010 + (64 - k) * 1024 + a * 32)
+    emit(mut m, 0x9340fe00 + k * 65536 + out)
+
+    if m.listing
+      line(mut m, `asr x16, ${reg(a)}, #63`)
+      line(mut m, `add x16, ${reg(a)}, x16, lsr #${64 - k}`)
+      line(mut m, `asr ${reg(out)}, x16, #${k}`)
+    end
+  else
+    reciprocal(mut m, plan, out, a)
+  end
+
+  if negative
+    emit(mut m, 0xcb1003e0 + dst)
+
+    if m.listing
+      line(mut m, `neg ${reg(dst)}, x16`)
+    end
+  end
+end
+
 func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
   const divisor = plan.divisor
   const shift = plan.shift
@@ -603,17 +668,7 @@ func fixedRemainder(mut m: Machine, plan: Division, dst: int, a: int)
     return
   end
 
-  const factor = constantRegister(mut m, 17, plan.factor)
-
-  three(mut m, 0x9b407c00, "smulh", 16, a, factor)
-  three(mut m, 0x8b000000, "add", 16, 16, a)
-  emit(mut m, 0x9340fe10 + shift * 65536)
-  emit(mut m, 0x8b40fe10 + a * 65536)
-
-  if m.listing
-    line(mut m, `asr x16, x16, #${shift}`)
-    line(mut m, `add x16, x16, ${reg(a)}, lsr #63`)
-  end
+  reciprocal(mut m, plan, 16, a)
 
   // For 2^k - 1 the negated product needs only a shifted subtract.
   if bitAnd(divisor, divisor + 1) === 0
@@ -928,6 +983,26 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
     end
 
     condition(mut m, 6, failure === "" ? "__overflow" : failure)
+  else if op === "quotient"
+    if step.otherwise !== ""
+      testZero(mut m, b, true, step.otherwise)
+    end
+
+    if step.target !== ""
+      // Subtracting one overflows only for INT64_MIN. Test it only
+      // when dividing by -1, clearing V for every other divisor.
+      emit(mut m, 0xb100041f + b * 32)
+      emit(mut m, 0xfa410800 + a * 32)
+
+      if m.listing
+        line(mut m, `cmn ${reg(b)}, #1`)
+        line(mut m, `ccmp ${reg(a)}, #1, #0, eq`)
+      end
+
+      condition(mut m, 6, step.target)
+    end
+
+    three(mut m, 0x9ac00c00, "sdiv", dst, a, b)
   else if op === "remainder"
     m.zero = m.zero || failure === ""
 
@@ -1192,11 +1267,16 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       save(mut m, step.result, dst)
 
       return
-    else if op === "remainder"
+    else if op === "remainder" || op === "quotient"
       const divisor = smallDivisor(args[1])
 
       if divisor > 0
-        fixedRemainder(mut m, division(divisor), dst, a)
+        if op === "quotient"
+          fixedQuotient(mut m, step, division(divisor), dst, a)
+        else
+          fixedRemainder(mut m, division(divisor), dst, a)
+        end
+
         save(mut m, step.result, dst)
 
         return

@@ -1,4 +1,36 @@
 import "std:io" { fail }
+import "std:math" { quotient }
+
+func divide(value: int, divisor: int): int
+  return quotient(value, divisor)
+end
+
+func rejection(value: int, divisor: int, expected: text)
+  try
+    divide(value, divisor)
+  catch error
+    if error.code !== expected || error.line !== 5
+      throw error
+    end
+
+    return
+  end
+
+  fail(`Missing ${expected} for quotient(${value}, ${divisor}).`)
+end
+
+func checkFailures(low: int)
+  rejection(7, 0, "BLAST_ZERO")
+  rejection(low, -1, "BLAST_OVERFLOW")
+
+  try
+    quotient(low, -1)
+  catch error when error.code === "BLAST_OVERFLOW"
+    return
+  end
+
+  fail("The discarded quotient by -1 did not overflow.")
+end
 
 // Keep the magnitude negative so INT64_MIN is representable. Remove
 // doubled chunks of the divisor without using division or remainder.
@@ -30,11 +62,27 @@ func check(value: int, divisors: int[])
     value % 1000, value % 4095, value % 4096, value % 4097,
     value % 65535, value % 65536, value % 65537, value % 1_073_741_824,
     value % 2_147_483_647, value % -2_147_483_647, value % 2_147_483_648,
-    value % -9223372036854775808, value % 9223372036854775807
+    value % -9223372036854775808, value % 9223372036854775807,
+    value % -2_147_483_648, value % 2_147_483_649, value % -2_147_483_649
   ]
 
-  if results.length !== divisors.length
-    fail("Missing constant remainder case.")
+  const quotients = [
+    quotient(value, 1), value === -9223372036854775808 ? 0 : quotient(value, -1),
+    quotient(value, 2), quotient(value, -2), quotient(value, 3), quotient(value, -3),
+    quotient(value, 4), quotient(value, 5), quotient(value, 6), quotient(value, 7),
+    quotient(value, 8), quotient(value, 9), quotient(value, 10), quotient(value, -15),
+    quotient(value, 16), quotient(value, 17), quotient(value, 100), quotient(value, 127),
+    quotient(value, 128), quotient(value, 129), quotient(value, 1000), quotient(value, 4095),
+    quotient(value, 4096), quotient(value, 4097), quotient(value, 65535), quotient(value, 65536),
+    quotient(value, 65537), quotient(value, 1_073_741_824), quotient(value, 2_147_483_647),
+    quotient(value, -2_147_483_647), quotient(value, 2_147_483_648),
+    quotient(value, -9223372036854775808), quotient(value, 9223372036854775807),
+    quotient(value, -2_147_483_648), quotient(value, 2_147_483_649),
+    quotient(value, -2_147_483_649)
+  ]
+
+  if results.length !== divisors.length || quotients.length !== divisors.length
+    fail("Missing constant division case.")
   end
 
   for i in divisors
@@ -46,6 +94,19 @@ func check(value: int, divisors: int[])
     if actual !== expected || dynamic !== expected
       fail(`${value} % ${divisor} expected ${expected}, got ${actual} and ${dynamic}.`)
     end
+
+    if value === -9223372036854775808 && divisor === -1
+      continue
+    end
+
+    // The independent remainder and the dividend determine a unique
+    // quotient. The product is always representable when it is correct.
+    const q = quotients[i]
+    const variable = divide(value, divisor)
+
+    if q !== variable || q * divisor !== value - expected
+      fail(`Wrong quotient for ${value} by ${divisor}, got ${q} and ${variable}.`)
+    end
   end
 end
 
@@ -56,8 +117,11 @@ export func checkRemainders()
   const divisors = [
     1, -1, 2, -2, 3, -3, 4, 5, 6, 7, 8, 9, 10, -15, 16, 17,
     100, 127, 128, 129, 1000, 4095, 4096, 4097, 65535, 65536, 65537,
-    1_073_741_824, 2_147_483_647, -2_147_483_647, 2_147_483_648, low, high
+    1_073_741_824, 2_147_483_647, -2_147_483_647, 2_147_483_648, low, high,
+    -2_147_483_648, 2_147_483_649, -2_147_483_649
   ]
+
+  checkFailures(low)
 
   for value of [low, low + 1, -1, 0, 1, high - 1, high]
     check(value, divisors)
