@@ -91,6 +91,18 @@ Two complete runs at `fd6ebd1` used all six seeds and all six language orders ea
 
 Times are **mean / slowest** in microseconds across all 180 recorded samples per task and language. Peak RSS is mean / largest in bytes for twelve processes per language. All 864 results per language matched and no measured duration was zero. All three means were within 2% of one another on each of generate, scan and follow. The gap on update was larger. Blast took about 10% longer on average than the other two implementations.
 
+## Packed pixels
+
+```sh
+./blast test bench/pixels.blast
+./blast bench pixels
+./blast bench pixels --json | ./blast tests/oracles/pixels.blast
+```
+
+The [pixel workload](../bench/pixels.blast) expands all 65,536 RGB565 words into RGB888 and packs the expanded colors back. Expansion replicates the high bits into the unused low bits of each channel. Before timing, a calculation using integer division and place values checks each expanded pixel. Each independently computed color must pack back to the original word. Packing an arbitrary 24-bit color discards the low bits.
+
+Each pass adds its converted values. Complementary pairs sum to the maximum color in the destination format. With 32,768 pairs, the checksums are 549,755,781,120 and 2,147,450,880. The two passes alternate order. Both input lists are built outside the timed region. The [report checker](../tests/oracles/pixels.blast) recalculates the summary statistics for 51 samples after four warmups in each direction and checks for managed allocations, copies and retained bytes.
+
 ## Indexed updates and stable sorting
 
 ```sh

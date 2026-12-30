@@ -1,0 +1,122 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight }
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:time" { monotonicNanos }
+
+import "./series" { Series, record, reportSeries }
+
+func expand(pixel: int): int
+  const five = shiftLeft(1, 5) - 1
+  const six = shiftLeft(1, 6) - 1
+  const r = shiftRight(pixel, 5 + 6)
+  const g = bitAnd(shiftRight(pixel, 5), six)
+  const b = bitAnd(pixel, five)
+  const red = bitOr(shiftLeft(r, 3), shiftRight(r, 2))
+  const green = bitOr(shiftLeft(g, 2), shiftRight(g, 4))
+  const blue = bitOr(shiftLeft(b, 3), shiftRight(b, 2))
+
+  return bitOr(shiftLeft(red, 16), bitOr(shiftLeft(green, 8), blue))
+end
+
+func pack(pixel: int): int
+  const red = shiftLeft(shiftRight(pixel, 16 + 3), 5 + 6)
+  const green = bitAnd(shiftRight(pixel, 8 + 2 - 5), shiftLeft(0x3f, 5))
+  const blue = bitAnd(shiftRight(pixel, 3), 0x1f)
+
+  return bitOr(red, bitOr(green, blue))
+end
+
+// Replicate the high bits to fill each low part, using division and
+// place values to compute the reference independently of bit operations.
+func reference(pixel: int): int
+  const red = quotient(pixel, 2048)
+  const green = quotient(pixel, 32) % 64
+  const blue = pixel % 32
+
+  return (8 * red + quotient(red, 4)) * 65536 +
+    (4 * green + quotient(green, 16)) * 256 + 8 * blue + quotient(blue, 4)
+end
+
+func verify()
+  for value of 0..<65536
+    const expected = reference(value)
+
+    if expand(value) !== expected || pack(expected) !== value
+      fail(`RGB565 conversion failed at ${value}.`)
+    end
+  end
+end
+
+test "RGB565 contains 32 red and blue levels and 64 green levels" do
+  expect(expand(0)).toEqual(0)
+  expect(expand(0xf800)).toEqual(0xff0000)
+  expect(expand(0x07e0)).toEqual(0x00ff00)
+  expect(expand(0x001f)).toEqual(0x0000ff)
+  expect(expand(0xffff)).toEqual(0xffffff)
+  expect(pack(0x070307)).toEqual(0)
+  expect(pack(0xff0000)).toEqual(0xf800)
+  expect(pack(0x00ff00)).toEqual(0x07e0)
+  expect(pack(0x0000ff)).toEqual(0x001f)
+
+  verify()
+end
+
+func convert(pixels: int[], unpack: bool): int
+  let sum = 0
+
+  if unpack
+    for pixel of pixels
+      sum += expand(pixel)
+    end
+  else
+    for pixel of pixels
+      sum += pack(pixel)
+    end
+  end
+
+  return sum
+end
+
+func sample(mut series: Series, pixels: int[], unpack: bool, expected: int)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const result = blackBox(convert(pixels, unpack))
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if result !== expected
+    fail(`Unexpected ${series.name} checksum. Expected ${expected}, got ${result}.`)
+  end
+end
+
+func measure(): Series[]
+  const packed = (0..<65536).map { |pixel| pixel }
+  const colors = packed.map(reference)
+
+  let expandTimes = Series(name: "expand565")
+  let packTimes = Series(name: "pack565")
+
+  // Each value and its complement add to the maximum output.
+  55.times do |i|
+    if i % 2 === 0
+      sample(mut expandTimes, packed, true, 549755781120)
+      sample(mut packTimes, colors, false, 2147450880)
+    else
+      sample(mut packTimes, colors, false, 2147450880)
+      sample(mut expandTimes, packed, true, 549755781120)
+    end
+  end
+
+  return [expandTimes, packTimes]
+end
+
+if args.length !== 3
+  fail("Use blast bench pixels or blast bench pixels --json.")
+end
+
+verify()
+reportSeries(args, 65536, measure())

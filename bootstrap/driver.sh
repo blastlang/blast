@@ -31,6 +31,7 @@ Blast · native development toolchain
   blast bench tables [--json]
   blast bench json [--json]
   blast bench optionals [--json]
+  blast bench pixels [--json]
   blast bench kernels [--json] [--record NEW_DIR | --compare NEW_DIR]
   blast bench telemetry [--seed N] [--repeat N] [--row N] [--json] [--raw] [--enforce] [--max-ns N]
   blast bench telemetry --sweep NEW_DIR [--json] [--enforce] [--max-ns N]

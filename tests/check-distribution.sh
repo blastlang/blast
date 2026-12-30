@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/pixels.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -173,6 +173,17 @@ reject_series 's/"allocations":0/"allocations":51/' 'allocated, copied or retain
 reject_series 's/"bufferCopies":0/"bufferCopies":51/2' 'allocated, copied or retained'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+
+native bench pixels --json > "$work/series"
+native build tests/oracles/pixels.blast -o "$work/verify-pixels" > /dev/null
+verify="$work/verify-pixels"
+"$verify" < "$work/series"
+reject_series 's/"rows":65536/"rows":65535/' 'Unexpected pixel workload'
+reject_series 's/"name":"pack565"/"name":"expand565"/' 'Unexpected pixel operation'
+reject_series 's/"allocations":0/"allocations":51/2' 'allocated, copied or retained'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'allocated, copied or retained'
+reject_series 's/"resultBytes":0/"resultBytes":8/' 'allocated, copied or retained'
+reject_series 's/"median":[0-9]*/"median":-1/' 'reported rank'
 
 native bench frames --json > "$work/series"
 native build tests/oracles/frames.blast -o "$work/verify-frames" > /dev/null
