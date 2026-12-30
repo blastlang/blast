@@ -101,6 +101,107 @@ func hover(id: int, uri: text, line: int, character: int)
   request(id, "textDocument/hover", {textDocument: {uri}, position: point(line, character)})
 end
 
+func drafts(main: text, last: text)
+  let imports = ""
+
+  for i of 0..<128
+    imports += `import "./parts/p${i}" { score${i} }\n`
+  end
+
+  const before = imports + `
+func before(n: int): int
+  return score127(n)
+end
+
+func draft(n: int): int
+  const kept = score0(n)
+`
+
+  const rest = `
+func after(n: int): int
+  return before(n)
+end
+
+print(after(3))
+`
+
+  const valid = before + "  return kept\nend\n" + rest
+  const pending = "// 🪐 moved\n" + before + "  return score9(\nend\n" + rest
+  const document: JSON = {uri: main}
+
+  start(true)
+  open(main, valid)
+  locate(2, main, 130, 10)
+  change(main, 2, [{text: pending}])
+  locate(3, main, 131, 10)
+  locate(4, main, 140, 10)
+  hover(5, main, 135, 22)
+  locate(6, main, 136, 11)
+  request(7, "textDocument/documentSymbol", {textDocument: document})
+
+  const context: JSON = {diagnostics: []}
+
+  request(8, "textDocument/codeAction", {textDocument: document, range: span(136, 0, 16), context})
+  change(main, 3, [{text: before + "  return kept\n" + rest}])
+  locate(9, main, 135, 10)
+  locate(10, main, 138, 10)
+  change(main, 4, [{text: before + "  return kept\nend\n\nfunc half("}])
+  locate(11, main, 130, 10)
+  change(main, 5, [{text: before + "  return \"no\"\nend\n" + rest}])
+  locate(12, main, 130, 10)
+  change(main, 6, [{text: valid}])
+  locate(13, main, 139, 11)
+  open(last, "// 🪐\nexport func score127(n: int): int\n  return n +\nend\n")
+  locate(14, main, 130, 10)
+  change(last, 2, [{text: "export func other(n: int): int\n  return n\nend\n"}])
+  locate(15, main, 130, 10)
+  close(last)
+  locate(16, main, 130, 10)
+  done()
+end
+
+func checkDrafts(rows: JSON[], main: text, last: text)
+  require(rows.length === 29, `Unexpected draft reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], main, 1, 0)
+  definition(result(rows[2], 2), last, span(0, 12, 20))
+  diagnostics(rows[3], main, 2, 1)
+  definition(result(rows[4], 3), last, span(0, 12, 20))
+  definition(result(rows[5], 4), main, span(130, 5, 11))
+
+  require(
+    result(rows[6], 5).contents.value.text() === "n: int",
+    "Lost a valid local before the edit."
+  )
+
+  require(result(rows[7], 6).null?, "Guessed a reference in the unfinished expression.")
+
+  const outline = result(rows[8], 7)
+
+  require(outline.length === 3, "Missing unaffected functions.")
+  definition(outline[2].location, main, span(139, 5, 10))
+  require(result(rows[9], 8).length === 0, "Offered a speculative repair as a fix.")
+  diagnostics(rows[10], main, 3, 1)
+  definition(result(rows[11], 9), main, span(134, 8, 12))
+  definition(result(rows[12], 10), main, span(129, 5, 11))
+  diagnostics(rows[13], main, 4, 1)
+  definition(result(rows[14], 11), last, span(0, 12, 20))
+  diagnostics(rows[15], main, 5, 1)
+  require(result(rows[16], 12).null?, "Reused an old index after a type error.")
+  diagnostics(rows[17], main, 6, 0)
+  definition(result(rows[18], 13), main, span(129, 5, 11))
+  diagnostics(rows[19], main, 6, 1)
+  diagnostics(rows[20], last, 1, 1)
+  definition(result(rows[21], 14), last, span(1, 12, 20))
+  diagnostics(rows[22], main, 6, 1)
+  diagnostics(rows[23], last, 2, 0)
+  require(result(rows[24], 15).null?, "Kept a definition after its export disappeared.")
+  diagnostics(rows[25], last, 2, 0)
+  diagnostics(rows[26], main, 6, 0)
+  definition(result(rows[27], 16), last, span(0, 12, 20))
+  finished(rows[28])
+end
+
 func project(main: text, people: text)
   const source = `import "./people" { User, greet as hello }
 
@@ -653,12 +754,21 @@ else if args[1] === "completion"
   else
     checkCompletions(replies())
   end
-else if args[1] === "project" || args[1] === "files" || args[1] === "imports"
+else if args[1] === "project" ||
+  args[1] === "files" ||
+  args[1] === "imports" ||
+  args[1] === "drafts"
   const root = "file://" + args[2].split("/").map(encodeComponent).join("/")
   const main = root + "/app.blast"
   const people = root + "/people.blast"
 
-  if args[1] === "imports"
+  if args[1] === "drafts"
+    if args[0] === "send"
+      drafts(main, root + "/parts/p127.blast")
+    else
+      checkDrafts(replies(), main, root + "/parts/p127.blast")
+    end
+  else if args[1] === "imports"
     if args[0] === "send"
       imports(main, people)
     else

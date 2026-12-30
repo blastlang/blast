@@ -8,6 +8,8 @@
 
 The [editor client](editor.blast) sends framed requests to [the language server](../../compiler/src/driver/editor.blast) over standard input. It reads responses by byte count and checks positions against hand-counted UTF-16 ranges. The [session checks](../check-editor.sh) compare both source files with the originals after a dependency changes in memory and closes.
 
+The draft session loads 128 imports and a script. It moves declarations, leaves a call and a signature unfinished, drops an `end` and changes an unsaved dependency. The client checks that surviving names use the new positions, broken expressions stay unresolved and a removed export stops resolving until the on-disk file returns.
+
 Import cases mark the cursor with `|` and list expected public names and edits. The client opens a dependency with different declarations from the version on disk. The server must complete the unsaved default, hide private helpers and leave aliases intact.
 
 ## TypeScript translations

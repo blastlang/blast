@@ -51,7 +51,8 @@ indent = { tab-width = 2, unit = "  " }
 ## Behavior and limits
 
 - The server reports the first compiler error in each open document. Opening, editing, saving or closing a file also refreshes affected open importers. Close an unsaved dependency to return to its version on disk.
-- Navigation uses the last check of the current buffer. Hover, definitions and the outline need a successful check. Completion can still work at a trailing dot if the compiler can resolve the receiver. An earlier error can prevent that.
+- Leave a call unfinished inside a top-level function and try jumping to a name above it. For an unfinished statement, signature or missing `end`, the server tries to check the rest of the current buffers in memory. Hover, definitions and the outline can keep working for the parts that still check. The original diagnostic stays visible. These temporary edits never appear as quick fixes or enter a build.
+- If the remaining code fails to check, navigation clears until the next edit. The server never falls back to positions from an older buffer. Completion can still work at a trailing dot if the compiler can resolve the receiver.
 - The client can send full text or incremental edits. Positions count UTF-16 code units. A character like 🚀 occupies two units. The server ignores out-of-date edits.
 - The [transport](../compiler/src/driver/protocol.blast) uses [JSON-RPC](https://www.jsonrpc.org/specification) with [Language Server Protocol framing](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/). `Content-Length` counts UTF-8 bytes. The input limits are 8 KiB for the header and 16 MiB for the body.
 - Rename, debugging and background filesystem watching are outside this server's current capabilities. Save a dependent file or reopen it to pick up external edits.

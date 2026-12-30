@@ -38,7 +38,14 @@ BLAST
 cp "$work/app" "$folder/app.blast"
 cp "$work/people" "$folder/people.blast"
 
-for mode in versioned fallback project completion files imports; do
+i=0
+while [ "$i" -lt 128 ]; do
+  printf 'export func score%s(n: int): int\n  return n + %s\nend\n' "$i" "$i" > "$folder/parts/p$i.blast"
+  i=$((i+1))
+done
+cp "$folder/parts/p127.blast" "$work/last"
+
+for mode in versioned fallback project completion files imports drafts; do
   "$work/client" send "$mode" "$view" > "$work/input"
   ./blast lsp < "$work/input" > "$work/output" 2> "$work/error" || {
     cat "$work/error" >&2
@@ -48,6 +55,7 @@ for mode in versioned fallback project completion files imports; do
   "$work/client" check "$mode" "$view" < "$work/output"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"
+  cmp "$work/last" "$folder/parts/p127.blast"
   test ! -e "$folder/parts/draft.blast"
   test ! -e "$folder/dependencies.lock"
 done

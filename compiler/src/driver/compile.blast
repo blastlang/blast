@@ -17,6 +17,7 @@ import "../project/modules" { Source, sources, standardFile }
 import "../project/workspace" { Project }
 import "./graph" { graph }
 import "./navigation" { Navigation, navigation }
+import "./recovery" { repairs }
 
 func inputBytes(files: Source[]): text
   if files.length === 1
@@ -72,9 +73,15 @@ end
 // Editor requests stop after type checking and lowering. They never emit
 // code, write a manifest or run a user program.
 export func inspect(project: Project, mut dependencies: text[], indexed: bool): Navigation?
-  let files = sources(project)
+  const files = sources(project)
 
   dependencies = files.select { |file| !file.standard }.map { |file| child(project.root, file.file) }
+
+  return checkedIndex(project.root, files, indexed)
+end
+
+func checkedIndex(root: text, modules: Source[], indexed: bool): Navigation?
+  let files = modules
 
   let config = Options(
     core: false,
@@ -89,7 +96,31 @@ export func inspect(project: Project, mut dependencies: text[], indexed: bool): 
   const result = generate(files, decls, config)
 
   if indexed
-    return navigation(project.root, files[files.length - 1], decls, result.references)
+    return navigation(root, files[files.length - 1], decls, result.references)
+  end
+
+  return nil
+end
+
+export func recoverIndex(project: Project, file: text, offset: int): Navigation?
+  let files = sources(project)
+
+  for i in files
+    if !files[i].standard && files[i].file === file
+      for cursor of repairs(files[i].cursor, offset)
+        files[i].cursor = cursor
+
+        try
+          return checkedIndex(project.root, files, true)
+        catch error
+          if error.code !== "BLAST_FAILURE"
+            throw error
+          end
+        end
+      end
+
+      break
+    end
   end
 
   return nil

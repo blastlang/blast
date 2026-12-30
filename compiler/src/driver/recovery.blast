@@ -1,0 +1,102 @@
+import "../syntax/cursor" { Cursor }
+import "../syntax/diagnostics" { Token }
+
+// Keep every surviving token tied to the original source and byte offset.
+// The replacement has no identifiers, so it cannot introduce a definition.
+func splice(cursor: Cursor, first: int, stop: int, throwing: bool, close: bool): Cursor
+  const tokens = cursor.tokens
+  const marker = tokens[first]
+
+  let edited: Token[] = []
+
+  for i of 0..<first
+    mut edited.push(tokens[i])
+  end
+
+  if throwing
+    mut edited.push(marker.with(kind: "name", raw: "throw"))
+    mut edited.push(marker.with(kind: "string", raw: "\"\""))
+    mut edited.push(marker.with(kind: "punctuation", raw: ";"))
+  end
+
+  if close
+    mut edited.push(marker.with(kind: "name", raw: "end", line: tokens[stop].line + 1))
+  end
+
+  for i of stop..<tokens.length
+    mut edited.push(tokens[i])
+  end
+
+  return cursor.with(tokens: edited)
+end
+
+func candidates(cursor: Cursor, start: int, stop: int, offset: int): Cursor[]
+  const tokens = cursor.tokens
+  const missing = tokens[stop].raw !== "end"
+
+  let alternatives: Cursor[] = []
+
+  if missing
+    mut alternatives.push(splice(cursor, stop, stop, false, true))
+  end
+
+  // Replace just the interrupted statement when the header is intact.
+  // A trailing operator often places the diagnostic on the following end.
+  let first = stop - 1
+
+  while first > start && tokens[first].offset > offset
+    first -= 1
+  end
+
+  while first > start && tokens[first - 1].line === tokens[first].line
+    first -= 1
+  end
+
+  if first > start && tokens[first].line > tokens[start].line
+    mut alternatives.push(splice(cursor, first, stop, true, missing))
+  end
+
+  // A half-written signature contributes no names. A dependent reference
+  // must still type-check without it, or the editor returns no index.
+  mut alternatives.push(splice(cursor, start, missing ? stop : stop + 1, false, false))
+
+  return alternatives
+end
+
+export func repairs(cursor: Cursor, offset: int): Cursor[]
+  const tokens = cursor.tokens
+
+  let start = -1
+  let i = cursor.pos
+
+  while i < tokens.length
+    const item = tokens[i]
+
+    if start >= 0 && (item.kind === "eof" || (
+      item.column === 1 &&
+      ["end", "func", "export", "async", "type", "enum", "test"].contains?(item.raw)
+    ))
+      if tokens[start].offset <= offset && offset <= item.offset
+        return candidates(cursor, start, i, offset)
+      end
+
+      start = -1
+    end
+
+    if start < 0 && item.raw === "func"
+      let head = i
+
+      while head > cursor.pos && tokens[head - 1].line === item.line
+        head -= 1
+      end
+
+      if tokens[head].column === 1 && ["export", "async", "func"].contains?(tokens[head].raw)
+        start = head
+      end
+    end
+
+    i += 1
+  end
+
+  return []
+end
