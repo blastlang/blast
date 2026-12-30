@@ -1,0 +1,112 @@
+import "std:perf" { heapAllocs, bufferCopies, managedBytes, liveObjects }
+
+import "./constants-data" bits
+import "./constants-data" {
+  weights as data, baseline, labels, gain, name, values, rates, bounds, empty, enabled, lowest
+}
+
+const title = name
+const matrix = data
+const alias = matrix
+const copies = [alias, data]
+const legend = [title, "rest"]
+const negative = [-0.125, gain]
+const flags = [bits, [enabled, enabled]]
+
+type Line
+  labels: text[]
+  data: int[][]
+end
+
+func shadow(data: int): int
+  return data + baseline()
+end
+
+func verifyCopies(): int
+  let changed = alias
+
+  const before = bufferCopies()
+
+  changed[0][0] = 12
+  changed[0][1] = -1
+
+  const count = bufferCopies() - before
+
+  if changed !== [[12, -1], [3, 4], [5, 2]]
+    throw "Changed a different row"
+  end
+
+  let names = empty
+
+  mut names[0].push(title)
+
+  if names !== [["seed"], []]
+    throw "Changed a different list"
+  end
+
+  return count
+end
+
+test "reading static scalar and nested list data requires no heap buffers" do
+  const before = heapAllocs()
+  const label = labels[1]
+  const first = copies[0][0]
+  const rate = negative[0]
+  const length = flags[1].length
+  const min = bounds[0]
+  const samples = values
+  const initial = baseline()
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(label).toEqual("東京")
+  expect(first).toEqual([5, 2])
+  expect(rate).toEqual(-0.125)
+  expect(length).toEqual(2)
+  expect(min).toEqual(-9223372036854775808)
+  expect(bounds[1]).toEqual(9223372036854775807)
+  expect(samples).toEqual([0f, -0.5f, 1.25f])
+  expect(initial).toEqual(5)
+end
+
+test "writing a nested copy detaches only the edited path" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+  const count = verifyCopies()
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+  expect(count).toEqual(2)
+  expect(data).toEqual([[5, 2], [3, 4], [5, 2]])
+  expect(copies[0][0][0]).toEqual(5)
+  expect(copies[1][2][0]).toEqual(5)
+  expect(empty[0].length).toEqual(0)
+end
+
+test "a constant keeps its type through aliases and shorthand fields" do
+  const line = Line(data, labels)
+
+  expect(line.labels[2]).toEqual("\"quoted\"")
+  expect(line.data[0][1]).toEqual(2)
+  expect(legend).toEqual(["seed", "rest"])
+  expect(shadow(7)).toEqual(12)
+  expect(lowest < 0).toEqual(true)
+  expect(flags[0]).toEqual([true, false])
+  expect(rates[0] + rates[1]).toEqual(1.375)
+  expect(negative).toEqual([-0.125, -0.125])
+  expect(toJSON({title, bits})).toEqual("{\"title\":\"seed\",\"bits\":[true,false]}")
+end
+
+test "each worker can edit its own copy" do
+  let runs = (0..<128).map { |i| i }
+
+  parallel for mut index of runs
+    let copy = data
+
+    copy[0][0] = index
+    index = copy[0][0] + data[0][0]
+  end
+
+  expect(runs).toEqual((5..<133).map { |x| x })
+  expect(data[0][0]).toEqual(5)
+end

@@ -99,7 +99,36 @@ reject BLAST_INITIALIZER run "$entry"
 printf '%s\n' 'func double(n:int):int return n*2; end' > "$lib"
 reject BLAST_EXPORT check "$entry"
 
+# Loading a module must never execute an initializer. Constants are data,
+# and the same names still obey the default and named export boundary.
+cat > "$lib" <<'BLAST'
+const seed = 7
+export const primes = [2, 3, 5, seed]
+export default primes
+export const selected = true
+BLAST
+printf '%s\n' 'import "./math" list, { primes as numbers }' 'printJSON({list, numbers})' > "$entry"
+test "$(./blast "$entry")" = '{"list":[2,3,5,7],"numbers":[2,3,5,7]}'
+./blast graph --json "$entry" > "$work/graph"
+grep -qF '"exports":["primes","selected"],"default":"primes"' "$work/graph"
+grep -qF '"name":"primes","as":"numbers","key":"math.blast::primes"' "$work/graph"
+printf '%s\n' 'import "./math" { seed }' > "$entry"
+reject BLAST_EXPORT check "$entry"
+printf '%s\n' 'import "./math" { selected as active? }' > "$entry"
+reject BLAST_PREDICATE check "$entry"
+printf '%s\n' 'import "./math" { primes }' > "$entry"
+printf '%s\n' 'const ignored = print("ran")' 'export const primes = [2, 3]' > "$lib"
+reject BLAST_INITIALIZER run "$entry"
+printf '%s\n' 'const n = int("8")' 'print(n)' 'test "local" do' '  expect(int("8")).toEqual(8)' 'end' > "$entry"
+test "$(./blast "$entry")" = 8
+./blast test "$entry"
+printf '%s\n' 'export default n' 'const n = 42' > "$lib"
+./blast check "$lib"
+printf '%s\n' 'import "./math" value' 'print(value)' > "$entry"
+test "$(./blast "$entry")" = 42
+
 # A file without exports stays private, even with a single declaration.
+printf '%s\n' 'func double(n:int):int return n*2; end' > "$lib"
 printf '%s\n' 'import "./math" Foo' 'print(Foo(13))' > "$entry"
 reject BLAST_EXPORT check "$entry"
 if grep -qF '"fix":' "$work/error"; then exit 1; fi

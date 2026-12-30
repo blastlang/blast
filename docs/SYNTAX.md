@@ -508,11 +508,35 @@ Start with the module path. A bare name binds the default. Braces select named e
 
 If `bar.blast` declares `export default type Widget`, callers can import it as `Foo` and construct `Foo(...)` directly. A plain `type Widget` stays private, even if it is the only declaration. Adding a helper never changes what a file exports.
 
-Use `export func`, `export type` or `export enum` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
+Use `export const`, `export func`, `export type` or `export enum` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
 
 Choose local names that leave built-ins such as `int` and `print` available. An alias ending in `?` must refer to a function that returns `bool`. Use `./blast fmt` to move the path first when pasting an import written with `from` or to put braces around a named alias.
 
 Use `//` for the rest of a line or `/* … */` between tokens and across lines. The first closing delimiter ends a block comment. [These examples](../tests/compiler/comments.blast) cover strings and interpolation.
+
+## Module constants
+
+Keep shared data next to the functions that use it. A caller can import `weights`, read it repeatedly or make a copy and edit one row.
+
+```blast
+const baseline = [5, 2]
+
+export const weights = [baseline, [3, 4]]
+
+export func adjusted(first: int): int[][]
+  let result = weights
+
+  result[0][0] = first
+
+  return result
+end
+```
+
+After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts with `[5, 2]`. Reading the list uses no heap allocation. The first write copies the outer list and the edited row. Other rows stay shared.
+
+Use a `bool`, `int`, `float`, `decimal` or `text` literal, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calculations and calls inside functions.
+
+In a script, place private module constants before the functions, types or tests that use them. A trailing `const` in the executable part of the script is local and may run code. See the [display model](../examples/display.blast) and the [import tests](../tests/compiler/constants.blast).
 
 ## Async calls and errors
 

@@ -17,6 +17,7 @@ import "./parameters" {
   label as typeName
 }
 import "./collections" { collectionSuffix }
+import "./constants" { Earlier, Literal, beforeDeclaration, initializer }
 import "./numbers" { exact, literalRatio, literalFloat }
 
 // Variants share the declaration's type list, so specialization can
@@ -34,6 +35,7 @@ export type Decl
   primary: bool = false
   hidden: bool = false
   params: Parameters? = nil
+  literals: Literal[]? = nil
   privateFields: text[]
   variants: Variant[]
   simpleReturn: bool
@@ -534,13 +536,60 @@ func reserved(name: text): bool
     name === "printJSON" || name === "toJSON"
 end
 
+func remember(mut known: Earlier[by text], decl: Decl, id: int)
+  const literals = decl.literals ?? []
+  const index = literals[literals.length - 1].reference
+
+  mut known.setAt(decl.key, Earlier(index: index < 0 ? id : index, kind: decl.result))
+end
+
+func collectConstant(
+  mut src: Source, mut decls: Decl[], at: Token, key: text, exposed: bool, primary: bool,
+  mut known: Earlier[by text]
+)
+  if optional(at.raw) || peek(src.cursor) === "?"
+    complain(
+      at,
+      "BLAST_PREDICATE Only a function returning bool can have a question mark in its name."
+    )
+  end
+
+  let hint = ""
+
+  if peek(src.cursor) === ":"
+    advance(mut src.cursor)
+    readType(mut src, mut hint)
+  end
+
+  if known.empty?
+    for i in decls
+      if decls[i].role === "const"
+        remember(mut known, decls[i], i)
+      end
+    end
+  end
+
+  const start = src.cursor.pos
+  const literals = initializer(mut src, hint, known)
+
+  mut decls.push(Decl(
+    key, name: at.raw, role: "const", exposed: exposed && !primary, primary, literals,
+    privateFields: [], variants: [], simpleReturn: false, names: [], sites: [],
+    defaults: [], types: [], modes: [], result: literals[literals.length - 1].kind,
+    start, finish: src.cursor.pos, token: at
+  ))
+
+  remember(mut known, decls[decls.length - 1], decls.length - 1)
+end
+
 func collectOne(
   mut src: Source,
   mut decls: Decl[],
   owner: text,
   mutableReceiver: bool,
   hidden: bool,
-  inherited: Parameters?
+  inherited: Parameters?,
+  mut known: Earlier[by text]
 )
   const exposed = peek(src.cursor) === "export"
 
@@ -566,8 +615,8 @@ func collectOne(
 
   const role = peek(src.cursor)
 
-  if role !== "type" && role !== "func" && role !== "enum"
-    complain(token(src.cursor), "BLAST_EXPORT Only functions and types can be exported.")
+  if role !== "type" && role !== "func" && role !== "enum" && role !== "const"
+    complain(token(src.cursor), "BLAST_EXPORT Export a constant, function, type or enum.")
   end
 
   advance(mut src.cursor)
@@ -582,6 +631,12 @@ func collectOne(
   end
 
   advance(mut src.cursor)
+
+  if role === "const"
+    collectConstant(mut src, mut decls, t, key, exposed, primary, mut known)
+
+    return
+  end
 
   const scope = src.bindings.length
 
@@ -655,7 +710,7 @@ func collectOne(
         end
       end
 
-      collectOne(mut src, mut decls, name, changes, restricted, params)
+      collectOne(mut src, mut decls, name, changes, restricted, params, mut known)
 
       continue
     end
@@ -861,8 +916,11 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
   bindImports(mut src, decls, core)
 
   let chosen: Token? = nil
+  let known: Earlier[by text] = []
+  let prefix = 0
 
   while (
+    peek(src.cursor) === "const" ||
     peek(src.cursor) === "type" ||
     peek(src.cursor) === "enum" ||
     peek(src.cursor) === "func" ||
@@ -879,6 +937,14 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const tokens = src.cursor.tokens
     const pos = src.cursor.pos
 
+    if main && peek(src.cursor) === "const" && pos >= prefix
+      prefix = beforeDeclaration(src.cursor, chosen?.raw ?? "")
+
+      if pos === prefix
+        break
+      end
+    end
+
     if peek(src.cursor) === "export" && tokens[pos + 1].raw === "default"
       const next = tokens[pos + 2]
 
@@ -886,7 +952,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
         complain(tokens[pos + 1], "BLAST_EXPORT Choose just one default export per file.")
       end
 
-      if !["func", "type", "enum", "async"].contains?(next.raw)
+      if !["func", "type", "enum", "async", "const"].contains?(next.raw)
         advance(mut src.cursor)
         advance(mut src.cursor)
         identifier(src.cursor)
@@ -900,7 +966,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
       end
     end
 
-    collectOne(mut src, mut decls, "", false, false, nil)
+    collectOne(mut src, mut decls, "", false, false, nil, mut known)
 
     const collected = decls[decls.length - 1]
 
@@ -914,7 +980,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const index = findDecl(decls, key)
 
     if index < 0
-      complain(at, "BLAST_EXPORT Choose a function, type or enum declared in this file.")
+      complain(at, "BLAST_EXPORT Choose a constant, function, type or enum declared in this file.")
     end
 
     if !decls[index].primary
@@ -936,7 +1002,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     else if !main
       complain(
         token(c),
-        "BLAST_INITIALIZER Imported modules can only declare types, functions and tests."
+        "BLAST_INITIALIZER Imported modules can only declare constants, types, functions and tests."
       )
     else
       const block = word === "if" || word === "do" || word === "for" || word === "while" ||
@@ -1039,11 +1105,13 @@ func bindImports(mut src: Source, decls: Decl[], core: bool)
     end
 
     let result = ""
+    let variable = false
 
     if binding.primary
       if const target = decls.find { |decl| decl.primary && decl.token.file === binding.module }
         src.bindings[slot].key = target.key
         result = target.result
+        variable = target.role === "const"
       else
         missingDefault(binding, decls)
       end
@@ -1086,9 +1154,10 @@ func bindImports(mut src: Source, decls: Decl[], core: bool)
       end
 
       result = decls[i].result
+      variable = decls[i].role === "const"
     end
 
-    if optional(binding.name) && result !== "bool"
+    if optional(binding.name) && (variable || result !== "bool")
       complain(
         local,
         "BLAST_PREDICATE Only a function returning bool can have a question mark in its name."

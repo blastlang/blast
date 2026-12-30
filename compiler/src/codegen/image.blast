@@ -210,7 +210,49 @@ func constant(mut image: Image, item: Data)
     image.listing += ".p2align 3\n" + symbol(image.target, item.name) + ":\n"
   end
 
-  if item.kind === "case"
+  if const words = item.words
+    const count = words.length
+    const layout = item.kind === "refs" ? 1 : 0
+
+    wide(mut image.data, -1)
+    wide(mut image.data, count)
+    wide(mut image.data, count)
+    wide(mut image.data, layout)
+
+    if image.target.listing
+      image.listing += `  .quad -1, ${count}, ${count}, ${layout}\n`
+    end
+
+    for word of words
+      if layout === 1
+        const address = sliceBytes(word, 1, byteLength(word))
+
+        mut image.pointers.push(Reference(
+          name: address,
+          kind: "pointer",
+          offset: image.data.length
+        ))
+
+        wide(mut image.data, 0)
+
+        if image.target.listing
+          image.listing += "  .quad " + symbol(image.target, address) + "\n"
+        end
+      else
+        wide(mut image.data, int(word))
+
+        if image.target.listing
+          image.listing += "  .quad " + word + "\n"
+        end
+      end
+    end
+
+    wide(mut image.data, 0)
+
+    if image.target.listing
+      image.listing += "  .quad 0\n"
+    end
+  else if item.kind === "case"
     // An immortal one-word buffer holds the case name. Its layout is
     // scalar, so two different tags stop equality at the first word.
     const address = sliceBytes(item.text, 1, n)

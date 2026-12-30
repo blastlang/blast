@@ -340,6 +340,35 @@ export func verify(unit: Unit)
   const runtime = runtimeSignatures()
 
   for item of unit.data
+    const vector = item.kind === "words" || item.kind === "refs"
+
+    if vector !== item.words.present? ||
+      (vector && (item.text !== "" || item.line !== 0 || item.column !== 0))
+      invalid(item.name, "Invalid constant payload.")
+    end
+
+    if const words = item.words
+      for value of words
+        if item.kind === "refs"
+          if !startsWith(value, "&")
+            invalid(item.name, "Expected a constant reference.")
+          end
+
+          const target = symbols.getOr(sliceBytes(value, 1, byteLength(value)), 0)
+
+          if target !== -1 && target !== -3
+            invalid(item.name, "Expected an earlier constant buffer.")
+          end
+        else if !immediate(value) || !canonical(value)
+          invalid(item.name, "Invalid constant word.")
+        end
+      end
+
+      bind(mut symbols, item.name, -3)
+
+      continue
+    end
+
     bind(mut symbols, item.name, item.kind === "text" ? -1 : -2)
 
     if item.kind === "site" || item.kind === "case"

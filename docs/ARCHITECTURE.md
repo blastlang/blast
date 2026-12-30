@@ -43,6 +43,8 @@ The [loader](../compiler/src/project/modules.blast) visits dependencies before t
 
 The [dependency graph](../compiler/src/driver/graph.blast) reports the original name and local alias. [Editor navigation](../compiler/src/driver/navigation.blast) uses the same resolved declaration for both tokens. [Import completion](../compiler/src/driver/imports.blast) fills the gap at the cursor with a temporary name and asks the loader to resolve it using the open buffers. Only public exports of that module are candidates. The [workspace tests](../tests/check-workspace.sh) check the public boundary, including a file with no exports.
 
+The [constant checker](../compiler/src/check/constants.blast) accepts literal data and references to earlier constants. It stores children before their parents. The [lowering pass](../compiler/src/ir/constants.blast) emits scalars as immediate operands and immutable buffers for text, decimal pairs and lists. The verifier checks each word and requires every managed reference to point to an earlier buffer. Walking that order backwards keeps the transitive children of a live constant during dead data removal. A negative owner count makes static buffers shareable across workers and forces the first write to copy.
+
 ## Standard modules
 
 Standard imports can use built-in functions or load ordinary Blast source. The [module resolver](../compiler/src/project/modules.blast) maps public names to files in the installation. For example, `std:regex` uses [a matcher](../library/regex.blast) and its [private compiler](../library/regex/compile.blast). Both appear in `blast graph`. Their contents contribute to the program fingerprint. A project file of the same name cannot override a standard import.

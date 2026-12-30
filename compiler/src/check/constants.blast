@@ -1,0 +1,235 @@
+import "../project/modules" { Binding, Source, qualify }
+import "../syntax/cursor" { Cursor, advance, endsStatement, need, peek, token }
+import "../syntax/diagnostics" { Token, complain }
+import "../syntax/lexer" { decoded }
+import "./collections" { checkContainer, element }
+import "./numbers" { literalFloat, literalRatio }
+import "./parameters" { label }
+
+// A flat, child-first sequence keeps literal trees finite. References can
+// only point to an earlier declaration, including a resolved import.
+export type Literal
+  kind: text
+  items: int[]
+  content: text = ""
+  number: int = 0
+  denominator: int = 1
+  reference: int = -1
+end
+
+export type Earlier
+  index: int
+  kind: text
+end
+
+// A script can end its declarations with executable statements, including
+// ordinary local const bindings. Look ahead once per group. Only recognize
+// literal-shaped values before a test, which can also follow a script.
+export func beforeDeclaration(c: Cursor, primary: text): int
+  const tokens = c.tokens
+
+  let i = c.pos
+  let literal = true
+  let limit = c.pos
+
+  while tokens[i].raw === "const"
+    let depth = 0
+    let rhs = false
+
+    const exported = primary !== "" && tokens[i + 1].raw === primary
+
+    i += 1
+
+    while tokens[i].raw !== "" && tokens[i].raw !== ";"
+      const at = tokens[i]
+      const previous = tokens[i - 1]
+
+      if depth === 0 && at.line > previous.line &&
+        !["=", ":", "const"].contains?(previous.raw) && at.raw !== "=" && at.raw !== ":"
+        break
+      end
+
+      if at.raw === "["
+        depth += 1
+      else if at.raw === "]"
+        depth -= 1
+      else if at.raw === "="
+        rhs = true
+      else if rhs
+        if at.raw === "-"
+          literal = literal &&
+            (previous.raw === "[" || previous.raw === "," || previous.raw === "=")
+        else if at.raw === "nil" || at.raw === "null" ||
+          (at.kind !== "name" && at.kind !== "number" &&
+            at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
+            at.kind !== "string" && at.raw !== ",")
+          literal = false
+        end
+      end
+
+      i += 1
+    end
+
+    if tokens[i].raw === ";"
+      i += 1
+    end
+
+    if exported
+      limit = i
+    end
+  end
+
+  const next = tokens[i].raw
+
+  if next === "func" || next === "async" || next === "type" || next === "enum" || next === "export" ||
+    (literal && next === "test" && tokens[i + 1].kind === "string")
+    return i
+  end
+
+  return limit
+end
+
+func unsupported(at: Token)
+  complain(
+    at,
+    "BLAST_INITIALIZER Use a literal, a list or an earlier constant. Put executable code in a function."
+  )
+end
+
+func atom(mut src: Source, known: Earlier[by text]): Literal
+  const negative = peek(src.cursor) === "-"
+
+  if negative
+    advance(mut src.cursor)
+  end
+
+  const at = token(src.cursor)
+
+  advance(mut src.cursor)
+
+  if at.kind === "number" || at.kind === "decimalLiteral"
+    const fraction = literalRatio(at, negative)
+
+    return Literal(
+      kind: at.kind === "number" ? "int" : "decimal", items: [],
+      number: fraction.top, denominator: fraction.bottom
+    )
+  end
+
+  if at.kind === "floatLiteral"
+    return Literal(kind: "float", items: [], number: literalFloat(at, negative))
+  end
+
+  if negative
+    unsupported(at)
+  end
+
+  if at.kind === "string"
+    return Literal(kind: "text", items: [], content: decoded(at))
+  end
+
+  if at.raw === "true" || at.raw === "false"
+    return Literal(kind: "bool", items: [], number: at.raw === "true" ? 1 : 0)
+  end
+
+  const key = qualify(src, at.raw)
+
+  if at.kind === "name" && known.has?(key)
+    const prior = known[key]
+
+    if src.indexed
+      mut src.annotations.push(Binding(module: src.file, name: at.raw, key, token: at))
+    end
+
+    return Literal(kind: prior.kind, items: [], reference: prior.index)
+  end
+
+  unsupported(at)
+
+  return Literal(kind: "", items: [])
+end
+
+func value(
+  mut src: Source, known: Earlier[by text], hint: text, mut parts: Literal[], depth: int
+)
+  const at = token(src.cursor)
+
+  if at.raw === "["
+    if depth >= 64
+      complain(at, "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
+    end
+
+    if hint !== "" && !hint.endsWith?("[]")
+      complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
+    end
+
+    advance(mut src.cursor)
+
+    let kind = element(hint)
+    let items: int[] = []
+
+    while peek(src.cursor) !== "]"
+      value(mut src, known, kind, mut parts, depth + 1)
+
+      const index = parts.length - 1
+
+      kind = parts[index].kind
+
+      mut items.push(index)
+
+      if peek(src.cursor) !== ","
+        break
+      end
+
+      advance(mut src.cursor)
+    end
+
+    need(mut src.cursor, "]")
+
+    if kind === ""
+      complain(at, "BLAST_INITIALIZER Give an empty constant a list type such as int[].")
+    end
+
+    checkContainer(at, kind)
+    mut parts.push(Literal(kind: kind + "[]", items))
+
+    return
+  end
+
+  const item = atom(mut src, known)
+
+  if hint !== "" && hint !== item.kind
+    complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got " + label(item.kind) + ".")
+  end
+
+  mut parts.push(item)
+end
+
+export func initializer(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
+  let scalar = hint
+
+  while scalar.endsWith?("[]")
+    scalar = element(scalar)
+  end
+
+  if !["", "text", "bool", "int", "decimal", "float"].contains?(scalar)
+    complain(
+      token(src.cursor),
+      "BLAST_INITIALIZER Constants hold scalar literals and lists of them."
+    )
+  end
+
+  need(mut src.cursor, "=")
+
+  let parts: Literal[] = []
+
+  value(mut src, known, hint, mut parts, 0)
+
+  if !endsStatement(src.cursor)
+    unsupported(token(src.cursor))
+  end
+
+  need(mut src.cursor, ";")
+
+  return parts
+end

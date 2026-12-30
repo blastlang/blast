@@ -727,6 +727,53 @@ func checkImports(rows: JSON[], main: text, people: text)
   finished(rows[last + 2])
 end
 
+func constants(main: text, people: text)
+  const library = `const limit = 5
+export const levels = [limit, 8]`
+
+  const source = `import "./people" { levels as data }
+export const copy = data
+printJSON({copy})`
+
+  start(true)
+  open(people, library)
+  completeAt(main, 1, `import "./people" { l }`, 0, 21)
+  change(main, 2, [{text: source}])
+  request(3, "textDocument/documentSymbol", {textDocument: {uri: main}})
+  locate(4, main, 1, 21)
+  locate(5, main, 2, 12)
+  hover(6, main, 1, 21)
+  locate(7, people, 1, 24)
+  close(main)
+  close(people)
+  done()
+end
+
+func checkConstants(rows: JSON[], main: text, people: text)
+  require(rows.length === 13, `Unexpected constant reply count ${rows.length}.`)
+  initialized(rows[0])
+  diagnostics(rows[1], people, 1, 0)
+
+  const choices = result(rows[3], 2)
+  const detail = "export const levels: int[]"
+
+  require(labels(choices) === ["levels"], "Expected only the public list.")
+  require(choices[0].kind.int() === 21, "Expected a constant completion.")
+  require(choices[0].detail.text() === detail, "Missing constant type.")
+  diagnostics(rows[4], main, 2, 0)
+
+  const symbols = result(rows[5], 3)
+
+  require(symbols.length === 1 && symbols[0].kind.int() === 14, "Expected a constant symbol.")
+  definition(result(rows[6], 4), people, span(1, 13, 19))
+  definition(result(rows[7], 5), main, span(1, 13, 17))
+  require(result(rows[8], 6).contents.value.text() === detail, "Wrong aliased constant.")
+  definition(result(rows[9], 7), people, span(0, 6, 11))
+  diagnostics(rows[10], main, 2, 0)
+  diagnostics(rows[11], people, 1, 0)
+  finished(rows[12])
+end
+
 func checkChunks()
   let failures = 0
 
@@ -757,12 +804,19 @@ else if args[1] === "completion"
 else if args[1] === "project" ||
   args[1] === "files" ||
   args[1] === "imports" ||
+  args[1] === "constants" ||
   args[1] === "drafts"
   const root = "file://" + args[2].split("/").map(encodeComponent).join("/")
   const main = root + "/app.blast"
   const people = root + "/people.blast"
 
-  if args[1] === "drafts"
+  if args[1] === "constants"
+    if args[0] === "send"
+      constants(main, people)
+    else
+      checkConstants(replies(), main, people)
+    end
+  else if args[1] === "drafts"
     if args[0] === "send"
       drafts(main, root + "/parts/p127.blast")
     else

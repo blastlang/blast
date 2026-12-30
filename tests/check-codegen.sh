@@ -42,6 +42,8 @@ cat > "$work/expected" <<'RESULT'
 ["first","last","empty","first"]
 ["skip","later","done"]
 0
+{"labels":["time","東京","\"quoted\""],"data":[[5,2],[3,4],[5,2]],"changed":[[[5,0],[3,4],[5,2]],[[5,2],[3,4],[5,2]]],"bits":[true,false],"base":5}
+{"bounds":[-9223372036854775808,9223372036854775807],"rates":[-0.125,1.5],"values":[0,-0.5,1.25],"empty":[[],[]]}
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
 [{"done":{"value":3}},{"skipped":{"reason":"blank"}},{"skipped":{"reason":"BLAST_INPUT"}},{"done":{"value":0}},"pending"]
 [[-2,-1],[0,1],[2]]
@@ -54,6 +56,13 @@ cat > "$work/expected" <<'RESULT'
 RESULT
 
 source=tests/compiler/targets.blast
+./blast emit "$source" > "$work/ir"
+grep -q '^refs ' "$work/ir"
+grep -q '^words ' "$work/ir"
+if grep -q 'unreferencedConstantMarker' "$work/ir"; then
+  printf '%s\n' 'An unused nested constant survived simplification.' >&2
+  exit 1
+fi
 for format in exe obj asm c; do
   ./blast build --emit "$format" "$source" -o "$work/$format" >/dev/null
 done

@@ -68,8 +68,11 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `import Card, { label as title } from "./bar"` | `import "./bar" Card, { label as title }` |
 | `import { total as count } from "./orders"` | `import "./orders" { total as count }` |
 | `import { total } from "./orders"` | `import "./orders" { total }` |
+| `export const levels = [1, 2, 3] as const` | `export const levels = [1, 2, 3]` |
 
 The quoted path comes first. If `bar.blast` declares `export default type Widget`, the importer chooses a local name like `Foo` and constructs `Foo(...)`. Unexported declarations stay private. The [module rules](SYNTAX.md#modules-and-comments) keep default and named exports independent.
+
+The [module constant](SYNTAX.md#module-constants) `levels` is read-only. Blast infers `int[]` and keeps the length as part of the value. Use `let copy = levels` to edit a copy.
 
 Import `parseJSON` from `"std:json"`. A [typed read](FILES.md#read-a-typed-value) checks each field at runtime and identifies the path to invalid input. Pass a function to a query by name, as in `values.map(twice)`. A [closure](SYNTAX.md#functions-as-values) can also keep a snapshot of values from its enclosing scope.
 

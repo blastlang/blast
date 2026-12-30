@@ -27,6 +27,8 @@ By default the compiler targets the host and emits an object. `--emit ir` and `-
 
 One self-contained file can define multiple exported functions. Each accepts at most 16 read-only `int` or `bool` arguments and returns an explicit `int` or `bool`. Use up to 64 local bindings, 12 nested conditional blocks and 512 body tokens per function. The profile supports assignments, checked addition, subtraction, multiplication, signed remainder, comparisons, short-circuit logic and conditional expressions.
 
+Private module constants may hold an `int` or `bool`. Their values go directly into the calculation. Only functions appear in the exported ABI.
+
 Generic functions, imports, calls, recursion, loops, heap values, decimal arithmetic, global scripts and test blocks belong in hosted files. The compiler rejects type parameters even when the function body leaves them unused. The [telemetry harness](../bench/telemetry.blast) imports the same calculation for higher-level testing. The [native caller](../tests/check-bounded.sh) also executes the actual exported object against [separate vectors](../tests/oracles/bounded.txt).
 
 ## Calling convention

@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test tests/compiler/constants.blast
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json tests/compiler/functions.blast > "$work/report"
 for value in true false; do

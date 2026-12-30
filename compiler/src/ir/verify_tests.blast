@@ -369,6 +369,46 @@ func tagIssue(data: Data[]): text
   return ""
 end
 
+test "constant vectors validate raw words and references before emission" do
+  const low = "-9223372036854775808"
+  const high = "9223372036854775807"
+  const label = Data(name: "label", kind: "text", text: "ok")
+  const layout = Data(name: "label", kind: "layout", text: "1")
+  const pair = Data(name: "pair", kind: "words", words: [low, high, "0"], text: "")
+  const refs = Data(name: "items", kind: "refs", words: ["&label", "&pair"], text: "")
+  const prefix = "BLAST_IR Invalid instruction stream in items. "
+  const payload = prefix + "Invalid constant payload."
+  const missing = prefix + "Expected an earlier constant buffer."
+
+  expect(tagIssue([label, pair, refs])).toEqual("")
+  expect(tagIssue([label, pair, refs.with(words: [])])).toEqual("")
+  expect(tagIssue([label, refs, pair])).toEqual(missing)
+  expect(tagIssue([pair, refs])).toEqual(missing)
+  expect(tagIssue([layout, pair, refs])).toEqual(missing)
+  expect(tagIssue([refs.with(words: ["&items"])])).toEqual(missing)
+  expect(tagIssue([refs.with(words: ["12"])])).toEqual(prefix + "Expected a constant reference.")
+  expect(tagIssue([refs.with(words: nil)])).toEqual(payload)
+  expect(tagIssue([refs.with(kind: "text")])).toEqual(payload)
+  expect(tagIssue([refs.with(text: "other")])).toEqual(payload)
+  expect(tagIssue([refs.with(line: 1)])).toEqual(payload)
+  expect(tagIssue([refs.with(column: 1)])).toEqual(payload)
+
+  for spelling of [
+    "",
+    "1x",
+    "-0",
+    "001",
+    "+2",
+    "&label",
+    "9223372036854775808",
+    "-9223372036854775809"
+  ]
+    const bad = refs.with(kind: "words", words: [spelling])
+
+    expect(tagIssue([label, bad])).toEqual(prefix + "Invalid constant word.")
+  end
+end
+
 test "a static enum case must refer to an earlier text constant" do
   const name = Data(name: "label", kind: "text", text: "waiting")
   const layout = Data(name: "label", kind: "layout", text: "0")

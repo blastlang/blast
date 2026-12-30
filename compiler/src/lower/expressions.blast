@@ -38,11 +38,13 @@ import "../check/symbols" {
 import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
 import "../ir/ordering" { orderedCall }
 import "../ir/records" { defaultField, required, scalar }
+import "../ir/constants" { constant }
 import "../ir/arithmetic" { numeric, convertFloat, literalNumber, quantity, fraction }
 import "../ir/builder" {
   take, watch, watchSlot, forget, State, state,
   Value,
   local,
+  bindingKind,
   bind,
   restore,
   value,
@@ -618,13 +620,13 @@ func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value)
   arguments(mut s, t, row[1], types, modes, row[2], receiver)
 end
 
-// A bare field reads the local with the same name. Leave that token for
+// A bare field reads the binding with the same name. Leave that token for
 // normal expression checking, including ownership and optional narrowing.
 func fieldValue(mut s: State, field: Token, close: text, code: text)
   const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
 
   if field.kind === "name" && (next === "," || next === close)
-    if local(s, field.raw) < 0
+    if bindingKind(s, field.raw) === ""
       complain(
         field,
         code + " No local named " + field.raw + ". Supply a value after the colon or use a local name."
@@ -1066,6 +1068,10 @@ func call(mut s: State, t: Token, hint: text)
   const key = qualify(s.src, name)
 
   let idx = findDecl(s.decls, key)
+
+  if idx >= 0 && s.decls[idx].role === "const"
+    complain(t, "BLAST_CALL " + name + " is a constant. Read its value without parentheses.")
+  end
 
   if idx >= 0 && peek(s.src.cursor) === "<"
     let args: text[] = []
@@ -1929,6 +1935,13 @@ func indirect(mut s: State, at: Token)
   invokeFunction(mut s, at, fn, values, result)
 end
 
+func typeApplication(s: State, name: text): bool
+  const key = qualify(s.src, name)
+  const index = findDecl(s.decls, key)
+
+  return (index >= 0 && s.decls[index].role !== "const") || structured(key)
+end
+
 func callsLocal(s: State, name: text): bool
   const index = local(s, name)
 
@@ -2067,8 +2080,7 @@ func prefix(mut s: State, hint: text)
     call(mut s, t, hint)
   else if t.kind === "name" && (((peek(s.src.cursor) === "(" ||
     trailingBlock(s, s.src.cursor.pos)) && !callsLocal(s, t.raw)) ||
-    (peek(s.src.cursor) === "<" && local(s, t.raw) < 0 &&
-      (findDecl(s.decls, qualify(s.src, t.raw)) >= 0 || structured(qualify(s.src, t.raw)))))
+    (peek(s.src.cursor) === "<" && local(s, t.raw) < 0 && typeApplication(s, t.raw)))
     call(mut s, t, hint)
   else if t.raw === "mut"
     nestedWrite(t)
@@ -2100,6 +2112,14 @@ func prefix(mut s: State, hint: text)
 
       if index >= 0 && s.decls[index].role === "func"
         reference(mut s, t, index)
+
+        return
+      else if index >= 0 && s.decls[index].role === "const"
+        if s.options.indexed
+          mut s.references.push(declaration(t, s.decls[index]))
+        end
+
+        s.result = constant(s.decls, index, s.options.core)
 
         return
       end

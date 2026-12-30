@@ -1,0 +1,87 @@
+import "../check/collections" { element }
+import "../check/constants" { Literal }
+import "../check/symbols" { Decl, managed }
+import "./builder" { Value, value }
+import "./program" { Data, Unit }
+
+func symbol(index: int, part: int, core: bool): text
+  return (core ? "core_const_" : "user_const_") + text(index) + "_" + text(part)
+end
+
+func operand(item: Literal, index: int, part: int, core: bool): text
+  if managed(item.kind)
+    return "&" + symbol(index, part, core)
+  end
+
+  return text(item.number)
+end
+
+// References always point backwards. A constant alias shares the original
+// buffer, including when the alias comes from a different source module.
+export func constant(decls: Decl[], index: int, core: bool): Value
+  let id = index
+  let parts = decls[id].literals ?? []
+  let item = parts[parts.length - 1]
+
+  while item.reference >= 0
+    id = item.reference
+    parts = decls[id].literals ?? []
+    item = parts[parts.length - 1]
+  end
+
+  let result = value(item.kind, operand(item, id, parts.length - 1, core))
+
+  if item.kind === "int" || item.kind === "decimal"
+    result.numerator = item.number
+    result.denominator = item.denominator
+  end
+
+  return result
+end
+
+export func emitConstant(mut unit: Unit, decls: Decl[], index: int, core: bool)
+  const parts = decls[index].literals ?? []
+
+  let values: text[] = []
+
+  for i in parts
+    const item = parts[i]
+
+    if item.reference >= 0
+      mut values.push(constant(decls, item.reference, core).code)
+
+      continue
+    end
+
+    mut values.push(operand(item, index, i, core))
+
+    if !managed(item.kind)
+      continue
+    end
+
+    const name = symbol(index, i, core)
+
+    if item.kind === "text"
+      mut unit.data.push(Data(name, kind: "text", text: item.content))
+
+      continue
+    end
+
+    let words: text[] = []
+    let kind = "words"
+
+    if item.kind === "decimal"
+      words = [text(item.number), text(item.denominator)]
+    else
+      if managed(element(item.kind))
+        kind = "refs"
+      end
+
+      for child of item.items
+        mut words.push(values[child])
+      end
+    end
+
+    mut unit.data.push(Data(name, kind, words, text: ""))
+  end
+end
