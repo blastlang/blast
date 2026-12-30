@@ -115,6 +115,8 @@ The declaration pass resolves default names in the defining module. Calls, const
 
 ## Control flow
 
+For `condition ? yes : no` the [expression compiler](../compiler/src/lower/expressions.blast) checks each arm under its own presence facts. When neither arm emits instructions or needs storage and both have the same scalar type, the result can use a single selection. A comparison already yields zero or one, so `score >= 21 ? 1 : 0` needs only the comparison. The [choice tests](../tests/compiler/choices.blast) also check that an unselected call, invalid index or overflowing calculation stays unevaluated.
+
 The [return checker](../compiler/src/lower/hosted.blast) accepts a function when its statements already guarantee an exit. Otherwise it checks whether any path reaches the end of the body in the [control flow graph](../compiler/src/ir/flow.blast). A literal Boolean has just one outgoing edge. Both arms still undergo type checking. Each protected callback reports its [reachable control codes](../compiler/src/ir/handlers.blast), so a `try` inside a loop can only leave that loop when a `break` can actually run.
 
 [Presence analysis](../compiler/src/check/presence.blast) records which locals a Boolean expression proves are present. At a join only facts shared by all incoming paths survive. A branch that returns contributes no incoming path. A direct assignment updates the fact for its destination. A concrete fallback establishes presence on both paths through `??=`. Passing the optional slot as a mutable argument discards its fact.

@@ -6,6 +6,7 @@ import "std:math" { quotient }
 import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
+import "../ir/relations" { wordTest? }
 import "../ir/verify" { immediate }
 import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
 import "./predicates" { accumulator, incoming, pairable }
@@ -1092,15 +1093,7 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
       line(mut m, `msub ${reg(dst)}, x16, ${reg(b)}, ${reg(a)}`)
     end
   else
-    const code = comparison(op)
-
-    emit(mut m, 0xeb00001f + b * 65536 + a * 32)
-    emit(mut m, 0x9a9f07e0 + bitXor(code, 1) * 4096 + dst)
-
-    if m.listing
-      line(mut m, `cmp ${reg(a)}, ${reg(b)}`)
-      line(mut m, `cset ${reg(dst)}, ${ccName(code)}`)
-    end
+    fail("BLAST_CODEGEN Unknown Arm64 operation " + op + ".")
   end
 end
 
@@ -1345,6 +1338,15 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       if next !== step.otherwise
         jump(mut m, step.otherwise)
       end
+    end
+  else if wordTest?(op)
+    const code = comparison(op)
+
+    compare(mut m, step)
+    emit(mut m, 0x9a9f07e0 + bitXor(code, 1) * 4096 + dst)
+
+    if m.listing
+      line(mut m, `cset ${reg(dst)}, ${ccName(code)}`)
     end
   else if op === "select"
     const test = read(mut m, args[0], 0)

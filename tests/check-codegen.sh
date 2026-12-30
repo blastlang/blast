@@ -9,12 +9,25 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 40 assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 42 assertion-based mutation checks passed.'
+
+./blast test tests/compiler/choices.blast
+./blast tests/compiler/choices.blast > "$work/observed"
+printf '%s\n' '[0,1,-200,100]' '[false,true]' '[1.5,0.5]' | cmp - "$work/observed"
+./blast emit tests/compiler/choices.blast > "$work/choices"
+awk '
+  /^func blast_f/ { inside=1; functions++ }
+  /^end$/ { inside=0 }
+  inside && $1=="branch" { branches++ }
+  inside && $3=="select" { choices++ }
+  inside && ($3=="eq" || $3=="ne" || $3=="sge") { tests++ }
+  END { if (functions!=4 || branches || choices!=2 || tests!=2) exit 1 }
+' "$work/choices" || { cat "$work/choices" >&2; exit 1; }
 
 ./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
 for value in true false; do

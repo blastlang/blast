@@ -4830,6 +4830,9 @@ func choose(mut s: State, hint: text, data: text)
   slot(mut s)
 
   const result = s.reg
+  const condition = s.result.code
+  const start = s.body.steps.length
+  const slots = s.body.slots.length
   const proof = s.result.proof
   const before = s.known
 
@@ -4837,6 +4840,8 @@ func choose(mut s: State, hint: text, data: text)
   mark(mut s, yes)
 
   s.known = given(before, proof, true)
+
+  const yesStart = s.body.steps.length
 
   // A bare [] can borrow its type from either arm. Delay only that
   // literal so the selected arm alone allocates a list or a table.
@@ -4857,12 +4862,15 @@ func choose(mut s: State, hint: text, data: text)
   end
 
   const left = s.result
+  const ready = s.body.steps.length === yesStart
 
   jump(mut s, "keepYes" + tag)
   need(mut s.src.cursor, ":")
   mark(mut s, no)
 
   s.known = given(before, proof, false)
+
+  const noStart = s.body.steps.length
 
   let context = caseHint(s, hint, left.kind)
 
@@ -4882,6 +4890,29 @@ func choose(mut s: State, hint: text, data: text)
   end
 
   const kind = deferred ? right.kind : branchType(left.kind, right.kind, hint)
+
+  // With no work in either arm, both values are already available.
+  // Replace the branch, two labels and jump with a single word choice.
+  if ready && s.body.steps.length === noStart && s.body.slots.length === slots &&
+    left.kind === kind && right.kind === kind && (kind === "int" || kind === "float" || kind === "bool")
+    while s.body.steps.length > start
+      mut s.body.steps.dropLast()
+    end
+
+    mut s.body.slots.dropLast()
+
+    if left.code === "1" && right.code === "0"
+      instruction(mut s, "ne", [condition, "0"])
+    else if left.code === "0" && right.code === "1"
+      instruction(mut s, "eq", [condition, "0"])
+    else
+      instruction(mut s, "select", [condition, left.code, right.code])
+    end
+
+    s.result = value(kind, s.reg)
+
+    return
+  end
 
   promote(mut s, kind)
   requireType(t, s.result.kind, kind)

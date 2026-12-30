@@ -2,6 +2,7 @@ import "std:collections" { stack }
 import "std:text" { startsWith }
 
 import "./program" { Data, Instruction, Routine, Unit, emptyUnit, routine }
+import "./relations" { wordTest? }
 import "./folding" { constantWord, identity, unaryWord }
 import "./fractions" { Fractions, fractions }
 import "./verify" { immediate, verify }
@@ -166,8 +167,7 @@ func knownWord(op: text, left: text, right: text): text
     return integerResult(op, left, right)
   end
 
-  if op !== "eq" && op !== "ne" && op !== "slt" && op !== "sle" && op !== "sgt" &&
-    op !== "sge" && op !== "ult" && op !== "ugt"
+  if !wordTest?(op)
     return ""
   end
 
@@ -325,6 +325,16 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
         continue
       end
     else if step.args.length === 2 && !step.result.empty?
+      if step.op === "ne" && step.args[1] === "0" && !result.steps.empty?
+        const prior = result.steps[result.steps.length - 1]
+
+        if prior.result === step.args[0] && wordTest?(prior.op)
+          mut aliases.setAt(step.result, prior.result)
+
+          continue
+        end
+      end
+
       const word = knownWord(step.op, step.args[0], step.args[1])
 
       if !word.empty?
