@@ -1,0 +1,213 @@
+import "std:internal" { zeroFloats }
+
+// Dimensions and coordinates are ordered from the outermost axis to
+// the contiguous axis. A scalar has one value and no axes.
+export type Tensor<T>
+  private axes: int[]
+  private data: T[]
+
+  func rank(): int
+    return this.axes.length
+  end
+
+  func shape(): int[]
+    return this.axes
+  end
+
+  func size(): int
+    return this.data.length
+  end
+
+  func values(): T[]
+    return this.data
+  end
+
+  func reshape(shape: int[]): Tensor<T>
+    return tensor(shape, this.data)
+  end
+
+  func at(indices: int[]): T
+    if indices.length !== this.axes.length
+      throw "Expected one coordinate per axis."
+    end
+
+    let offset = 0
+
+    for i in indices
+      const index = indices[i]
+
+      if index < 0 || index >= this.axes[i]
+        throw `Coordinate ${index} is outside axis ${i}.`
+      end
+
+      offset = offset * this.axes[i] + index
+    end
+
+    return this.data[offset]
+  end
+end
+
+export func tensor<T>(shape: int[], values: T[]): Tensor<T>
+  let count = 1
+
+  for width of shape
+    if width < 1
+      throw "A tensor needs positive dimensions."
+    end
+
+    count *= width
+  end
+
+  if count !== values.length
+    throw `Expected ${count} values for this shape, received ${values.length}.`
+  end
+
+  return {axes: shape, data: values}
+end
+
+export enum Activation
+  linear
+  relu
+end
+
+export type Dense
+  private inputs: int
+  private outputs: int
+  private weights: float[]
+  private bias: float[]
+  private activation: Activation
+end
+
+// Each output has a contiguous row of weights and one bias.
+export func dense(weights: Tensor<float>, bias: Tensor<float>, activation: Activation): Dense
+  if weights.rank() !== 2 || bias.rank() !== 1
+    throw "Expected a matrix of weights and a vector of biases."
+  end
+
+  const axes = weights.shape()
+
+  if axes[0] !== bias.size()
+    throw "Expected one bias per output."
+  end
+
+  return Dense(
+    inputs: axes[1], outputs: axes[0], weights: weights.values(), bias: bias.values(), activation
+  )
+end
+
+func evaluate(layer: Dense, input: float[], rows: int): float[]
+  const width = layer.inputs
+  const count = layer.outputs
+  const weights = layer.weights
+  const bias = layer.bias
+  const rectify = layer.activation === Activation.relu
+
+  let result = zeroFloats(rows * count)
+
+  for row of 0..<rows
+    const start = row * width
+
+    for column of 0..<count
+      const base = column * width
+
+      let sum = bias[column]
+
+      for k of 0..<width
+        sum += input[start + k] * weights[base + k]
+      end
+
+      result[row * count + column] = rectify && sum < 0f ? 0f : sum
+    end
+  end
+
+  return result
+end
+
+export type InferencePlan
+  parameterBytes: int
+  inputBytes: int
+  outputBytes: int
+  peakBytes: int
+
+  func fits?(limit: int)
+    return this.peakBytes <= limit
+  end
+end
+
+export type Network
+  private layers: Dense[]
+
+  func plan(batch: int): InferencePlan
+    if batch < 1
+      throw "A prediction needs at least one row."
+    end
+
+    const input = 8 * batch * this.layers[0].inputs
+
+    let parameters = 0
+    let previous = 0
+    let peak = 0
+
+    // The caller retains the input. Each step keeps the previous result
+    // while building the next, then releases its reference to the old one.
+    for layer of this.layers
+      const next = 8 * batch * layer.outputs
+
+      parameters += 8 * (layer.weights.length + layer.bias.length)
+
+      if previous + next > peak
+        peak = previous + next
+      end
+
+      previous = next
+    end
+
+    return InferencePlan(
+      parameterBytes: parameters, inputBytes: input, outputBytes: previous,
+      peakBytes: parameters + input + peak
+    )
+  end
+
+  func predict(input: Tensor<float>, limit: int): Tensor<float>
+    const axes = input.shape()
+
+    if axes.length !== 2 || axes[1] !== this.layers[0].inputs
+      throw "Expected one row of input features per observation."
+    end
+
+    const batch = axes[0]
+    const plan = this.plan(batch)
+
+    if !plan.fits?(limit)
+      throw `Inference needs ${plan.peakBytes} bytes of tensor data, limit is ${limit}.`
+    end
+
+    let values = input.values()
+
+    for layer of this.layers
+      values = evaluate(layer, values, batch)
+    end
+
+    const outputs = this.layers[this.layers.length - 1].outputs
+
+    return tensor([batch, outputs], values)
+  end
+end
+
+export func network(layers: Dense[]): Network
+  if layers.empty?
+    throw "A network needs at least one layer."
+  end
+
+  let width = layers[0].inputs
+
+  for layer of layers
+    if layer.inputs !== width
+      throw "Adjacent layer sizes do not match."
+    end
+
+    width = layer.outputs
+  end
+
+  return Network(layers)
+end

@@ -1,4 +1,4 @@
-import "std:perf" { heapAllocs }
+import "std:perf" { heapAllocs, managedBytes }
 import "std:thread" { threadId }
 
 func total(n: int): int
@@ -123,6 +123,47 @@ test "a direct loop and a sum allocate no collection" do
   expect(answer).toEqual(500500)
   expect(folded).toEqual(500500)
   expect(allocated).toEqual(0)
+end
+
+func checkedItem(i: int): text
+  if i < 0
+    throw "negative"
+  end
+
+  return text(i)
+end
+
+test "range maps reserve modest results once and still fail in source order" do
+  const before = heapAllocs()
+  const exact = (-65_536..<65_536).map { |i| i }
+  const after = heapAllocs()
+  const larger = (0..131_072).map { |i| i }
+
+  expect(after - before).toEqual(1)
+  expect(exact.length).toEqual(131_072)
+  expect(exact[131_071]).toEqual(65_535)
+  expect(larger.length).toEqual(131_073)
+  expect(larger[131_072]).toEqual(131_072)
+
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const start = managedBytes()
+
+  for range of [low..high, low..<high, -1..3]
+    let failure = ""
+
+    try
+      const labels = range.map { |i| checkedItem(i) }
+
+      failure = text(labels.length)
+    catch error
+      failure = error.message
+    end
+
+    expect(failure).toEqual("negative")
+  end
+
+  expect(managedBytes() - start).toEqual(0)
 end
 
 func visit(start: int, stop: int)

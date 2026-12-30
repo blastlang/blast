@@ -1,0 +1,87 @@
+import "./display" { display }
+
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:perf" { managedBytes, peakManagedBytes }
+import "std:tensor" { tensor }
+import "std:text" { byteAt }
+
+// Compare the bars directly. Each class earns a point for every match,
+// including a dark bar. The classifier uses neither strings nor this rule.
+const reference = [
+  "1111110", "0110000", "1101101", "1111001", "0110011",
+  "1011011", "1011111", "1110000", "1111111", "1111011"
+]
+
+const batch = args.empty? ? 128 : int(args[0])
+
+if batch !== 128 && batch !== 8192
+  fail("Use either 128 or 8192 rows.")
+end
+
+const limit = batch === 128 ? 33_840 : 2_033_712
+const model = display()
+const plan = model.plan(batch)
+
+if plan.peakBytes !== limit || plan.parameterBytes !== 2096 ||
+  plan.inputBytes !== batch * 56 || plan.outputBytes !== batch * 80
+  fail("Incorrect tensor storage plan.")
+end
+
+const divisors = [64, 32, 16, 8, 4, 2, 1]
+const data = (0..<(batch * 7)).map { |i| float(quotient(quotient(i, 7), divisors[i % 7]) % 2) }
+const input = tensor([batch, 7], data)
+const start = managedBytes()
+
+let refused = ""
+
+try
+  const unexpected = model.predict(input, limit - 1)
+
+  refused = text(unexpected.size())
+catch error
+  refused = error.message
+end
+
+if refused !== `Inference needs ${limit} bytes of tensor data, limit is ${limit - 1}.`
+  fail("Expected an exact budget refusal.")
+end
+
+const afterRefusal = managedBytes()
+const peakAfterRefusal = peakManagedBytes()
+const scores = model.predict(input, limit)
+const after = managedBytes()
+const high = peakManagedBytes()
+
+if scores.shape() !== [batch, 10] || after - afterRefusal !== plan.outputBytes + 131
+  fail("An output shape or retained buffer changed.")
+end
+
+if peakAfterRefusal >= start + plan.outputBytes || high > limit + 16_384 || high < limit
+  fail(`Unexpected managed peak ${high}, admission peak ${peakAfterRefusal}.`)
+end
+
+const values = scores.values()
+
+for row of 0..<batch
+  for digit in reference
+    let matches = 0
+    let bits = row % 128
+
+    for bar of 0..<7
+      if byteAt(reference[digit], 6 - bar) === 48 + bits % 2
+        matches += 1
+      end
+
+      bits = quotient(bits, 2)
+    end
+
+    const actual = values[row * 10 + digit]
+
+    if actual !== float(matches)
+      fail(`Row ${row}, digit ${digit}, expected ${matches}, got ${actual}.`)
+    end
+  end
+end
+
+printJSON({batch, scores: values.length, limit, start, peakAfterRefusal, after, high})

@@ -75,6 +75,7 @@ Coming from TypeScript? [Write your first Blast program](docs/TYPESCRIPT.md) usi
 | [Undo and redo](examples/history.blast) | Run `./blast test --mutate examples/history.blast` to check that editing a copy preserves the original history. |
 | [Fit a line](examples/fit.blast) | Run `./blast examples/fit.blast` to fit four readings, predict the next value and handle a missing model. |
 | [Calibrate from a file](examples/calibration.blast) | Read pairs of measurements and check [a fitted line and its uncertainty](docs/STATISTICS.md). |
+| [Read a digital display](examples/digits.blast) | Run [batched inference](docs/TENSORS.md) with a tensor budget and keep tied predictions. |
 | [Read a file](docs/FILES.md) | Run `./blast examples/read.blast compiler/dependencies.toml`. Try JSON, YAML, XML, delimited data, documents or spreadsheets. |
 | [Load on first use](docs/SYNTAX.md#lazy-values) | Run `./blast examples/lazy.blast` with no arguments, then try a price file and several items. |
 | [Values and methods](examples/player.blast) | Edit a copy with `mut`. The original score stays at 100. |

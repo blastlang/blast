@@ -16,6 +16,7 @@
 | Extract structured data, documents and spreadsheets | [Files](FILES.md) |
 | Schedule a local event or resolve a repeated hour | [Dates, clocks and time zones](CALENDAR.md) |
 | Calibrate a model and verify its estimates | [Fit a line to observations](STATISTICS.md) |
+| Read digits and set an inference budget | [Typed tensors and dense networks](TENSORS.md) |
 | Work with text, numbers and other built-in operations | [Standard library](../library/README.md) |
 | Create a project or share a package | [Projects and workspaces](WORKSPACES.md) |
 | Build a timing app and change a race rule | [Independent project trial](PROJECT-TRIAL.md) |

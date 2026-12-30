@@ -1,0 +1,147 @@
+import "std:perf" { liveObjects, managedBytes, peakManagedBytes }
+import "std:tensor" { Activation, Network, Tensor, dense, network, tensor }
+
+func failure(operation: () => int): text
+  try
+    return text(operation())
+  catch error
+    return error.code
+  end
+end
+
+func single(): Network
+  const weights = tensor([2, 2], [2f, -1f, 1f, 3f])
+  const bias = tensor([2], [1f, -2f])
+
+  return network([dense(weights, bias, Activation.linear)])
+end
+
+async func infer(model: Network, input: Tensor<float>, budget: int): Tensor<float>
+  return model.predict(input, budget)
+end
+
+test "coordinates are row major and reshape preserves value semantics" do
+  let data = ["a", "b", "c", "d", "e", "f"]
+  let shape = [2, 3]
+
+  const matrix = tensor(shape, data)
+  const other = matrix.reshape([3, 1, 2])
+
+  data[1] = "edit"
+  shape[0] = 7
+
+  let view = matrix.values()
+
+  view[3] = "edit"
+
+  expect(matrix.rank()).toEqual(2)
+  expect(matrix.shape()).toEqual([2, 3])
+  expect(matrix.at([1, 0])).toEqual("d")
+  expect(other.at([0, 0, 1])).toEqual("b")
+  expect(other.at([2, 0, 1])).toEqual("f")
+  expect(tensor([], [42]).at([])).toEqual(42)
+end
+
+test "shape and coordinate errors do not alias the next row" do
+  const m = tensor([2, 2], [1, 2, 3, 4])
+
+  expect(failure { || m.at([0, 2]) }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.at([1, -1]) }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.at([1]) }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.reshape([3]).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.reshape([2, 0]).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.reshape([-2, -2]).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || m.reshape([0x7fff_ffff_ffff_ffff, 2]).size() }).toEqual("BLAST_OVERFLOW")
+end
+
+test "a linear layer keeps signed scores and validates its input and memory" do
+  const model = single()
+  const input = tensor([2, 2], [1f, 2f, -3f, 4f])
+  const plan = model.plan(2)
+
+  expect(plan.parameterBytes).toEqual(48)
+  expect(plan.inputBytes).toEqual(32)
+  expect(plan.outputBytes).toEqual(32)
+  expect(plan.peakBytes).toEqual(112)
+  expect(plan.fits?(111)).toEqual(false)
+  expect(plan.fits?(112)).toEqual(true)
+  expect(model.predict(input, 112).values()).toEqual([1f, 5f, -9f, 7f])
+  expect(failure { || model.predict(input, 111).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || model.predict(input.reshape([4]), 112).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || model.predict(input.reshape([4, 1]), 112).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || model.plan(0).peakBytes }).toEqual("BLAST_FAILURE")
+  expect(failure { || model.plan(0x7fff_ffff_ffff_ffff).peakBytes }).toEqual("BLAST_OVERFLOW")
+end
+
+test "invalid layers are rejected while assembling a model" do
+  const w = tensor([1, 2], [1f, 2f])
+  const b = tensor([1], [1f])
+  const layer = dense(w, b, Activation.linear)
+
+  expect(failure { || network([]).plan(1).peakBytes }).toEqual("BLAST_FAILURE")
+  expect(failure { || network([layer, layer]).plan(1).peakBytes }).toEqual("BLAST_FAILURE")
+
+  expect(failure { || network([dense(b, b, Activation.relu)]).plan(1).peakBytes })
+    .toEqual("BLAST_FAILURE")
+
+  expect(failure { || network([dense(w, w.reshape([2]), Activation.relu)]).plan(1).peakBytes })
+    .toEqual("BLAST_FAILURE")
+end
+
+test "a three-layer network reserves the largest pair of adjacent outputs" do
+  const first = dense(tensor([2, 1], [-1f, 2f]), tensor([2], [1f, -1f]), Activation.relu)
+  const second = dense(tensor([2, 2], [1f, 1f, 1f, -1f]), tensor([2], [1f, 0f]), Activation.linear)
+  const last = dense(tensor([1, 2], [1f, -1f]), tensor([1], [-1f]), Activation.linear)
+  const model = network([first, second, last])
+  const input = tensor([2, 1], [-1f, 2f])
+
+  expect(model.plan(2).peakBytes).toEqual(184)
+  expect(model.predict(input, 184).values()).toEqual([0f, 6f])
+end
+
+test "a refused prediction does no arithmetic on the input" do
+  const model = single()
+  const huge = tensor([1, 2], [1e308f, 1f])
+
+  expect(failure { || model.predict(huge, 79).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || model.predict(huge, 80).size() }).toEqual("BLAST_OVERFLOW")
+end
+
+test "concurrent successes and refusals release all intermediate buffers" do
+  const model = single()
+  const input = tensor([1, 2], [-3f, 4f])
+  const live = liveObjects()
+  const before = managedBytes()
+
+  for i of 0..<48
+    const [ok, bad] = await parallel.settled(infer(model, input, 80), infer(model, input, 79))
+
+    expect(ok.value().values()).toEqual([-9f, 7f])
+    expect(bad.failure?).toEqual(true)
+  end
+
+  expect(managedBytes() - before).toEqual(0)
+  expect(liveObjects() - live).toEqual(0)
+  expect(peakManagedBytes() > before).toEqual(true)
+end
+
+test "managed storage tracks element width, growth and copied buffers" do
+  const start = managedBytes()
+
+  let data = (0..<32).map { |i| i }
+
+  const original = data
+  const after = managedBytes()
+
+  expect(after - start).toEqual(32 + 32 * 8 + 1)
+
+  data[0] = 10
+
+  expect(managedBytes() - after).toEqual(32 + 32 * 8 + 1)
+
+  mut data.push(32)
+
+  expect(managedBytes() - after).toEqual(32 + 72 * 8 + 1)
+  expect(original[0]).toEqual(0)
+  expect(data[0]).toEqual(10)
+end

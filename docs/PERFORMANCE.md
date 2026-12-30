@@ -1,5 +1,20 @@
 # Measuring Blast performance
 
+## Managed storage
+
+Import `managedBytes` and `peakManagedBytes` from `std:perf` to observe the bytes requested for live managed buffers and their high-water mark since startup. Each buffer includes its 32-byte header, element capacity and one trailing byte. Only the last owner releases the storage. Growing a buffer adds the difference in capacity. A copy adds the entire new buffer. A static literal outside the managed heap contributes zero. Allocator bookkeeping, temporary storage inside reallocations, stacks, external libraries and OS resources are outside these counters.
+
+The compiler enables accounting for tests, for programs that read the counters and for builds with `BLAST_MEMORY_AUDIT=1`. The counters are process-wide. Read them after joining workers if you need a stable value. Counting adds work to allocations and releases. Use a separate build to assess timings without accounting.
+
+The [display reader check](TENSORS.md#verify-every-score) ran with the row count supplied as a command-line argument on an Apple M4 Max, macOS 27.2.1 arm64. Blast generated native code with memory accounting enabled and Apple Clang 21 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Five fresh processes per batch ran under `/usr/bin/time -l`. These are storage observations, with no elapsed-time measurement.
+
+| Rows | Logical tensor peak | Managed peak through prediction | Mean process peak RSS | Largest process peak RSS |
+|---:|---:|---:|---:|---:|
+| 128 | 33,840 B | 36,055 B | 2,031,616 B | 2,031,616 B |
+| 8,192 | 2,033,712 B | 2,035,928 B | 4,099,276.8 B | 4,112,384 B |
+
+The managed peak was identical across all five runs of each size. RSS covers the whole process, including setup and validation. A process may retain memory after the last managed owner drops it.
+
 ## Sensor classification
 
 ```sh

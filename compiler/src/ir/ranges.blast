@@ -9,20 +9,64 @@ export type Walk
   current: text = ""
 end
 
-// Snapshot the bounds before the first iteration. A sequential walk
+// With recovery enabled, take() follows a new range with two instructions
+// that register the owner. Only remove the exact trailing registration
+// for this range. A saved range or an intervening use keeps its owner.
+func literalCall(s: State, source: Value): int
+  if !source.owned
+    return -1
+  end
+
+  let index = s.body.steps.length - 1
+
+  if s.roots.has(source.code)
+    const root = s.roots[source.code]
+
+    if index < 2 || root !== s.roots.length - 1
+      return -1
+    end
+
+    const address = s.body.steps[index - 1]
+    const write = s.body.steps[index]
+
+    if address.op !== "offset" || address.args !== ["roots", text(root)] ||
+      write.op !== "store" || write.args !== [address.result, source.code]
+      return -1
+    end
+
+    index -= 2
+  end
+
+  if index < 0
+    return -1
+  end
+
+  const call = s.body.steps[index]
+
+  return call.op === "call" &&
+    call.target === "rt_range" &&
+    call.result === source.code ? index : -1
+end
+
+// Evaluate both bounds once before the first iteration. A sequential walk
 // can stop early even when the full count would overflow.
 export func rangeBounds(mut s: State, mut walk: Walk, source: Value)
-  // A literal consumed immediately by a loop needs no record. The inputs
-  // have already been evaluated once in source order. An intervening
-  // ownership operation, including a recovery root, prevents this elision.
-  const last = s.body.steps[s.body.steps.length - 1]
+  const index = literalCall(s, source)
 
-  if source.owned && last.op === "call" && last.target === "rt_range" && last.result === source.code
+  if index >= 0
+    const last = s.body.steps[index]
+
     walk.first = last.args[2]
     walk.stop = last.args[3]
     walk.inclusive = last.args[4]
 
-    mut s.body.steps.dropLast()
+    if s.roots.has(source.code)
+      mut s.roots.remove(source.code)
+    end
+
+    while s.body.steps.length > index
+      mut s.body.steps.dropLast()
+    end
   else
     invoke(mut s, "bl_get", [source.code, "0"])
 

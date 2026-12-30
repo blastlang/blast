@@ -1,0 +1,44 @@
+import "std:bits" { bitAnd, shiftLeft }
+import "std:tensor" { Activation, Network, dense, network, tensor }
+
+export func display(): Network
+  // Read seven bars clockwise from the top, with the middle bar last.
+  const digits = [
+    0b1111110, 0b0110000, 0b1101101, 0b1111001, 0b0110011,
+    0b1011011, 0b1011111, 0b1110000, 0b1111111, 0b1111011
+  ]
+
+  // Give each bar two channels. A bright bar activates the first and
+  // a dark one activates the second. Half brightness activates neither.
+  let channels: float[] = []
+  let offsets: float[] = []
+
+  for sign of [1f, -1f]
+    for bar of 0..<7
+      mut offsets.push(-sign)
+
+      for i of 0..<7
+        mut channels.push(i === bar ? 2f * sign : 0f)
+      end
+    end
+  end
+
+  let scores: float[] = []
+
+  for mask of digits
+    for bright of [true, false]
+      for i of 0..<7
+        const lit = bitAnd(mask, shiftLeft(1, 6 - i)) !== 0
+
+        mut scores.push(lit === bright ? 1f : 0f)
+      end
+    end
+  end
+
+  const zeros = digits.map { |digit| 0f }
+
+  return network([
+    dense(tensor([14, 7], channels), tensor([14], offsets), Activation.relu),
+    dense(tensor([10, 14], scores), tensor([10], zeros), Activation.linear)
+  ])
+end

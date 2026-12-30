@@ -8,6 +8,7 @@ typedef struct {
 } Buffer;
 
 static _Atomic Word allocations, copies, live;
+static _Atomic Word held_bytes, peak_bytes;
 
 static inline Buffer *buffer(Word value) {
   return (Buffer *)(intptr_t)value;
@@ -20,6 +21,19 @@ static inline void count(_Atomic Word *counter, Word change) {
 Word rt_heapAllocs(SITE) { return atomic_load_explicit(&allocations, memory_order_relaxed); }
 Word rt_bufferCopies(SITE) { return atomic_load_explicit(&copies, memory_order_relaxed); }
 Word rt_liveObjects(SITE) { return atomic_load_explicit(&live, memory_order_relaxed); }
+Word rt_managedBytes(SITE) { return atomic_load_explicit(&held_bytes, memory_order_relaxed); }
+Word rt_peakManagedBytes(SITE) { return atomic_load_explicit(&peak_bytes, memory_order_relaxed); }
+
+// Count requested storage including spare capacity, header and terminator.
+// Reallocations change the current size by the difference in capacity.
+static void added_bytes(Word bytes) {
+  Word current = atomic_fetch_add_explicit(&held_bytes, bytes, memory_order_relaxed) + bytes;
+  Word peak = atomic_load_explicit(&peak_bytes, memory_order_relaxed);
+
+  while (current > peak &&
+         !atomic_compare_exchange_weak_explicit(&peak_bytes, &peak, current,
+                                                memory_order_relaxed, memory_order_relaxed)) {}
+}
 
 Word rt_blackBox(SITE, Word input) {
   __asm__ volatile ("" : "+r"(input) :: "memory");
@@ -36,7 +50,7 @@ static _Noreturn void no_memory(void) {
 Word bl_finish(void) {
   stop_workers();
 
-  if (audit && atomic_load(&live) != 0) {
+  if (audit && (atomic_load(&live) != 0 || atomic_load(&held_bytes) != 0)) {
     static const char error[] = "BLAST_MEMORY live objects\n";
 
     (void)write(2, error, sizeof(error) - 1);
@@ -69,9 +83,33 @@ Word bl_new(Word layout, Word length) {
 
   count(&live, 1);
   count(&allocations, 1);
+  if (audit) added_bytes((Word)(sizeof(*b) + n + 1));
   *b = (Buffer){1, length, length, layout};
   ((Byte *)(b + 1))[n] = 0;
   return WORD(b);
+}
+
+Word bl_zero_floats(SITE, Word length) {
+  if (length < 0) FAIL(1);
+
+  Word result = bl_new(0, length);
+
+  memset(PTR(bl_data(result)), 0, byte_count(0, length));
+  return result;
+}
+
+// A sequential map can throw on its first item even when the full count
+// exceeds a signed word. Reserve at most 1 MiB up front. Larger ranges
+// grow as elements arrive, without evaluating an overflowing length.
+Word bl_map_range(Word layout, Word first, Word stop, Word inclusive) {
+  UWord span = (UWord)stop - (UWord)first;
+  UWord extra = inclusive != 0;
+  UWord limit = (1U << 20) / sizeof(Word);
+  Word capacity = stop >= first && span <= limit - extra ? (Word)(span + extra) : 0;
+  Word result = bl_new(layout, capacity);
+
+  buffer(result)->length = 0;
+  return result;
 }
 
 static bool owned(Word layout, Word index) {
@@ -104,6 +142,12 @@ static Buffer *release_to(Buffer *pending, Word value) {
   Word prior = threaded ? __atomic_fetch_sub(&b->owners, 1, __ATOMIC_ACQ_REL) : b->owners--;
 
   if (prior != 1) return pending;
+
+  if (audit) {
+    Word size = (Word)(sizeof(*b) + byte_count(b->layout, b->capacity) + 1);
+
+    atomic_fetch_sub_explicit(&held_bytes, size, memory_order_relaxed);
+  }
 
   b->capacity = WORD(pending);
   return b;
@@ -158,6 +202,7 @@ Word bl_reserve(Word address, Word extra) {
     if (!b) no_memory();
 
     count(&allocations, 1);
+    if (audit) added_bytes((Word)byte_count(layout, next - capacity));
     b->capacity = next;
     *slot = WORD(b);
     return *slot;

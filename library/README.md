@@ -28,6 +28,7 @@ This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) 
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:statistics` | `mean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Estimate a line and its standard errors](../docs/STATISTICS.md) from pairs of floating-point measurements. |
+| `std:tensor` | `Tensor<T>`, `tensor`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Check shapes and run batched predictions](../docs/TENSORS.md) with an explicit budget for tensor data. |
 | `std:bits` | `bitAnd`, `bitOr`, `bitXor`, `shiftLeft`, `shiftRight`, `floatBits`, `floatFromBits` | Operate on 64 bits. Right shifts fill with zero. Shift counts must be 0 through 63. |
 | `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
@@ -36,7 +37,7 @@ This prints `hello · world · Blast`. See [language syntax](../docs/SYNTAX.md) 
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
 | `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
 | `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep` | Read the wall clock in whole seconds or measure elapsed time in nanoseconds. `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
-| `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `blackBox` | Measure runtime operations and keep an integer visible to an optimized benchmark. See [measurement limits](../docs/PERFORMANCE.md). |
+| `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `managedBytes`, `peakManagedBytes`, `blackBox` | Measure [managed storage](../docs/PERFORMANCE.md#managed-storage) and keep an integer visible to an optimized benchmark. |
 | `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | SHA-256 is available in the standard runtime. The remaining operations use an [OpenSSL provider](../docs/CRYPTOGRAPHY.md). |
 
 Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.

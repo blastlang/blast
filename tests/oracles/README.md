@@ -18,6 +18,10 @@ Import cases mark the cursor with `|` and list expected public names and edits. 
 
 The [source checks](../check-source.sh) try each collection expression from the [TypeScript guide](../../docs/TYPESCRIPT.md#translate-a-familiar-expression) in a separate program. The [translation test](typescript.blast) applies the compiler's suggested edit using its UTF-16 offsets and compares the result with the Blast column. It then runs the corrected expressions together with the guide's import and list declaration. The sample data includes active and inactive items, a missing ID and an empty order.
 
+## Display reader
+
+The [tensor checks](../check-tensor.sh) place [the digit model](../../examples/display.blast) beside [tensor.blast](tensor.blast). The checker counts matching positions in fixed strings, compares every score for all 128 binary patterns and repeats the batch 64 times in one prediction. Changing a digit in the model must fail on the first incorrect score. The memory checks cover logical inputs, outputs and simultaneous layer storage, with a separate observation of allocated buffers.
+
 ## Lap scores
 
 [The lap checks](../check-laps.sh) place [the scoring module](../../examples/scoring.blast) beside [laps.blast](laps.blast) in a temporary directory. The candidate adds a penalty. The checker reduces the remaining time separately for every cone count. The optional full pass checks 3,600,000,000 integer input pairs.
