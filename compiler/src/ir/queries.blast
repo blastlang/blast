@@ -12,7 +12,7 @@ import "./builder" {
 import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
 import "./ranges" { Walk, prepareRange, rangeHead, rangePosition, rangeStep }
-import "./tables" { replaceValues }
+import "./tables" { column, replaceValues }
 
 export type Query
   name: text
@@ -24,6 +24,7 @@ export type Query
   result: text = ""
   size: text = ""
   score: text = ""
+  seen: text = ""
   found: text = ""
   index: text = ""
   item: text = ""
@@ -70,6 +71,18 @@ export func openQuery(mut s: State, mut q: Query, item: Token, key: Token)
   slot(mut s)
 
   q.result = s.reg
+
+  if q.name === "unique" && range
+    // Every integer in a range already has a distinct value.
+    q.name = "map"
+  else if q.name === "unique" && keys === ""
+    // The keys of the membership table are the result list.
+    q.seen = q.result
+  else if q.name === "unique" || q.name === "uniqueBy"
+    slot(mut s)
+
+    q.seen = s.reg
+  end
 
   slot(mut s)
 
@@ -118,7 +131,7 @@ export func openQuery(mut s: State, mut q: Query, item: Token, key: Token)
     bind(mut s, item, item.raw, kind, false, false, q.item)
   end
 
-  if keys !== "" && (key.raw !== "" || q.name === "select" || q.name === "compact")
+  if keys !== "" && (key.raw !== "" || q.name === "select" || q.name === "compact" || q.seen !== "")
     invoke(mut s, "bl_get", [base.code, "0"])
     invoke(mut s, "bl_slot", [s.reg, q.current])
 
@@ -145,6 +158,44 @@ func appendSelected(mut s: State, q: Query, item: text)
     op(mut s, "load", [q.key])
     effect(mut s, "bl_table_set", ["frame", s.location, q.result, s.reg, item, "0"])
   end
+end
+
+// A projection is evaluated once, even for duplicates. The original
+// row, including its table key, belongs to the first occurrence.
+func appendUnique(mut s: State, q: Query, key: Value): text
+  if opaque(key.kind)
+    requireKey(q.at, key.kind)
+  else if !validKey(key.kind)
+    if q.name === "unique"
+      complain(q.at, "BLAST_QUERY Use unique on text or int values, or choose a key with uniqueBy.")
+    end
+
+    complain(q.at, "BLAST_QUERY A uniqueBy block must return a text or int key.")
+  end
+
+  const entry = ["frame", s.location, q.seen, key.code, "1", "0"]
+
+  if q.seen === q.result
+    effect(mut s, "bl_table_set", entry)
+
+    return tableType("bool", key.kind)
+  end
+
+  const next = "duplicate" + q.tag
+  const fresh = "distinct" + q.tag
+
+  op(mut s, "load", [q.seen])
+  invoke(mut s, "bl_table_has", [s.reg, key.code])
+  branchTo(mut s, s.reg, next, fresh)
+  mark(mut s, fresh)
+  effect(mut s, "bl_table_set", entry)
+  op(mut s, "load", [q.item])
+  appendSelected(mut s, q, s.reg)
+  jump(mut s, next)
+  mark(mut s, next)
+  drop(mut s, key)
+
+  return q.source.kind === "Range" ? "int[]" : q.source.kind
 end
 
 // An optional scalar is boxed. Test the address before unwrapping so
@@ -427,6 +478,10 @@ export func closeQuery(mut s: State, q: Query)
     const groups = appendGroup(mut s, q, item)
 
     kind = groups
+  else if q.seen !== ""
+    const distinct = appendUnique(mut s, q, item)
+
+    kind = distinct
   else if q.name === "compact" || q.name === "filterMap"
     const presentItems = appendPresent(mut s, q, item)
 
@@ -503,6 +558,12 @@ export func closeQuery(mut s: State, q: Query)
   mark(mut s, "beginQuery" + q.tag)
   initialize(mut s, q, kind)
 
+  if q.seen !== "" && q.seen !== q.result
+    invoke(mut s, "bl_table_new", [managed(item.kind) ? "1" : "0", "0"])
+    store(mut s, q.seen, s.reg)
+    watchSlot(mut s, q.seen)
+  end
+
   if q.score !== ""
     store(mut s, q.score, "0")
     store(mut s, q.found, "0")
@@ -516,6 +577,11 @@ export func closeQuery(mut s: State, q: Query)
 
   jump(mut s, "query" + q.tag)
   mark(mut s, "doneQuery" + q.tag)
+
+  if q.seen !== "" && q.seen !== q.result
+    forget(mut s, q.seen)
+    releaseAt(mut s, q.seen)
+  end
 
   if q.score !== ""
     finishBest(mut s, q, item.kind)
@@ -535,4 +601,8 @@ export func closeQuery(mut s: State, q: Query)
 
   op(mut s, "load", [q.result])
   take(mut s, kind, s.reg)
+
+  if q.seen === q.result
+    column(mut s, s.result, true)
+  end
 end

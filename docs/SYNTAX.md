@@ -574,6 +574,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.get(i)`, `items.first`, `items.last` | Optional value for a list, range or text. `items[i]` requires a valid index. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
+| `items.unique`, `items.uniqueBy { \|x\| x.id }` | Keep the [first item for each key](#keeping-distinct-items) in input order. |
 | `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
 | `table.mapValues { \|x, key\| label(x, key) }` | A table of results with the same keys in the same order. |
 | `items.groupBy { \|x\| x.customer }` | A table of lists, ordered by the first appearance of each text or integer key. |
@@ -632,6 +633,23 @@ The first step combines `2` and `3` to get `23`. The next two steps give `230` a
 Use `.sum` for a sum. Use `.reduce` when the next step needs the previous result. The starting value can have a different type from the items. Every step must return its type. On empty input, the starting value is the result, and the block never runs. A thrown error stops the reduction.
 
 You can reuse a function as in `digits.reduce(2, appendDigit)` or name the arguments as in `digits.reduce(initial: 2, combine: appendDigit)`. Give an untyped `nil` or `[]` a type through a variable or a result annotation. The [reduction tests](../tests/compiler/reductions.blast) include nested collections and captured values.
+
+### Keeping distinct items
+
+Use `.unique` for integers and text. Use `.uniqueBy` to choose an integer or text key for each item.
+
+```blast
+const names = ["Bea", "Jo", "BEA", "jo", "Bea"]
+const first = names.uniqueBy { |name| name.lowerASCII() }
+
+printJSON(names.unique)
+printJSON(first)
+printJSON(["r1": 7, "r2": 7, "r3": 9].unique)
+```
+
+This prints `["Bea","Jo","BEA","jo"]`, `["Bea","Jo"]` and `{"r1":7,"r3":9}`. The first spelling survives even when the block returns a lowercase key. A table keeps the original key of the first matching row. A range produces an integer list.
+
+The block runs once per item, including duplicates. It can take a second argument for the index or table key. You can also pass a function as in `jobs.uniqueBy(owner)`. A thrown error ends the walk. See the [tests](../tests/compiler/unique.blast) for records, nested lists and cleanup on error.
 
 ### Stable sorting
 

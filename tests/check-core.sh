@@ -13,6 +13,7 @@ for value in true false; do
   grep -Fq '"name":"zero?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/control.json"
 done
 ./blast test tests/compiler/reductions.blast
+./blast test tests/compiler/unique.blast
 ./blast test tests/compiler/sorting.blast
 
 # Change only the private sorting module. Each variant must compile, run

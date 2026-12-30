@@ -104,6 +104,10 @@ check_query_edit 'print([1, 2].some((n) => n > 0))' 'any? { |n| n > 0 }'
 check_query_edit 'print((1..3).every(n => n < 5))' 'all? { |n| n < 5 }'
 check_query_edit 'printJSON([1, 2].flatMap(n => [n, n + 1]))' 'flatMap { |n| [n, n + 1] }'
 check_query_edit 'printJSON([1].group_by { |n| n % 2 })' groupBy
+check_query_edit 'printJSON([1].unique())' unique
+check_query_edit 'printJSON([1].unique { |n| n % 2 })' uniqueBy
+check_query_edit 'printJSON([1].uniqueBy(n => n % 2))' 'uniqueBy { |n| n % 2 }'
+check_query_edit 'printJSON([1].unique { |n| n > 2 })' ''
 check_query_edit 'printJSON([1: 7].transform_values { |n| n + 1 })' mapValues
 check_query_edit 'printJSON([7].mapValues { |n| n + 1 })' map
 check_query_edit 'printJSON([1].flatMpa { |n| [n] })' flatMap

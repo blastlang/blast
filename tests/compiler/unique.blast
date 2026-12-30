@@ -1,0 +1,165 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+type Job
+  owner: text
+  tags: text[]
+end
+
+func jobs(): Job[]
+  return [
+    Job(owner: "North", tags: ["A"]),
+    Job(owner: "south", tags: ["B"]),
+    Job(owner: "north", tags: ["C"]),
+    Job(owner: "SOUTH", tags: ["D"])
+  ]
+end
+
+func owner(job: Job): text
+  return job.owner.lowerASCII()
+end
+
+func bucket(value: int, i: int): int
+  return i % 2
+end
+
+func byName(value: int, key: text): text
+  return key.lowerASCII()
+end
+
+func first<K: Key>(items: K[]): K[]
+  return items.unique
+end
+
+func earliest<T, K: Key>(rows: T[], key: (T) => K): T[]
+  return rows.uniqueBy(key)
+end
+
+test "the first instance keeps its position across the full key domain" do
+  const none: int[] = []
+  const names = ["", "a", "a\u0000b", "a", "é", "e\u0301", "", "a\u0000b"]
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(none.unique).toEqual([])
+  expect(first(names)).toEqual(["", "a", "a\u0000b", "é", "e\u0301"])
+  expect(first([low, high, 0, low, -1, high])).toEqual([low, high, 0, -1])
+  expect([7, 7, 7].unique).toEqual([7])
+  expect([7, 1, 7, 2, 3, 1].unique.unique).toEqual([7, 1, 2, 3])
+  expect((7..4).uniqueBy { |n| n }).toEqual([])
+  expect((8..12).uniqueBy { |n| n % 3 }).toEqual([8, 9, 10])
+  expect((low..low + 2).unique).toEqual([low, low + 1, low + 2])
+  expect((high - 2..high).unique).toEqual([high - 2, high - 1, high])
+end
+
+test "projection keys can depend on a position, a captured value or a named function" do
+  const values = [9, 4, 9, 2, 7, 3]
+  const n = 4
+
+  expect(values.uniqueBy { |x| x % n }).toEqual([9, 4, 2, 7])
+  expect(values.uniqueBy(bucket)).toEqual([9, 4])
+  expect(values.uniqueBy { |v, i| i % 3 }).toEqual([9, 4, 9])
+  expect((20..<26).uniqueBy(bucket)).toEqual([20, 21])
+  expect(earliest(jobs(), owner).map { |job| job.tags[0] }).toEqual(["A", "B"])
+  expect(jobs().uniqueBy { |job| job.owner.lowerASCII() }.map(owner)).toEqual(["north", "south"])
+end
+
+test "tables retain the first original row for each value or projected key" do
+  const rows = ["Zulu": 5, "a": 8, "zulu": 6, "c": 8, "A": 5]
+  const ids = [7: "a", 3: "x", -1: "a", 8: "y"]
+
+  expect(rows.unique).toEqual(["Zulu": 5, "a": 8, "zulu": 6])
+  expect(rows.uniqueBy(byName)).toEqual(["Zulu": 5, "a": 8, "c": 8])
+  expect(rows.uniqueBy { |v| v % 3 }).toEqual(["Zulu": 5, "zulu": 6])
+  expect(ids.unique).toEqual([7: "a", 3: "x", 8: "y"])
+  expect(ids.uniqueBy { |v, k| k % 2 }).toEqual([7: "a", -1: "a", 8: "y"])
+  expect(ids.keys()).toEqual([7, 3, -1, 8])
+end
+
+test "results own their values, including temporary rows and nested lists" do
+  let rows = jobs()
+  let selected = rows.uniqueBy(owner)
+
+  mut rows[0].tags.push("old")
+  mut selected[1].tags.push("new")
+
+  expect(selected[0].tags).toEqual(["A"])
+  expect(rows[1].tags).toEqual(["B"])
+  expect(selected[1].tags).toEqual(["B", "new"])
+  expect(jobs().map(owner).unique).toEqual(["north", "south"])
+  expect([["a"], ["a", "b"], ["c"]].uniqueBy { |xs| xs[0] }).toEqual([["a"], ["c"]])
+end
+
+func checked(value: int, i: int, stop: int): text
+  if i === stop
+    throw "stop " + text(i)
+  end
+
+  return "item " + text(value % 17)
+end
+
+test "a failing key stops the walk and releases managed keys and partial rows" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  for stop of [0, 1, 17, 63]
+    16.times do
+      let message = ""
+
+      try
+        const partial = (0..<80).map { |i| [i] }.uniqueBy { |row, i| checked(row[0], i, stop) }
+
+        message = toJSON(partial)
+      catch error
+        message = error.message
+      end
+
+      expect(message).toEqual("stop " + text(stop))
+    end
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "an early error can stop a range whose total length exceeds int" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  let reason = ""
+
+  try
+    const result = (low..high).uniqueBy { |value, i| checked(value, i, 2) }
+
+    reason = toJSON(result)
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("stop 2")
+end
+
+test "only the result list survives and ranges need no duplicate index" do
+  const span = 0..<4096
+  const input = span.map { |i| (i * 73) % 257 }
+  const copies = bufferCopies()
+  const before = liveObjects()
+  const keys = input.unique
+  const kept = liveObjects() - before
+  const moved = bufferCopies() - copies
+  const start = heapAllocs()
+  const numbers = span.unique
+  const allocated = heapAllocs() - start
+
+  expect(keys.length).toEqual(257)
+
+  for i in keys
+    expect(keys[i]).toEqual((i * 73) % 257)
+  end
+
+  expect(kept).toEqual(1)
+  expect(moved).toEqual(0)
+  expect(allocated).toEqual(1)
+  expect(numbers.length).toEqual(4096)
+  expect(numbers.first).toEqual(0)
+  expect(numbers.last).toEqual(4095)
+end
