@@ -30,8 +30,8 @@ import "./parameters" {
   label as typeName
 }
 import "./collections" { element, tableType }
-import "./constants" { Earlier, Literal, beforeDeclaration, initializer }
-import "./numbers" { exact, literalRatio, literalFloat }
+import "./constants" { Earlier, Literal, beforeDeclaration, initializer, measured }
+import "./numbers" { Fraction, exact, literalRatio, literalFloat }
 
 // Variants share the declaration's type list, so specialization can
 // substitute all case fields in the same pass as record fields.
@@ -43,6 +43,7 @@ end
 export type Default
   token: Token
   reference: int = -1
+  amount: Fraction? = nil
 end
 
 export type Decl
@@ -479,6 +480,28 @@ func readDefault(mut src: Source, decls: Decl[], kind: text, parameter: bool): D
   end
 
   const first = token(src.cursor)
+
+  if (first.kind === "number" || first.kind === "decimalLiteral") &&
+    src.cursor.tokens[src.cursor.pos + 1].raw === "."
+    advance(mut src.cursor)
+    advance(mut src.cursor)
+
+    const suffix = token(src.cursor)
+    const item = measured(first, negative, suffix)
+
+    if item.kind !== payload(kind)
+      complain(first, "BLAST_TYPE Expected " + typeName(kind) + ". Got " + item.kind + ".")
+    end
+
+    advance(mut src.cursor)
+
+    const spelling = (negative ? "-" : "") + first.raw + "." + suffix.raw
+
+    return Default(
+      token: first.with(raw: spelling),
+      amount: Fraction(top: item.number, bottom: item.denominator)
+    )
+  end
 
   if !negative && first.raw === "[" && element(payload(kind)) !== ""
     advance(mut src.cursor)

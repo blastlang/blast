@@ -1,0 +1,124 @@
+import "std:math" { quotient }
+import "std:perf" { heapAllocs, bufferCopies, managedBytes, liveObjects }
+
+import "./constants-data" { step as fromModule }
+
+const interval = 0.125.ms
+const pace: Duration = fromModule
+const defaults: Duration[] = [interval, -1.us, 0.s]
+const timings = [defaults, [0.5.ns, 1.h, 90.min]]
+const pitches = [0.5.khz, 440.hz]
+const speeds: Speed[] = [1.kmh, 36.kmh, 1.mps]
+const distances = [1.km, 2.5.m, -0xA.cm, 1_000.mm]
+
+type Options
+  timeout: Duration = 0.s
+  cadence: Frequency? = 0.5.khz
+  pace: Speed = -3.6.kmh
+  offset: Length? = nil
+  delays: Duration[] = defaults
+
+  func distance(after: Duration = 2.s): Length
+    return this.pace * after
+  end
+end
+
+func shifted(by: Duration = -1.25.ms, add: Duration = interval): Duration
+  return by + add
+end
+
+func offset(value: Length? = 0.1.cm): Length
+  return value ?? -1.m
+end
+
+test "quantity defaults work in records, functions, methods and optional values" do
+  const options = Options()
+
+  expect(options.timeout).toEqual(0.ns)
+  expect(options.cadence).toEqual(500.hz)
+  expect(options.pace).toEqual(-1.mps)
+  expect(options.offset).toEqual(nil)
+  expect(options.distance()).toEqual(-2.m)
+  expect(options.distance(10.ms)).toEqual(-1.cm)
+  expect(shifted()).toEqual(-1125.us)
+  expect(shifted(add: 1.s)).toEqual(998750.us)
+  expect(offset()).toEqual(1.mm)
+  expect(offset(nil)).toEqual(-1.m)
+  expect(Options(cadence: nil).cadence).toEqual(nil)
+end
+
+test "nested constants normalize to base units and detach on first write" do
+  let options = Options()
+
+  const start = bufferCopies()
+
+  options.delays[0] = 1.ns
+
+  const copies = bufferCopies() - start
+
+  expect(copies).toEqual(1)
+  expect(options.delays[0]).toEqual(1.ns)
+  expect(Options().delays[0]).toEqual(125.us)
+  expect(timings[0]).toEqual([125.us, -1000.ns, 0.s])
+  expect(timings[1]).toEqual([0.0005.us, 3600.s, 5400.s])
+  expect(pitches).toEqual([500.hz, 440.hz])
+  expect(speeds[0] * 18.s).toEqual(5.m)
+  expect(speeds[1]).toEqual(10.mps)
+  expect(distances).toEqual([1000.m, 250.cm, -100.mm, 1.m])
+end
+
+func cruise(): Speed
+  return 9_000_000_000_000_000_000.kmh
+end
+
+func reach(): Length
+  return 9000000000000000.125.km
+end
+
+func delay(shift: Duration = pace): Duration
+  return shift
+end
+
+func trip(n: int): int
+  let result = 0
+
+  n.times do |i|
+    result += quotient(cruise(), 1e17.mps) + quotient(reach(), 1e18.m)
+  end
+
+  return result
+end
+
+test "both sides of a unit conversion reduce before applying the signed limit" do
+  const before = liveObjects()
+  const memory = managedBytes()
+  const start = heapAllocs()
+  const sum = trip(1200)
+  const used = heapAllocs() - start
+
+  expect(sum).toEqual(40800)
+  expect(used).toEqual(0)
+  expect(managedBytes() - memory).toEqual(0)
+  expect(liveObjects() - before).toEqual(0)
+  expect(text(reach())).toEqual("9000000000000000125 m")
+  expect(text(cruise())).toEqual("2500000000000000000 m/s")
+  expect(delay()).toEqual(16625.us)
+end
+
+func earliest(at: Duration = -9223372036854775808.ns): Duration
+  return at
+end
+
+func failure(read: () => text): text
+  try
+    return read()
+  catch error
+    return error.code
+  end
+end
+
+test "the negative endpoint is valid and out-of-range expressions still raise at runtime" do
+  expect(text(earliest())).toEqual("-9223372036.854775808 s")
+  expect(failure { || text(9223372036854776.km) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(0.0000000001.ns) }).toEqual("BLAST_OVERFLOW")
+end

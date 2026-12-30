@@ -76,9 +76,7 @@ export func suffix(kind: text): text
   return ""
 end
 
-export func scale(t: Token): Scale
-  const unit = t.raw
-
+export func unitScale(unit: text): Scale?
   if unit === "m" || unit === "km" || unit === "mm" || unit === "cm"
     const bottom = unit === "cm" ? 100 : unit === "mm" ? 1000 : 1
 
@@ -103,11 +101,21 @@ export func scale(t: Token): Scale
     return Scale(kind: "Speed", top: 5, bottom: 18)
   end
 
-  if unit !== "mps"
-    complain(t, "BLAST_UNIT Unknown metric unit " + unit + ".")
+  if unit === "mps"
+    return Scale(kind: "Speed", top: 1, bottom: 1)
   end
 
-  return Scale(kind: "Speed", top: 1, bottom: 1)
+  return nil
+end
+
+export func scale(t: Token): Scale
+  if const factor = unitScale(t.raw)
+    return factor
+  end
+
+  complain(t, "BLAST_UNIT Unknown metric unit " + t.raw + ".")
+
+  return Scale(kind: "", top: 1, bottom: 1)
 end
 
 type Dimension
@@ -377,6 +385,58 @@ func divisor(a: int, b: int): int
   end
 
   return x
+end
+
+export func productFits?(a: int, b: int)
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  if b === 0
+    return true
+  else if b === -1
+    return a !== low
+  else if b > 0
+    return a >= quotient(low, b) && a <= quotient(high, b)
+  end
+
+  return a >= quotient(high, b) && a <= quotient(low, b)
+end
+
+// Both fractions have positive denominators. Cancel across the pair
+// before multiplying so the limit applies to the final value.
+export func product(x: Fraction, y: Fraction): Fraction?
+  const a = -divisor(x.top, y.bottom)
+  const b = -divisor(y.top, x.bottom)
+  const left = quotient(x.top, a)
+  const right = quotient(y.top, b)
+  const first = quotient(x.bottom, b)
+  const second = quotient(y.bottom, a)
+
+  if !productFits?(left, right) || !productFits?(first, second)
+    return nil
+  end
+
+  return Fraction(top: left * right, bottom: first * second)
+end
+
+test "a product must fit after cancelling across the two fractions" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(productFits?(low, 1)).toEqual(true)
+  expect(productFits?(low, -1)).toEqual(false)
+  expect(productFits?(-1, low)).toEqual(false)
+  expect(productFits?(high, 1)).toEqual(true)
+  expect(productFits?(high, 2)).toEqual(false)
+
+  const large = Fraction(top: low, bottom: 5)
+  const unit = Fraction(top: 5, bottom: 2)
+  const small = Fraction(top: 1, bottom: high)
+
+  expect(product(large, unit)).toEqual(Fraction(top: -4611686018427387904, bottom: 1))
+  expect(product(unit, large)).toEqual(Fraction(top: -4611686018427387904, bottom: 1))
+  expect(product(large, large)).toEqual(nil)
+  expect(product(small, small)).toEqual(nil)
 end
 
 func negativeQuotient(n: int, d: int): int

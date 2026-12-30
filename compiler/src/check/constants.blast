@@ -3,7 +3,7 @@ import "../syntax/cursor" { Cursor, advance, endsStatement, fileDeclaration, nee
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded }
 import "./collections" { checkContainer, element }
-import "./numbers" { literalFloat, literalRatio }
+import "./numbers" { Fraction, exact, literalFloat, literalRatio, product, scale, unitScale }
 import "./parameters" { label }
 
 // A flat, child-first sequence keeps literal trees finite. References can
@@ -59,6 +59,8 @@ export func beforeDeclaration(c: Cursor, primary: text): int
         if at.raw === "-"
           literal = literal &&
             (previous.raw === "[" || previous.raw === "," || previous.raw === "=")
+        else if at.raw === "." && (previous.kind === "number" || previous.kind === "decimalLiteral")
+          literal = literal && unitScale(tokens[i + 1].raw).present?
         else if at.raw === "nil" || at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
@@ -96,6 +98,19 @@ func unsupported(at: Token)
   )
 end
 
+export func measured(at: Token, negative: bool, suffix: Token): Literal
+  const ratio = literalRatio(at, negative)
+  const factor = scale(suffix)
+
+  if const amount = product(ratio, Fraction(top: factor.top, bottom: factor.bottom))
+    return Literal(kind: factor.kind, items: [], number: amount.top, denominator: amount.bottom)
+  end
+
+  complain(suffix, "BLAST_OVERFLOW This quantity is outside the exact range after conversion.")
+
+  return Literal(kind: "", items: [])
+end
+
 func atom(mut src: Source, known: Earlier[by text]): Literal
   const negative = peek(src.cursor) === "-"
 
@@ -108,6 +123,16 @@ func atom(mut src: Source, known: Earlier[by text]): Literal
   advance(mut src.cursor)
 
   if at.kind === "number" || at.kind === "decimalLiteral"
+    if peek(src.cursor) === "."
+      advance(mut src.cursor)
+
+      const item = measured(at, negative, token(src.cursor))
+
+      advance(mut src.cursor)
+
+      return item
+    end
+
     const fraction = literalRatio(at, negative)
 
     return Literal(
@@ -212,7 +237,7 @@ export func initializer(mut src: Source, hint: text, known: Earlier[by text]): L
     scalar = element(scalar)
   end
 
-  if !["", "text", "bool", "int", "decimal", "float"].contains?(scalar)
+  if !exact(scalar) && !["", "text", "bool", "int", "float"].contains?(scalar)
     complain(
       token(src.cursor),
       "BLAST_INITIALIZER Constants hold scalar literals and lists of them."

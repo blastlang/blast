@@ -1106,7 +1106,23 @@ end
 
 After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts with `[5, 2]`. Reading the list uses no heap allocation. The first write copies the outer list and the edited row. Other rows stay shared.
 
-Use a `bool`, `int`, `float`, `decimal` or `text` literal, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calculations and calls inside functions.
+Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calculations and calls inside functions.
+
+An integer or an exact decimal with a unit works in a constant, a field default or a parameter default. Different scales can describe the same quantity.
+
+```blast
+const opening = 0.5.s
+const splits = [opening, 750.ms, 1.s]
+
+func remaining(elapsed: Duration = 0.ms): Duration
+  return splits[2] - elapsed
+end
+
+print(remaining())
+print(remaining(opening))
+```
+
+This prints `1 s` and `0.5 s`. Replacing `750.ms` with `750.hz` would mix a frequency into a list of durations. Blast checks the [quantity defaults](../tests/compiler/unit-defaults.blast) when it reads the declaration, including whether the reduced value fits after unit conversion.
 
 In a script, place private module constants before the functions, types or tests that use them. A trailing `const` in the executable part of the script is local and may run code. See the [display model](../examples/display.blast) and the [import tests](../tests/compiler/constants.blast).
 
