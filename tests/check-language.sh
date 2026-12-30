@@ -44,6 +44,10 @@ reject_private_access() {
   done
 }
 reject_private_access 'print(sample.readings)' 14 'field readings'
+reject_private_access 'const { readings: values } = sample' 9 'field readings'
+reject_private_access 'if const { resets } = [sample].first
+  print(resets)
+end' 12 'field resets'
 reject_private_access 'sample.readings = [1]' 8 'field readings'
 reject_private_access 'mut sample.readings.push(1)' 12 'field readings'
 reject_private_access 'print([sample].first?.resets)' 23 'field resets'

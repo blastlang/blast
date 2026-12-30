@@ -1,3 +1,6 @@
+import "std:collections" { queue }
+import "std:perf" { liveObjects, managedBytes }
+
 type Item
   remaining: int
 
@@ -203,4 +206,125 @@ test "shorthand reads fields by name and keeps defaults and snapshots" do
   expect(player.name).toEqual("Nova")
   expect(player.bag.coins).toEqual(1)
   expect(player.bag.items[0].remaining).toEqual(4)
+end
+
+func nextNote(mut count: int): Note<text[]>
+  count += 1
+
+  return Note(value: [text(count), "saved"], views: count, label: nil)
+end
+
+test "a field list evaluates its subject once and keeps a temporary's managed fields" do
+  let count = 0
+
+  const { views, value: words, label } = nextNote(mut count)
+  const { y: last, x } = Point(x: 7, y: 0)
+  const later = { || words[0] }
+
+  expect(count).toEqual(1)
+  expect(views).toEqual(1)
+  expect(words).toEqual(["1", "saved"])
+  expect(label).toEqual(nil)
+  expect(last).toEqual(0)
+  expect(x).toEqual(7)
+  expect(later()).toEqual("1")
+end
+
+test "writable fields share storage until either copy changes" do
+  let draft = Note(value: ["oak", "ash"], label: "trees", views: 5)
+  let { value, label: caption, views } = draft
+
+  draft.value[0] = "pine"
+  draft.label = nil
+
+  mut value.push("elm")
+
+  views += 7
+  caption = "new"
+
+  expect(value).toEqual(["oak", "ash", "elm"])
+  expect(draft.value).toEqual(["pine", "ash"])
+  expect(draft.label).toEqual(nil)
+  expect(caption).toEqual("new")
+  expect(views).toEqual(12)
+  expect(draft.views).toEqual(5)
+end
+
+func detail(mut entry: Note<int[]>?): text
+  if let { label: title, value: rows } = entry
+    const old = entry.views
+
+    entry = nil
+
+    mut rows.push(old)
+
+    return (title ?? "none") + ":" + toJSON(rows)
+  end
+
+  return "missing"
+end
+
+test "a conditional binding keeps selected values when the original optional disappears" do
+  let input: Note<int[]>? = Note(value: [1], views: 8)
+  let other: Note<int[]>? = Note(value: [0], label: nil, views: 4)
+
+  const one = detail(mut input)
+  const two = detail(mut other)
+  const empty = detail(mut input)
+
+  expect(one).toEqual("draft:[1,8]")
+  expect(two).toEqual("none:[0,4]")
+  expect(empty).toEqual("missing")
+  expect(input).toEqual(nil)
+  expect(other).toEqual(nil)
+end
+
+func process(items: Note<int[]>[], stop: int): int[]
+  let pending = queue(items)
+  let result: int[] = []
+
+  while const { value: numbers, views } = mut pending.dequeue()
+    if views.zero?
+      continue
+    end
+
+    if views === stop
+      break
+    end
+
+    if views === -stop
+      throw "stopped"
+    end
+
+    mut result.push(numbers[0] + views)
+  end
+
+  return result
+end
+
+test "each pass binds the current record and releases it on every exit" do
+  const items = [
+    Note(value: [1]), Note(value: [2], views: 3), Note(value: [5], views: 4)
+  ]
+
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  20.times do |i|
+    expect(process(items, 9)).toEqual([5, 9])
+    expect(process(items, 4)).toEqual([5])
+
+    let outcome = ""
+
+    try
+      outcome = toJSON(process(items, -3))
+    catch error
+      outcome = error.message
+    end
+
+    expect(outcome).toEqual("stopped")
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
 end

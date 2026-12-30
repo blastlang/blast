@@ -146,7 +146,8 @@ import "../syntax/cursor" {
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
-import "./cases" { bindFields, readFields }
+import "./cases" { bindFields }
+import "./fields" { fieldIndex, readFields }
 import "./control" { destination, transfer }
 
 func precedence(op: text): int
@@ -4309,30 +4310,7 @@ func member(mut s: State, hint: text)
     end
 
     const decl = s.decls[idx]
-    const slot = indexOf(decl.names, field)
-    const outside = decl.token.file !== s.src.file
-
-    if outside && decl.privateFields.contains?(field)
-      complain(
-        token(s.src.cursor),
-        "BLAST_PRIVATE The field " + field + " is private to its module."
-      )
-    end
-
-    if slot < 0
-      const visible = decl.names.select { |name| !outside || !decl.privateFields.contains?(name) }
-
-      misspelled(
-        token(s.src.cursor),
-        "BLAST_FIELD",
-        "No field named " + field + " on " + decl.name + ".",
-        visible
-      )
-    end
-
-    if s.options.indexed
-      mut s.references.push(propertyUse(token(s.src.cursor), decl, slot))
-    end
+    const slot = fieldIndex(mut s, decl, token(s.src.cursor))
 
     advance(mut s.src.cursor)
     invoke(mut s, "bl_get", [base.code, text(slot)])

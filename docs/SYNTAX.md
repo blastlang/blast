@@ -379,6 +379,41 @@ end
 
 A caller can import `counter`, write `let orders = counter("orders")`, then bind `const number = mut orders.next()`. The first number is 1. `toJSON(orders)` produces `{"label":"orders"}`. Automatic JSON output skips private fields even in their own module. A type with only private fields encodes as `{}`. A method can still expose data explicitly. See the [meter module](../tests/compiler/meter.blast) and its [caller](../tests/compiler/visibility.blast).
 
+### Bind record fields
+
+Select the fields you need in braces. The name after `:` is the local name, just as in a [case pattern](#binding-one-case). Blast evaluates the expression on the right once.
+
+```blast
+import "std:collections" { queue }
+
+type Job
+  id: int
+  title: text
+  labels: text[]
+end
+
+const job = Job(id: 7, title: "Preview", labels: ["draft"])
+const { id, title: name } = job
+
+printJSON({id, name})
+
+let jobs = queue([job])
+
+while let { title, labels: tags } = mut jobs.dequeue()
+  mut tags.push("ready")
+
+  printJSON({title, tags})
+end
+
+printJSON(job.labels)
+```
+
+The first line prints `{"id":7,"name":"Preview"}`. The loop prints `{"title":"Preview","tags":["draft","ready"]}`. The final line is still `["draft"]`. A `let` binding gives you a writable copy. A `const` binding is read-only.
+
+Use `if const { title } = jobs.peek()` to read fields only when a value is present. A `while` binding checks a fresh result on each pass. Both forms also accept `let`. The names are local to the successful branch or loop body.
+
+Each field can appear once. An optional field keeps its optional type. The compiler checks [spelling](../tests/ui/records/fields-unknown.blast), [duplicate names](../tests/ui/records/fields-name.blast) and [scope](../tests/ui/records/fields-scope.blast). Private fields follow the same rules as ordinary field access.
+
 ## Update a record
 
 Use `with` to make a copy with selected fields replaced. Unspecified fields retain their current values, including `nil`. A local with the same name can supply a field just as it can in a constructor.

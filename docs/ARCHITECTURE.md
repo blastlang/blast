@@ -95,6 +95,12 @@ The [validator](../library/formats/json.blast) checks the complete document and 
 
 A row owns its value fragments until all the fields have been read. An empty slot means the key was omitted. The fragment `null` is a value, so it never selects a default. The decoder checks unknown names first, reads fields in declaration order and formats scalar error paths only on failure. The [reader tests](../tests/compiler/decoding.blast) exercise all 120 permutations of five overlapping names and read separate rows in parallel.
 
+## Field bindings
+
+The [field parser](../compiler/src/lower/fields.blast) reads record and enum patterns before it knows their subject type. The checker evaluates the subject once and resolves record fields with the same visibility and editor targets as a field access. Each local keeps its field before a temporary record is released. A later change to the subject or a writable binding preserves the other values.
+
+Conditional patterns branch on presence before reading any field. The successful branch can use the original optional while it remains present. The [record tests](../tests/compiler/records.blast) cover replacement, captured values and early loop exits.
+
 ## Arguments
 
 The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.

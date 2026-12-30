@@ -923,10 +923,69 @@ func clean(source: text, tokens: Token[], file: text): text
   return result
 end
 
+// Normalize gaps before measuring the line for wrapping. Leave a gap
+// containing a comment or a line break exactly where the author put it.
+func spaceFields(input: text, tokens: Token[]): text
+  let out = ""
+  let from = 0
+  let i = 0
+
+  while i + 5 < tokens.length
+    const keyword = tokens[i].raw
+
+    if (keyword !== "const" && keyword !== "let") || tokens[i + 1].raw !== "{"
+      i += 1
+
+      continue
+    end
+
+    let close = i + 2
+
+    while tokens[close].kind === "name" || tokens[close].raw === "," || tokens[close].raw === ":"
+      close += 1
+    end
+
+    if close + 2 >= tokens.length - 1 || tokens[close].raw !== "}" || tokens[close + 1].raw !== "="
+      i = close
+
+      continue
+    end
+
+    for j of (i + 1)..(close + 2)
+      const a = tokens[j - 1]
+      const b = tokens[j]
+
+      if a.line !== b.line
+        continue
+      end
+
+      const left = after(a)
+      const gap = sliceBytes(input, left, b.offset)
+      const space = b.raw === "," || b.raw === ":" ? "" : " "
+
+      if gap !== space && trim(gap).empty?
+        out += sliceBytes(input, from, left) + space
+        from = b.offset
+      end
+    end
+
+    i = close + 2
+  end
+
+  return from === 0 ? input : out + sliceBytes(input, from, byteLength(input))
+end
+
 export func formatSource(input: text, file: text): text
   const original = scan(input, file)
-  const source = migrateImports(input, original)
-  const tokens = input === source ? original : scan(source, file)
+  const migrated = migrateImports(input, original)
+  const before = input === migrated ? original : scan(migrated, file)
+  const source = spaceFields(migrated, before)
+  const tokens = source === migrated ? before : scan(source, file)
+
+  if source !== migrated
+    verifyTokens(before, tokens)
+  end
+
   const nl = newline(source)
 
   let out = ""

@@ -1,0 +1,172 @@
+import "../check/optional" { optional, payload }
+import "../check/parameters" { label }
+import "../check/presence" { Presence }
+import "../check/references" { member as propertyUse }
+import "../check/symbols" { Decl, findDecl, indexOf, tagged }
+import "../ir/builder" {
+  State,
+  Value,
+  bind,
+  branchTo,
+  drop,
+  invoke,
+  keep,
+  mark,
+  slot,
+  store,
+  value
+}
+import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/diagnostics" { Token, complain, misspelled }
+
+type Field
+  name: Token
+  binding: Token
+end
+
+export type Fields
+  at: Token
+  items: Field[]
+end
+
+// Both record and case patterns precede their subject. Resolve field
+// names after evaluating the subject once, before its scope can change.
+func fieldList(mut s: State, close: text): Fields
+  const at = token(s.src.cursor)
+
+  let items: Field[] = []
+
+  advance(mut s.src.cursor)
+
+  while peek(s.src.cursor) !== close
+    const name = token(s.src.cursor)
+
+    identifier(s.src.cursor)
+    advance(mut s.src.cursor)
+
+    let binding = name
+
+    if peek(s.src.cursor) === ":"
+      advance(mut s.src.cursor)
+
+      binding = token(s.src.cursor)
+
+      identifier(s.src.cursor)
+      advance(mut s.src.cursor)
+    else if close === "}" && peek(s.src.cursor) === "as"
+      complain(token(s.src.cursor), "BLAST_FIELD Rename a field with " + name.raw + ": localName.")
+    end
+
+    mut items.push(Field(name, binding))
+
+    if peek(s.src.cursor) !== close
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+
+  return Fields(at, items)
+end
+
+export func readFields(mut s: State): Fields?
+  if peek(s.src.cursor) !== "("
+    return nil
+  end
+
+  return fieldList(mut s, ")")
+end
+
+export func recordFields(mut s: State): Fields
+  const fields = fieldList(mut s, "}")
+
+  if fields.items.empty?
+    complain(fields.at, "BLAST_FIELD Name at least one record field.")
+  end
+
+  return fields
+end
+
+// A pattern has the same visibility, spelling suggestions and editor
+// target as an ordinary field access.
+export func fieldIndex(mut s: State, decl: Decl, at: Token): int
+  const name = at.raw
+  const index = indexOf(decl.names, name)
+  const outside = decl.token.file !== s.src.file
+
+  if outside && decl.privateFields.contains?(name)
+    complain(at, "BLAST_PRIVATE The field " + name + " is private to its module.")
+  end
+
+  if index < 0
+    const visible = decl.names.select { |item| !outside || !decl.privateFields.contains?(item) }
+
+    misspelled(at, "BLAST_FIELD", "No field named " + name + " on " + decl.name + ".", visible)
+  end
+
+  if s.options.indexed
+    mut s.references.push(propertyUse(at, decl, index))
+  end
+
+  return index
+end
+
+export func bindRecord(mut s: State, fields: Fields, input: Value, editable: bool)
+  if optional(input.kind)
+    complain(
+      fields.at,
+      "BLAST_OPTIONAL Use if const or if let to bind fields of an optional record."
+    )
+  end
+
+  const index = findDecl(s.decls, input.kind)
+
+  if index < 0 || s.decls[index].role !== "type" || tagged(s.decls[index])
+    complain(
+      fields.at,
+      "BLAST_FIELD Expected a record to bind fields. Got " + label(input.kind) + "."
+    )
+  end
+
+  const decl = s.decls[index]
+
+  let used: bool[by int] = []
+
+  for item of fields.items
+    const pos = fieldIndex(mut s, decl, item.name)
+
+    if used.has?(pos)
+      complain(item.name, "BLAST_FIELD Already bound field " + item.name.raw + ".")
+    end
+
+    mut used.setAt(pos, true)
+    slot(mut s)
+
+    const address = s.reg
+    const kind = decl.types[pos]
+
+    bind(mut s, item.binding, item.binding.raw, kind, editable, true, address)
+    invoke(mut s, "bl_get", [input.code, text(pos)])
+    keep(mut s, value(kind, s.reg))
+    store(mut s, address, s.reg)
+  end
+
+  // Each binding keeps its own value even if the original is replaced.
+  drop(mut s, input)
+end
+
+export func selectRecord(
+  mut s: State, fields: Fields, editable: bool, yes: text, no: text
+): Presence?
+  const input = s.result
+
+  if !optional(input.kind)
+    complain(fields.at, "BLAST_OPTIONAL A conditional field binding needs an optional record.")
+  end
+
+  branchTo(mut s, input.code, yes, no)
+  mark(mut s, yes)
+  bindRecord(mut s, fields, input.with(kind: payload(input.kind)), editable)
+
+  return input.optionalLocal < 0 ? nil : Presence(yes: [input.optionalLocal], no: [])
+end
