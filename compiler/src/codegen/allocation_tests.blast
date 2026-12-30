@@ -271,6 +271,66 @@ test "integer division only keeps reachable failures at the original source site
   end
 end
 
+func operation(name: text, a: text, b: text, result: text): Instruction
+  return Instruction(op: "call", target: name, args: ["frame", "&site", a, b], result, line: 12)
+end
+
+test "a read still checks its address before the arithmetic consumes its bound" do
+  let fn = routine("convert", ["data", "position"])
+
+  fn.steps = [
+    operation("rt_u32BE", "data", "position", "word"),
+    operation("bl_mul", "word", "2147483648", "fits"),
+    operation("bl_mul", "2147483649", "word", "large"),
+    operation("bl_add", "fits", "2147483647", "max"),
+    operation("bl_add", "max", "1", "past"),
+    operation("bl_sub", "word", "max", "delta"),
+    operation("bl_mul", "delta", "4", "signed")
+  ]
+
+  const steps = selectInstructions(fn).steps
+
+  expect(steps[0].op).toEqual("readBE")
+  expect(steps[0].target).toEqual(steps[7].target)
+  expect(steps[8].args).toEqual(["frame", "&site", "1", "0"])
+  expect(steps[1].op).toEqual("mul")
+  expect(steps[2].op).toEqual("checkedMul")
+  expect(steps[2].target).toEqual(steps[10].target)
+  expect(steps[11].args).toEqual(["frame", "&site", "2", "0"])
+  expect(steps[3].op).toEqual("add")
+  expect(steps[4].op).toEqual("checkedAdd")
+  expect(steps[5].op).toEqual("sub")
+  expect(steps[6].op).toEqual("checkedMul")
+  expect(steps[1].line).toEqual(12)
+  expect(selectInstructions(fn, portable: true).steps[1].op).toEqual("checkedMul")
+end
+
+test "a logical bound covers all possible bits and never follows a mutable slot" do
+  let fn = routine("mask", ["x", "cell"])
+
+  fn.steps = [
+    Instruction(op: "and", result: "bits", args: ["x", "256"]),
+    Instruction(op: "xor", result: "flipped", args: ["bits", "127"]),
+    operation("bl_mul", "flipped", "36028797018963967", "wide"),
+    operation("bl_mul", "flipped", "17", "small"),
+    write("cell", "small"),
+    read("cell", "later"),
+    operation("bl_add", "later", "1", "next"),
+    operation("rt_shiftRight", "x", "32", "half"),
+    operation("bl_mul", "half", "2147483648", "fits"),
+    operation("rt_shiftRight", "x", "0", "all"),
+    operation("bl_mul", "all", "3", "signed")
+  ]
+
+  const steps = selectInstructions(fn).steps
+
+  expect(steps[2].op).toEqual("checkedMul")
+  expect(steps[3].op).toEqual("mul")
+  expect(steps[6].op).toEqual("checkedAdd")
+  expect(steps[8].op).toEqual("mul")
+  expect(steps[10].op).toEqual("checkedMul")
+end
+
 test "portable and native arithmetic agree on source sites and failure kinds" do
   let fn = routine("calculation", ["x", "y"])
 

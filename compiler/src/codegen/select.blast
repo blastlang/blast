@@ -3,6 +3,7 @@ import "std:text" { startsWith }
 import "../ir/program" { Instruction, Routine, routine }
 import "../ir/verify" { immediate }
 import "./division" { smallDivisor }
+import "./limits" { prove }
 
 // Both operands have already run. Prefer a literal on the right so
 // either spelling can use a machine instruction with an immediate.
@@ -121,6 +122,7 @@ export func selectInstructions(fn: Routine, portable: bool = false): Routine
 
   let out = routine(fn.name, fn.parameters)
   let failures: Instruction[] = []
+  let limits: int[by text] = []
 
   out.slots = fn.slots
   out.source = fn.source
@@ -128,6 +130,18 @@ export func selectInstructions(fn: Routine, portable: bool = false): Routine
   out.declaration = fn.declaration
 
   for step of fn.steps
+    if !portable
+      const op = prove(mut limits, step)
+
+      if !op.empty?
+        mut out.steps.push(Instruction(
+          op, result: step.result, args: [step.args[2], step.args[3]], line: step.line
+        ))
+
+        continue
+      end
+    end
+
     if step.op === "offset" && indexed.has?(step.result)
       continue
     end

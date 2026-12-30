@@ -1,0 +1,52 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftRight }
+import "std:bytes" { pack }
+
+func outcome(calculate: () => int): text
+  try
+    return text(calculate())
+  catch error
+    return error.code
+  end
+end
+
+func wide(word: int): int
+  return bitAnd(word, 4294967295) * 2147483648
+end
+
+func channels(a: int, b: int): int
+  return bitAnd(a, 255) * bitAnd(b, 255) + 32768
+end
+
+func difference(data: bytes, at: int): int
+  return data[at] - data[at + 1]
+end
+
+test "zero extension, masks and shifts can establish exact limits" do
+  const data = pack([255, 255, 255, 255, 0, 0, 0, 0])
+
+  expect(wide(-1)).toEqual(9223372034707292160)
+  expect(channels(-1, 255)).toEqual(97793)
+  expect(difference(data, 3)).toEqual(255)
+  expect(data.u16LE(0) * data.u16BE(0)).toEqual(4294836225)
+  expect(data.u32BE(0) * 2147483648).toEqual(9223372034707292160)
+  expect(data.u32LE(0) + 9223372032559808512).toEqual(9223372036854775807)
+  expect(bitXor(data[0], 1) * 257).toEqual(65278)
+  expect(shiftRight(data.i64BE(0), 32) * 3).toEqual(12884901885)
+  expect(outcome { || data.u32LE(0) * 2147483649 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data.u32BE(0) + 9223372032559808513 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data.u32LE(5) * 257 }).toEqual("BLAST_INDEX")
+  expect(outcome { || data[-1] - data[1] }).toEqual("BLAST_INDEX")
+end
+
+test "negative results and wide operands keep their own overflow checks" do
+  const data = pack([0, 255, 255, 255, 255, 255, 255, 255, 255])
+
+  expect(difference(data, 0)).toEqual(-255)
+  expect(data[0] - 65536).toEqual(-65536)
+  expect(outcome { || (data[0] - data[1]) * 9223372036854775807 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data.i64LE(1) + -9223372036854775808 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data[1] + bitAnd(data.i64BE(1), -1) }).toEqual("254")
+  expect(outcome { || bitOr(data[1], 256) * 36028797018963967 }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data.u32BE(1) * data.u32LE(1) }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || data[1] * data.i64BE(0) }).toEqual("BLAST_OVERFLOW")
+end

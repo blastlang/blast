@@ -40,6 +40,7 @@ printf '%s\n' '3600' '14' 'BLAST_ZERO' '[0]' | cmp - "$work/observed"
 grep -q 'call field_0_blast_f' "$work/fields"
 grep -q 'call field_1_blast_f' "$work/fields"
 ./blast test tests/compiler/products.blast
+./blast test tests/compiler/byte-arithmetic.blast
 ./blast test tests/compiler/loop-constants.blast
 ./blast tests/compiler/borrowed-items.blast > "$work/observed"
 printf '%s\n' 10 11 | cmp - "$work/observed"

@@ -1,0 +1,96 @@
+import "std:bits" { leadingZeros, shiftRight }
+import "std:math" { max, min }
+
+import "../check/numbers" { productFits? }
+import "../ir/folding" { sumFits? }
+import "../ir/program" { Instruction }
+import "../ir/verify" { immediate }
+
+// A recorded name is an immutable result in [0, limit]. Negative
+// constants and unknown inputs have no such bound. Never infer a limit
+// from an address, a mutable slot or the last write to that slot.
+func limit(limits: int[by text], name: text): int
+  if immediate(name)
+    return max(-1, int(name))
+  end
+
+  return limits.getOr(name, -1)
+end
+
+func logical(op: text, left: int, right: int): int
+  if op === "and"
+    if left < 0 || right < 0
+      return max(left, right)
+    end
+
+    return min(left, right)
+  end
+
+  if left < 0 || right < 0
+    return -1
+  end
+
+  // OR and XOR can fill every bit through the highest possible one.
+  return shiftRight(9223372036854775807, leadingZeros(max(left, right)) - 1)
+end
+
+// The checked load still runs. Only the arithmetic that consumes the
+// zero-extended word may lose its overflow edge.
+export func prove(mut limits: int[by text], step: Instruction): text
+  if step.op === "and" || step.op === "or" || step.op === "xor"
+    const bound = logical(step.op, limit(limits, step.args[0]), limit(limits, step.args[1]))
+
+    if bound >= 0
+      mut limits.setAt(step.result, bound)
+    end
+
+    return ""
+  end
+
+  if step.op !== "call" || step.args.length !== 4 || step.args[0] !== "frame" ||
+    step.result.empty? || !step.args[1].startsWith?("&")
+    return ""
+  end
+
+  const name = step.target
+
+  if name === "rt_byteAt"
+    mut limits.setAt(step.result, 255)
+  else if name === "rt_u16LE" || name === "rt_u16BE"
+    mut limits.setAt(step.result, 65535)
+  else if name === "rt_u32LE" || name === "rt_u32BE"
+    mut limits.setAt(step.result, 4294967295)
+  else if name === "rt_shiftRight" && immediate(step.args[3])
+    const bits = int(step.args[3])
+
+    if bits > 0 && bits < 64
+      const bound = limit(limits, step.args[2])
+
+      // A logical shift fills from zero. For an unknown input, -1
+      // supplies all 64 bits before the shift.
+      mut limits.setAt(step.result, shiftRight(bound, bits))
+    end
+  else if !limits.empty? && (name === "bl_add" || name === "bl_sub" || name === "bl_mul")
+    const a = limit(limits, step.args[2])
+    const b = limit(limits, step.args[3])
+
+    if a < 0 || b < 0
+      return ""
+    end
+
+    if name === "bl_sub"
+      // The difference can be negative, but lies in [-b, a].
+      return "sub"
+    else if name === "bl_add" && sumFits?(a, b)
+      mut limits.setAt(step.result, a + b)
+
+      return "add"
+    else if name === "bl_mul" && productFits?(a, b)
+      mut limits.setAt(step.result, a * b)
+
+      return "mul"
+    end
+  end
+
+  return ""
+end

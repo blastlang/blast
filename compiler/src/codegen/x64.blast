@@ -838,8 +838,9 @@ end
 func multiply(mut m: Machine, step: Instruction)
   const args = factors(step.args)
   const failure = step.target === "" ? "__overflow" : step.target
+  const checked = step.op === "checkedMul"
 
-  m.overflow = m.overflow || step.target === ""
+  m.overflow = m.overflow || (checked && step.target === "")
 
   if immediate(args[1])
     const n = int(args[1])
@@ -863,7 +864,9 @@ func multiply(mut m: Machine, step: Instruction)
         line(mut m, `imulq $${n}, ${reg(src)}, %rax`)
       end
 
-      condition(mut m, 0, failure)
+      if checked
+        condition(mut m, 0, failure)
+      end
 
       return
     end
@@ -882,7 +885,9 @@ func multiply(mut m: Machine, step: Instruction)
     line(mut m, `imulq ${reg(b)}, %rax`)
   end
 
-  condition(mut m, 0, failure)
+  if checked
+    condition(mut m, 0, failure)
+  end
 end
 
 func logical(mut m: Machine, op: text, right: text)
@@ -977,6 +982,8 @@ func binary(mut m: Machine, step: Instruction, b: int)
 
   if op === "add"
     pair(mut m, 0x01, "addq", 0, b)
+  else if op === "sub"
+    pair(mut m, 0x29, "subq", 0, b)
   else if op === "offset"
     memory(mut m, 0x8d, 0, 0, b, 0)
   else if op === "readLE" || op === "readBE"
@@ -1192,7 +1199,7 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     if m.listing
       line(mut m, `cmovneq ${reg(yes)}, %rax`)
     end
-  else if op === "checkedMul"
+  else if op === "checkedMul" || op === "mul"
     multiply(mut m, step)
   else if op === "loadIndex" || op === "storeIndex"
     const base = read(mut m, args[0], 1)

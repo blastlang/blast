@@ -177,6 +177,10 @@ On [Arm64](../compiler/src/codegen/arm.blast), bit reversal followed by a leadin
 
 For AND, OR and XOR the [simplifier](../compiler/src/ir/simplify.blast) moves a literal to the right after evaluating both operands. Arm64 can encode a [repeated run of bits](../compiler/src/codegen/masks.blast) directly. On x86-64 a signed immediate is sign extended. AND can also use a 32-bit instruction to clear the entire high half for a mask between `0x80000000` and `0xffffffff`. The [mask tests](../tests/compiler/masks.blast) check that OR and XOR preserve those high bits.
 
+The [instruction selector](../compiler/src/codegen/limits.blast) tracks upper bounds for nonnegative words. A byte is at most 255 and an unsigned four-byte read is at most 4,294,967,295. A mask can establish a bound even on a signed input. OR and XOR can fill every bit up to the highest possible one. These facts belong to immutable results. Reloading a variable starts with no bound.
+
+The compiler can omit the overflow check on a sum or product when both maxima fit the operation. Subtracting two nonnegative words always fits, though the result can be negative and loses its bound. The original reads still check the input length. The [arithmetic tests](../tests/compiler/byte-arithmetic.blast) cross the exact limit for a four-byte input. Instrumented builds keep the original checks.
+
 ## Small native calls
 
 The [inliner](../compiler/src/codegen/inlining.blast) considers a small function with one return, scalar operations and no effects on caller storage. It works after [instruction selection](../compiler/src/codegen/select.blast) and before register allocation. Copying a function also copies its failure paths, so a size budget limits expansion at multiple sites.

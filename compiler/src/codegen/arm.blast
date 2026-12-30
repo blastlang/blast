@@ -556,9 +556,9 @@ end
 // register form. Only invert a signed operand that fits in twelve bits.
 func addImmediate(mut m: Machine, step: Instruction, dst: int, a: int, value: int)
   const amount = value < 0 ? -value : value
-  const subtract = (step.op === "checkedSub") !== (value < 0)
+  const subtract = (step.op === "checkedSub" || step.op === "sub") !== (value < 0)
 
-  if step.op === "add"
+  if step.op === "add" || step.op === "sub"
     plus(mut m, dst, a, amount, subtract)
 
     return
@@ -782,6 +782,14 @@ func powerShift(n: int): int
   return trailingZeros(n)
 end
 
+func scaleWord(mut m: Machine, dst: int, src: int, bits: int)
+  emit(mut m, 0xd3400000 + (64 - bits) * 65536 + (63 - bits) * 1024 + src * 32 + dst)
+
+  if m.listing
+    line(mut m, `lsl ${reg(dst)}, ${reg(src)}, #${bits}`)
+  end
+end
+
 func shiftedProduct(mut m: Machine, dst: int, src: int, shift: int)
   emit(mut m, 0x8b000000 + src * 65536 + shift * 1024 + src * 32 + dst)
 
@@ -831,6 +839,31 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
 
   let shifted = 0
 
+  if step.op === "mul"
+    if immediate(args[1])
+      const n = int(args[1])
+      const bits = powerShift(n)
+
+      if bits > 0
+        scaleWord(mut m, dst, src, bits)
+
+        return
+      end
+
+      if n > 2 && (n - 1).powerOfTwo?
+        shiftedProduct(mut m, dst, src, powerShift(n - 1))
+
+        return
+      end
+    end
+
+    const operand = read(mut m, args[1], 1)
+
+    three(mut m, 0x9b007c00, "mul", dst, src, operand)
+
+    return
+  end
+
   if immediate(args[1])
     const n = int(args[1])
 
@@ -869,11 +902,10 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
       // recovers the input. Keep the original until after the comparison.
       const product = src === dst ? 16 : dst
 
-      emit(mut m, 0xd3400000 + (64 - count) * 65536 + (63 - count) * 1024 + src * 32 + product)
+      scaleWord(mut m, product, src, count)
       emit(mut m, 0xeb80001f + product * 65536 + count * 1024 + src * 32)
 
       if m.listing
-        line(mut m, `lsl ${reg(product)}, ${reg(src)}, #${count}`)
         line(mut m, `cmp ${reg(src)}, ${reg(product)}, asr #${count}`)
       end
 
@@ -994,6 +1026,8 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
 
   if op === "add"
     three(mut m, 0x8b000000, "add", dst, a, b)
+  else if op === "sub"
+    three(mut m, 0xcb000000, "sub", dst, a, b)
   else if op === "offset"
     offset(mut m, dst, a, b)
   else if op === "readLE" || op === "readBE"
@@ -1326,7 +1360,7 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else if op === "loadIndex" || op === "storeIndex"
     indexedMemory(mut m, step, dst)
-  else if op === "checkedMul"
+  else if op === "checkedMul" || op === "mul"
     multiply(mut m, step, dst)
   else if op === "load" || op === "store" || op === "publish"
     if m.frame.cells.has?(args[0])
@@ -1390,7 +1424,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       end
     end
 
-    if (op === "add" || op === "checkedAdd" || op === "checkedSub") && immediate(args[1])
+    if (op === "add" || op === "sub" || op === "checkedAdd" || op === "checkedSub") &&
+      immediate(args[1])
       const value = int(args[1])
 
       if value >= -4095 && value <= 4095
