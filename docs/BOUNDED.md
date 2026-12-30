@@ -27,7 +27,7 @@ By default the compiler targets the host and emits an object. `--emit ir` and `-
 
 One self-contained file can define multiple exported functions. Each accepts at most 16 read-only `int` or `bool` arguments and returns an explicit `int` or `bool`. Use up to 64 local bindings, 12 nested conditional blocks and 512 body tokens per function. The profile supports assignments, checked addition, subtraction, multiplication, signed remainder, comparisons, short-circuit logic and conditional expressions.
 
-Use [`match`](SYNTAX.md#matching-ordinary-values) for integers and Booleans. Integer ranges in patterns compile to comparisons. Each nested `match` counts as one branch level. Guards run only for matching patterns. See [`band`](../tests/compiler/bounded.blast) for a guarded remainder and nested Boolean decision.
+Use [`match`](SYNTAX.md#matching-ordinary-values) for integers and Booleans. Integer ranges in patterns compile to comparisons. Each nested `match` counts as one branch level. Guards run only for matching patterns. A standalone arm can update a local or return immediately. See [`band` and `step`](../tests/compiler/bounded.blast) for a guarded remainder, a nested Boolean decision and checked updates.
 
 The [integer predicates](SYNTAX.md#numeric-predicates) compile to scalar instructions. For example, `return size.powerOfTwo?` checks whether a buffer size is a positive power of two. It returns false for zero and every negative input, including the smallest signed integer.
 

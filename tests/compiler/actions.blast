@@ -254,3 +254,129 @@ test "bare returns leave a function or one iteration, depending on the enclosing
 
   expect(kinds).toEqual(["absent", "2", "8"])
 end
+
+enum Change
+  add(delta: int)
+  label(name: text)
+  save
+  clear
+  skip
+end
+
+func save(mut total: int, mut log: int[])
+  mut log.push(total)
+
+  total = 0
+end
+
+func score(changes: Change[]): text
+  let total = 0
+  let labels: text[] = []
+  let log: int[] = []
+
+  for change of changes
+    match change
+      add(delta) if delta > 0 => total += delta
+      add => total -= 1
+      label(name) => mut labels.push(name)
+      save => save(mut total, mut log)
+      clear => total = 0
+      skip => continue
+    end
+  end
+
+  return `${labels.join(",")}:${log.sum}:${total}`
+end
+
+test "each arm can update a local or call a function with writable arguments" do
+  expect(score([
+    .add(delta: 7), .label(name: "A"), .add(delta: -5), .save, .skip,
+    .add(delta: 3), .clear, .add(delta: 4), .label(name: "B")
+  ])).toEqual("A,B:6:4")
+
+  expect(score([])).toEqual(":0:0")
+end
+
+func clearInput(mut current: Message, body: text, mut seen: text[])
+  current = .empty
+
+  mut seen.push(body)
+end
+
+test "a selected arm can replace its subject without losing a borrowed field" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  50.times do |i|
+    let current = decode(" " + text(i) + " ")
+    let seen: text[] = []
+
+    match current
+      received(body) => clearInput(mut current, body, mut seen)
+      empty => throw "missing"
+    end
+
+    expect(current).toEqual(Message.empty)
+    expect(seen).toEqual([text(i)])
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+type Inventory
+  counts: int[by text] = []
+
+  mut func clear()
+    this.counts = []
+  end
+end
+
+test "nested table writes and receiver changes preserve earlier versions" do
+  let items = Inventory()
+
+  for word of ["pear", "mint", "pear"]
+    match items.counts.has?(word)
+      true => items.counts[word] += 1
+      false => mut items.counts.setAt(word, 1)
+    end
+  end
+
+  const before = items
+
+  for op of [1, 2]
+    match op
+      1 => mut items.counts.remove("mint")
+      2 => mut items.clear()
+      _ => throw "unexpected"
+    end
+
+    expect(items.counts.length).toEqual(2 - op)
+  end
+
+  expect(before.counts["pear"]).toEqual(2)
+  expect(before.counts["mint"]).toEqual(1)
+end
+
+func which(code: int): int
+  let value: int? = nil
+
+  match code
+    0 => return -1
+    1 => value ??= 11
+
+    _ => match code
+      2 => value = 23
+      _ => value = 37
+    end
+  end
+
+  return value + 1
+end
+
+test "every arm reaching the next statement has supplied a value" do
+  expect(which(0)).toEqual(-1)
+  expect(which(1)).toEqual(12)
+  expect(which(2)).toEqual(24)
+  expect(which(3)).toEqual(38)
+end

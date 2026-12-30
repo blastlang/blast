@@ -131,6 +131,7 @@ import "../project/builtins" { primitive, readerLevel, standardDetail, standardI
 import "../project/modules" { qualify }
 import "../syntax/cursor" {
   Cursor,
+  assignmentOperator,
   blockOpening,
   identifier,
   token,
@@ -4746,6 +4747,14 @@ func checkPatternDot(s: State, start: int)
   end
 end
 
+func writeArm(mut s: State, at: Token)
+  if const write = s.options.writeAction
+    s = write(s, at)
+  else
+    complain(at, "BLAST_MATCH This context cannot update a variable.")
+  end
+end
+
 func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   const start = token(s.src.cursor)
   const enclosing = s.matching
@@ -4884,7 +4893,19 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
         s.exits = false
       end
 
-      parseExpression(mut s, 1, context, data, actions: actions)
+      if actions && at.raw === "mut"
+        writeArm(mut s, at)
+      else
+        parseExpression(mut s, 1, context, data, direct: actions, actions: actions)
+
+        if assignmentOperator(peek(s.src.cursor))
+          if !actions
+            complain(token(s.src.cursor), "BLAST_MATCH Use an assignment in a standalone match.")
+          end
+
+          writeArm(mut s, at)
+        end
+      end
 
       const action = s.result.kind === "void"
 
@@ -4896,24 +4917,23 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
         complain(at, "BLAST_MATCH A match cannot mix actions and values.")
       end
 
+      restore(mut s, depth)
+
+      // A statement can start with a match whose result becomes a
+      // receiver. Include updates on those paths too.
+      if actions && !s.exits
+        joined = reaches ? common(joined, s.known) : s.known
+        reaches = true
+      end
+
       if action
         kind = "void"
-
-        restore(mut s, depth)
-
-        // A returning arm or an inner match with no live exit cannot
-        // change the facts known on the way to the next statement.
-        if !s.exits
-          joined = reaches ? common(joined, s.known) : s.known
-          reaches = true
-        end
 
         jump(mut s, done)
       else
         kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
 
         mut arms.push(Arm(at: at, result: s.result, finish: finish))
-        restore(mut s, depth)
         jump(mut s, finish)
       end
     end
@@ -4951,8 +4971,6 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     mark(mut s, done)
     drop(mut s, subject)
 
-    s.known = joined
-    s.exits = !reaches
     s.result = value("void", "")
   else
     if place === ""
@@ -4962,6 +4980,11 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     end
 
     finishMatch(mut s, subject, arms, kind, place, done)
+  end
+
+  if actions
+    s.known = joined
+    s.exits = !reaches
   end
 
   restore(mut s, outer)

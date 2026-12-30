@@ -13,6 +13,7 @@ import "../ir/batches" { Batches, beginBatches, endBatches }
 import "../ir/builder" {
   State,
   Value,
+  value,
   state,
   stack,
   finish,
@@ -252,7 +253,6 @@ func updateTable(mut s: State, t: Token, target: Value)
   end
 
   need(mut s.src.cursor, ")")
-  need(mut s.src.cursor, ";")
 
   if op.raw === "setAt" && target.place.contains?(".")
     const saved = snapshot(mut s, s.result)
@@ -287,7 +287,6 @@ func update(mut s: State)
 
   if kind === ""
     change(mut s, target)
-    need(mut s.src.cursor, ";")
     drop(mut s, s.result)
 
     return
@@ -336,7 +335,6 @@ func update(mut s: State)
   end
 
   need(mut s.src.cursor, ")")
-  need(mut s.src.cursor, ";")
   site(mut s, t)
   writable(mut s, target.place)
 
@@ -348,6 +346,113 @@ func update(mut s: State)
 
   perform(mut s, op, inputs)
   drop(mut s, s.result)
+end
+
+func assign(mut s: State, start: Token)
+  const target = s.result
+  const t = token(s.src.cursor)
+  const op = t.raw
+
+  if target.place === ""
+    complain(start, "BLAST_IMMUTABLE Cannot assign to a read-only value.")
+  end
+
+  const replace = op === "=" || op === "??="
+
+  let done = ""
+
+  if op === "??="
+    if !optional(target.kind)
+      complain(t, "BLAST_OPTIONAL Only an optional value can be filled with ??=.")
+    end
+
+    const tag = text(s.serial)
+
+    s.serial += 1
+    done = "filled" + tag
+
+    // The read already checked the path and computed each index once.
+    // A present value skips the fallback and any copy-on-write work.
+    branchTo(mut s, target.code, done, "missing" + tag)
+    mark(mut s, "missing" + tag)
+  end
+
+  advance(mut s.src.cursor)
+
+  // Only a whole variable has a stable destination across a call.
+  // Updates and conditional fills also depend on the previous read.
+  const direct = op === "=" && !target.place.contains?(".")
+
+  if replace && target.optionalLocal >= 0
+    const present = optionalInput(mut s, target.kind, direct)
+
+    // A fallback can only run on the absent path. Ordinary assignment
+    // replaces the previous value even if it was present.
+    if present || op === "="
+      replaceLocal(mut s, t, target.optionalLocal, present)
+    end
+  else if direct
+    directValue(mut s, target.kind)
+  else
+    expression(mut s, 1, target.kind)
+  end
+
+  const calculate = !replace &&
+    (exact(target.kind) || exact(s.result.kind) || target.kind === "float" || s.result.kind === "float" || op === "/=")
+
+  if calculate
+    numeric(mut s, t, sliceBytes(op, 0, 1), "", target, s.result)
+  end
+
+  requireType(t, s.result.kind, target.kind)
+
+  if replace || calculate
+    keep(mut s, s.result)
+  end
+
+  if !s.options.bounded && target.place.contains?(".")
+    site(mut s, t)
+  end
+
+  writable(mut s, target.place)
+
+  const address = s.reg
+
+  if replace || calculate
+    if managed(target.kind)
+      releaseAt(mut s, address)
+    end
+
+    store(mut s, address, s.result.code)
+  else if op === "+=" && target.kind === "text"
+    perform(mut s, "bl_append", [address, s.result.code])
+    drop(mut s, s.result)
+  else
+    requireType(t, target.kind, "int")
+    integerOp(mut s, t, target.code, s.result.code)
+    store(mut s, address, s.reg)
+  end
+
+  if done !== ""
+    jump(mut s, done)
+    mark(mut s, done)
+  end
+end
+
+// The match owns the arm separator. Reuse the statement checker for
+// both a leading mut and a write to an already parsed destination.
+export func writeAction(input: State, start: Token): State
+  let s = input
+
+  if peek(s.src.cursor) === "mut"
+    update(mut s)
+  else
+    assign(mut s, start)
+  end
+
+  s.result = value("void", "")
+
+  return s
 end
 
 func effect(mut s: State, terminator: text): bool
@@ -402,90 +507,7 @@ func effect(mut s: State, terminator: text): bool
       missingSemicolon(s.src.cursor)
     end
 
-    if target.place === ""
-      complain(start, "BLAST_IMMUTABLE Cannot assign to a read-only value.")
-    end
-
-    const replace = op === "=" || op === "??="
-
-    let done = ""
-
-    if op === "??="
-      if !optional(target.kind)
-        complain(t, "BLAST_OPTIONAL Only an optional value can be filled with ??=.")
-      end
-
-      const tag = text(s.serial)
-
-      s.serial += 1
-      done = "filled" + tag
-
-      // The read already checked the path and computed each index once.
-      // A present value skips the fallback and any copy-on-write work.
-      branchTo(mut s, target.code, done, "missing" + tag)
-      mark(mut s, "missing" + tag)
-    end
-
-    advance(mut s.src.cursor)
-
-    // Only a whole variable has a stable destination across a call.
-    // Updates and conditional fills also depend on the previous read.
-    const direct = op === "=" && !target.place.contains?(".")
-
-    if replace && target.optionalLocal >= 0
-      const present = optionalInput(mut s, target.kind, direct)
-
-      // A fallback can only run on the absent path. Ordinary assignment
-      // replaces the previous value even if it was present.
-      if present || op === "="
-        replaceLocal(mut s, t, target.optionalLocal, present)
-      end
-    else if direct
-      directValue(mut s, target.kind)
-    else
-      expression(mut s, 1, target.kind)
-    end
-
-    const calculate = !replace &&
-      (exact(target.kind) || exact(s.result.kind) || target.kind === "float" || s.result.kind === "float" || op === "/=")
-
-    if calculate
-      numeric(mut s, t, sliceBytes(op, 0, 1), "", target, s.result)
-    end
-
-    requireType(t, s.result.kind, target.kind)
-
-    if replace || calculate
-      keep(mut s, s.result)
-    end
-
-    if !s.options.bounded && target.place.contains?(".")
-      site(mut s, t)
-    end
-
-    writable(mut s, target.place)
-
-    const address = s.reg
-
-    if replace || calculate
-      if managed(target.kind)
-        releaseAt(mut s, address)
-      end
-
-      store(mut s, address, s.result.code)
-    else if op === "+=" && target.kind === "text"
-      perform(mut s, "bl_append", [address, s.result.code])
-      drop(mut s, s.result)
-    else
-      requireType(t, target.kind, "int")
-      integerOp(mut s, t, target.code, s.result.code)
-      store(mut s, address, s.reg)
-    end
-
-    if done !== ""
-      jump(mut s, done)
-      mark(mut s, done)
-    end
+    assign(mut s, start)
   end
 
   need(mut s.src.cursor, terminator)
@@ -1561,6 +1583,7 @@ func block(mut s: State)
       binding(mut s)
     else if t.raw === "mut"
       update(mut s)
+      need(mut s.src.cursor, ";")
     else if t.raw === "parallel"
       const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
 

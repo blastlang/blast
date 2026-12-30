@@ -548,7 +548,24 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 ### Choosing an action
 
-A standalone `match` chooses an action. Each arm can call a function that returns `void`, run another action match, throw, or leave the current function or loop.
+A standalone `match` chooses one action. An arm can assign a value, update a collection or call a function that returns `void`.
+
+```blast
+let counts: int[by text] = []
+
+for word of ["tea", "rice", "tea"]
+  match counts.has?(word)
+    true => counts[word] += 1
+    false => mut counts.setAt(word, 1)
+  end
+end
+
+printJSON(counts)
+```
+
+This prints `{"tea":2,"rice":1}`. Only the selected arm runs. You can pass a writable argument such as `save(mut total)` here. Keep the [guard read-only](../tests/ui/borrow/action-decision.blast). A match that computes a value [cannot use an assignment as its result](../tests/ui/patterns/action-value.blast).
+
+An arm can also run another action match, throw, or leave the current function or loop.
 
 ```blast
 func show(names: text?[])
