@@ -1,0 +1,73 @@
+import "std:io" { fail }
+import "std:math" { quotient }
+
+import "./series" { Series, reportSeries, sample }
+
+func sales(prices: int[], fee: int, repeat: int): int
+  let revenue = 0
+
+  repeat.times do |i|
+    const threshold = i % 4
+
+    const subtotal = prices.reduce(0) do |sum, price|
+      if price <= threshold
+        return sum
+      end
+
+      return sum + price
+    end
+
+    const sold = prices.count do |price|
+      return price > threshold
+    end
+
+    revenue += subtotal + sold * fee
+  end
+
+  return revenue
+end
+
+func playback(repeat: int): int
+  let total = 0
+
+  repeat.times do |i|
+    const frame = 1 / (60_000.hz / 1001)
+    const preroll = frame * 2
+    const clip = 1.s - preroll
+
+    total += quotient(clip, frame) + i % 13
+  end
+
+  return total
+end
+
+func measure(repeat: int): Series[]
+  const prices = (1..64).map { |n| n }
+  const checkout = { || sales(prices, 4, repeat) }
+  const frames = { || playback(repeat) }
+
+  let queries = Series(name: "sales")
+  let exact = Series(name: "playback")
+
+  // The four thresholds yield 2336, 2331, 2325 and 2318 per cycle.
+  // Each clip has 57 whole frames. Offsets run through 92 full cycles
+  // of 0 to 12, followed by 0, 1, 2 and 3.
+  55.times do
+    sample(mut queries, checkout, 2_793_000)
+    sample(mut exact, frames, 75_582)
+  end
+
+  return [queries, exact]
+end
+
+if args.length !== 3
+  fail("Use blast bench expressions or blast bench expressions --json.")
+end
+
+const count = 1200
+
+try
+  reportSeries(args, count, measure(count))
+catch error
+  fail(`Expression benchmark failed. ${error.message}`)
+end

@@ -328,6 +328,30 @@ The same source at `fd6ebd1` ran against each compiler and its matching library.
 
 The lookup and range loops returned 580,000 and 2,024,992 in every sample. The earlier compiler made 560,000 and 1,062,500 managed allocations per sample. The later one made zero in both loops. Neither copied buffers or retained additional managed bytes. Peak RSS includes the entire process and comes from `/usr/bin/time -l` for twelve processes per build. Inputs, including the table and list, were already live before measurement.
 
+### Collection blocks and exact durations
+
+```sh
+./blast bench expressions
+./blast bench expressions --json | ./blast tests/oracles/expressions.blast
+```
+
+The [two workloads](../bench/expressions.blast) run 1,200 iterations each. `sales` scans prices 1 through 64 twice. It adds a fee of four to each sale above a rotating threshold. The four thresholds give 2,336, 2,331, 2,325 and 2,318. Repeating this cycle 300 times gives 2,793,000. `playback` takes two frames of preroll from a one-second clip at 60,000/1,001 Hz. Each clip has 57 whole frames left. Offsets from 0 through 12 repeat 92 times, followed by 0 through 3. The total is 75,582.
+
+Each sample checks the answer. The [report checker](../tests/oracles/expressions.blast) validates the sample counts, summary statistics and managed storage counters. A wrong total, allocation, buffer copy or change in retained bytes fails the check.
+
+These are managed allocations per measured sample for identical source and the runtime from `9a40ed6`. Each compiler ran 51 samples after four warmups on an Apple M4 Max running macOS 27.2.1 Arm64. Native builds used Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime, managed accounting on and a 42 ns clock resolution. Every version reported zero buffer copies and no retained bytes.
+
+| Compiler | Sales | Playback |
+|---|---:|---:|
+| `03e3cf7` | 4,800 | 15,600 |
+| `360259e` | 0 | 15,600 |
+| `d7e58c0` | 0 | 15,600 |
+| `36c7590` | 0 | 1,200 |
+| `8a5f94e` | 0 | 0 |
+| `9a40ed6` | 0 | 0 |
+
+The [query tests](../tests/compiler/query-blocks.blast) include blocks that capture inputs. The [calculation tests](../tests/compiler/fractions.blast) and [recovery tests](../tests/compiler/roots.blast) also check exceptional paths and results that survive the function call.
+
 ### Range maps and counters
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.

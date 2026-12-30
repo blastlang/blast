@@ -1,6 +1,6 @@
 import "std:io" { fail }
-import "std:perf" { bufferCopies, heapAllocs, managedBytes }
-import "std:time" { clockResolutionNanos }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:time" { clockResolutionNanos, monotonicNanos }
 
 import "./stats" { describe, measurements, report }
 
@@ -33,6 +33,21 @@ export func record(mut series: Series, elapsed: int, before: int, shared: int, b
   end
 
   mut series.observations.push(elapsed)
+end
+
+export func sample(mut measurements: Series, run: () => int, expected: int)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+  const result = blackBox(run())
+  const elapsed = monotonicNanos() - start
+
+  record(mut measurements, elapsed, before, copies, bytes)
+
+  if result !== expected
+    fail(`Wrong ${measurements.name} result. Expected ${expected}, got ${result}.`)
+  end
 end
 
 func result(series: Series): JSON

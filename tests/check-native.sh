@@ -153,6 +153,8 @@ done
 ./blast tests/oracles/json.blast < "$work/samples.json"
 ./blast bench optionals --json > "$work/samples.json"
 ./blast tests/oracles/optionals.blast < "$work/samples.json"
+./blast bench expressions --json > "$work/samples.json"
+./blast tests/oracles/expressions.blast < "$work/samples.json"
 ./blast test bench/pixels.blast
 ./blast bench pixels --json > "$work/samples.json"
 ./blast tests/oracles/pixels.blast < "$work/samples.json"

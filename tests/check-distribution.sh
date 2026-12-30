@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -172,6 +172,15 @@ reject_series 's/"name":"ranges"/"name":"lookups"/' 'Unexpected optional operati
 reject_series 's/"allocations":0/"allocations":51/' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":51/2' 'allocated, copied or retained'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'allocated, copied or retained'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+
+native bench expressions --json > "$work/series"
+native build tests/oracles/expressions.blast -o "$work/verify-expressions" > /dev/null
+verify="$work/verify-expressions"
+"$verify" < "$work/series"
+reject_series 's/"rows":1200/"rows":1199/' 'Unexpected expression workload'
+reject_series 's/"name":"sales"/"name":"playback"/' 'Unexpected expression operation'
+reject_series 's/"allocations":0/"allocations":51/2' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 
 native bench pixels --json > "$work/series"
