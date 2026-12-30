@@ -1,0 +1,176 @@
+import "std:io" { write }
+import "std:math" { min, max, quotient }
+import "std:terminal" { interactive?, keyboard, size }
+import "std:time" { monotonicNanos }
+
+import "workspace:trial" {
+  Course,
+  Position,
+  Recording,
+  Result,
+  driverName?,
+  gateMeters,
+  identifier?,
+  ridge
+}
+import "./drive" { distance, drive, leader, quit? }
+import "./season" { Season, lapLimit }
+
+func clock(ms: int): text
+  const digits = text(1000 + ms % 1000)
+
+  return `${quotient(ms, 1000)}.${digits[1..2]}s`
+end
+
+func gap(ghost: Result?, car: Position): text
+  if ghost.nil?
+    return "First run"
+  end
+
+  const meters = car.meters - distance(ghost, car.ms)
+
+  if meters === 0
+    return "Level with ghost"
+  end
+
+  return meters > 0 ? `${meters}m ahead` : `${-meters}m behind`
+end
+
+func road(target: int, marker: text): text
+  let line = "|"
+
+  for lane of 1..5
+    line += lane === target ? marker : "  .  "
+  end
+
+  return line + "|"
+end
+
+func band(course: Course, endMeters: int): text
+  const gate = quotient(endMeters, gateMeters)
+
+  if endMeters % gateMeters >= 15 || gate > course.gates.length
+    return "     " + road(0, "")
+  end
+
+  const label = text(100 + gate)[1..2]
+
+  return " " + label + "  " + road(course.gates[gate - 1], " [ ] ")
+end
+
+func panel(course: Course, car: Position, ghost: Result?, width: int, height: int): text
+  const lane = course.gates[car.passed]
+  const due = clock(car.nextMs - car.ms + 9)
+  const next = `Lane ${car.lane} > ${lane} in ${due}`
+
+  if width < 40 || height < 12
+    const compact = next + "   Q quit"
+
+    return compact[0..<min(compact.length, max(0, width - 1))]
+  end
+
+  const padding = " ".repeat(min(16, quotient(width - 39, 2)))
+  const time = clock(car.ms)
+  const penalty = car.cones
+  const rival = gap(ghost, car)
+  const rows = min(height - 8, 16)
+
+  let output = [
+    `BLAST   /   TIME TRIAL    ${time}`,
+    `${car.meters}m    +${penalty}s    ${rival}`,
+    "        1    2    3    4    5"
+  ]
+
+  for i of 0..<rows
+    mut output.push(band(course, car.meters + (rows - i) * 15))
+  end
+
+  mut output.push(" YOU " + road(car.lane, " /^\\ "))
+  mut output.push(`${next}    ${car.passed}/24`)
+  mut output.push("A D or arrows to steer    Q to quit")
+
+  return output.map { |line| padding + line }.join("\n")
+end
+
+export func play(season: Season, id: text, driver: text): Recording?
+  if !identifier?(id) || !driverName?(driver)
+    throw "invalidDriverOrID"
+  else if season.lap(id).present?
+    throw "idInUse"
+  else if season.laps.length >= lapLimit
+    throw "seasonFull"
+  else if !interactive?()
+    throw "interactiveTerminalRequired"
+  end
+
+  const course = season.current()
+  const ghost = leader(season)
+
+  let car = drive(course, id, driver)
+  let input = keyboard()
+
+  const start = monotonicNanos()
+
+  while const next = car.nextUpdate()
+    const window = size()
+    const here = car.position()
+    const frame = panel(course, here, ghost, window?.columns ?? 80, window?.rows ?? 24)
+
+    write("\u001b[H" + frame.replaceAll("\n", "\u001b[K\n") + "\u001b[J")
+
+    const elapsed = (monotonicNanos() - start).ns
+    const remaining = next - elapsed
+    const pressed = mut input.poll(remaining.positive? ? remaining : 0.s)
+
+    if quit?(pressed)
+      print("\nLap discarded.")
+
+      return nil
+    end
+
+    const now = quotient(monotonicNanos() - start, 1_000_000)
+
+    mut car.update(now, pressed)
+  end
+
+  const finish = car.position()
+
+  print(`\nFinish   ${finish.passed}/24   ${clock(finish.ms)}   +${finish.cones}s`)
+
+  return car.recording()
+end
+
+test "a resized window keeps the current lane and target visible" do
+  const course = ridge()
+
+  let car = drive(course, "small", "Iris")
+
+  mut car.update(5399, [])
+
+  const before = car.position()
+  const narrow = panel(course, before, nil, 24, 32)
+  const short = panel(course, before, nil, 80, 10)
+
+  expect(narrow).toEqual("Lane 3 > 2 in 0.01s   Q")
+  expect(short).toEqual("Lane 3 > 2 in 0.01s   Q quit")
+
+  for width of [1, 10, 23, 39, 40, 45, 80, 240]
+    for height of [1, 4, 11, 12, 18, 24, 90]
+      const frame = panel(course, before, nil, width, height)
+      const lines = frame.lines()
+
+      expect(lines.length <= height).toEqual(true)
+      expect(lines.all? { |line| line.length < width }).toEqual(true)
+    end
+  end
+
+  mut car.update(5400, [])
+
+  const frame = panel(course, car.position(), nil, 40, 20)
+
+  expect(frame.contains?("Lane 3 > 1 in 3.00s")).toEqual(true)
+  expect(frame.contains?("120m    +1s")).toEqual(true)
+  expect(frame.contains?("03  | [ ]")).toEqual(true)
+  expect(frame.contains?("YOU |  .    .   /^")).toEqual(true)
+  expect(frame.contains?("02  |")).toEqual(false)
+end

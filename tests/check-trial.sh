@@ -15,7 +15,7 @@ if [ "$#" = 0 ]; then
     cat "$work/report" >&2
     exit 1
   }
-  for name in qualifies 'Course.valid?' 'identifier?' 'driverName?' 'Race.finished?' 'Playback.finished?' 'Award.granted?'; do
+  for name in qualifies 'Course.valid?' 'identifier?' 'driverName?' 'Race.finished?' 'Playback.finished?' 'Award.granted?' 'quit?'; do
     for value in true false; do
       grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
     done
@@ -62,14 +62,20 @@ upload() {
   check_json "$3"
 }
 
+reject_cli 2 usage play
+reject_cli 2 invalidDriverOrID play BAD Nova
+reject_cli 2 interactiveTerminalRequired play test Nova < /dev/null
+test ! -e season.json
 "$trial" demo lap-1 Nova > sample
-cp season.json empty
 check_cli "$score" check < sample
 check_cli '[]' best
+check_cli '[]' standings
+reject_cli 1 notFound lap missing
 printf '%s\n' '{}' | reject_cli 2 invalidRun submit
+test ! -e season.json
 printf '%s\n' '{"id":"early","driver":"Nova","course":"ridge","turns":[{"ms":-1,"move":"right"}]}' |
   reject_cli 1 invalidTime submit
-cmp empty season.json
+check_cli '[]' best
 
 if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Time trial CLI checks passed. Live requests skipped because curl is unavailable.' >&2

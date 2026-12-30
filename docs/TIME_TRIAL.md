@@ -36,6 +36,23 @@ printf '%s\n' '{"id":"lap-2","driver":"Ari","course":"ridge","turns":[]}' | "$wo
 
 Open the printed loopback URL. Select Ari's time. Each orange cross marks a missed gate. The moving ring follows Ari's recording. The result is 69 seconds on track plus 18 seconds in penalties. Return to the live view for a fresh leaderboard every 12 seconds. Stop the server with Ctrl+C.
 
+## Drive a lap
+
+After building the program above, run it in a foreground terminal that supports ANSI cursor movement.
+
+```sh
+"$work/trial" play live-1 Robin
+"$work/trial" lap live-1
+```
+
+The car starts in lane 3. Move left or right with the **arrow keys** or **A** and **D**. Line up the car with the nearest `[ ]` as the gates move down the screen. The number beside a gate gives its order. On a small screen, `Lane 3 > 2 in 1.05s` means you have just over a second to move one lane left. Press **Q** or **Escape** to discard the lap.
+
+Several quick presses choose a target lane. The [driver](../examples/workspace/apps/time-trial/src/drive.blast) schedules each turn at least 150 ms after the previous one. The [display](../examples/workspace/apps/time-trial/src/play.blast) waits for a [key](../library/README.md#terminal-input), the next turn or the next meter of travel. It measures elapsed time with a monotonic clock. The ghost shows the distance to the fastest saved run on the current course.
+
+Finishing saves the actual steering inputs and prints the score. Use a fresh run ID for each lap. If another writer changes the course or claims your ID while you drive, the command prints your recording as JSON and reports the conflict. Keep that line to submit on the matching course later.
+
+`course`, `demo`, `check`, `lap`, `best` and `standings` [read a snapshot](DATABASE.md#read-without-creating-a-file) without creating a database. Quitting a drive before the finish also leaves the file alone.
+
 ## Record a turn
 
 The driver starts in lane 3. Each turn moves one lane. Inputs can start at zero milliseconds and must be at least 150 ms apart. A turn on the gate's timestamp counts. A turn one millisecond later is too late. The following run clears the first three gates.

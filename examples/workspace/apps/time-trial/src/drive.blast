@@ -1,0 +1,301 @@
+import "std:async" { cancellation }
+import "std:math" { clamp, max, min, quotient }
+import "std:terminal" { Key }
+
+import "workspace:trial" {
+  Course, Direction, Position, Race, Recording, Result, Turn,
+  demo, gateMeters, judge, limitMs, ridge, start, turnMs
+}
+import "./season" { LapRecord, Season }
+
+export func quit?(keys: Key[])
+  return keys.any? { |key|
+    key === .escape || key === .character(value: "q") || key === .character(value: "Q")
+  }
+end
+
+func movement(key: Key): int
+  return match key
+    left => -1
+    right => 1
+    character(value) if value === "a" || value === "A" => -1
+    character(value) if value === "d" || value === "D" => 1
+    character, up, down, enter, escape, tab, backspace, unknown => 0
+  end
+end
+
+// A burst of presses picks a target lane. Save the moves the car actually
+// made, each at its scheduled time even if a frame arrived late.
+export type Drive
+  private race: Race
+  private target: int
+  private due: int = 0
+  private previous: int = -1
+  private run: Recording
+
+  func position(): Position
+    return this.race.position()
+  end
+
+  func recording(): Recording
+    if !this.race.finished?
+      throw "Finish the lap before saving it."
+    end
+
+    return this.run
+  end
+
+  private mut func steerThrough(ms: int)
+    while this.due <= ms && !this.race.finished?
+      const lane = this.position().lane
+
+      if lane === this.target
+        return
+      end
+
+      const move: Direction = this.target < lane ? .left : .right
+      const turn = Turn(ms: this.due, move)
+      const issue = mut this.race.steer(turn)
+
+      if issue === "afterFinish"
+        return
+      else if issue !== nil
+        throw issue
+      end
+
+      mut this.run.turns.push(turn)
+
+      this.due += turnMs
+    end
+  end
+
+  mut func update(ms: int, keys: Key[])
+    if ms < 0 || ms < this.previous
+      throw "Input time moved backward."
+    end
+
+    const now = min(ms, limitMs)
+
+    mut this.steerThrough(now - 1)
+
+    let lane = this.target
+
+    for key of keys
+      lane = clamp(lane + movement(key), 1, 5)
+    end
+
+    if lane !== this.target
+      this.target = lane
+      this.due = max(this.due, max(now, this.previous + 1))
+    end
+
+    mut this.steerThrough(now)
+    mut this.race.advanceTo(now)
+
+    this.previous = now
+  end
+
+  func nextUpdate(): Duration?
+    if this.race.finished?
+      return nil
+    end
+
+    const car = this.position()
+    const meters = (car.passed + 1) * gateMeters - car.meters
+    const untilMeter = quotient(car.nextMs - car.ms + meters - 1, meters)
+    const delay = car.lane === this.target ? untilMeter : min(untilMeter, this.due - car.ms)
+
+    return (car.ms + delay).ms
+  end
+end
+
+export func drive(course: Course, id: text, driver: text): Drive
+  const race = start(course)
+  const run = Recording(id, course: course.id, driver, turns: [])
+
+  return Drive(race, target: race.position().lane, run)
+end
+
+export func leader(season: Season): Result?
+  const course = season.current()
+
+  if const first = season.best(course.id).first
+    if const lap = season.lap(first.id)
+      return match judge(course, lap.run, cancellation())
+        finished(result) => result
+        invalid => nil
+      end
+    end
+  end
+
+  return nil
+end
+
+export func distance(ghost: Result, ms: int): int
+  let passed = 0
+  let previous = 0
+
+  for split of ghost.splits
+    if split.ms > ms
+      return passed + quotient((ms - previous) * gateMeters, split.ms - previous)
+    end
+
+    previous = split.ms
+    passed += gateMeters
+  end
+
+  return passed
+end
+
+test "a quit key discards all the other input in its batch" do
+  expect(quit?([])).toEqual(false)
+  expect(quit?([Key.left, Key.right, Key.tab])).toEqual(false)
+  expect(quit?([Key.escape])).toEqual(true)
+  expect(quit?([Key.left, Key.character(value: "q")])).toEqual(true)
+  expect(quit?([Key.character(value: "Q")])).toEqual(true)
+end
+
+test "batches stop at the road edge and can change course before a pending turn" do
+  let car = drive(ridge(), "steer", "Ada")
+
+  expect(car.nextUpdate()).toEqual(50.ms)
+
+  mut car.update(0, [Key.left, Key.character(value: "A"), Key.left])
+
+  expect(car.position().lane).toEqual(2)
+
+  mut car.update(149, [])
+
+  expect(car.position().lane).toEqual(2)
+  expect(car.nextUpdate()).toEqual(150.ms)
+
+  mut car.update(150, [Key.character(value: "d")])
+  mut car.update(151, [Key.up, Key.tab])
+
+  expect(car.position().lane).toEqual(2)
+
+  mut car.update(300, [Key.right, Key.right, Key.character(value: "D")])
+  mut car.update(100_000, [])
+
+  expect(car.position().lane).toEqual(5)
+  expect(car.nextUpdate()).toEqual(nil)
+
+  expect(car.recording().turns).toEqual([
+    Turn(ms: 0, move: .left),
+    Turn(ms: 300, move: .right),
+    Turn(ms: 450, move: .right),
+    Turn(ms: 600, move: .right)
+  ])
+end
+
+func playInputs(step: int): Drive
+  let car = drive(ridge(), "live", "Ada")
+  let now = 0
+
+  for event of demo(ridge(), "reference", "Ada").turns
+    while now + step < event.ms
+      now += step
+
+      mut car.update(now, [])
+    end
+
+    now = event.ms
+
+    mut car.update(now, [event.move === .right ? Key.right : Key.left])
+  end
+
+  mut car.update(90_000, [])
+
+  return car
+end
+
+test "recordings are independent of the number of redraws" do
+  const expected = demo(ridge(), "live", "Ada")
+
+  for interval of [1, 7, 16, 39, 150, 501, 72_000]
+    const car = playInputs(interval)
+
+    expect(car.recording()).toEqual(expected)
+    expect(car.position().ms).toEqual(49_400)
+    expect(car.position().meters).toEqual(1440)
+    expect(car.position().cones).toEqual(0)
+  end
+end
+
+test "a turn on a gate counts and an input after the last gate is ignored" do
+  let track = ridge()
+
+  track.gates[0] = 4
+
+  let car = drive(track, "late", "Ada")
+
+  mut car.update(3000, [Key.right])
+
+  expect(car.position().passed).toEqual(1)
+  expect(car.position().cones).toEqual(0)
+
+  mut car.update(72_000, [Key.left])
+
+  expect(car.recording().turns).toEqual([Turn(ms: 3000, move: .right)])
+end
+
+test "the current leader moves between actual splits and waits at the finish" do
+  const course = ridge()
+  const first = demo(course, "first", "Iris")
+
+  const result = match judge(course, first, cancellation())
+    finished(result: value) => value
+    invalid(reason) => throw reason
+  end
+
+  const empty = Season(courses: [course])
+  const season = empty.with(laps: [LapRecord(run: first, result)])
+  const ghost = leader(season)
+
+  expect(leader(empty)).toEqual(nil)
+  expect(ghost).toEqual(result)
+
+  const times = [0, 2999, 3000, 5399, 5400, 7400, 49_399, 49_400, 60_000]
+
+  expect(times.map { |ms| distance(result, ms) }).toEqual([
+    0,
+    59,
+    60,
+    119,
+    120,
+    180,
+    1439,
+    1440,
+    1440
+  ])
+end
+
+test "steering never rewrites a previous instant or saves an unfinished run" do
+  let car = drive(ridge(), "start", "Iris")
+  let reason = ""
+
+  mut car.update(0, [])
+  mut car.update(0, [Key.left])
+
+  expect(car.position().lane).toEqual(3)
+
+  mut car.update(1, [])
+
+  expect(car.position().lane).toEqual(2)
+
+  try
+    mut car.update(0, [])
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("Input time moved backward.")
+
+  try
+    car.recording()
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("Finish the lap before saving it.")
+end

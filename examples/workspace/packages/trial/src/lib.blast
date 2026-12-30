@@ -5,6 +5,10 @@ import "std:time" { TickClock, tickClock }
 
 import "workspace:racing" { Lap, qualifies }
 
+export const gateMeters = 60
+export const turnMs = 150
+export const limitMs = 72_000
+
 export type Course
   id: text
   gates: int[]
@@ -76,7 +80,7 @@ export type Race
   private lane: int = 3
   private cones: int = 0
   private reached: int = -1
-  private lastTurn: int = -150
+  private lastTurn: int = -1
   private crossing: int = 3000
   private interval: int = 3000
 
@@ -88,11 +92,11 @@ export type Race
     const now = this.reached.negative? ? 0 : this.reached
     const passed = this.splits.length
     const start = this.crossing - this.interval
-    const progress = this.finished? ? 0 : quotient((now - start) * 60, this.interval)
+    const progress = this.finished? ? 0 : quotient((now - start) * gateMeters, this.interval)
 
     return Position(
       ms: now, lane: this.lane, passed, cones: this.cones,
-      meters: passed * 60 + progress, nextMs: this.crossing
+      meters: passed * gateMeters + progress, nextMs: this.crossing
     )
   end
 
@@ -129,8 +133,8 @@ export type Race
 
   // A turn on the line counts. Resolve only earlier crossings first.
   mut func steer(turn: Turn): text?
-    if turn.ms < 0 || turn.ms > 72_000 || turn.ms <= this.reached ||
-      turn.ms - this.lastTurn < 150
+    if turn.ms < 0 || turn.ms > limitMs || turn.ms <= this.reached ||
+      (this.lastTurn >= 0 && turn.ms - this.lastTurn < turnMs)
       return "invalidTime"
     end
 
@@ -211,7 +215,7 @@ export func judge(course: Course, run: Recording, cancel: Cancellation): Verdict
     end
   end
 
-  mut race.advanceTo(72_000)
+  mut race.advanceTo(limitMs)
 
   cancel.check()
 
@@ -266,7 +270,7 @@ export type Playback
     if count.positive?
       this.elapsed += this.clock.period() * count
 
-      mut this.applyThrough(this.elapsed >= 72.s ? 72_000 : quotient(this.elapsed, 1.ms))
+      mut this.applyThrough(this.elapsed >= limitMs.ms ? limitMs : quotient(this.elapsed, 1.ms))
     end
 
     return count

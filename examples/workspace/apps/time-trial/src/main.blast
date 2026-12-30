@@ -1,17 +1,18 @@
 import "std:async" { cancellation, attempt }
-import "std:database" { Database }
 import "std:io" { readStdin, warn }
 import "std:json" { parseJSON }
 import "std:process" { envOr, exit }
 
 import "workspace:trial" { Course, Recording, demo, judge }
-import "./season" { LapRecord, Season, changeCourse, openSeason, submit }
+import "./play" { play }
+import "./season" { LapRecord, changeCourse, openSeason, preview, submit }
 import "./web" { startServer }
 
 func usage()
   print(`Blast Time Trial
 
   trial course
+  trial play ID DRIVER
   trial demo ID DRIVER
   trial check < run.json
   trial submit < run.json
@@ -24,7 +25,11 @@ func usage()
 Set BLAST_TRIAL_FILE to use a different database. The default is ~/.blast-trial.json.`)
 end
 
-func reject(reason: text, code: int = 1)
+func reject(reason: text, code: int = 1, recording: Recording? = nil)
+  if recording.present?
+    printJSON(recording)
+  end
+
   warn(toJSON({error: reason}))
   exit(code)
 end
@@ -55,19 +60,25 @@ func readRun(): Recording
   end
 end
 
-func checkLap(db: Database<Season>, run: Recording)
-  match judge(db.read().current(), run, cancellation())
+func checkLap(course: Course, run: Recording)
+  match judge(course, run, cancellation())
     finished(result) => printJSON(LapRecord(run, result).score())
     invalid(reason) => reject(reason)
   end
 end
 
-func save(db: Database<Season>, run: Recording)
-  match submit(db, run, cancellation())
-    saved(score) => printJSON(score)
-    repeated(score) => printJSON(score)
-    conflict(reason) => reject(reason, 3)
-    rejected(reason) => reject(reason)
+func save(file: text, run: Recording, live: bool = false)
+  const backup: Recording? = live ? run : nil
+
+  try
+    match submit(openSeason(file), run, cancellation())
+      saved(score) => printJSON(score)
+      repeated(score) => printJSON(score)
+      conflict(reason) => reject(reason, 3, backup)
+      rejected(reason) => reject(reason, 1, backup)
+    end
+  catch error
+    reject(error.message, 2, backup)
   end
 end
 
@@ -78,13 +89,17 @@ func run(words: text[])
     return
   end
 
-  const db = openSeason(seasonFile())
   const command = words[0]
+  const file = seasonFile()
 
   if command === "course" && words.length === 1
-    printJSON(db.read().current())
+    printJSON(preview(file).current())
+  else if command === "play" && words.length === 3
+    if const run = play(preview(file), words[1], words[2])
+      save(file, run, live: true)
+    end
   else if command === "demo" && words.length === 3
-    const track = db.read().current()
+    const track = preview(file).current()
     const recording = demo(track, words[1], words[2])
 
     match judge(track, recording, cancellation())
@@ -92,27 +107,27 @@ func run(words: text[])
       invalid(reason) => reject(reason)
     end
   else if command === "check" && words.length === 1
-    checkLap(db, readRun())
+    checkLap(preview(file).current(), readRun())
   else if command === "submit" && words.length === 1
-    save(db, readRun())
+    save(file, readRun())
   else if command === "best" && words.length <= 2
-    const season = db.read()
+    const season = preview(file)
 
     printJSON(season.best(words.get(1) ?? season.current().id))
   else if command === "standings" && words.length === 1
-    printJSON(db.read().standings())
+    printJSON(preview(file).standings())
   else if command === "lap" && words.length === 2
-    if const lap = db.read().lap(words[1])
+    if const lap = preview(file).lap(words[1])
       printJSON(lap)
     else
       reject("notFound")
     end
   else if command === "serve" && words.length <= 2
-    startServer(int(words.get(1) ?? "0"), db)
+    startServer(int(words.get(1) ?? "0"), openSeason(file))
   else if command === "update" && words.length === 1
     const course = parseJSON<Course>(readStdin())
 
-    changeCourse(db, course)
+    changeCourse(openSeason(file), course)
     printJSON(course)
   else
     reject("usage", 2)

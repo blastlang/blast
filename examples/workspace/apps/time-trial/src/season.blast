@@ -1,8 +1,10 @@
 import "std:async" { Cancellation }
-import "std:database" { Database, Snapshot, database }
+import "std:database" { Database, Snapshot, database, readSnapshot }
 
 import "workspace:players" { Player }
 import "workspace:trial" { Course, Recording, Result, judge, ridge }
+
+export const lapLimit = 128
 
 export type Score
   id: text
@@ -71,8 +73,16 @@ export type Season
   end
 end
 
+func fresh(): Season
+  return Season(courses: [ridge()])
+end
+
+export func preview(path: text): Season
+  return readSnapshot<Season>(path)?.data ?? fresh()
+end
+
 export func openSeason(path: text): Database<Season>
-  return database(path, Season(courses: [ridge()]))
+  return database(path, fresh())
 end
 
 export enum Submission
@@ -113,7 +123,7 @@ export func submit(db: Database<Season>, run: Recording, cancel: Cancellation): 
       return .conflict(reason: "courseChanged")
     end
 
-    if season.laps.length >= 128
+    if season.laps.length >= lapLimit
       return .conflict(reason: "seasonFull")
     end
 
