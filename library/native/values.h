@@ -95,7 +95,7 @@ Word bl_new(Word layout, Word length) {
   return WORD(b);
 }
 
-Word bl_zero_floats(SITE, Word length) {
+Word bl_zero_words(SITE, Word length) {
   if (length < 0) FAIL(1);
 
   Word result = bl_new(0, length);

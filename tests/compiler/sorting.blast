@@ -1,3 +1,4 @@
+import "std:math" { quotient }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 // Count the elements that must precede each input. This reference never
@@ -52,6 +53,85 @@ test "both directions put every original row at its independently computed rank"
       end
     end
   end
+end
+
+test "integer ordering agrees with independent ranks around the algorithm boundary" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  for size of [511, 512, 513]
+    const span = 0..<size
+    const indexes = span.map { |i| i }
+    const limits = [low, high, 0, low + 1, high - 1, -1, 1]
+
+    const samples = [
+      span.map { |i| i % 2 },
+      span.map { |i| low + (i * 149) % 257 },
+      span.map { |i| high - (i * 71) % 509 },
+      span.map { |i| i % 3 === 0 ? -1 : high - 1 },
+      span.map { |i| i % 3 === 0 ? -1 : high },
+      span.map { |i| i % 2 === 0 ? low : -1 },
+      span.map { |i| limits[i % limits.length] }
+    ]
+
+    for keys of samples
+      for descending of [false, true]
+        const order = expected(keys, descending)
+        const wanted = order.map { |index| keys[index] }
+
+        expect(keys.sort(descending: descending)).toEqual(wanted)
+        expect(indexes.sortBy(descending: descending) { |i| keys[i] }).toEqual(order)
+      end
+    end
+  end
+end
+
+test "all signed bits survive the change in bucket widths" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  for size of [8191, 8192, 8193]
+    const span = 0..<size
+    const indexes = span.map { |i| i }
+    const positions = span.map { |i| (5 * i + 49) % size }
+    const split = 4096
+    const sorted = span.map { |i| i < split ? low + i : high - (size - i - 1) }
+    const input = positions.map { |i| sorted[i] }
+    const reversed = span.map { |i| sorted[size - i - 1] }
+
+    expect(input.sort).toEqual(sorted)
+    expect(input.sort(descending: true)).toEqual(reversed)
+    expect(reversed.sort).toEqual(sorted)
+    expect(sorted.sort(descending: true)).toEqual(reversed)
+    expect(positions.sortBy { |i| sorted[i] }).toEqual(indexes)
+    expect(input).toEqual(positions.map { |i| sorted[i] })
+
+    const before = heapAllocs()
+    const unchanged = sorted.sort
+
+    expect(heapAllocs() - before).toEqual(0)
+    expect(unchanged).toEqual(sorted)
+  end
+end
+
+test "tables and ranges keep tied rows in order on large integer keys" do
+  const indexes = 0..<1024
+  const order = indexes.map { |i| i % 256 * 4 + quotient(i, 256) }
+  const descending = indexes.map { |i| i % 256 * 4 + 3 - quotient(i, 256) }
+
+  let ids: int[by int] = []
+  let names: text[by text] = []
+
+  for i of indexes
+    mut ids.setAt(i, i % 4)
+    mut names.setAt(text(i), text(i % 4))
+  end
+
+  expect(ids.sort.keys()).toEqual(order)
+  expect(ids.sort(descending: true).keys()).toEqual(descending)
+  expect(names.sortBy { |v| int(v) }.keys()).toEqual(order.map { |i| text(i) })
+  expect(indexes.sortBy(descending: true) { |n| n % 4 }).toEqual(descending)
+  expect(ids.keys()).toEqual(indexes.map { |i| i })
 end
 
 type Entry

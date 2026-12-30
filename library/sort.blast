@@ -1,7 +1,10 @@
-// Reorder indexes instead of repeatedly moving records. A strict comparison
-// keeps older rows ahead of later ties in either direction. A nil result
-// means the collection is already in order and can be shared unchanged.
-func positions<K: Ordered>(keys: K[], descending: bool): int[]?
+import "std:bits" { bitAnd, bitXor, shiftLeft, shiftRight }
+import "std:internal" { zeroInts }
+import "std:math" { quotient }
+
+// A negative run denotes a strictly reversed input. Even one tie
+// rules out reversal because equal keys must retain their order.
+func initialRun<K: Ordered>(keys: K[], descending: bool): int
   const count = keys.length
 
   let prefix = 1
@@ -18,7 +21,7 @@ func positions<K: Ordered>(keys: K[], descending: bool): int[]?
   end
 
   if prefix >= count
-    return nil
+    return count
   end
 
   if prefix === 1
@@ -36,13 +39,29 @@ func positions<K: Ordered>(keys: K[], descending: bool): int[]?
     end
 
     if reversed === count
-      return (0..<count).map { |i| count - i - 1 }
+      return -count
     end
+  end
+
+  return prefix
+end
+
+// Reorder indexes instead of repeatedly moving records. A strict comparison
+// keeps older rows ahead of later ties in either direction. A nil result
+// means the collection is already in order and can be shared unchanged.
+func positions<K: Ordered>(keys: K[], descending: bool): int[]?
+  const count = keys.length
+  const prefix = initialRun(keys, descending)
+
+  if prefix === count
+    return nil
+  else if prefix < 0
+    return keys.map { |key, i| count - i - 1 }
   end
 
   // Insertion sort builds small runs. Skip comparisons in the known
   // ordered prefix. Every later pass merges pairs of neighboring runs.
-  let rows = (0..<count).map { |i| i }
+  let rows = keys.map { |key, i| i }
   let width = 16
   let start = 0
 
@@ -78,7 +97,11 @@ func positions<K: Ordered>(keys: K[], descending: bool): int[]?
     start = stop
   end
 
-  let buffer = rows
+  if count <= width
+    return rows
+  end
+
+  let buffer = zeroInts(count)
 
   while width < count
     start = 0
@@ -129,18 +152,152 @@ func positions<K: Ordered>(keys: K[], descending: bool): int[]?
   return rows
 end
 
-func sortList<T, K: Ordered>(items: T[], keys: K[], descending: bool): T[]
-  if const order = positions(keys, descending)
+// Use the smallest bucket array that covers the changed bits in
+// the same number of passes. Short inputs use at most 256 buckets.
+func digitWidth(span: int, count: int): int
+  const limit = count < 8192 ? 8 : 11
+
+  let bits = 1
+  let rest = shiftRight(span, 1)
+
+  while rest !== 0
+    bits += 1
+    rest = shiftRight(rest, 1)
+  end
+
+  const passes = quotient(bits + limit - 1, limit)
+
+  return quotient(bits + passes - 1, passes)
+end
+
+// Order small groups of bits from least to most significant. Scattering
+// from left to right preserves ties, including ties from earlier passes.
+func radix(keys: int[], descending: bool, indexes: bool): int[]
+  let low = keys[0]
+  let high = low
+
+  for key of keys
+    if key < low
+      low = key
+    else if key > high
+      high = key
+    end
+  end
+
+  // Use the narrowest unsigned distance from the minimum when it fits.
+  // Across the full signed range, flip the sign bit instead of subtracting.
+  const narrow = low >= 0 || high <= 9223372036854775807 + low
+  const base = narrow ? low : 0
+  const sign = narrow ? 0 : -9223372036854775808
+  const flip = descending ? bitXor(sign, -1) : sign
+  const full = narrow ? high - low : -1
+  const width = digitWidth(full, keys.length)
+  const size = shiftLeft(1, width)
+  const mask = size - 1
+
+  let buckets = zeroInts(size)
+  let rows = keys
+  let output = zeroInts(keys.length)
+  let remaining = full
+  let shift = 0
+
+  while true
+    const indirect = indexes && shift !== 0
+    const firstPass = indexes && shift === 0
+
+    for row of rows
+      const value = indirect ? keys[row] : row
+      const digit = bitAnd(shiftRight(bitXor(value - base, flip), shift), mask)
+
+      buckets[digit] += 1
+    end
+
+    let start = 0
+
+    for mut count of buckets
+      const next = start + count
+
+      count = start
+      start = next
+    end
+
+    let i = 0
+
+    for row of rows
+      const value = indirect ? keys[row] : row
+      const digit = bitAnd(shiftRight(bitXor(value - base, flip), shift), mask)
+      const at = buckets[digit]
+
+      output[at] = firstPass ? i : row
+      buckets[digit] = at + 1
+      i += 1
+    end
+
+    remaining = shiftRight(remaining, width)
+
+    if remaining === 0
+      break
+    end
+
+    const previous = rows
+
+    rows = output
+    output = shift === 0 ? zeroInts(keys.length) : previous
+
+    for mut count of buckets
+      count = 0
+    end
+
+    shift += width
+  end
+
+  return output
+end
+
+func integerPositions(keys: int[], descending: bool): int[]?
+  if keys.length < 512
+    return positions(keys, descending)
+  end
+
+  const prefix = initialRun(keys, descending)
+
+  if prefix === keys.length
+    return nil
+  else if prefix < 0
+    return keys.map { |key, i| keys.length - i - 1 }
+  end
+
+  return radix(keys, descending, true)
+end
+
+func sortIntegers(items: int[], descending: bool): int[]
+  if items.length < 512
+    return sortList(items, positions(items, descending))
+  end
+
+  const prefix = initialRun(items, descending)
+
+  if prefix === items.length
+    return items
+  else if prefix < 0
+    return items.map { |value, i| items[items.length - i - 1] }
+  end
+
+  return radix(items, descending, false)
+end
+
+func sortList<T>(items: T[], order: int[]?): T[]
+  if order !== nil
     return order.map { |i| items[i] }
   end
 
   return items
 end
 
-func sortNames<T, K: Ordered>(
-  items: T[by text], keys: K[], descending: bool
+func sortNames<T>(
+  items: T[by text], order: int[]?
 ): T[by text]
-  if const order = positions(keys, descending)
+  if order !== nil
     const names = items.keys()
     const values = items.values()
 
@@ -156,10 +313,10 @@ func sortNames<T, K: Ordered>(
   return items
 end
 
-func sortNumbers<T, K: Ordered>(
-  items: T[by int], keys: K[], descending: bool
+func sortNumbers<T>(
+  items: T[by int], order: int[]?
 ): T[by int]
-  if const order = positions(keys, descending)
+  if order !== nil
     const numbers = items.keys()
     const values = items.values()
 
@@ -175,8 +332,8 @@ func sortNumbers<T, K: Ordered>(
   return items
 end
 
-func sortRange<K: Ordered>(items: Range, keys: K[], descending: bool): int[]
-  if const order = positions(keys, descending)
+func sortRange(items: Range, order: int[]?): int[]
+  if order !== nil
     const first = items.start
 
     return order.map { |i| first + i }

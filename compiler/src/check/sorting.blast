@@ -6,41 +6,10 @@ import "./symbols" { Decl, findDecl }
 
 // Every operation below is an ordinary, typed Blast function. Check its
 // concrete signature before lowering a call to the installed library.
-export func sortTarget(mut decls: Decl[], at: Token, source: text, keys: text): int
-  const range = source === "Range"
-  const key = keyType(source)
-  const result = range ? "int[]" : source
+func sortingFunction(
+  mut decls: Decl[], at: Token, name: text, types: text[], inputs: text[], result: text
+): int
   const problem = "BLAST_PROVIDER The sorting library does not match this compiler."
-
-  let name = "sortSpan"
-  let types: text[] = []
-  let inputs = [source]
-
-  if keys !== ""
-    const score = element(keys)
-
-    if opaque(score)
-      requireOrdered(at, score)
-    else if !ordered(score)
-      const advice = at.raw === "sort" ? " Use sortBy to choose a key." : " Choose text, a number or a quantity."
-
-      complain(at, "BLAST_QUERY Cannot order " + label(score) + " values." + advice)
-    end
-
-    if range
-      name = "sortRange"
-    else
-      name = key === "int" ? "sortNumbers" : key === "text" ? "sortNames" : "sortList"
-
-      mut types.push(element(source))
-    end
-
-    mut types.push(score)
-    mut inputs.push(keys)
-  end
-
-  mut inputs.push("bool")
-
   const base = "std:collections/sort::" + name
 
   let index = findDecl(decls, base)
@@ -61,4 +30,39 @@ export func sortTarget(mut decls: Decl[], at: Token, source: text, keys: text): 
   end
 
   return index
+end
+
+export func keyOrder(mut decls: Decl[], at: Token, keys: text): int
+  const score = element(keys)
+
+  if opaque(score)
+    requireOrdered(at, score)
+  else if !ordered(score)
+    const advice = at.raw === "sort" ? " Use sortBy to choose a key." : " Choose text, a number or a quantity."
+
+    complain(at, "BLAST_QUERY Cannot order " + label(score) + " values." + advice)
+  end
+
+  if score === "int"
+    return sortingFunction(mut decls, at, "integerPositions", [], [keys, "bool"], "int[]?")
+  end
+
+  return sortingFunction(mut decls, at, "positions", [score], [keys, "bool"], "int[]?")
+end
+
+export func sortTarget(mut decls: Decl[], at: Token, source: text, direct: bool): int
+  if direct
+    const name = source === "Range" ? "sortSpan" : "sortIntegers"
+
+    return sortingFunction(mut decls, at, name, [], [source, "bool"], "int[]")
+  end
+
+  if source === "Range"
+    return sortingFunction(mut decls, at, "sortRange", [], [source, "int[]?"], "int[]")
+  end
+
+  const key = keyType(source)
+  const name = key === "int" ? "sortNumbers" : key === "text" ? "sortNames" : "sortList"
+
+  return sortingFunction(mut decls, at, name, [element(source)], [source, "int[]?"], source)
 end

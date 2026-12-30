@@ -34,7 +34,7 @@ import "../check/optional" { optional, maybe, payload }
 import "../check/presence" { Presence, given, inverted, combined }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
-import "../check/sorting" { sortTarget }
+import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
   declared as callSignature, intrinsic, provided, requested
@@ -2893,26 +2893,35 @@ func direction(mut s: State): Value
 end
 
 func sortValues(mut s: State, at: Token, base: Value, computed: Value, descending: Value)
-  let keys = computed
+  const direct = computed.kind === "" && (base.kind === "Range" || base.kind === "int[]")
+
   let values = [base]
 
-  if keys.kind === "" && base.kind !== "Range"
-    if keyType(base.kind) === ""
-      keys = value(base.kind, base.code)
-    else
-      invoke(mut s, "bl_get", [base.code, "1"])
+  if direct
+    mut values.push(descending)
+  else
+    let keys = computed
 
-      keys = value(element(base.kind) + "[]", s.reg)
+    if keys.kind === ""
+      if keyType(base.kind) === ""
+        keys = value(base.kind, base.code)
+      else
+        invoke(mut s, "bl_get", [base.code, "1"])
+
+        keys = value(element(base.kind) + "[]", s.reg)
+      end
     end
+
+    const order = keyOrder(mut s.decls, at, keys.kind)
+    const helper = s.decls[order]
+
+    let inputs = [keys, descending]
+
+    sendCall(mut s, at, target(s, order), helper.modes, helper.result, mut inputs)
+    mut values.push(s.result)
   end
 
-  if keys.kind !== ""
-    mut values.push(keys)
-  end
-
-  mut values.push(descending)
-
-  const index = sortTarget(mut s.decls, at, base.kind, keys.kind)
+  const index = sortTarget(mut s.decls, at, base.kind, direct)
   const decl = s.decls[index]
 
   sendCall(mut s, at, target(s, index), decl.modes, decl.result, mut values)

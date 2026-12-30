@@ -10,19 +10,28 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/collections.blast
 ./blast test tests/compiler/sorting.blast
 
-# Change only the private sorting module. Both variants must compile, run
+# Change only the private sorting module. Each variant must compile, run
 # and fail the independent rank check through the public query syntax.
 mkdir -p "$work/faults/bootstrap"
 cp blast "$work/faults"
 cp bootstrap/*.sh "$work/faults/bootstrap"
 cp -R library "$work/faults"
-for fault in 's/b > a : b < a/b >= a : b <= a/' 's/count - i - 1/i/'; do
-  sed "$fault" library/sort.blast > "$work/faults/library/sort.blast"
+for fault in ties reverse sign; do
+  case "$fault" in
+    ties) edit='s/b > a : b < a/b >= a : b <= a/' ;;
+    reverse) edit='s/count - i - 1/i/' ;;
+    sign) edit='s/const sign = narrow ? 0 : -9223372036854775808/const sign = 0/' ;;
+  esac
+  sed "$edit" library/sort.blast > "$work/faults/library/sort.blast"
   result=0
   BLASTC="${BLASTC:-$PWD/out/blastc}" "$work/faults/blast" test --json tests/compiler/sorting.blast > "$work/report" 2> "$work/error" || result=$?
   test "$result" = 1 && test ! -s "$work/error" || { cat "$work/error" "$work/report" >&2; exit 1; }
   grep -Fq '"failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
-  grep -Fq '"function":"both directions put every original row at its independently computed rank"' "$work/report"
+  if [ "$fault" = sign ]; then
+    grep -Fq '"function":"integer ordering agrees with independent ranks around the algorithm boundary"' "$work/report"
+  else
+    grep -Fq '"function":"both directions put every original row at its independently computed rank"' "$work/report"
+  fi
 done
 
 ./blast test tests/compiler/constants.blast
