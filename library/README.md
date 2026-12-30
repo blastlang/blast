@@ -18,7 +18,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | Import | Operations | Behavior |
 |---|---|---|
 | `std:async` | `Outcome<T>`, `Completion`, `Cancellation`, `cancellation`, `deadline` | Inspect [async results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
-| `std:collections` | `Stack`, `Queue`, `stack`, `queue` | Keep values in [removal order](#stacks-and-queues) with a fixed element type. |
+| `std:collections` | `Stack`, `Queue`, `Set`, `stack`, `queue`, `set` | Keep values in [removal order](#stacks-and-queues) or keep [distinct keys](#sets). |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes` and [format-specific readers](../docs/FILES.md) | Extract data, text or the original bytes from a local file. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
@@ -67,7 +67,7 @@ An `Outcome<T>` has `success(value: T)` and `failure(error: Error)` cases. A `Co
 import "std:collections" { Stack, queue, stack }
 
 let inbox = queue(["A", "B"])
-let history: Stack<text> = stack([])
+let history: Stack<text> = stack()
 
 while const job = mut inbox.dequeue()
   mut history.push(job)
@@ -76,7 +76,7 @@ end
 printJSON(history.values())
 ```
 
-This prints `["B","A"]`. Create an empty collection with `stack<text>([])`, `queue<int>([])` or a result annotation as above.
+This prints `["B","A"]`. Create an empty collection with `stack<text>()`, `queue<int>()` or a result annotation as above.
 
 | Operation | Stack | Queue |
 |---|---|---|
@@ -89,6 +89,36 @@ Both provide `.empty?`, `.contains?(item)`, `.length()`, `.values()` and `mut jo
 The [undo and redo example](../examples/history.blast) uses two stacks. A record around each saved value lets `undo()` distinguish a saved `nil` from an empty stack. Copying a history keeps its own redo path. Run `./blast test --mutate examples/history.blast` to check the behavior.
 
 See [the implementation](collections.blast), the [tests](../tests/compiler/stacks.blast) and an [order fulfillment example](../examples/fulfillment.blast).
+
+## Sets
+
+A `Set<K>` stores each [integer or text key](../docs/SYNTAX.md#table-keys) once. It keeps the order in which keys were added.
+
+```blast
+import "std:collections" { set }
+
+let pending = set(["fix", "ship", "fix"])
+
+const added = mut pending.add("check")
+const closed = set(["ship", "old"])
+const remaining = pending.difference(closed)
+
+printJSON({added, left: remaining.values()})
+```
+
+This prints `{"added":true,"left":["fix","check"]}`. Use `set<int>()` or `set<text>()` to start empty. Use `.values()` for a list snapshot that you can iterate, sort or encode. Changes to the set leave earlier snapshots intact.
+
+| Operation | Result |
+|---|---|
+| `items.contains?(x)`, `items.empty?`, `items.length()` | Look up a key, check for an empty set or count distinct keys. |
+| `mut items.add(x)`, `mut items.remove(x)` | Return `true` if membership changed. Adding an existing key leaves it in place. Removing it and adding it again moves it to the end. |
+| `mut items.clear()` | Remove all keys. |
+| `a.union(b)` | All of `a` followed by new keys from `b` in their original order. |
+| `a.intersection(b)`, `a.difference(b)` | Keys of `a` present in, or absent from, `b`. Both preserve the order of `a`. |
+| `a.subset?(b)`, `a.disjoint?(b)` | Check whether all or none of the keys in `a` occur in `b`. |
+| `a.sameMembers?(b)` | Compare membership in any order. As with tables, `a === b` also compares insertion order. |
+
+Combining two sets leaves both inputs intact. The [set tests](../tests/compiler/sets.blast) cover duplicate keys, snapshots and repeated updates. The [implementation](collections.blast) uses a private table. Lookups use its hash index. Removing a key shifts later entries and rebuilds the index.
 
 ## Text
 

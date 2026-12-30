@@ -82,6 +82,9 @@ choose
 x4a2
 42
 {"last":0,"trace":[2,1,0,0]}
+{"added":true,"same":true,"saved":["fix","ship"],"left":["fix","check"]}
+{"fix":2,"ship":1}
+{"-2":1,"5":2}
 {"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
 [11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}

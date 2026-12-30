@@ -1,42 +1,10 @@
-import "std:text" { byteLength, endsWith, sliceBytes }
+import "std:text" { byteAt, byteLength, endsWith, sliceBytes }
 
-import "../syntax/cursor" { Cursor, advance, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 import "./optional" { payload }
 
-export func checkKey(at: Token, key: text)
-  if key !== "text" && key !== "int"
-    complain(at, "BLAST_KEY_TYPE A table key must be text or an int.")
-  end
-end
-
 export func tableType(item: text, key: text): text
   return item + "[by " + key + "]"
-end
-
-// Keep 'by' contextual. Existing bindings named by stay valid.
-export func collectionSuffix(mut c: Cursor, mut kind: text)
-  need(mut c, "[")
-
-  if peek(c) === "]"
-    kind += "[]"
-  else
-    if peek(c) !== "by"
-      complain(token(c), "BLAST_SYNTAX Use [] for a list or [by text] or [by int] for a table.")
-    end
-
-    advance(mut c)
-
-    const key = peek(c) === "string" ? "text" : peek(c)
-
-    checkKey(token(c), key)
-
-    kind = tableType(kind, key)
-
-    advance(mut c)
-  end
-
-  need(mut c, "]")
 end
 
 export func keyType(kind: text): text
@@ -46,6 +14,22 @@ export func keyType(kind: text): text
 
   if endsWith(kind, "[by int]")
     return "int"
+  end
+
+  // A generic key is one opaque parameter. Only scan the final suffix,
+  // since nested tables can use a different parameter at every level.
+  if endsWith(kind, "~]")
+    const stop = byteLength(kind) - 1
+
+    let i = stop - 1
+
+    while i >= 0
+      if byteAt(kind, i) === 91
+        return sliceBytes(kind, i + 4, stop)
+      end
+
+      i -= 1
+    end
   end
 
   return ""

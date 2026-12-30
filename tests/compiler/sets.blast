@@ -1,0 +1,133 @@
+import "std:collections" { Set, set, Queue, queue, Stack, stack }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func includesBoth?<K: Key>(items: Set<K>, a: K, b: K)
+  return items.contains?(a) && items.contains?(b)
+end
+
+test "empty collections have an element type even without an input list" do
+  const records: Set<text> = set()
+  const history: Stack<int> = stack()
+  const tasks: Queue<text> = queue()
+
+  expect(records.empty?).toEqual(true)
+  expect(history.empty?).toEqual(true)
+  expect(tasks.empty?).toEqual(true)
+  expect(set<int>().values()).toEqual([])
+  expect(queue<int>().values()).toEqual([])
+  expect(stack<text>().values()).toEqual([])
+  expect(set<int>().subset?(set([1]))).toEqual(true)
+  expect(set<int>().disjoint?(set<int>())).toEqual(true)
+  expect(set([1]).union(set<int>()).values()).toEqual([1])
+  expect(set<int>().union(set([1])).values()).toEqual([1])
+  expect(set<int>().sameMembers?(set<int>())).toEqual(true)
+end
+
+test "insertion order survives duplicates and removing then adding moves a value to the end" do
+  let words = set(["", "a", "a\u0000b", "a", "🚀", "", "a\u0000b"])
+
+  const saved = words
+  const order = words.values()
+  const duplicate = mut words.add("a")
+  const absent = mut words.remove("x")
+  const removed = mut words.remove("a")
+  const added = mut words.add("a")
+
+  expect(duplicate).toEqual(false)
+  expect(absent).toEqual(false)
+  expect(removed).toEqual(true)
+  expect(added).toEqual(true)
+  expect(words.length()).toEqual(4)
+  expect(words.empty?).toEqual(false)
+  expect(words.values()).toEqual(["", "a\u0000b", "🚀", "a"])
+  expect(order).toEqual(["", "a", "a\u0000b", "🚀"])
+  expect(saved.values()).toEqual(order)
+  expect(words === saved).toEqual(false)
+  expect(words.sameMembers?(saved)).toEqual(true)
+  expect(includesBoth?(words, "a", "a\u0000b")).toEqual(true)
+  expect(includesBoth?(words, "🚀", "x")).toEqual(false)
+
+  mut words.clear()
+  expect(words.empty?).toEqual(true)
+  expect(words.contains?("")).toEqual(false)
+  expect(saved.contains?("")).toEqual(true)
+end
+
+test "combinations preserve left order and only append new values in right order" do
+  const a = set([4, 2, -7, 8, 2])
+  const b = set([8, 3, 4, 7, 9])
+  const c = set([9, 7])
+
+  expect(a.union(b).values()).toEqual([4, 2, -7, 8, 3, 7, 9])
+  expect(b.union(a).values()).toEqual([8, 3, 4, 7, 9, 2, -7])
+  expect(a.intersection(b).values()).toEqual([4, 8])
+  expect(b.intersection(a).values()).toEqual([8, 4])
+  expect(a.difference(b).values()).toEqual([2, -7])
+  expect(b.difference(a).values()).toEqual([3, 7, 9])
+  expect(a.difference(a).empty?).toEqual(true)
+  expect(a.intersection(a).values()).toEqual([4, 2, -7, 8])
+  expect(a.sameMembers?(b)).toEqual(false)
+  expect(a.sameMembers?(set([4, 2, -7, 9]))).toEqual(false)
+  expect(a.subset?(a)).toEqual(true)
+  expect(c.subset?(b)).toEqual(true)
+  expect(b.subset?(c)).toEqual(false)
+  expect(c.subset?(a)).toEqual(false)
+  expect(a.disjoint?(b)).toEqual(false)
+  expect(b.disjoint?(a)).toEqual(false)
+  expect(a.disjoint?(c)).toEqual(true)
+  expect(c.disjoint?(a)).toEqual(true)
+  expect(a.values()).toEqual([4, 2, -7, 8])
+  expect(b.values()).toEqual([8, 3, 4, 7, 9])
+end
+
+test "integer keys span the full signed range and membership needs no heap allocation" do
+  const words = set([-9223372036854775808, 0, 9223372036854775807, 0])
+
+  expect(words.length()).toEqual(3)
+  expect(includesBoth?(words, -9223372036854775808, 9223372036854775807)).toEqual(true)
+
+  const before = heapAllocs()
+
+  let hits = 0
+
+  for n of -2048..<2048
+    if words.contains?(n)
+      hits += 1
+    end
+  end
+
+  const after = heapAllocs()
+
+  expect(hits).toEqual(1)
+  expect(after - before).toEqual(0)
+end
+
+test "many keys, repeated changes and detached snapshots release all managed storage" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  8.times do
+    let items = set<text>()
+
+    for i of 0..<512
+      mut items.add("key " + text(i))
+    end
+
+    const saved = items
+    const values = items.values()
+
+    for i of 0..<64
+      mut items.remove("key " + text(i * 8))
+    end
+
+    expect(items.length()).toEqual(448)
+    expect(saved.length()).toEqual(512)
+    expect(items.difference(saved).empty?).toEqual(true)
+    expect(saved.difference(items).values()).toEqual((0..<64).map { |i| "key " + text(i * 8) })
+    expect(items.values()).toEqual((0..<512).select { |i| i % 8 !== 0 }.map { |i| "key " + text(i) })
+    expect(values).toEqual((0..<512).map { |i| "key " + text(i) })
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

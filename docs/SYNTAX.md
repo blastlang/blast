@@ -342,6 +342,29 @@ This prints `0.75 s`, `coffee` and `coffee`. The two arguments must have the sam
 
 Text comparisons use [Unicode scalar order](https://www.rfc-editor.org/rfc/rfc3629#section-1). The shorter of two otherwise identical prefixes comes first. Case, combining marks and embedded zero bytes count. The result is independent of the machine's locale. See the [ordering tests](../tests/compiler/ordering.blast) for examples.
 
+### Table keys
+
+Use `K: Key` for a table that can be indexed by either `int` or `text`. Blast infers one key type per call.
+
+```blast
+func counts<K: Key>(items: K[]): int[by K]
+  let result: int[by K] = []
+
+  for item of items
+    mut result.setAt(item, result.getOr(item, 0) + 1)
+  end
+
+  return result
+end
+
+printJSON(counts(["tea", "coffee", "tea"]))
+printJSON(counts([5, -2, 5]))
+```
+
+This prints `{"tea":2,"coffee":1}` and `{"5":2,"-2":1}`. The second table still uses integers for lookup. Its keys become strings in a JSON object.
+
+Both key types support ordering and JSON. A function with `T: Ordered` accepts more types, including floats, so it needs `T: Key` if it builds a table keyed by `T`. See the [key tests](../tests/compiler/keys.blast) for nested tables and the [set guide](../library/README.md#sets) for distinct values.
+
 ## Enums and match
 
 An enum names the possible values of a type. The case `Payment.paid` is distinct from the text `"paid"` and from a case on any other enum.

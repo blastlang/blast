@@ -50,6 +50,17 @@ result=0
 test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
+./blast test --mutate --json compiler/src/check/constraint_tests.blast > "$work/report"
+for name in constraintName opaque jsonParameter orderedParameter keyParameter validKey; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+./blast test tests/compiler/keys.blast
+./blast test --mutate --json tests/compiler/sets.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"includesBoth?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/functions.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"positive?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

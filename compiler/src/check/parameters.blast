@@ -3,6 +3,7 @@ import "std:text" { byteAt, byteLength, findText, join, sliceBytes, startsWith, 
 import "../project/modules" { Binding, Source }
 import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType, tableType }
+import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter, validKey }
 import "./numbers" { exact }
 import "./optional" { maybe, optional, payload }
 
@@ -14,25 +15,28 @@ export type Parameters
   origin: int = -1
 end
 
-export func opaque(kind: text): bool
-  return startsWith(kind, "~") && endsWith(kind, "~")
+export func requireKey(at: Token, kind: text)
+  if validKey(kind)
+    return
+  end
+
+  if opaque(kind) && !jsonParameter(kind) && !orderedParameter(kind)
+    complain(at, "BLAST_GENERIC Declare " + label(kind) + ": Key to use it as a table key.")
+  end
+
+  complain(at, "BLAST_GENERIC " + label(kind) + " does not satisfy Key.")
 end
 
-export func parameter(id: int, name: text, constraint: text): text
-  return "~" + constraint + text(id) + ":" + name + "~"
-end
-
-export func jsonParameter(kind: text): bool
-  return opaque(kind) && startsWith(kind, "~JSONData")
-end
-
-export func orderedParameter(kind: text): bool
-  return opaque(kind) && startsWith(kind, "~Ordered")
+export func checkKey(at: Token, kind: text)
+  if opaque(kind)
+    requireKey(at, kind)
+  else if !validKey(kind)
+    complain(at, "BLAST_KEY_TYPE A table key must be text or an int.")
+  end
 end
 
 export func ordered(kind: text): bool
-  return kind === "int" || kind === "float" || kind === "text" || exact(kind) ||
-    orderedParameter(kind)
+  return validKey(kind) || kind === "float" || exact(kind) || orderedParameter(kind)
 end
 
 export func requireOrdered(at: Token, kind: text)
@@ -48,6 +52,10 @@ export func requireOrdered(at: Token, kind: text)
 end
 
 export func parameterLabel(kind: text): text
+  if keyParameter(kind)
+    return label(kind) + ": Key"
+  end
+
   const bound = jsonParameter(kind) ? ": JSONData" : orderedParameter(kind) ? ": Ordered" : ""
 
   return label(kind) + bound
@@ -146,7 +154,9 @@ export func substitute(kind: text, variables: text[], args: text[]): text
   const item = element(kind)
 
   if item !== ""
-    return collection(substitute(item, variables, args), keyType(kind))
+    const key = keyType(kind)
+
+    return collection(substitute(item, variables, args), substitute(key, variables, args))
   end
 
   if opaque(kind)
@@ -180,7 +190,9 @@ export func label(kind: text): text
   const item = element(kind)
 
   if item !== ""
-    return collection(grouped(item), keyType(kind))
+    const key = keyType(kind)
+
+    return collection(grouped(item), keyParameter(key) ? label(key) : key)
   end
 
   if opaque(kind)

@@ -5,18 +5,19 @@ import "../syntax/cursor" { Cursor, advance, identifier, need, peek, startsMatch
 import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 import "../syntax/lexer" { decoded }
 import "./builtins" { primitive, standardNames }
+import "./constraints" { constraintName, parameter }
 import "./optional" { maybe, optional, payload }
 import "./parameters" {
   Parameters,
   applied,
   baseName,
-  parameter,
   bindParameters,
+  checkKey,
   callable,
   signature,
   label as typeName
 }
-import "./collections" { collectionSuffix, element }
+import "./collections" { element, tableType }
 import "./constants" { Earlier, Literal, beforeDeclaration, initializer }
 import "./numbers" { exact, literalRatio, literalFloat }
 
@@ -253,6 +254,45 @@ func namedType(mut src: Source, mut kind: text, nesting: int)
   end
 end
 
+// Keep 'by' contextual. Key parameters resolve in the same scope as
+// their values, including a specialization's concrete bindings.
+func collectionSuffix(mut src: Source, mut kind: text)
+  need(mut src.cursor, "[")
+
+  if peek(src.cursor) === "]"
+    kind += "[]"
+  else
+    if peek(src.cursor) !== "by"
+      complain(
+        token(src.cursor),
+        "BLAST_SYNTAX Use [] for a list or [by text] or [by int] for a table."
+      )
+    end
+
+    advance(mut src.cursor)
+
+    const at = token(src.cursor)
+
+    let key = at.raw === "string" ? "text" : at.raw
+
+    if key !== "int" && key !== "text"
+      key = qualify(src, key)
+
+      if src.indexed
+        mut src.annotations.push(Binding(module: src.file, name: at.raw, key, token: at))
+      end
+    end
+
+    checkKey(at, key)
+
+    kind = tableType(kind, key)
+
+    advance(mut src.cursor)
+  end
+
+  need(mut src.cursor, "]")
+end
+
 func parseType(mut src: Source, mut kind: text, nesting: int)
   if nesting > 32
     complain(token(src.cursor), "BLAST_GENERIC Type arguments exceed 32 levels of nesting.")
@@ -279,7 +319,7 @@ func parseType(mut src: Source, mut kind: text, nesting: int)
       complain(token(src.cursor), "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
     end
 
-    collectionSuffix(mut src.cursor, mut kind)
+    collectionSuffix(mut src, mut kind)
 
     if peek(src.cursor) === "?"
       kind += "?"
@@ -604,11 +644,14 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
     if peek(src.cursor) === ":"
       advance(mut src.cursor)
 
-      if peek(src.cursor) !== "JSONData" && peek(src.cursor) !== "Ordered"
-        complain(token(src.cursor), "BLAST_GENERIC Use JSONData or Ordered as a type constraint.")
-      end
-
       constraint = peek(src.cursor)
+
+      if !constraintName(constraint)
+        complain(
+          token(src.cursor),
+          "BLAST_GENERIC Use JSONData, Ordered or Key as a type constraint."
+        )
+      end
 
       advance(mut src.cursor)
     end

@@ -63,6 +63,8 @@ The [type checker](../compiler/src/check/parameters.blast) gives each parameter 
 
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
+The [constraints](../compiler/src/check/constraints.blast) identify which operations the body may use before specialization. A table pattern such as `V[by K]` infers and substitutes its key and value separately. The key has to satisfy `Key`, which admits `int` and `text`. The [same table sorter](../library/sort.blast) handles both cases. Each concrete instance selects the correct storage and lookup operations.
+
 ### Recursive layouts
 
 The [layout pass](../compiler/src/check/layout.blast) groups mutually reachable records and enums. Each reference within a group occupies one managed slot. Between groups it measures nesting and record widths, charging only the widest case of an enum. The existing limits are 64 levels and 4,096 words.
