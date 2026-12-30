@@ -173,6 +173,8 @@ The [text runtime](../library/native/text.h) checks both UTF-8 boundaries before
 
 ## Word operations
 
+Both `int(input)` and `int.parse(input)` use the same [decimal reader](../library/integer.blast). The caller supplies one word for the answer and reads it only after the parser reports success. This leaves every signed value available, including zero and the most negative word. Invalid input raises `BLAST_INPUT` at the strict call site or produces `nil` at the optional one. The [conversion tests](../tests/compiler/parse-integer.blast) cover both behaviors at the stack limit.
+
 The [allocator](../compiler/src/codegen/allocation.blast) recognizes the [bit operations](../library/README.md#word-operations) implemented directly by both native targets. The portable target uses [Blast functions](../library/words.blast) for rotations, bit counts and reversals. Counts use the entire word. Rotations take the low six bits of the distance. Shift instructions still check the entire distance.
 
 On [Arm64](../compiler/src/codegen/arm.blast), bit reversal followed by a leading-zero count supplies the trailing-zero count. A byte-wise count and horizontal sum give the number of set bits. On [x86-64](../compiler/src/codegen/x64.blast), the zero flag selects a defined result after a bit scan. The set-bit count combines adjacent pairs, groups of four and bytes using baseline integer instructions. [Separate tests](../library/words_tests.blast) compare the portable calculations with the selected instructions.

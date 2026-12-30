@@ -1,0 +1,131 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftRight }
+
+// The caller supplies the UTF-8 storage as a read-only byte view and a
+// word for the answer. Only a successful conversion writes that word.
+export func bl_parse_integer(input: bytes, mut result: int): bool
+  const size = input.length
+
+  if size === 0
+    return false
+  end
+
+  const negative = input[0] === 45
+
+  let position = negative ? 1 : 0
+  let value = 0
+
+  if position === size
+    return false
+  end
+
+  // For short inputs the last four digits and the prefix can be read
+  // independently. At most four leading digits fit in the 16-bit mask.
+  if size <= 8
+    const prefix = size - 4
+
+    if position <= prefix
+      // XOR removes the ASCII bias. Any high nibble, before or after
+      // adding six to each byte, means at least one digit is invalid.
+      const word = input.u32LE(prefix)
+      const digits = bitXor(word, 0x30303030)
+
+      if bitAnd(bitOr(digits, digits + 0x06060606), 0xf0f0f0f0) !== 0
+        return false
+      end
+
+      // 2561 = 10 * 256 + 1. Each pair becomes 10a + b. The next
+      // multiplication combines the two pairs in base 100.
+      const pairs = bitAnd(shiftRight(digits * 2561, 8), 0x00ff00ff)
+      const group = bitAnd(shiftRight(pairs * 6553601, 16), 65535)
+
+      while position < prefix
+        const digit = bitXor(input[position], 48)
+
+        if digit > 9
+          return false
+        end
+
+        value = bitAnd(value, 65535) * 10 + digit
+        position += 1
+      end
+
+      result = (negative ? -1 : 1) * (bitAnd(value, 65535) * 10000 + group)
+
+      return true
+    end
+  end
+
+  // Keep longer magnitudes negative so the smallest signed word fits.
+  // For nineteen digits, check the last one against the signed limit.
+  let stop = size
+
+  if size >= 19
+    // Only leading zeros can precede the last nineteen digits.
+    while size - position > 19
+      if input[position] !== 48
+        return false
+      end
+
+      position += 1
+    end
+
+    if size - position === 19
+      stop -= 1
+    end
+  end
+
+  // Finish the shorter prefix first. The remaining digits form groups of four.
+  const extra = bitAnd(stop - position, 3)
+
+  if bitAnd(extra, 1) !== 0
+    const digit = bitXor(input[position], 48)
+
+    if digit > 9
+      return false
+    end
+
+    value = -digit
+    position += 1
+  end
+
+  if extra >= 2
+    const digits = bitXor(input.u16LE(position), 0x3030)
+
+    if bitAnd(bitOr(digits, digits + 0x0606), 0xf0f0) !== 0
+      return false
+    end
+
+    value = value * 100 - bitAnd(shiftRight(digits * 2561, 8), 255)
+    position += 2
+  end
+
+  while position < stop
+    const word = input.u32LE(position)
+    const digits = bitXor(word, 0x30303030)
+
+    if bitAnd(bitOr(digits, digits + 0x06060606), 0xf0f0f0f0) !== 0
+      return false
+    end
+
+    const pairs = bitAnd(shiftRight(digits * 2561, 8), 0x00ff00ff)
+    const group = bitAnd(shiftRight(pairs * 6553601, 16), 65535)
+
+    value = value * 10000 - group
+    position += 4
+  end
+
+  if stop !== size
+    const digit = bitXor(input[position], 48)
+
+    if digit > 9 || value < -922337203685477580 ||
+      (value === -922337203685477580 && digit > (negative ? 8 : 7))
+      return false
+    end
+
+    value = value * 10 - digit
+  end
+
+  result = negative ? value : -value
+
+  return true
+end

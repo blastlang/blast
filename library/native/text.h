@@ -87,25 +87,6 @@ Word bl_append_int(Word slot, Word x) {
   return 0;
 }
 
-Word bl_int(SITE, Word text) {
-  const Byte *p = (Byte *)TEXT(text);
-  bool negative = p[0] == '-';
-  UWord limit = (UWord)INT64_MAX + negative;
-  UWord value = 0;
-
-  if (bl_len(text) <= negative) FAIL(4);
-
-  for (Word i = negative; i < bl_len(text); ++i) {
-    unsigned d = (unsigned)p[i] - '0';
-
-    if (d > 9 || value > (limit - d) / 10) FAIL(4);
-
-    value = value * 10 + d;
-  }
-
-  return negative ? (Word)-value : (Word)value;
-}
-
 static bool boundary(Word text, Word i) {
   return i == bl_len(text) ||
     ((UWord)i < (UWord)bl_len(text) && (TEXT(text)[i] & 0xc0) != 0x80);

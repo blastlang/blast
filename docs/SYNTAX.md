@@ -157,25 +157,31 @@ A brace block contains one expression. Function values take ordinary parameters 
 
 ### Blocks with statements
 
-Use `do` and `end` for a callback that needs local variables, branches, loops or error handling. A `return` delivers the result of this call to the block. The surrounding function keeps running.
+Pass a function directly when it already does what you need. `int.parse` returns `nil` for invalid input, so `filterMap` skips those entries and keeps zero.
+
+```blast
+const inputs = ["12", "oops", "0", "-1"]
+
+printJSON(inputs.filterMap(int.parse))
+```
+
+This prints `[12,0,-1]`. Use `do` and `end` for a callback that needs local variables, branches, loops or error handling. A `return` delivers the result of this call to the block. The surrounding function keeps running.
 
 ```blast
 const inputs = ["12", "oops", "0", "-1"]
 
 const counts: int[] = inputs.filterMap do |input|
-  try
-    const count = int(input)
-
+  if const count = int.parse(input)
     return count.negative? ? nil : count
-  catch error when error.code === "BLAST_INPUT"
-    return nil
   end
+
+  return nil
 end
 
 printJSON(counts)
 ```
 
-This prints `[12,0]`. The list annotation tells `filterMap` to expect an `int?` from the block. A negative number or a failed conversion returns `nil`, so the query skips that item. Other errors propagate.
+This prints `[12,0]`. The list annotation tells `filterMap` to expect an `int?` from the block. A negative number or a failed conversion returns `nil`, so the query skips that item.
 
 Give the inputs types when saving a block without a function annotation. Omit the parameter list for a block with no inputs.
 
@@ -283,6 +289,17 @@ This prints `{"i":0,"ch":"🌍"}`, `{"i":1,"ch":"a"}`, `195` and `169`. A loop r
 Integer division with `/` produces an exact decimal. A nonterminating result needs a rounding policy. `decimal.divide(1, 3, places: 2, rounding: "halfEven")` yields `0.33`. Use `quotient` from `std:math` to get an integer rounded toward zero. Two durations work too. For example, `quotient(15.us, 4.us)` gives `3` and `15.us % 4.us` gives `3.us`. Microseconds and nanoseconds convert exactly, so `1.us === 1000.ns`.
 
 Mixing `float` with an exact number in arithmetic requires a conversion. `float(0.1)` rounds to binary64. Converting an integer with `float(n)` requires an exact representation. `int(x)` requires a whole, in-range float. See [numeric limits](../library/README.md#numbers) and [fit a line](../examples/fit.blast).
+
+Use `int(input)` when bad text should raise `BLAST_INPUT`. Use `int.parse(input)` when a missing value is expected. Both accept an optional minus sign followed by one or more ASCII digits. Leading zeros are fine. Spaces, plus signs, separators, base prefixes, fractions and numbers outside the signed 64-bit range fail conversion.
+
+```blast
+const port = int.parse("not set") ?? 8080
+
+print(port)
+print(int("-0042"))
+```
+
+This prints `8080` and `-42`. See the [integer conversion tests](../tests/compiler/parse-integer.blast).
 
 ### Numeric predicates
 

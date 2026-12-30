@@ -1,0 +1,119 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func strict(input: text): int?
+  try
+    return int(input)
+  catch error when error.code === "BLAST_INPUT"
+    return nil
+  end
+end
+
+test "strict and optional conversion accept the same signed decimal integers" do
+  const inputs = [
+    "0", "-0", "0001", "-000090", "123", "4321", "-12345", "12345678", "987654321",
+    "9223372036854775807", "-9223372036854775808", "00009223372036854775807",
+    "-0000000000000000000000000000000000000000011"
+  ]
+
+  const expected = [
+    0, 0, 1, -90, 123, 4321, -12345, 12345678, 987654321,
+    9223372036854775807, -9223372036854775808, 9223372036854775807, -11
+  ]
+
+  for input, i of inputs
+    expect(int.parse(input)).toEqual(expected[i])
+    expect(int(input)).toEqual(expected[i])
+  end
+end
+
+test "missing digits, separators, non-ASCII input and overflow all fail" do
+  const inputs = [
+    "", "-", "+1", "--1", "- 1", " 1", "1 ", "1\n", "1\u0000", "١", "１２", "1_0", "0x1", "1.0", "1e3",
+    "12:4", "123/", "1234a", "a1234567", "1234💡5678", "123456789012345678X",
+    "9223372036854775808", "-9223372036854775809", "-0009223372036854775809",
+    "9999999999999999999", "-10000000000000000000"
+  ]
+
+  for input of inputs
+    expect(int.parse(input)).toEqual(nil)
+    expect(strict(input)).toEqual(nil)
+  end
+end
+
+func parser(): (text) => int?
+  return int.parse
+end
+
+test "direct calls, saved functions and collection queries preserve zero" do
+  const inputs = ["12", "oops", "0", "-1"]
+  const parse = int.parse
+  const read = parser()
+
+  expect(inputs.filterMap(int.parse)).toEqual([12, 0, -1])
+  expect(inputs.filterMap(parse)).toEqual([12, 0, -1])
+  expect(toJSON(inputs.map(parse))).toEqual("[12,null,0,-1]")
+  expect(read("-01")).toEqual(-1)
+  expect(read("")).toEqual(nil)
+  expect(int.parse("0") ?? 7).toEqual(0)
+  expect(int.parse("no") ?? 8080).toEqual(8080)
+  expect(int.parse(text(-42))).toEqual(-42)
+  expect(int(3f)).toEqual(3)
+end
+
+func total(inputs: text[]): int
+  let sum = 0
+
+  for input of inputs
+    sum += int.parse(input) ?? 4
+  end
+
+  return sum
+end
+
+test "a temporary optional can stay in the caller and release its input" do
+  const inputs = ["42", "bad", "-9", "0"]
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const sum = total(inputs)
+  const allocations = heapAllocs() - before
+
+  expect(sum).toEqual(37)
+  expect(allocations).toEqual(0)
+
+  40.times do |i|
+    expect(int.parse(text(i) + "0")).toEqual(i * 10)
+    expect(int.parse(text(i) + "x")).toEqual(nil)
+    expect(strict(text(i) + "?")).toEqual(nil)
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func depth(n: int, input: text, optional: bool): int
+  if n === 0
+    return optional ? (int.parse(input) ?? -30) : int(input)
+  end
+
+  return depth(n - 1, input, optional)
+end
+
+export func atLimit(n: int, input: text, optional: bool = false): int
+  try
+    return depth(n, input, optional)
+  catch error when error.code === "BLAST_DEPTH"
+    return -10
+  catch error when error.code === "BLAST_INPUT"
+    return -20
+  end
+end
+
+test "converting text at the last legal call depth preserves input errors" do
+  expect(atLimit(253, "123456")).toEqual(123456)
+  expect(atLimit(253, "x")).toEqual(-20)
+  expect(atLimit(254, "123456")).toEqual(-10)
+  expect(atLimit(253, "123456", optional: true)).toEqual(123456)
+  expect(atLimit(253, "x", optional: true)).toEqual(-30)
+  expect(atLimit(254, "123456", optional: true)).toEqual(-10)
+end

@@ -20,6 +20,7 @@ import "../check/instances" {
   validateType
 }
 import "../check/members" {
+  Member,
   boundMethod,
   byteMethods,
   enumMembers,
@@ -733,7 +734,7 @@ func sendCall(
   else if callee === "#fromText" || callee === "#toText"
     if callee === "#toText"
       invoke(mut s, "rt_validUtf8", inputs)
-      requireNonzero(mut s, "5")
+      requireNonzero(mut s, s.reg, "5")
     end
 
     // Bytes and text share the same storage. A temporary transfers
@@ -748,11 +749,11 @@ func sendCall(
     take(mut s, result, s.reg)
   else if callee === "#slice"
     invoke(mut s, "bl_slice", [values[0].code, values[1].code, values[2].code])
-    requireNonzero(mut s, "52")
+    requireNonzero(mut s, s.reg, "52")
     take(mut s, result, s.reg)
   else if callee === "#split" || callee === "#replaceAll"
     invoke(mut s, "bl_len", [values[1].code])
-    requireNonzero(mut s, "15")
+    requireNonzero(mut s, s.reg, "15")
     invoke(mut s, callee === "#split" ? "bl_split" : "bl_replace", inputs)
     take(mut s, result, s.reg)
   else
@@ -1400,6 +1401,76 @@ func readStructured(mut s: State, t: Token, row: text[], hint: text)
   end
 end
 
+// The reader returns success separately. Zero is a valid integer and
+// no bit pattern is available as a sentinel for missing input.
+func readInteger(mut s: State, at: Token, input: Value, strict: bool)
+  slot(mut s)
+
+  const word = s.reg
+
+  invoke(mut s, "bl_parse_integer", ["frame", input.code, word])
+
+  const parsed = s.reg
+
+  drop(mut s, input)
+
+  if strict
+    site(mut s, at)
+    requireNonzero(mut s, parsed, "4")
+    instruction(mut s, "load", [word])
+
+    s.result = value("int", s.reg)
+  else
+    instruction(mut s, "select", [parsed, word, "0"])
+    selected(mut s, "int", s.reg)
+  end
+end
+
+func parseInteger(mut s: State, at: Token)
+  if s.options.bounded
+    complain(at, "BLAST_BOUNDED Integer parsing needs the hosted runtime.")
+  end
+
+  if token(s.src.cursor).offset + 1 === s.src.memberOffset
+    throw toJSON({members: [Member(name: "parse", detail: "int.parse(text): int?", method: true)]})
+  end
+
+  need(mut s.src.cursor, ".")
+
+  const member = token(s.src.cursor)
+
+  if member.raw !== "parse"
+    misspelled(member, "BLAST_NAME", "Unknown int method " + member.raw + ".", ["parse"])
+  end
+
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) !== "("
+    const name = s.prefix + "parseInt" + text(s.serial)
+
+    s.serial += 1
+
+    let body = state(s.src, s.decls, name + "_", s.options)
+
+    beginClosure(s, mut body, at, name)
+    instruction(mut body, "load", ["inputs"])
+    readInteger(mut body, at, value("text", body.reg), strict: false)
+    endClosure(mut s, mut body, signature(["text"], "int?"))
+
+    return
+  end
+
+  let values: Value[] = []
+  let solved: text[] = []
+
+  callInputs(
+    mut s, at.with(raw: "int.parse"), -1, ["text"], [false],
+    value("", ""), mut values, nil, [], mut solved, result: "int?"
+  )
+
+  readInteger(mut s, at, values[0], strict: false)
+end
+
 func call(mut s: State, t: Token, hint: text)
   if s.options.bounded
     complain(
@@ -1469,14 +1540,15 @@ func call(mut s: State, t: Token, hint: text)
     end
 
     if name === "int"
-      const floating = s.result.kind === "float"
-
-      if !floating
+      if s.result.kind !== "float"
         requireType(t, s.result.kind, "text")
+        readInteger(mut s, t, s.result, strict: true)
+
+        return
       end
 
       site(mut s, t)
-      invoke(mut s, floating ? "bl_float_int" : "bl_int", ["frame", s.location, s.result.code])
+      invoke(mut s, "bl_float_int", ["frame", s.location, s.result.code])
       drop(mut s, s.result)
 
       s.result = value("int", s.reg)
@@ -2630,6 +2702,8 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
     t.raw === "false"
   )
     scalar(mut s, t)
+  else if t.raw === "int" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
+    parseInteger(mut s, t)
   else if t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
     rounded(mut s, t)
   else if (
