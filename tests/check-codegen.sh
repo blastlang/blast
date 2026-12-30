@@ -52,6 +52,20 @@ awk '
   END { if (loads!=1 || lookups || writes!=1 || remainders!=1 || additions!=1) exit 1 }
 ' "$work/reads" || { cat "$work/reads" >&2; exit 1; }
 test "$(./blast tests/compiler/unused.blast)" = '[21,21,21]'
+for count in 1 8; do
+  BLAST_THREADS="$count" ./blast test tests/compiler/captures.blast
+done
+./blast build --emit ir tests/compiler/captures.blast -o "$work/captures" >/dev/null
+# The outer try forwards input and total. The inner try uses both,
+# its catch only writes total, and the remaining callbacks need neither.
+awk '
+  $1=="slot" && $2 ~ /_captures$/ { sizes[$3]++; words+=$3 }
+  $1=="slot" && $2 ~ /^captures[0-9]+$/ { unexpected++ }
+  /call bl_attempt\([^,]+, [^,]+, [^,]+, 0,/ { empty++ }
+  /call bl_parallel\([^,]+, [^,]+, [^,]+, 0,/ { workers++ }
+  END { if (unexpected || words!=5 || sizes[1]!=1 || sizes[2]!=2 || empty!=1 || workers!=1) exit 1 }
+' "$work/captures" || { cat "$work/captures" >&2; exit 1; }
+test "$(./blast tests/compiler/captures.blast)" = '[17,13,43]'
 ./blast test bench/optionals.blast
 ./blast test compiler/src/ir/simplify.blast
 ./blast test compiler/src/codegen/masks.blast

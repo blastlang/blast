@@ -4,8 +4,9 @@ import "./builder" {
   State, Loop, bind, state, finish, stringConstant, site, slot, stack, op, effect,
   invoke, store, jump, mark, branchTo, exitCode, unreachable, releaseAt, releaseTo
 }
+import "./callbacks" { joinWorker, shareBindings, packCaptures, sharedInput }
 import "./flow" { reachableEnds }
-import "./program" { routine, merge }
+import "./program" { routine }
 
 // A protected callback returns a control-flow status. The return value
 // and a possible error stay live while the outer frame runs finally.
@@ -42,81 +43,6 @@ export func setup(mut s: State, at: Token, mut h: Handler)
   bind(mut s, at, "#error" + h.tag, "Error", false, true, h.error)
 end
 
-export func captures(
-  mut parent: State,
-  mut worker: State,
-  at: Token,
-  root: text,
-  name: text,
-  extra: int
-)
-  stack(mut parent, name, parent.locals.length + extra)
-
-  worker.known = parent.known
-  worker.preserved = parent.preserved
-
-  for i in parent.locals
-    const outer = parent.locals[i]
-
-    let blocked = outer.slot === root || outer.slot === "#borrowed"
-
-    for context of parent.loops
-      blocked = blocked || context.exclusive === outer.slot
-    end
-
-    if blocked
-      bind(mut worker, outer.declaration ?? at, outer.name, outer.kind, false, false, "#borrowed")
-    else
-      op(mut parent, "offset", [name, text(i)])
-      store(mut parent, parent.reg, outer.slot)
-      op(mut worker, "offset", ["captures", text(i)])
-      op(mut worker, "load", [worker.reg])
-
-      bind(
-        mut worker,
-        outer.declaration ?? at,
-        outer.name,
-        outer.kind,
-        worker.protected && outer.editable,
-        false,
-        worker.reg
-      )
-    end
-  end
-end
-
-// The last capture is available for the callback's own input, such as
-// a test assertion counter or the lower bound of a parallel range.
-export func captureInput(mut parent: State, mut worker: State, name: text, input: text)
-  const index = text(parent.locals.length)
-
-  op(mut parent, "offset", [name, index])
-  store(mut parent, parent.reg, input)
-  op(mut worker, "offset", ["captures", index])
-  op(mut worker, "load", [worker.reg])
-end
-
-export func joinWorker(mut s: State, worker: State)
-  s.src.cursor.pos = worker.src.cursor.pos
-  s.src.annotations = worker.src.annotations
-  s.decls = worker.decls
-
-  merge(mut s.unit, worker.unit)
-
-  for item of worker.references
-    mut s.references.push(item)
-  end
-
-  s.threaded = s.threaded || worker.threaded
-  s.measured = s.measured || worker.measured
-  s.crypto = s.crypto || worker.crypto
-  s.effects += worker.effects
-
-  if worker.readers > s.readers
-    s.readers = worker.readers
-  end
-end
-
 export func beginHandler(mut s: State, mut worker: State, at: Token, name: text)
   worker.protected = true
   worker.inTest = s.inTest
@@ -127,12 +53,10 @@ export func beginHandler(mut s: State, mut worker: State, at: Token, name: text)
   stack(mut worker, "frame", 6)
   stringConstant(mut worker, at.raw)
   effect(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
-  captures(mut s, mut worker, at, "", name + "_captures", 1)
+  shareBindings(s, mut worker, at, "")
 
   if worker.inTest
-    captureInput(mut s, mut worker, name + "_captures", s.assertion)
-
-    worker.assertion = worker.reg
+    worker.assertion = sharedInput
   end
 
   for loop of s.loops
@@ -166,6 +90,8 @@ export func endHandler(mut s: State, mut worker: State, mut h: Handler, at: Toke
     end
   end
 
+  const bindings = packCaptures(mut s, mut worker, name + "_captures", s.assertion)
+
   finish(mut worker)
   joinWorker(mut s, worker)
 
@@ -175,7 +101,7 @@ export func endHandler(mut s: State, mut worker: State, mut h: Handler, at: Toke
   invoke(
     mut s,
     "bl_attempt",
-    ["frame", s.location, "&" + name, name + "_captures", h.escape, s.reg]
+    ["frame", s.location, "&" + name, bindings, h.escape, s.reg]
   )
 
   const error = s.reg

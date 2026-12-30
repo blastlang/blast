@@ -6,7 +6,7 @@ import "./builder" {
   State, Value, value, bind, slot, stack, op, store, invoke, effect, site,
   stringConstant, keep, drop, take, watch, exitCode, finish
 }
-import "./handlers" { captures, captureInput, joinWorker }
+import "./callbacks" { joinWorker, shareBindings, packCaptures, sharedInput, sharedSignal }
 import "./program" { routine }
 import "./ranges" { Walk, rangeBounds }
 import "./tasks" { Controls, settledCases, submit }
@@ -18,7 +18,7 @@ export type Group
   settled: bool
   controls: Controls
   count: text = ""
-  signal: text = ""
+  input: text = ""
 end
 
 func bindWord(mut worker: State, at: Token, word: text)
@@ -40,7 +40,6 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
   end
 
   const fn = group.settled ? group.name + "_call" : group.name
-  const inputs = group.name + "_inputs"
 
   worker.depth = s.depth
   worker.canAwait = true
@@ -69,37 +68,27 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
   end
 
   group.count = s.reg
+  group.input = range ? walk.first : source.code
 
-  const controlled = group.controls.signal !== ""
+  shareBindings(s, mut worker, item, "")
 
-  captures(mut s, mut worker, item, "", inputs, controlled ? 2 : 1)
-
-  if controlled
-    const index = text(s.locals.length + 1)
-
-    op(mut s, "offset", [inputs, index])
-    store(mut s, s.reg, group.controls.signal)
-    op(mut worker, "offset", ["captures", index])
-    op(mut worker, "load", [worker.reg])
-
-    group.signal = worker.reg
-
-    effect(mut worker, "bl_cancel_check", ["frame", "from", group.signal])
+  if group.controls.signal !== ""
+    effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
   end
 
-  captureInput(mut s, mut worker, inputs, range ? walk.first : source.code)
-
-  const input = worker.reg
-
   if range
-    op(mut worker, "add", [input, "index"])
+    op(mut worker, "add", [sharedInput, "index"])
     bindWord(mut worker, item, worker.reg)
   else
+    let items = sharedInput
+
     if keys !== ""
-      invoke(mut worker, "bl_get", [input, "1"])
+      invoke(mut worker, "bl_get", [sharedInput, "1"])
+
+      items = worker.reg
     end
 
-    invoke(mut worker, "bl_slot", [worker.reg, "index"])
+    invoke(mut worker, "bl_slot", [items, "index"])
     bind(mut worker, item, item.raw, kind, false, false, worker.reg)
   end
 
@@ -107,7 +96,7 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, item: T
     if keys === ""
       bindWord(mut worker, key, "index")
     else
-      invoke(mut worker, "bl_get", [input, "0"])
+      invoke(mut worker, "bl_get", [sharedInput, "0"])
       invoke(mut worker, "bl_slot", [worker.reg, "index"])
       bind(mut worker, key, key.raw, keys, false, false, worker.reg)
     end
@@ -117,8 +106,8 @@ end
 export func closeGroup(mut s: State, mut worker: State, group: Group)
   let kind = worker.result.kind
 
-  if group.signal !== ""
-    effect(mut worker, "bl_cancel_check", ["frame", "from", group.signal])
+  if group.controls.signal !== ""
+    effect(mut worker, "bl_cancel_check", ["frame", "from", sharedSignal])
   end
 
   if kind !== "void"
@@ -127,6 +116,11 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
   end
 
   exitCode(mut worker, "0")
+
+  const inputs = packCaptures(
+    mut s, mut worker, group.name + "_inputs", group.input, group.controls.signal
+  )
+
   finish(mut worker)
   joinWorker(mut s, worker)
 
@@ -154,7 +148,7 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
   end
 
   submit(
-    mut s, group.at, group.name, group.name + "_inputs", output, group.count, "0", group.controls
+    mut s, group.at, group.name, inputs, output, group.count, "0", group.controls
   )
 
   if group.source.kind !== "Range"

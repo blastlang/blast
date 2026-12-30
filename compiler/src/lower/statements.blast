@@ -39,12 +39,10 @@ import "../ir/builder" {
   restore,
   writable
 }
+import "../ir/callbacks" { joinWorker, shareBindings, packCaptures, sharedInput }
 import "../ir/handlers" {
   Handler,
   setup,
-  captures as shareBindings,
-  captureInput,
-  joinWorker,
   beginHandler,
   endHandler,
   returnValue,
@@ -1225,7 +1223,6 @@ func parallelLoop(mut s: State)
 
   s.serial += 1
 
-  const captures = "captures" + tag
   const fn = s.prefix + "worker" + tag
 
   let worker = state(s.src, s.decls, fn + "_", s.options)
@@ -1236,13 +1233,12 @@ func parallelLoop(mut s: State)
   stack(mut worker, "frame", 6)
   stringConstant(mut worker, "parallel for " + item.raw)
   perform(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
-  shareBindings(mut s, mut worker, item, root, captures, 1)
+  shareBindings(s, mut worker, item, root)
 
   if range
     // The count was checked before dispatch. Adding an in-bounds index
     // to the first value cannot pass the written endpoint.
-    captureInput(mut s, mut worker, captures, walk.first)
-    instruction(mut worker, "add", [worker.reg, "index"])
+    instruction(mut worker, "add", [sharedInput, "index"])
 
     const current = worker.reg
 
@@ -1264,6 +1260,9 @@ func parallelLoop(mut s: State)
   jump(mut worker, "complete")
   mark(mut worker, "complete")
   exitCode(mut worker, "0")
+
+  const captures = packCaptures(mut s, mut worker, "captures" + tag, walk.first)
+
   finish(mut worker)
   joinWorker(mut s, worker)
   need(mut s.src.cursor, "end")

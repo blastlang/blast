@@ -1,0 +1,141 @@
+import "../syntax/diagnostics" { Token }
+import "./builder" { State, bind, op, stack, store }
+import "./program" { Instruction, merge }
+
+export const sharedInput = "shared_input"
+export const sharedSignal = "shared_signal"
+
+// Give each visible local an address name without allocating a slot.
+// Type checking still sees every name, including blocked outer borrows.
+export func shareBindings(parent: State, mut worker: State, at: Token, root: text)
+  worker.known = parent.known
+  worker.preserved = parent.preserved
+
+  for i in parent.locals
+    const outer = parent.locals[i]
+
+    let blocked = outer.slot === root || outer.slot === "#borrowed"
+
+    for context of parent.loops
+      blocked = blocked || context.exclusive === outer.slot
+    end
+
+    if blocked
+      bind(mut worker, outer.declaration ?? at, outer.name, outer.kind, false, false, "#borrowed")
+    else
+      bind(
+        mut worker,
+        outer.declaration ?? at,
+        outer.name,
+        outer.kind,
+        worker.protected && outer.editable,
+        false,
+        "shared_" + text(i)
+      )
+    end
+  end
+end
+
+// Nested callbacks have already emitted their own input operands here.
+// A field label or a shadowed name alone cannot require a capture.
+export func usedInputs(steps: Instruction[], prefix: text): bool[by text]
+  let used: bool[by text] = []
+
+  for step of steps
+    for arg of step.args
+      if arg.startsWith?(prefix)
+        mut used.setAt(arg, true)
+      end
+    end
+  end
+
+  return used
+end
+
+func bindInput(
+  mut parent: State,
+  mut steps: Instruction[],
+  slots: text,
+  index: int,
+  target: text,
+  value: text
+)
+  const position = text(index)
+  const address = target + "_address"
+
+  op(mut parent, "offset", [slots, position])
+  store(mut parent, parent.reg, value)
+  mut steps.push(Instruction(op: "offset", args: ["captures", position], result: address))
+  mut steps.push(Instruction(op: "load", args: [address], result: target))
+end
+
+// Dispatch and recovery finish before the outer frame leaves. Pass
+// addresses for locals, and plain words for the input and cancellation
+// signal. Emit the worker loads immediately after its frame entry.
+export func packCaptures(
+  mut parent: State,
+  mut worker: State,
+  slots: text,
+  input: text = "",
+  signal: text = ""
+): text
+  const used = usedInputs(worker.body.steps, "shared_")
+
+  if used.empty?
+    return "0"
+  end
+
+  stack(mut parent, slots, used.length)
+
+  let steps = [worker.body.steps[0]]
+  let count = 0
+
+  for i in parent.locals
+    const target = "shared_" + text(i)
+
+    if used.has?(target)
+      bindInput(mut parent, mut steps, slots, count, target, parent.locals[i].slot)
+
+      count += 1
+    end
+  end
+
+  if used.has?(sharedInput)
+    bindInput(mut parent, mut steps, slots, count, sharedInput, input)
+
+    count += 1
+  end
+
+  if used.has?(sharedSignal)
+    bindInput(mut parent, mut steps, slots, count, sharedSignal, signal)
+  end
+
+  for i of 1..<worker.body.steps.length
+    mut steps.push(worker.body.steps[i])
+  end
+
+  worker.body.steps = steps
+
+  return slots
+end
+
+export func joinWorker(mut s: State, worker: State)
+  s.src.cursor.pos = worker.src.cursor.pos
+  s.src.annotations = worker.src.annotations
+  s.decls = worker.decls
+
+  merge(mut s.unit, worker.unit)
+
+  for item of worker.references
+    mut s.references.push(item)
+  end
+
+  s.threaded = s.threaded || worker.threaded
+  s.measured = s.measured || worker.measured
+  s.crypto = s.crypto || worker.crypto
+  s.effects += worker.effects
+
+  if worker.readers > s.readers
+    s.readers = worker.readers
+  end
+end
