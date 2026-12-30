@@ -29,6 +29,8 @@ Use a 64-bit macOS or Linux host with a POSIX shell, a C11 toolchain, gzip and s
 
 The compiler has bootstrapped on Apple silicon running macOS and in two Alpine Linux guests, virtualized AArch64 and emulated x86-64. These tests leave physical Linux machines and Intel macOS unverified.
 
+The [mutual TLS server](../library/http.blast) needs OpenSSL 3 or later with development headers, libssl and libcrypto. On macOS the launcher checks Homebrew's OpenSSL prefixes. On Linux it uses the system linker by default. Set `BLAST_OPENSSL_PREFIX` to an absolute installation path to choose a specific provider. The [standalone check](../tests/check-tls.sh) also uses that installation's OpenSSL command. Plain local HTTP works without libssl.
+
 For a complete local application, try the [project board](../examples/board/src/main.blast). Run `./blast run --frozen examples/board serve 0` and open the printed loopback address. The default data file is `~/.blast-board.json`. Set `BLAST_BOARD_FILE` to choose another file. The live loopback tests use curl if available and explicitly report a skip otherwise.
 
 ## Rebuild and check

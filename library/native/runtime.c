@@ -67,6 +67,10 @@ static _Thread_local Word item_index = -1;
 #include "streams.h"
 #include "lazy.h"
 
+#ifdef BLAST_TLS
+#include "tls.h"
+#endif
+
 #ifdef BLAST_HTTP
 #include "local.h"
 #endif

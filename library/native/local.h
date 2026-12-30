@@ -1,8 +1,30 @@
-// The OS boundary for std:http. Only the installed module can import these
-// primitives. It owns each descriptor until the corresponding finally block.
+// Only std:http can obtain a peer. Its final reference closes the socket,
+// including during unwinding or a failed handshake.
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+
+typedef struct {
+  int fd;
+#ifdef BLAST_TLS
+  SSL *ssl;
+  BIO *network;
+#endif
+} HTTPPeer;
+
+static HTTPPeer *http_peer(Word value) {
+  return (HTTPPeer *)(void *)TEXT(value);
+}
+
+static void destroy_http(Word value) {
+  HTTPPeer *peer = http_peer(value);
+
+#ifdef BLAST_TLS
+  SSL_free(peer->ssl);
+  BIO_free(peer->network);
+#endif
+  close(peer->fd);
+}
 
 static bool local_flags(int fd, bool client) {
   if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return false;
@@ -55,7 +77,7 @@ Word bl_http_port(SITE, Word listener) {
   return ntohs(local.sin_port);
 }
 
-Word bl_http_accept(SITE, Word listener) {
+Word bl_http_accept(SITE, Word listener, Word identity) {
   int fd;
 
   do {
@@ -69,7 +91,27 @@ Word bl_http_accept(SITE, Word listener) {
     FAIL(40);
   }
 
-  return fd;
+  Word value = bl_new(HTTP_LAYOUT, sizeof(HTTPPeer));
+  HTTPPeer *peer = http_peer(value);
+
+  *peer = (HTTPPeer){.fd = fd};
+  if (identity) {
+#ifdef BLAST_TLS
+    BIO *internal = NULL;
+
+    ERR_clear_error();
+    peer->ssl = SSL_new(*tls_slot(identity));
+    if (peer->ssl && BIO_new_bio_pair(&internal, 0, &peer->network, 0)) {
+      SSL_set_bio(peer->ssl, internal, internal);
+      return value;
+    }
+    ERR_clear_error();
+#endif
+    bl_drop(value);
+    FAIL(49);
+  }
+
+  return value;
 }
 
 // Use one absolute deadline per operation, including interrupted waits
@@ -87,50 +129,102 @@ static void local_ready(SITE, int fd, short events, Word until) {
 
     if (status < 0 && errno == EINTR) continue;
     if (status < 0 || (entry.revents & POLLNVAL)) FAIL(40);
-    if (status) return;
+    if (status) {
+      if (rt_monotonicNanos(HERE) >= until) FAIL(41);
+      return;
+    }
   }
 }
 
-Word bl_http_read(SITE, Word client, Word limit, Word until) {
-  Byte data[8192];
-
-  if (limit < 1) FAIL(40);
-
-  size_t size = (UWord)limit > sizeof(data) ? sizeof(data) : (size_t)limit;
-
+static ssize_t local_read(SITE, int fd, void *data, size_t size, Word until) {
   for (;;) {
-    local_ready(HERE, (int)client, POLLIN, until);
+    local_ready(HERE, fd, POLLIN, until);
 
-    ssize_t n = recv((int)client, data, size, 0);
+    ssize_t n = recv(fd, data, size, 0);
 
     if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (n < 0) FAIL(40);
 
-    Word result = bl_new(-2, n);
-
-    if (n) memcpy(TEXT(result), data, (size_t)n);
-
-    return result;
+    return n;
   }
 }
 
-Word bl_http_write(SITE, Word client, Word data, Word until) {
+static void local_write(SITE, int fd, const char *data, Word size, Word until) {
   int flags = 0;
 
 #if defined(MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif
 
-  for (Word at = 0; at < bl_len(data);) {
-    local_ready(HERE, (int)client, POLLOUT, until);
+  for (Word at = 0; at < size;) {
+    local_ready(HERE, fd, POLLOUT, until);
 
-    ssize_t n = send((int)client, TEXT(data) + at, chunk(bl_len(data) - at), flags);
+    ssize_t n = send(fd, data + at, chunk(size - at), flags);
 
     if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (n <= 0) FAIL(40);
 
     at += n;
   }
+}
+
+#ifdef BLAST_TLS
+#include "secure.h"
+#endif
+
+Word bl_http_handshake(SITE, Word client, Word until) {
+#ifdef BLAST_TLS
+  HTTPPeer *peer = http_peer(client);
+
+  if (peer->ssl) {
+    tls_io(HERE, peer, TLS_ACCEPT, NULL, 0, until);
+    if (!SSL_get0_peer_certificate(peer->ssl) || SSL_get_verify_result(peer->ssl) != X509_V_OK) {
+      FAIL(40);
+    }
+  }
+#endif
+  return 0;
+}
+
+Word bl_http_read(SITE, Word client, Word limit, Word until) {
+  Byte data[8192];
+  HTTPPeer *peer = http_peer(client);
+
+  if (limit < 1) FAIL(40);
+
+  size_t size = (UWord)limit > sizeof(data) ? sizeof(data) : (size_t)limit;
+  ssize_t n;
+
+#ifdef BLAST_TLS
+  if (peer->ssl) n = tls_io(HERE, peer, TLS_READ, data, (int)size, until);
+  else
+#endif
+    n = local_read(HERE, peer->fd, data, size, until);
+
+  Word result = bl_new(-2, n);
+
+  if (n) memcpy(TEXT(result), data, (size_t)n);
+  return result;
+}
+
+Word bl_http_write(SITE, Word client, Word data, Word until) {
+  HTTPPeer *peer = http_peer(client);
+
+#ifdef BLAST_TLS
+  if (peer->ssl) {
+    for (Word at = 0; at < bl_len(data);) {
+      Word remaining = bl_len(data) - at;
+      int size = remaining > 16384 ? 16384 : (int)remaining;
+
+      at += tls_io(HERE, peer, TLS_WRITE, TEXT(data) + at, size, until);
+    }
+
+    tls_io(HERE, peer, TLS_CLOSE, NULL, 0, until);
+    return 0;
+  }
+#endif
+
+  local_write(HERE, peer->fd, TEXT(data), bl_len(data), until);
 
   return 0;
 }

@@ -97,6 +97,7 @@ instrument address tests/runtime/database.blast
 
 instrument address tests/runtime/http.blast
 /bin/sh tests/check-http.sh "$work/instrumented"
+/bin/sh tests/check-tls.sh --if-available --sanitize
 
 instrument address examples/board
 /bin/sh tests/check-board.sh "$work/instrumented"

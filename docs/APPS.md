@@ -99,14 +99,43 @@ A handler can be a named function or a [closure](SYNTAX.md#functions-as-values).
 
 The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) for local tools. It accepts GET, HEAD and POST, closes each connection after one request, limits headers to 16 KiB and the body to 64 KiB, and rejects transfer encodings and repeated headers. A POST requires a content length and an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) matching the printed address. The handler should keep GET and HEAD read-only. `std:url` supplies [URL components and form fields](../library/url.blast) with strict UTF-8 decoding.
 
-Other local processes can connect. There is no user authentication or TLS. Keep this service on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
+Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
+
+## Require client certificates
+
+For two local programs that need to authenticate each other, use `serveTLS` with a server certificate chain, a matching private key and a separate set of trusted client issuers. Pass paths to PEM files kept outside the project. The key loader accepts an unencrypted key and never prompts for a password. Restrict file access to the server account.
+
+```blast
+import "std:http" { Server, json }
+import "std:tls" { mutualTLS }
+
+type Route
+  path: text
+end
+
+const identity = mutualTLS(args[0], args[1], args[2])
+const server = Server(port: 0, maxRequests: 10, timeoutMs: 2000)
+
+server.serveTLS(identity) { |request| json(Route(path: request.path)) }
+```
+
+The server prints a URL such as `https://127.0.0.1:54321/`. The client must verify the server's issuer and IP address. Put `127.0.0.1` in the server certificate's IP subject alternative names. Configure the client with its own certificate and private key. Send the exact HTTPS origin for POST requests.
+
+The [TLS provider](../library/native/tls.h) requires OpenSSL 3 or later and a minimum of TLS 1.3. It uses [peer verification](https://docs.openssl.org/3.0/man3/SSL_CTX_set_verify/) and an [explicit trust store](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/) for client certificates. A missing key, mismatched pair or unreadable trust store raises `BLAST_TLS` before the server listens. A failed handshake never reaches the handler. Missing provider support stops the build.
+
+Choose a dedicated client issuer. Every accepted client has the same access. This interface has no per-user permissions, revocation service or certificate reload. Restart with a fresh context to change identities or trust. Both entry points bind only to IPv4 loopback and handle one connection at a time. Keep public service traffic off these listeners.
+
+The handshake and request share one read deadline. The write has its own deadline. Handler computation has no deadline. A failed handshake or an empty connection does not count toward `maxRequests`. Completed HTTP requests, including HTTP errors and timeouts after authentication, count toward it. The request limit does not rate-limit connections.
 
 ## Verify the behavior
 
 ```sh
 /bin/sh tests/check-store.sh
 /bin/sh tests/check-http.sh
+/bin/sh tests/check-tls.sh
 /bin/sh tests/check-board.sh
 ```
 
 The [store checks](../tests/check-store.sh) exercise simultaneous creation, conflicting replacements, malformed input and failed updates. The [server checks](../tests/check-http.sh) and [board checks](../tests/check-board.sh) use curl for live requests when it is installed. They report skipped requests if the client is unavailable.
+
+The [mutual TLS check](../tests/check-tls.sh) generates short-lived identities in a private temporary directory and runs a [verifying client](https://docs.openssl.org/3.0/man1/openssl-s_client/) against the server. It exercises both sides of the header and body limits, an incomplete request, an untrusted client, an absent certificate, the protocol minimum and recovery after an error. Use `--portable` to repeat it through generated C or `--sanitize` to add address and undefined-behavior checks.

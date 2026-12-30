@@ -171,6 +171,7 @@ read_source() {
 module() {
   crypto=no
   http=no
+  tls=no
   if [ "$action" = check ] && [ "$json" = yes ]; then
     result=0
     export BLAST_PROPOSE_EDIT="$dir"
@@ -196,6 +197,10 @@ module() {
 
   library=core
   if [ -s "$2.http" ]; then http=yes; fi
+  if [ -s "$2.tls" ]; then
+    tls=yes
+    reuse=no
+  fi
   if [ -s "$2.library" ]; then
     library=$(cat "$2.library")
     case "$library" in json|structured|files) ;; *) tool_error 'Unknown standard library module.' ;; esac
@@ -219,6 +224,7 @@ module() {
         if [ "$library" = files ]; then printf '%s\n' '#define BLAST_DOCUMENTS 1'; fi
         if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
         if [ "$http" = yes ]; then printf '%s\n' '#define BLAST_HTTP 1'; fi
+        if [ "$tls" = yes ]; then printf '%s\n' '#define BLAST_TLS 1'; fi
         printf '%s\n' '#include "runtime.c"'
         cat "$dir/$library.c" "$dir/body"
       } > "$dir/export" ;;
@@ -227,8 +233,9 @@ module() {
 compile_runtime() {
   if [ "$library" = files ]; then set -- -DBLAST_DOCUMENTS "$@"; fi
   if [ "$http" = yes ]; then set -- -DBLAST_HTTP "$@"; fi
-  if [ "$crypto" = yes ]; then
-    set -- -DBLAST_CRYPTO "$@"
+  if [ "$crypto" = yes ]; then set -- -DBLAST_CRYPTO "$@"; fi
+  if [ "$tls" = yes ]; then set -- -DBLAST_TLS "$@"; fi
+  if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
     if [ -n "$crypto_folder" ]; then set -- -I"$crypto_folder/include" "$@"; fi
   fi
   cc -std=c11 -O2 -fno-strict-aliasing -I"$base/library/native" "$base/library/native/runtime.c" "$@"
@@ -237,9 +244,14 @@ link_program() {
   if [ "$library" = files ]; then
     set -- "$@" -lz
   fi
-  if [ "$crypto" = yes ]; then
+  if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
     . "$base/bootstrap/openssl.sh"
-    require_openssl
+    if [ "$tls" = yes ]; then
+      require_tls
+      set -- "$@" "$tls_library"
+    else
+      require_openssl
+    fi
     if [ "$os" = linux ]; then set -- "$@" -pthread -lm; fi
     if [ "$os" = linux ] && [ "$crypto_library" != -lcrypto ]; then
       set -- "$@" -Xlinker -rpath -Xlinker "${crypto_library%/*}"
@@ -250,9 +262,9 @@ link_program() {
   fi
 }
 combine_objects() {
-  if [ "$crypto" = yes ]; then
+  if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
     . "$base/bootstrap/openssl.sh"
-    require_openssl
+    if [ "$tls" = yes ]; then require_tls; else require_openssl; fi
   fi
   compile_runtime -c -o "$dir/runtime.o"
   cc -nostdlib -r "$unit" "$core" "$dir/runtime.o" -o "$dir/product"

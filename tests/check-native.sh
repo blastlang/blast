@@ -148,6 +148,7 @@ done
 /bin/sh tests/check-store.sh
 /bin/sh tests/check-database.sh
 /bin/sh tests/check-http.sh
+/bin/sh tests/check-tls.sh --if-available
 /bin/sh tests/check-board.sh
 /bin/sh tests/check-documents.sh
 printf '%s\n' 'Native program, log, file and mutation contracts passed.'

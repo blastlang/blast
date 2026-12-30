@@ -1,0 +1,30 @@
+import "std:http" { Request, Response, Server, plain }
+import "std:perf" { managedBytes }
+import "std:tls" { mutualTLS }
+
+func reply(request: Request): Response
+  if request.path === "/fail"
+    throw "Handler detail stays local."
+  else if request.path === "/echo"
+    return plain(request.body)
+  else if request.path === "/large"
+    return plain("abcd".repeat(16_384))
+  end
+
+  return plain("ready")
+end
+
+func run(cert: text, key: text, issuers: text, requests: int)
+  const identity = mutualTLS(cert, key, issuers)
+  const server = Server(port: 0, maxRequests: requests, timeoutMs: 2000)
+
+  server.serveTLS(identity, reply)
+end
+
+const before = managedBytes()
+
+run(args[0], args[1], args[2], int(args[3]))
+
+if managedBytes() !== before
+  throw "A managed server resource is still live."
+end

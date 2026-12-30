@@ -8,6 +8,7 @@
 | Step through a failing program in LLDB | [Debug a native program](NATIVE.md#debug-a-native-program) |
 | Get completion, diagnostics and navigation while you type | [Editor setup](EDITOR.md) |
 | Build a task tracker with a CLI, local store and browser view | [Local applications](APPS.md) |
+| Require a client certificate on loopback | [Local mutual TLS](APPS.md#require-client-certificates) |
 | Commit related records and upgrade a schema | [Local transactions and migrations](DATABASE.md) |
 | Translate familiar collection queries and async calls | [Writing Blast after TypeScript](TYPESCRIPT.md) |
 | Use records, exact decimals, units and parallel loops | [Language syntax](SYNTAX.md) |

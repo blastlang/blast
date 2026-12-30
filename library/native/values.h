@@ -1,7 +1,13 @@
 // Layout -1 and -2 hold UTF-8 and raw bytes. Layouts 0 and 1 hold
 // unowned and owned words. Records carry a per-field ownership bitmap.
-enum { STREAM_LAYOUT = -3 };
+enum { STREAM_LAYOUT = -3, TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
 static void destroy_stream(Word input);
+#ifdef BLAST_TLS
+static void destroy_tls(Word input);
+#endif
+#ifdef BLAST_HTTP
+static void destroy_http(Word input);
+#endif
 
 typedef struct {
   Word owners, length, capacity, layout;
@@ -162,6 +168,14 @@ Word bl_drop(Word value) {
 
     if (b->layout == STREAM_LAYOUT) {
       destroy_stream(WORD(b));
+#ifdef BLAST_TLS
+    } else if (b->layout == TLS_LAYOUT) {
+      destroy_tls(WORD(b));
+#endif
+#ifdef BLAST_HTTP
+    } else if (b->layout == HTTP_LAYOUT) {
+      destroy_http(WORD(b));
+#endif
     } else if (b->layout > 0) {
       for (Word i = 0; i < b->length; ++i) {
         if (owned(b->layout, i)) pending = release_to(pending, bl_get(WORD(b), i));
@@ -306,7 +320,7 @@ Word bl_equal(Word a, Word b) {
 
   Word layout = buffer(a)->layout;
 
-  if (layout == STREAM_LAYOUT || layout == WORD(function_layout) ||
+  if (layout <= STREAM_LAYOUT || layout == WORD(function_layout) ||
       layout == WORD(cancellation_layout) ||
       layout == WORD(lazy_scalar_layout) ||
       layout == WORD(lazy_managed_layout)) return 0;

@@ -23,7 +23,11 @@ start_server() {
     sleep 0.02
     attempt=$((attempt + 1))
   done
-  grep -Eq '^http://127\.0\.0\.1:[0-9]+/$' server.url
+  if [ "${server_scheme:-http}" = https ]; then
+    grep -Eq '^https://127\.0\.0\.1:[0-9]+/$' server.url
+  else
+    grep -Eq '^http://127\.0\.0\.1:[0-9]+/$' server.url
+  fi
   address=$(head -n 1 server.url)
   origin=${address%/}
 }

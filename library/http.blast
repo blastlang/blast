@@ -1,5 +1,7 @@
 import "std:bytes" { fromText, joinBytes }
-import "std:internal" { httpListen, httpPort, httpAccept, httpRead, httpWrite, httpClose }
+import "std:internal" {
+  httpListen, httpPort, httpAccept, httpHandshake, httpRead, httpWrite, httpClose
+}
 import "std:io" { warn }
 import "std:text" { findText, sliceBytes }
 import "std:time" { monotonicNanos }
@@ -215,7 +217,7 @@ func contentLength(value: text): int
   return length
 end
 
-func readBody(client: int, start: bytes, length: int, until: int): text
+func readBody(client: HTTPPeer, start: bytes, length: int, until: int): text
   let chunks = [start]
   let remaining = length - start.length
 
@@ -234,7 +236,18 @@ func readBody(client: int, start: bytes, length: int, until: int): text
   return joinBytes(chunks).text()
 end
 
-func parseRequest(client: int, host: text, until: int, data: bytes, offset: int): Incoming
+type Endpoint
+  host: text
+  origin: text
+end
+
+func parseRequest(
+  client: HTTPPeer,
+  endpoint: Endpoint,
+  until: int,
+  data: bytes,
+  offset: int
+): Incoming
   const lines = data.slice(0, offset - 4).text().split("\r\n")
   const parts = lines[0].split(" ")
 
@@ -253,7 +266,7 @@ func parseRequest(client: int, host: text, until: int, data: bytes, offset: int)
   const method = parts[0]
   const headers = parseHeaders(lines)
 
-  if headers.getOr("host", "") !== host || headers.has?("transfer-encoding")
+  if headers.getOr("host", "") !== endpoint.host || headers.has?("transfer-encoding")
     return Incoming.rejected(status: 400)
   end
 
@@ -262,7 +275,7 @@ func parseRequest(client: int, host: text, until: int, data: bytes, offset: int)
   end
 
   if (method === "POST" || headers.has?("origin")) &&
-    headers.getOr("origin", "") !== "http://" + host
+    headers.getOr("origin", "") !== endpoint.origin
     return Incoming.rejected(status: 403)
   end
 
@@ -295,7 +308,7 @@ end
 
 // Keep the partial delimiter across reads. Join each byte only once even
 // when the request arrives in fragments or a scalar crosses a read.
-func receive(client: int, host: text, until: int): Incoming
+func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
   const separator = [13, 10, 13, 10]
 
   let chunks: bytes[] = []
@@ -319,7 +332,7 @@ func receive(client: int, host: text, until: int): Incoming
       end
 
       if matched === 4
-        return parseRequest(client, host, until, joinBytes(chunks), size + i + 1)
+        return parseRequest(client, endpoint, until, joinBytes(chunks), size + i + 1)
       end
     end
 
@@ -329,9 +342,9 @@ func receive(client: int, host: text, until: int): Incoming
   return Incoming.rejected(status: 431)
 end
 
-func readRequest(client: int, host: text, until: int): Incoming
+func readRequest(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
   try
-    return receive(client, host, until)
+    return receive(client, endpoint, until)
   catch error
     if error.code === "BLAST_TIMEOUT"
       return Incoming.rejected(status: 408)
@@ -357,9 +370,22 @@ func dispatch(request: Request, handle: (Request) => Response): text
   end
 end
 
-func exchange(client: int, host: text, timeout: int, handle: (Request) => Response): bool
+func exchange(
+  client: HTTPPeer,
+  endpoint: Endpoint,
+  timeout: int,
+  handle: (Request) => Response
+): bool
+  const until = monotonicNanos() + timeout
+
+  let accepted = false
+
   try
-    const incoming = readRequest(client, host, monotonicNanos() + timeout)
+    httpHandshake(client, until)
+
+    accepted = true
+
+    const incoming = readRequest(client, endpoint, until)
 
     const response = match incoming
       closed => ""
@@ -376,11 +402,9 @@ func exchange(client: int, host: text, timeout: int, handle: (Request) => Respon
     if error.code !== "BLAST_CONNECTION" && error.code !== "BLAST_TIMEOUT"
       throw error
     end
-  finally
-    httpClose(client)
   end
 
-  return true
+  return accepted
 end
 
 export type Server
@@ -389,6 +413,14 @@ export type Server
   timeoutMs: int = 5000
 
   func serve(handle: (Request) => Response)
+    this.run(nil, handle)
+  end
+
+  func serveTLS(identity: TLSContext, handle: (Request) => Response)
+    this.run(identity, handle)
+  end
+
+  private func run(identity: TLSContext?, handle: (Request) => Response)
     if this.port < 0 || this.port > 65535
       throw "Choose a port from 0 to 65535."
     end
@@ -401,16 +433,18 @@ export type Server
 
     try
       const host = "127.0.0.1:" + text(httpPort(listener))
+      const scheme = identity.nil? ? "http://" : "https://"
+      const endpoint = Endpoint(host, origin: scheme + host)
       const timeout = this.timeoutMs * 1_000_000
 
-      print("http://" + host + "/")
+      print(endpoint.origin + "/")
 
       let count = 0
 
       while this.maxRequests === 0 || count < this.maxRequests
-        const client = httpAccept(listener)
+        const client = httpAccept(listener, identity)
 
-        if exchange(client, host, timeout, handle)
+        if exchange(client, endpoint, timeout, handle)
           count += 1
         end
       end
