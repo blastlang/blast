@@ -61,6 +61,22 @@ This run used the same host, versions, build options, inputs and check counts as
 
 Times show mean / slowest in microseconds for 90 measured samples. RSS shows mean / largest in bytes for six processes, rounded to whole bytes. All answers matched and all times were positive. Rust and Blood also ran faster on several workloads in this session. Compare languages within a run. The average Blast update went from about four times the Rust time in the starting measurements to 1.16 times here. The small differences in RSS between languages are close to the size of a few memory pages.
 
+### Fixed divisors and indexed loops
+
+At `46bdc95` the compiler could lower [constant remainders](../compiler/src/codegen/division.blast) with multiplication and shifts. It could also fold a [single-use address](../compiler/src/codegen/allocation.blast) into a load. This run includes both changes and the intervening compiler work. It does not isolate the effect of any one edit.
+
+The six seeds and four workloads above ran on the same Apple M4 Max, macOS 27.2.1 arm64. Blast used native output, Apple Clang 21 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime and managed accounting disabled. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`. The clock reported 42 ns resolution with 41 ns minimum positive steps in all 18 processes.
+
+| Workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| Generate | 3,130.95 / 3,972.58 | 3,061.20 / 3,197.04 | 3,059.75 / 3,372.71 |
+| Scan | 88.79 / 111.92 | 89.07 / 98.92 | 86.73 / 96.58 |
+| Follow | 3,563.34 / 4,500.25 | 3,562.89 / 4,027.63 | 3,549.98 / 3,890.38 |
+| Update | 112.87 / 177.08 | 113.17 / 143.21 | 109.33 / 161.29 |
+| Peak RSS | 8,377,685 / 8,388,608 | 8,404,992 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+Each time is mean / slowest in microseconds over 90 timed samples. RSS is mean / largest in bytes over six processes, rounded to whole bytes. All 432 results per language matched. Every timed sample was positive. Blast's means were within 3.3% of the lowest mean on each task. Its slowest observations were the largest on all four. The scan and update means were within 0.4% of Rust's. Differences this small need repeated runs on more hosts before drawing conclusions.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
