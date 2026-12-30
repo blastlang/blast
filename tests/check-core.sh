@@ -76,6 +76,10 @@ done
 for value in true false; do
   grep -Fq '"name":"moved?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/guards.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"affordable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast examples/lookup.blast > "$work/actual"
 cat > "$work/expected" <<'RESULT'
 {"name":"tea","status":"4.5"}

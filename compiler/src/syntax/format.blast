@@ -23,6 +23,7 @@ type Row
   kind: Group
   body: text
   opens: int
+  matches: int = 0
   closes: bool
   wide: bool
 end
@@ -218,6 +219,10 @@ func boundary(tokens: Token[], start: int): int
 
   if head === "catch" && tokens[i + 1].line === tokens[i].line && tokens[i + 1].kind === "name"
     return i + 2
+  end
+
+  if head === "end" && tokens[i + 1].raw === "=>"
+    return endOfLine(tokens, i)
   end
 
   if head === "try" || head === "catch" || head === "finally" || head === "else" || head === "end"
@@ -561,12 +566,13 @@ end
 func classify(tokens: Token[], start: int, stop: int, indent: text, nl: text): Row
   const first = tokens[start].raw
   const closes = first === "end" || first === "else" || first === "catch" || first === "finally"
-  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matchDepth(tokens, start, stop)
+  const matches = matchDepth(tokens, start, stop)
+  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matches
   const body = wrapped(tokens, start, stop, indent, nl)
   const wide = findText(body, nl, 0) >= 0
   const kind = group(tokens, start, stop)
 
-  return Row(kind: kind, body: body, opens: opens, closes: closes, wide: wide)
+  return Row(kind, body, opens, matches, closes, wide)
 end
 
 // An opening line stays with its first statement and end with its last.
@@ -895,11 +901,19 @@ export func formatSource(input: text, file: text): text
   let out = ""
   let indent = ""
   let start = 0
+  let matches = 0
   let previous = Row(kind: Group.statement, body: "", opens: 0, closes: false, wide: false)
 
   while start < tokens.length - 1
     const token = tokens[start]
-    const stop = boundary(tokens, start)
+
+    let stop = boundary(tokens, start)
+
+    // A guard on its own line continues the pattern. Outside a match,
+    // an if following a call on the previous line is a new statement.
+    if matches > 0 && token.raw !== "end" && stop < tokens.length && tokens[stop].raw === "if"
+      stop = endOfLine(tokens, stop + 1)
+    end
 
     if stop <= start || stop >= tokens.length
       complain(token, "BLAST_SYNTAX Incomplete statement.")
@@ -917,6 +931,12 @@ export func formatSource(input: text, file: text): text
     end
 
     const current = classify(tokens, start, stop, indent, nl)
+
+    if token.raw === "end" && matches > 0
+      matches -= 1
+    end
+
+    matches += current.matches
 
     if start === 0
       const prefix = sliceBytes(source, 0, token.offset)

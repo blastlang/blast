@@ -3796,9 +3796,11 @@ func matchExpression(mut s: State, hint: text, data: text)
   let seen: bool[by text] = []
   let arms: Arm[] = []
   let kind = ""
+  let tests = 0
 
   const tag = text(s.serial) + "_"
   const depth = s.locals.length
+  const before = s.known
 
   matchTag(mut s, decl, subject)
 
@@ -3809,11 +3811,11 @@ func matchExpression(mut s: State, hint: text, data: text)
   const place = s.reg
 
   while peek(s.src.cursor) !== "end"
-    const body = "caseBody" + tag + text(seen.length)
+    const body = "caseBody" + tag + text(tests)
     const finish = "caseKeep" + tag + text(arms.length)
 
     let next = ""
-    let grouped = false
+    let group: text[] = []
     let pattern = -1
 
     while true
@@ -3825,22 +3827,23 @@ func matchExpression(mut s: State, hint: text, data: text)
         misspelled(at, "BLAST_MATCH", "Unknown case " + name + " for " + decl.name + ".", labels)
       end
 
-      if seen.has(name)
+      if (seen.get(name) ?? false) || group.contains?(name)
         complain(at, "BLAST_MATCH Already handled " + name + ".")
       end
 
-      mut seen.setAt(name, true)
+      mut group.push(name)
       advance(mut s.src.cursor)
 
       const expected = name === "nil" ? "0" : caseAddress(s, index, member)
 
-      next = "caseNext" + tag + text(seen.length)
+      tests += 1
+      next = "caseNext" + tag + text(tests)
 
       instruction(mut s, "eq", [discriminator, expected])
       branchTo(mut s, s.reg, body, next)
 
       if peek(s.src.cursor) === "("
-        if grouped
+        if group.length > 1
           complain(at, "BLAST_MATCH Bind fields in a separate arm for each case.")
         end
 
@@ -3852,8 +3855,6 @@ func matchExpression(mut s: State, hint: text, data: text)
       if peek(s.src.cursor) !== ","
         break
       end
-
-      grouped = true
 
       advance(mut s.src.cursor)
       mark(mut s, next)
@@ -3867,6 +3868,31 @@ func matchExpression(mut s: State, hint: text, data: text)
       if peek(s.src.cursor) === ","
         complain(token(s.src.cursor), "BLAST_MATCH Bind fields in a separate arm for each case.")
       end
+    end
+
+    const guarded = peek(s.src.cursor) === "if"
+
+    for name of group
+      mut seen.setAt(name, !guarded)
+    end
+
+    if guarded
+      advance(mut s.src.cursor)
+
+      const condition = token(s.src.cursor)
+
+      expression(mut s, 1, "")
+
+      if s.result.kind !== "bool"
+        complain(condition, "BLAST_MATCH A match condition must produce a bool.")
+      end
+
+      const selected = "caseGuard" + tag + text(tests)
+
+      branchTo(mut s, s.result.code, selected, next)
+      mark(mut s, selected)
+
+      s.known = given(before, s.result.proof, true)
     end
 
     need(mut s.src.cursor, "=>")
@@ -3890,6 +3916,8 @@ func matchExpression(mut s: State, hint: text, data: text)
       jump(mut s, finish)
     end
 
+    s.known = before
+
     mark(mut s, next)
 
     if peek(s.src.cursor) !== "end"
@@ -3897,12 +3925,14 @@ func matchExpression(mut s: State, hint: text, data: text)
     end
   end
 
-  if seen.length !== labels.length
-    const missing = labels.select { |label| !seen.has(label) }
+  if seen.length !== labels.length || seen.values().contains?(false)
+    const missing = labels.select { |label| !(seen.get(label) ?? false) }
+    const guard = missing.any? { |label| seen.has?(label) }
+    const advice = guard ? " A condition can fail. Add an unguarded arm." : ""
 
     complain(
       start,
-      "BLAST_MATCH The match on " + decl.name + " must also handle " + missing.join(", ") + "."
+      "BLAST_MATCH The match on " + decl.name + " must also handle " + missing.join(", ") + "." + advice
     )
   end
 

@@ -293,10 +293,15 @@ export func managed(kind: text): bool
   return kind !== "float" && kind !== "int" && kind !== "bool" && kind !== "void" && kind !== "nil"
 end
 
-func skipBody(mut c: Cursor, probing: bool)
+func skipBody(mut c: Cursor, probing: bool, matching: bool = false)
   let depth = 1
   let last = ""
   let previousLine = 0
+  let matches: int[] = []
+
+  if matching
+    mut matches.push(depth)
+  end
 
   while depth > 0
     const raw = peek(c)
@@ -312,11 +317,22 @@ func skipBody(mut c: Cursor, probing: bool)
       (last === "." || last === "?." || c.tokens[c.pos + 1].raw === ":")
 
     if !field && raw === "end"
+      if (matches.last ?? 0) === depth
+        mut matches.dropLast()
+      end
+
       depth -= 1
-    else if (
-      !field &&
-      ((raw === "if" && (last !== "else" || previousLine !== token(c).line)) || raw === "while" || raw === "for" || raw === "do" || raw === "try" || startsMatch(c.tokens, c.pos))
-    )
+    else if !field && startsMatch(c.tokens, c.pos)
+      depth += 1
+
+      mut matches.push(depth)
+    else if !field && raw === "if"
+      // The condition on a match arm ends at its arrow. An ordinary
+      // if opens a block, even when a match appears inside that block.
+      if (matches.last ?? 0) !== depth && (last !== "else" || previousLine !== token(c).line)
+        depth += 1
+      end
+    else if !field && (raw === "while" || raw === "for" || raw === "do" || raw === "try")
       depth += 1
     end
 
@@ -1079,7 +1095,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
       advance(mut c)
 
       if block
-        skipBody(mut c, src.callOffset >= 0)
+        skipBody(mut c, src.callOffset >= 0, word === "match")
       end
     end
   end

@@ -358,7 +358,8 @@ const prices: decimal?[by text] = ["tea": 4.50, "coffee": nil, "water": 0.00]
 
 for name of ["tea", "coffee", "water", "cocoa"]
   const status = match lookup(prices, name)
-    found(value) => value === nil ? "price pending" : text(value)
+    found(value) if value.present? => text(value)
+    found => "price pending"
     missing => "unknown item"
   end
 
@@ -367,6 +368,10 @@ end
 ```
 
 The statuses are `"4.5"`, `"price pending"`, `"0"` and `"unknown item"`. The return type `Lookup<T>` tells Blast what `Lookup.missing` means. Without that context, write `Lookup<decimal?>.missing`.
+
+The `if` after a pattern is a **guard**. Blast tests the case first, binds its fields, then checks the guard. The first matching arm with a true guard wins. A false guard continues to the next arm. A thrown error leaves the match. In this example the first arm can use `value` as a decimal, including zero. The second arm handles a product with no price.
+
+A guard must produce a `bool`. Always include an unguarded arm for each case, even if earlier conditions seem to cover every input. You can group cases before a guard, as in `missing, paused if !online => "offline"`. [These tests](../tests/compiler/guards.blast) show how guards work with optional fields, nested matches and errors.
 
 Use the same named fields as a record. A case declared as `moved(x: int, y: int)` accepts `Event.moved(y: 3, x: 7)`. With locals named `x` and `y`, write `Event.moved(x, y)`. Omitted optional fields default to `nil`. A record field can default to a case with no fields.
 

@@ -68,7 +68,7 @@ for sanitizer in address thread; do
   /bin/sh tests/check-streams.sh "$work/instrumented"
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
-    tests/compiler/constants.blast \
+    tests/compiler/constants.blast tests/compiler/guards.blast \
     tests/compiler/arguments.blast tests/compiler/workers.blast tests/compiler/settled.blast \
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/functions.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \

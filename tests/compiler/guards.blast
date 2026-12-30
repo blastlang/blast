@@ -1,0 +1,199 @@
+import "std:perf" { liveObjects, managedBytes }
+
+enum Offer
+  missing
+  paused
+  listed(cents: int?, name: text)
+end
+
+func status(offer: Offer?, online: bool): text
+  return match offer
+    listed(cents) if cents.present? && cents < 0 => throw "negative"
+    listed(cents, name) if cents.present? && cents === 0 => name + " is free"
+    listed(cents: price) if price.present? => text(price)
+    listed => "pending"
+    missing, paused if !online => "offline"
+    paused => "soon"
+    nil if online => "unknown"
+    nil, missing => "absent"
+  end
+end
+
+func affordable?(offer: Offer, limit: int)
+  return match offer
+    listed(cents) if cents.present? => cents >= 0 && cents <= limit
+    listed, missing, paused => false
+  end
+end
+
+test "a failed guard continues in source order and a successful one stops" do
+  const book = Offer.listed(name: "Book", cents: 200)
+  const gift = Offer.listed(name: "Gift", cents: 0)
+  const pending = Offer.listed(name: "Ticket")
+
+  expect(status(book, true)).toEqual("200")
+  expect(status(gift, true)).toEqual("Gift is free")
+  expect(status(pending, false)).toEqual("pending")
+  expect(status(Offer.paused, false)).toEqual("offline")
+  expect(status(Offer.missing, false)).toEqual("offline")
+  expect(status(Offer.paused, true)).toEqual("soon")
+  expect(status(Offer.missing, true)).toEqual("absent")
+  expect(status(nil, true)).toEqual("unknown")
+  expect(status(nil, false)).toEqual("absent")
+  expect(affordable?(book, 200)).toEqual(true)
+  expect(affordable?(book, 199)).toEqual(false)
+  expect(affordable?(gift, 0)).toEqual(true)
+  expect(affordable?(pending, 300)).toEqual(false)
+end
+
+enum Flag
+  on
+  off
+  unknown
+end
+
+enum Result
+  match
+  noMatch
+end
+
+func choose(flag: Flag?, a: bool, b: bool, c: bool): text
+  return match flag
+    on, nil if a => "a"
+    on, off if b => "b"
+    nil, off if c => "c"
+    on => "+"
+    off => "-"
+    unknown => "?"
+    nil => "."
+  end
+end
+
+test "overlapping groups keep source order for all eight combinations" do
+  const flags: Flag?[] = [Flag.on, Flag.off, Flag.unknown, nil]
+  const expected = ["+-?.", "a-?a", "bb?.", "ab?a", "+c?c", "ac?a", "bb?c", "ab?a"]
+
+  for mask of 0..<8
+    const a = mask % 2 === 1
+    const b = mask % 4 >= 2
+    const c = mask >= 4
+    const result = flags.map { |flag| choose(flag, a, b, c) }.join()
+
+    expect(result).toEqual(expected[mask])
+  end
+end
+
+func confidence(result: Result, flag: Flag): int
+  return match result
+    match if match flag
+      on => true
+      off, unknown => false
+    end => 2
+
+    match => 1
+    noMatch => 0
+  end
+end
+
+test "a case named match can use another match as its guard" do
+  expect(confidence(Result.match, Flag.on)).toEqual(2)
+  expect(confidence(Result.match, Flag.off)).toEqual(1)
+  expect(confidence(Result.noMatch, Flag.on)).toEqual(0)
+end
+
+func number(state: Flag, input: text): int?
+  return match state
+    on if input === "" => 0
+    on, unknown if int(input) > 0 => int(input)
+    off => -1
+    on, unknown => nil
+  end
+end
+
+test "a guard runs only for a matching tag and can throw" do
+  expect(number(Flag.off, "bad")).toEqual(-1)
+  expect(number(Flag.on, "")).toEqual(0)
+  expect(number(Flag.unknown, "23")).toEqual(23)
+  expect(number(Flag.on, "0")).toEqual(nil)
+  expect(number(Flag.unknown, "-2")).toEqual(nil)
+
+  let code = ""
+
+  try
+    number(Flag.unknown, "bad")
+  catch error
+    code = error.code
+  end
+
+  expect(code).toEqual("BLAST_INPUT")
+end
+
+enum Box<T>
+  empty
+  some(item: T)
+end
+
+func selectPrice(envelope: Box<Offer>, budget: int): int
+  return match envelope
+    some(item) if affordable?(item, budget) => match item
+      listed(cents) if cents.present? => cents
+      missing, paused, listed => throw "unpriced"
+    end
+
+    some => -1
+    empty => -2
+  end
+end
+
+test "nested guards in specialized expressions preserve the enclosing scope" do
+  const item = Offer.listed(cents: 20, name: "Tea")
+  const wrapped = Box.some(item)
+
+  if affordable?(item, 30)
+    expect(selectPrice(wrapped, 20)).toEqual(20)
+    expect(selectPrice(wrapped, 19)).toEqual(-1)
+    expect(selectPrice(Box.empty, 10)).toEqual(-2)
+  else
+    throw "unreachable"
+  end
+
+  const prices = [0, 19, 20, 21].map { |limit| selectPrice(wrapped, limit) }
+
+  expect(prices).toEqual([-1, -1, 20, 20])
+end
+
+func itemName(raw: text): text
+  return match Offer.listed(name: raw.trim(), cents: 8)
+    listed(name) if name.upperASCII() === "HIDE" => throw name
+    listed(name) if name.startsWith?("!") && int(name) > 0 => "number"
+    listed(name) => name
+    missing, paused => "absent"
+  end
+end
+
+test "false and throwing guards release temporaries and retain a returned field" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  let failures = 0
+
+  64.times do |i|
+    expect(itemName("  Tea  ")).toEqual("Tea")
+
+    try
+      itemName(i % 2 === 0 ? "  hide " : " ! ")
+    catch error
+      if i % 2 === 0
+        expect(error.message).toEqual("hide")
+      else
+        expect(error.code).toEqual("BLAST_INPUT")
+      end
+
+      failures += 1
+    end
+  end
+
+  expect(failures).toEqual(64)
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
