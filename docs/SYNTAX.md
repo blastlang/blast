@@ -133,7 +133,7 @@ print(add(20, 22))
 print(label)
 ```
 
-This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Choose type arguments for a generic function before saving it, as in `identity<int>`. A block can follow a call when the last argument is a function. If the block is the only argument, write `state.update { |n| n + 1 }`.
+This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Supply required type arguments before saving a generic function, as in `identity<int>`. If every type parameter has a [default](#default-type-arguments), an expected function type can supply the choices or you can use the defaults. A block can follow a call when the last argument is a function. If the block is the only argument, write `state.update { |n| n + 1 }`.
 
 When the expected function takes no inputs, the expression alone is enough. For example, `const answer: () => int = { 6 * 7 }` saves a calculation and `answer()` runs it. This also works for a [trailing block](#handling-a-result-as-a-value). Without an expected function type, use `{ || 6 * 7 }` to distinguish the block from a record. A block that takes inputs must name them.
 
@@ -420,6 +420,28 @@ printJSON(reversed)
 This prints `{"first":42,"last":"Santiago"}`. Constructors infer from fields and functions infer from arguments. Write type arguments explicitly when values do not establish them, as in `pair<text?, int>(nil, 0)`. A result annotation can supply the type of an empty collection or an unnamed record. In `const pending: Queue<Order> = queue([])`, Blast knows that the list holds orders. With a chain such as `const sizes: int[] = ["a", "bc"].map { |s| s.length }`, the annotation describes the result of `map`. The input list still holds text. Records can have private fields and methods that use their type parameters.
 
 A generic body must work for every type it accepts. Passing a `T` through a function, storing it, or checking it against another `T` is fine. An [unconditional addition](../tests/ui/generics/invalid-body.blast) fails at the definition, even if nobody calls the function. See the [generic module](../tests/compiler/generic-data.blast), its [callers](../tests/compiler/generics.blast) and the [standard stack and queue](../library/README.md#stacks-and-queues).
+
+### Default type arguments
+
+Put a default after a type parameter when there is a useful common case. A result can carry a text error by default and still let a caller choose a numeric error code.
+
+```blast
+enum Reply<T, E = text>
+  ok(value: T)
+  failed(reason: E)
+end
+
+const saved: Reply<int> = .ok(value: 42)
+const busy = Reply<int>.failed(reason: "busy")
+const retry = Reply<int, int>.failed(reason: 503)
+
+printJSON([saved, busy])
+printJSON(retry)
+```
+
+`Reply<int>` and `Reply<int, text>` name the same type. Without a type list, Blast uses the values and the expected result before filling in missing types. If you write a prefix such as `Reply<int>`, omitted types take their defaults. A declaration with defaults for every parameter can also appear as a plain type name.
+
+Records, enums, functions and methods accept defaults. Required parameters come first. A default can refer to earlier parameters, as in `Entry<T, U = T[]>`. It must satisfy its constraint, and the body must still work with every allowed choice. See the [tests](../tests/compiler/type-defaults.blast) and the [HTTP request methods](APPS.md#handle-a-request) for examples with callbacks and JSON.
 
 ### Generic methods
 

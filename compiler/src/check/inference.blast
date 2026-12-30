@@ -6,6 +6,7 @@ import "./constraints" { jsonParameter, keyParameter }
 import "./optional" { optional, payload }
 import "./parameters" {
   Parameters,
+  arity,
   baseName,
   callable,
   signature,
@@ -115,7 +116,79 @@ export func blockHint(pattern: text, params: Parameters, args: text[]): text
   return resolved.contains?("") ? "" : signature(resolved, "#infer")
 end
 
-export func complete(at: Token, params: Parameters, args: text[])
+// Calls without a type list use arguments and context first. A written
+// prefix selects the declared defaults for the rest of the list.
+export func withDefaults(at: Token, params: Parameters, args: text[]): text[]
+  if params.defaults.empty?
+    return args
+  end
+
+  let filled = args
+  let remaining = 16384
+
+  for i in args
+    if filled[i] === ""
+      if const initial = params.fallback(i)
+        const kind = expected(initial.kind, params, filled)
+
+        remaining -= kind.byteLength
+
+        if remaining < 0
+          complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+        end
+
+        mut filled.setAt(i, kind)
+      end
+    end
+  end
+
+  return filled
+end
+
+export func explicit(
+  at: Token, name: text, params: Parameters, mut args: text[], first: int = 0
+)
+  if args.length === params.names.length
+    return
+  end
+
+  const minimum = params.required()
+
+  if args.length < minimum || args.length > params.names.length
+    const count = params.names.length - first
+    const actual = args.length - first
+
+    if minimum === params.names.length || count === 0
+      arity(at, name, count, actual)
+
+      return
+    end
+
+    if actual > count
+      const noun = count === 1 ? "type argument" : "type arguments"
+
+      complain(at, "BLAST_GENERIC " + name + " takes at most " + text(count) + " " + noun +
+        ". Got " + text(actual) + ".")
+    end
+
+    const lower = minimum > first ? minimum - first : 0
+
+    complain(at, "BLAST_GENERIC " + name + " expects " + text(lower) + " to " + text(count) +
+      " type arguments. Got " + text(actual) + ".")
+  end
+
+  while args.length < params.names.length
+    mut args.push("")
+  end
+
+  args = withDefaults(at, params, args)
+end
+
+export func complete(at: Token, params: Parameters, mut args: text[])
+  if args.contains?("")
+    args = withDefaults(at, params, args)
+  end
+
   for i in args
     if args[i] === ""
       complain(

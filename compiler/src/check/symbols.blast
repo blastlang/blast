@@ -20,6 +20,7 @@ import "./constraints" { constraintName, parameter }
 import "./optional" { maybe, optional, payload }
 import "./parameters" {
   Parameters,
+  TypeDefault,
   applied,
   baseName,
   bindParameters,
@@ -636,6 +637,9 @@ end
 func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
   need(mut src.cursor, "<")
 
+  let optionalSeen = false
+  let mentioned: Token[by text] = []
+
   if peek(src.cursor) === ">"
     complain(token(src.cursor), "BLAST_GENERIC Give each type parameter a name.")
   end
@@ -669,8 +673,49 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
       advance(mut src.cursor)
     end
 
+    // A default sees the receiver and earlier parameters. Bind this
+    // parameter only after reading its default in the declaring module.
+    const i = output.names.length
+
+    if peek(src.cursor) === "="
+      advance(mut src.cursor)
+
+      const start = token(src.cursor)
+      const first = src.cursor.pos
+
+      let kind = ""
+
+      readType(mut src, mut kind)
+
+      for pos of first..<src.cursor.pos
+        const part = src.cursor.tokens[pos]
+
+        if part.kind === "name"
+          mut mentioned.setAt(payload(part.raw), part)
+        end
+      end
+
+      while output.defaults.length < i
+        mut output.defaults.push(nil)
+      end
+
+      mut output.defaults.push(TypeDefault(kind, at: start))
+
+      optionalSeen = true
+    else if optionalSeen
+      complain(at, "BLAST_GENERIC Put required type parameters before defaults.")
+    end
+
+    if const part = mentioned.get(name)
+      complain(
+        part,
+        "BLAST_GENERIC A default cannot use " + name + " until after it has been declared."
+      )
+    end
+
     mut output.names.push(name)
     mut output.kinds.push(parameter(id, name, constraint))
+    bindParameters(mut src, output, at, i)
 
     if peek(src.cursor) !== ","
       break
@@ -799,10 +844,7 @@ func collectOne(
     // declaration has already bound them in this scope.
     let declared = inherited ?? Parameters(names: [], kinds: [])
 
-    const first = declared.names.length
-
     parameters(mut src, decls.length, owner === "" ? name : owner, mut declared)
-    bindParameters(mut src, declared, t, first)
 
     params = declared
   end

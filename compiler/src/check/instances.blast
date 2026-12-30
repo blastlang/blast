@@ -3,6 +3,7 @@ import "std:text" { byteLength, endsWith }
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
 import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter }
+import "./defaults" { resolveDeclarations }
 import "./layout" { validateLayouts }
 import "./members" { enumMembers }
 import "./numbers" { exact }
@@ -56,6 +57,16 @@ export func requireData(decls: Decl[], kind: text, at: Token)
   checkData(decls, kind, at, mut seen)
 end
 
+func constraint(decls: Decl[], parameter: text, kind: text, at: Token)
+  if jsonParameter(parameter)
+    requireData(decls, kind, at)
+  else if orderedParameter(parameter)
+    requireOrdered(at, kind)
+  else if keyParameter(parameter)
+    requireKey(at, kind)
+  end
+end
+
 // Records, enums and functions share a declaration index. Reuse an
 // existing specialization and publish its signature before following
 // any recursive references in its fields.
@@ -91,14 +102,7 @@ func instantiate(
 
   for i in args
     ensure(mut decls, args[i], at, depth + 1)
-
-    if jsonParameter(params.kinds[i])
-      requireData(decls, args[i], at)
-    else if orderedParameter(params.kinds[i])
-      requireOrdered(at, args[i])
-    else if keyParameter(params.kinds[i])
-      requireKey(at, args[i])
-    end
+    constraint(decls, params.kinds[i], args[i], at)
   end
 
   if findDecl(decls, key) >= 0
@@ -277,8 +281,19 @@ export func validateDecls(
 )
   const original = decls.length
 
+  resolveDeclarations(mut decls)
+
   for index of 0..<original
     const decl = decls[index]
+
+    if const params = decl.params
+      for i in params.defaults
+        if const initial = params.defaults[i]
+          validateType(mut decls, initial.kind, initial.at)
+          constraint(decls, params.kinds[i], initial.kind, initial.at)
+        end
+      end
+    end
 
     for kind of decl.types
       validateType(mut decls, kind, decl.token)

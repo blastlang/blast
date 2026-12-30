@@ -2,13 +2,16 @@ import "std:text" { startsWith, endsWith }
 
 import "../check/collections" { checkContainer, element, keyType, tableType }
 import "../check/constraints" { opaque, validKey }
+import "../check/defaults" { resolveArguments, resolved }
 import "../check/inference" {
   blockHint,
   complete,
   dataHint,
+  explicit as explicitArguments,
   expected as expectedType,
   infer,
-  unsolved
+  unsolved,
+  withDefaults
 }
 import "../check/instances" {
   requireData,
@@ -28,7 +31,7 @@ import "../check/members" {
   textMethods
 }
 import "../check/parameters" {
-  Parameters, applied, arity, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
+  Parameters, applied, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
   signature, substitute, typeInputs
 }
 import "../check/hints" { note }
@@ -355,6 +358,65 @@ func inputValue(mut s: State, trailing: bool, hint: text, data: text = "")
   end
 end
 
+// Read just the annotated inputs of a block before filling missing ones
+// from defaults. Its body is still checked and emitted exactly once.
+func fallbackHint(s: State, at: Token, pattern: text, params: Parameters, args: text[]): text
+  if params.defaults.empty?
+    return ""
+  end
+
+  const head = peek(s.src.cursor)
+  const tokens = s.src.cursor.tokens
+  const pos = s.src.cursor.pos
+
+  if blockOpening(head) && callable(pattern)
+    let solved = args
+
+    if tokens[pos + 1].raw === "|"
+      let src = s.src
+
+      src.indexed = false
+
+      advance(mut src.cursor)
+      advance(mut src.cursor)
+
+      const inputs = typeInputs(pattern)
+
+      for i of 0..<(inputs.length - 1)
+        if token(src.cursor).kind !== "name"
+          break
+        end
+
+        advance(mut src.cursor)
+
+        if peek(src.cursor) === ":"
+          advance(mut src.cursor)
+
+          let kind = ""
+
+          readType(mut src, mut kind)
+          infer(inputs[i], resolved(s.decls, kind, at), params, mut solved)
+        end
+
+        if peek(src.cursor) !== ","
+          break
+        end
+
+        advance(mut src.cursor)
+      end
+    end
+
+    return blockHint(pattern, params, withDefaults(at, params, solved))
+  end
+
+  if head === "." || (head === "[" && tokens[pos + 1].raw === "]") ||
+    (head === "{" && !blockHeader(tokens, pos))
+    return expectedType(pattern, params, withDefaults(at, params, args))
+  end
+
+  return ""
+end
+
 // Evaluate arguments before inserting defaults for the final concrete types.
 func callInputs(
   mut s: State,
@@ -479,6 +541,10 @@ func callInputs(
 
       if context === "" && blockOpening(peek(s.src.cursor))
         context = blockHint(types[i], params, solved)
+      end
+
+      if context === "" && !exclusive
+        context = fallbackHint(s, at, types[i], params, solved)
       end
 
       inputValue(mut s, trailing, context, exclusive ? "" : dataHint(types[i]))
@@ -665,9 +731,10 @@ func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
 
   if peek(s.src.cursor) === "<"
     readTypeArguments(mut s.src, mut args)
+    resolveArguments(s.decls, t, mut args)
 
-    if params !== nil && !inherited.empty?
-      arity(t, decl.name, params.names.length - inherited.length, args.length - inherited.length)
+    if params !== nil
+      explicitArguments(t, decl.name, params, mut args, inherited.length)
     end
   else if params.nil? || params.names.length !== args.length
     return
@@ -824,7 +891,7 @@ func functionInputs(
     infer(decl.result, context, params, mut solved)
   end
 
-  complete(t, params, solved)
+  complete(t, params, mut solved)
   specialize(mut s.decls, index, solved, t)
 
   index = findDecl(s.decls, applied(decl.key, solved))
@@ -974,7 +1041,11 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       expression(mut s, 1, pattern)
       requireType(at, s.result.kind, pattern)
     else
-      const hint = expectedType(pattern, params, solved)
+      let hint = expectedType(pattern, params, solved)
+
+      if hint === ""
+        hint = fallbackHint(s, at, pattern, params, solved)
+      end
 
       expression(mut s, 1, hint, dataHint(pattern))
       infer(pattern, s.result.kind, params, mut solved)
@@ -993,7 +1064,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   let index = base
 
   if params !== nil
-    complete(t, params, solved)
+    complete(t, params, mut solved)
     specialize(mut s.decls, base, solved, t)
 
     index = findDecl(s.decls, applied(patternDecl.key, solved))
@@ -1170,7 +1241,28 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
   finishJSON(mut s, buffer, kind)
 end
 
-func reference(mut s: State, t: Token, index: int)
+func defaultIndex(mut s: State, t: Token, index: int, hint: text = ""): int
+  const decl = s.decls[index]
+  const params = decl.params
+
+  if params === nil || params.origin >= 0 || params.required() > 0
+    return index
+  end
+
+  let args = unsolved(params)
+
+  if decl.role === "func" && callable(payload(hint))
+    infer(signature(decl.types, decl.result), payload(hint), params, mut args)
+  end
+
+  complete(t, params, mut args)
+  specialize(mut s.decls, index, args, t)
+
+  return findDecl(s.decls, applied(decl.key, args))
+end
+
+func reference(mut s: State, t: Token, base: int, hint: text)
+  const index = defaultIndex(mut s, t, base, hint)
   const decl = s.decls[index]
 
   if s.options.bounded
@@ -1224,7 +1316,7 @@ func readStructured(mut s: State, t: Token, row: text[], hint: text)
       complain(t, "BLAST_JSON Supply one result type for " + t.raw + ".")
     end
 
-    kind = types[0]
+    kind = resolved(s.decls, types[0], t)
 
     validateType(mut s.decls, kind, t)
   else
@@ -1369,6 +1461,12 @@ func call(mut s: State, t: Token, hint: text)
     let args: text[] = []
 
     readTypeArguments(mut s.src, mut args)
+    resolveArguments(s.decls, t, mut args)
+
+    if const params = s.decls[idx].params
+      explicitArguments(t, s.decls[idx].name, params, mut args)
+    end
+
     specialize(mut s.decls, idx, args, t)
 
     idx = findDecl(s.decls, applied(key, args))
@@ -1448,7 +1546,7 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   if peek(s.src.cursor) !== "(" && !trailingBlock(s, s.src.cursor.pos)
-    reference(mut s, t, idx)
+    reference(mut s, t, idx, hint)
 
     return
   end
@@ -2086,8 +2184,15 @@ func enumMember(mut s: State, head: Token, base: int, hint: text, implicit: bool
     end
   end
 
+  const member = indexOf(s.decls[index].names, name)
+
+  if member < 0 || s.decls[index].variants[member].names.empty?
+    const chosen = defaultIndex(mut s, head, index)
+
+    index = chosen
+  end
+
   const decl = s.decls[index]
-  const member = indexOf(decl.names, name)
   const call = peek(s.src.cursor) === "("
 
   if s.options.indexed
@@ -2251,6 +2356,9 @@ func blockInputs(mut s: State, at: Token, hint: text, deferred: bool, extra: tex
         let declared = ""
 
         readType(mut s.src, mut declared)
+
+        declared = resolved(s.decls, declared, input)
+
         validateType(mut s.decls, declared, input)
 
         if !inferred
@@ -2665,7 +2773,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
       end
 
       if index >= 0 && s.decls[index].role === "func"
-        reference(mut s, t, index)
+        reference(mut s, t, index, hint)
 
         return
       else if index >= 0 && s.decls[index].role === "const"

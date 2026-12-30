@@ -1,0 +1,157 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType, tableType }
+import "./inference" { explicit }
+import "./optional" { maybe, optional, payload }
+import "./parameters" { Parameters, applied, baseName, typeInputs }
+import "./symbols" { Decl, findDecl }
+
+// A short spelling and a full spelling must share one specialization.
+// Resolve nested applications before using a type as a declaration key.
+func expand(
+  decls: Decl[], kind: text, at: Token, active: text[], depth: int, mut remaining: int
+): text
+  if !kind.contains?("::")
+    return kind
+  end
+
+  if depth > 128 || kind.byteLength > 16384
+    complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+  end
+
+  if optional(kind)
+    const full = expand(decls, payload(kind), at, active, depth + 1, mut remaining)
+
+    return maybe(full)
+  end
+
+  const item = element(kind)
+
+  if item !== ""
+    const full = expand(decls, item, at, active, depth + 1, mut remaining)
+    const key = keyType(kind)
+
+    return key === "" ? full + "[]" : tableType(full, key)
+  end
+
+  const base = baseName(kind)
+  const index = findDecl(decls, base)
+
+  let args = typeInputs(kind)
+
+  for i in args
+    const full = expand(decls, args[i], at, active, depth + 1, mut remaining)
+
+    mut args.setAt(i, full)
+  end
+
+  if index >= 0 && (decls[index].role === "type" || decls[index].role === "enum")
+    const params = decls[index].params
+
+    if params !== nil && !params.defaults.empty? && args.length !== params.names.length
+      const supplied = args.length
+
+      if supplied === 0 && params.required() > 0
+        return kind
+      end
+
+      explicit(at, decls[index].name, params, mut args)
+
+      for i of supplied..<args.length
+        const slot = base + "#" + text(i)
+
+        if active.contains?(slot)
+          complain(
+            at,
+            "BLAST_GENERIC Recursive default for " + decls[index].name + "." + params.names[i] + "."
+          )
+        end
+
+        // Bound the whole expansion, including defaults that repeatedly
+        // include smaller defaults through different branches.
+        remaining -= args[i].byteLength + 1
+
+        if remaining < 0
+          complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+        end
+
+        let nested = active
+
+        mut nested.push(slot)
+
+        const full = expand(decls, args[i], at, nested, depth + 1, mut remaining)
+
+        mut args.setAt(i, full)
+      end
+    end
+  end
+
+  return args.empty? ? kind : applied(base, args)
+end
+
+export func resolved(decls: Decl[], kind: text, at: Token): text
+  let remaining = 16384
+
+  return expand(decls, kind, at, [], 0, mut remaining)
+end
+
+export func resolveArguments(decls: Decl[], at: Token, mut args: text[])
+  for i in args
+    const full = resolved(decls, args[i], at)
+
+    if full !== args[i]
+      mut args.setAt(i, full)
+    end
+  end
+end
+
+func resolveParameters(decls: Decl[], params: Parameters): Parameters
+  let defaults = params.defaults
+
+  for i in defaults
+    if const initial = defaults[i]
+      const kind = resolved(decls, initial.kind, initial.at)
+
+      mut defaults.setAt(i, initial.with(kind))
+    end
+  end
+
+  return params.with(defaults)
+end
+
+// Collection precedes checking, so even a type declared later in the
+// file can supply a default to an earlier function's signature.
+export func resolveDeclarations(mut decls: Decl[])
+  let needed = false
+
+  for decl of decls
+    if decl.role === "type" || decl.role === "enum"
+      if const params = decl.params
+        if !params.defaults.empty?
+          needed = true
+
+          break
+        end
+      end
+    end
+  end
+
+  if !needed
+    return
+  end
+
+  for i in decls
+    let decl = decls[i]
+
+    if const params = decl.params
+      if !params.defaults.empty?
+        decl.params = resolveParameters(decls, params)
+      end
+    end
+
+    resolveArguments(decls, decl.token, mut decl.types)
+
+    decl.result = resolved(decls, decl.result, decl.token)
+
+    mut decls.setAt(i, decl)
+  end
+end

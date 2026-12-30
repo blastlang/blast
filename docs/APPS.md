@@ -112,8 +112,8 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 | `request.header("Content-Type")` | Look up an optional header ignoring ASCII case. |
 | `request.form()` | Read a URL-encoded form. Duplicate field names and invalid escapes are errors. |
 | `request.json?` | Check for `application/json` ignoring ASCII case and media type parameters. This does not parse the body. |
-| `request.json<Bonus>()` | Decode the body or throw. A type annotation also works with `const bonus: Bonus = request.json()`. |
-| `request.withJSON<Bonus> do \|bonus\| … end` | Decode the body and return the block's response or a 400 or 415 response. |
+| `request.json()` | Decode the body or throw. The [default type](SYNTAX.md#default-type-arguments) is `JSON`. Use `const bonus: Bonus = request.json()` or `request.json<Bonus>()` for a typed value. |
+| `request.withJSON<Bonus> do \|bonus\| … end` | Return the block's response or a 400 or 415 response. Omit `<Bonus>` to use `JSON` or an input type written in the block. |
 | `plain(text)`, `html(markup)`, `json(value)` | Produce a response with the corresponding media type. Use `escapeHTML` for untrusted text and quoted attribute values inside HTML. |
 | `redirect("/path")` | Return a 303 redirect to a path on this server. |
 | `response.withStatus(404)` | Return a copy with another HTTP status. |

@@ -7,12 +7,32 @@ import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter, 
 import "./numbers" { exact }
 import "./optional" { maybe, optional, payload }
 
+export type TypeDefault
+  kind: text
+  at: Token
+end
+
 // An unspecialized declaration binds each parameter to a distinct opaque
 // type. Calls bind the same names to concrete types in the defining file.
 export type Parameters
   names: text[]
   kinds: text[]
+  defaults: TypeDefault?[] = []
   origin: int = -1
+
+  func fallback(i: int): TypeDefault?
+    return i < this.defaults.length ? this.defaults[i] : nil
+  end
+
+  func required(): int
+    let count = this.names.length
+
+    while count > 0 && this.fallback(count - 1) !== nil
+      count -= 1
+    end
+
+    return count
+  end
 end
 
 export func requireKey(at: Token, kind: text)
@@ -51,7 +71,7 @@ export func requireOrdered(at: Token, kind: text)
   complain(at, "BLAST_GENERIC " + label(kind) + " does not satisfy Ordered.")
 end
 
-export func parameterLabel(kind: text): text
+func constrained(kind: text): text
   if keyParameter(kind)
     return label(kind) + ": Key"
   end
@@ -59,6 +79,33 @@ export func parameterLabel(kind: text): text
   const bound = jsonParameter(kind) ? ": JSONData" : orderedParameter(kind) ? ": Ordered" : ""
 
   return label(kind) + bound
+end
+
+export func parameterList(params: Parameters, receiver: text[] = []): text
+  const first = receiver.length
+
+  if first === params.kinds.length
+    return ""
+  end
+
+  let actual = params.kinds
+  let labels: text[] = []
+
+  for i in receiver
+    mut actual.setAt(i, receiver[i])
+  end
+
+  for i of first..<params.kinds.length
+    let part = constrained(params.kinds[i])
+
+    if const initial = params.fallback(i)
+      part += " = " + label(substitute(initial.kind, params.kinds, actual))
+    end
+
+    mut labels.push(part)
+  end
+
+  return "<" + labels.join(", ") + ">"
 end
 
 export func bindParameters(mut src: Source, params: Parameters, t: Token, first: int = 0)

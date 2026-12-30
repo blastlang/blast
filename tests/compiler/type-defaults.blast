@@ -1,0 +1,147 @@
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects, managedBytes }
+
+import "./default-data" { Entry as Row, Stamp as Mark, Reply, entries, read }
+
+type Stamp
+  message: text
+end
+
+enum Phase<T = int>
+  ready
+  done
+end
+
+enum Load<T = text>
+  waiting
+  item(value: T)
+end
+
+type Batch
+  items: Row<int>[]
+  previous: Row?[][by text]
+  result: Reply<Row<text>>
+end
+
+func echo<T = int>(value: T): T
+  return value
+end
+
+func missing<T = int>(): T?
+  return nil
+end
+
+func inspect<T = int, U = T>(apply: (T[], U[]) => text): text
+  return apply([], [])
+end
+
+func populated?<K: Key = text>(counts: int[by K])
+  return !counts.empty?
+end
+
+func transform(row: Row, update: (Row) => Row?): Row?
+  return update(row)
+end
+
+test "a default uses earlier parameters and names in the declaring module" do
+  const mark = Mark(number: 5)
+  const plain: Row = {value: mark, history: []}
+  const long: Row<Mark, Mark[]> = plain
+  const changed = long.with(history: [Mark(number: 3)])
+
+  expect(plain.value.number).toEqual(5)
+  expect(changed.history[0].number).toEqual(3)
+  expect(plain.empty().first ?? mark).toEqual(Mark(number: 5))
+  expect(plain.empty<text>().first ?? "new").toEqual("new")
+
+  const byKey = plain.tagged<int>(1, mark)
+
+  expect(byKey.get(1)).toEqual(mark)
+  expect(plain.tagged("id", 42)).toEqual(["id": 42])
+  expect(entries().first?.value?.number ?? 6).toEqual(6)
+  expect(entries<text>().first?.value ?? "none").toEqual("none")
+end
+
+test "inference wins when a call provides enough information" do
+  const named = echo("sky")
+  const up = Row(value: 7, history: "latest")
+  const pending = missing()
+  const word: text? = missing()
+  const real = missing<float>()
+
+  expect(named).toEqual("sky")
+  expect(up.history).toEqual("latest")
+  expect(pending ?? 3).toEqual(3)
+  expect(word ?? "ok").toEqual("ok")
+  expect(real ?? 2.5f).toEqual(2.5f)
+  expect(populated?([])).toEqual(false)
+  expect(populated?([1: 4])).toEqual(true)
+  expect(populated?(["tea": 1])).toEqual(true)
+end
+
+test "short type names keep their meaning in fields, blocks and typed decoders" do
+  const mark: Row = Row(value: Mark(number: 8), history: [])
+
+  const result = transform(mark) do |row: Row|
+    return row.with(history: [row.value])
+  end
+
+  const success: Reply<Row<text>> = .ok(value: {value: "tea", history: []})
+  const item = Row<int>(value: 9, history: [8])
+  const batch = Batch(items: [item], previous: ["key": [result, nil]], result: success)
+
+  expect(result?.history).toEqual([Mark(number: 8)])
+  expect(parseJSON<Batch>(toJSON(batch))).toEqual(batch)
+  expect(parseJSON<Row<int>>(`{"value":7,"history":[1,2]}`).history).toEqual([1, 2])
+  expect(parseJSON<Row<text>[]>("[]")).toEqual([])
+end
+
+test "defaults work for bare cases, partial enum types and explicit overrides" do
+  const ready = Phase.ready
+  const state = Load.waiting
+  const answer = Load.item(value: true)
+  const failure = Reply<int>.failed(reason: "closed")
+  const code = Reply<int, int>.failed(reason: 4)
+
+  expect(ready).toEqual(Phase<int>.ready)
+  expect(Phase.values()).toEqual([Phase<int>.ready, Phase<int>.done])
+  expect(state).toEqual(Load<text>.waiting)
+  expect(answer).toEqual(Load<bool>.item(value: true))
+  expect(failure).toEqual(Reply<int, text>.failed(reason: "closed"))
+  expect(code).toEqual(Reply<int, int>.failed(reason: 4))
+end
+
+test "callback input annotations guide dependent defaults" do
+  const transformNumber = echo
+  const transformText: (text) => text = echo
+
+  expect(transformNumber(9)).toEqual(9)
+  expect(transformText("v")).toEqual("v")
+
+  const words = inspect do |first: text[], second|
+    return (first.first ?? "a") + (second.first ?? "b")
+  end
+
+  const sum = inspect { |first, second| text((first.first ?? 3) + (second.first ?? 4)) }
+
+  expect(words).toEqual("ab")
+  expect(sum).toEqual("7")
+end
+
+test "concrete specializations preserve managed values across await and cleanup" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  8.times do
+    const dynamic = await read(`{"number":5}`)
+    const mark: Mark = await read(`{"number":8}`)
+    const local = await read<Stamp>(`{"message":"received"}`)
+
+    expect(dynamic.number.int()).toEqual(5)
+    expect(mark.number).toEqual(8)
+    expect(local.message).toEqual("received")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
