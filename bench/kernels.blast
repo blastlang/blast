@@ -1,0 +1,100 @@
+import "std:io" { fail }
+import "std:perf" { blackBox }
+import "std:time" { monotonicNanos }
+
+func stepSize(): int
+  let best = 0
+  let previous = monotonicNanos()
+
+  for i of 0..<10_000
+    const now = monotonicNanos()
+    const step = now - previous
+
+    if step > 0 && (best === 0 || step < best)
+      best = step
+    end
+
+    previous = now
+  end
+
+  return best
+end
+
+func generate(seed: int): int
+  let state = seed
+
+  for i of 0..<1_000_000
+    state = state * 48_271 % 2_147_483_647
+  end
+
+  return state
+end
+
+func scan(input: int[], low: int): int
+  const high = low + 32_768
+
+  let total = 0
+
+  for value of input
+    if value >= low && value < high
+      total += value
+    end
+  end
+
+  return total
+end
+
+func follow(next: int[], start: int): int
+  let at = start
+
+  for i of 0..<524_287
+    at = next[at]
+  end
+
+  return at
+end
+
+func update(mut input: int[], increment: int): int
+  let total = 0
+
+  for mut value of input
+    value = value * 3 + increment
+
+    total += value
+  end
+
+  return total
+end
+
+const seed = int(args[0])
+
+if seed < 1 || seed > 2_147_483_629
+  fail("Use a seed between 1 and 2147483629.")
+end
+
+const size = 262_144
+const input = (0..<size).map { |i| (i * 73 + seed) % 65_536 }
+const next = (0..<size).map { |i| (i * 5 + 1) % size }
+
+let changing = (0..<size).map { |i| (i * 73 + seed) % 65_536 }
+
+print(`clock ${stepSize()}`)
+
+for sample of 0..<18
+  const initial = seed + sample
+  const low = (seed + sample * 251) % 32_768
+  const start = initial % size
+  const increment = seed % 1000 + sample
+  const a = monotonicNanos()
+  const state = blackBox(generate(initial))
+  const b = monotonicNanos()
+  const sum = blackBox(scan(input, low))
+  const c = monotonicNanos()
+  const index = blackBox(follow(next, start))
+  const d = monotonicNanos()
+  const updated = update(mut changing, increment)
+  const changed = blackBox(updated)
+  const e = monotonicNanos()
+
+  print(`${sample} ${state} ${b - a} ${sum} ${c - b} ${index} ${d - c} ${changed} ${e - d}`)
+end

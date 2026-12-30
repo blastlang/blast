@@ -1,0 +1,133 @@
+import "./stats" { meanOf, percentile }
+
+import "std:io" { fail, readStdin }
+
+type Summary
+  name: text
+  count: int
+  mean: decimal
+  median: int
+  p95: int
+  max: int
+  zeros: int
+end
+
+func summary(name: text, times: int[]): Summary
+  return Summary(
+    name, count: times.length, mean: meanOf(times), median: percentile(times, 50),
+    p95: percentile(times, 95), max: percentile(times, 100), zeros: times.count { |n| n === 0 }
+  )
+end
+
+func pair(line: text, label: text): int
+  const fields = line.split()
+
+  if fields.length !== 2 || fields[0] !== label
+    fail(`Missing ${label} in a kernel run.`)
+  end
+
+  return int(fields[1])
+end
+
+// Every odd stride visits all residues modulo a power of two. The scan
+// therefore covers the selected interval exactly four times. The pointer
+// walk ends one link short of two complete cycles. The scalar generator's
+// million-step multiplier was computed separately using integer arithmetic.
+func validate(row: int[], seed: int, sample: int, before: int): int
+  const initial = seed + sample
+  const state = initial * 1_263_606_197 % 2_147_483_647
+  const low = (seed + sample * 251) % 32_768
+  const sum = 65_536 * (low * 2 + 32_767)
+  const expected = before * 3 + (seed % 1000 + sample) * 262_144
+
+  if row.length !== 9 || row[0] !== sample
+    fail(`Expected sample ${sample} with four results and durations.`)
+  end
+
+  if row[1] !== state || row[3] !== sum || row[7] !== expected ||
+    row[5] < 0 || row[5] >= 262_144 || (row[5] * 5 + 1) % 262_144 !== initial % 262_144
+    fail(`Wrong result at seed ${seed}, sample ${sample}.`)
+  end
+
+  return expected
+end
+
+const seeds = [1, 17, 65_521, 90_000_003, 12_345, 2_147_483_600]
+const names = ["generate", "scan", "follow", "update"]
+const rows = readStdin().trim().split("\n")
+
+if rows.length !== seeds.length * 21
+  fail("Expected six complete kernel runs.")
+end
+
+let timed: int[][] = [[], [], [], []]
+let clocks: int[] = []
+let sizes: int[] = []
+let summaries: Summary[] = []
+
+for i in seeds
+  const start = i * 21
+  const seed = pair(rows[start], "seed")
+  const clock = pair(rows[start + 1], "clock")
+  const size = pair(rows[start + 20], "rss")
+
+  if seed !== seeds[i] || clock < 0 || size < 0
+    fail("Unexpected seed, clock increment or peak size.")
+  end
+
+  mut clocks.push(clock)
+
+  if size > 0
+    mut sizes.push(size)
+  end
+
+  let total = 8_589_803_520
+
+  for sample of 0..<18
+    const row = rows[start + 2 + sample].split().map { |field| int(field) }
+
+    total = validate(row, seed, sample, total)
+
+    for k in names
+      const ns = row[2 + 2 * k]
+
+      if ns < 0
+        fail("The timer moved backward.")
+      end
+
+      if sample >= 3
+        mut timed[k].push(ns)
+      end
+    end
+  end
+end
+
+for i in names
+  mut summaries.push(summary(names[i], timed[i]))
+end
+
+let rss: Summary? = nil
+
+if sizes.length === seeds.length
+  rss = summary("peakRSS", sizes)
+else if !sizes.empty?
+  fail("A peak RSS observation is missing.")
+end
+
+if args.length >= 1 && args[0] === "--json"
+  const language = args.length > 1 ? args[1] : "blast"
+
+  printJSON({language, seeds, clockStepsNs: clocks, warmups: 3, timesNs: summaries, peakBytes: rss})
+else
+  print(`Minimum positive clock steps in ns  ${toJSON(clocks)}`)
+
+  for s of summaries
+    print(`${s.name}  ${s.count} samples  mean ${s.mean} ns  p95 ${s.p95} ns  max ${s.max} ns  zeroes ${s.zeros}`)
+  end
+
+  if const peaks = rss
+    print(`Peak RSS  ${peaks.count} runs  mean ${peaks.mean} bytes  max ${peaks.max} bytes`)
+  else
+    print("Peak RSS unavailable.")
+  end
+end

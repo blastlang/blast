@@ -2,6 +2,10 @@
 set -eu
 umask 077
 base=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+if [ "${1:-}" = kernels ]; then
+  shift
+  exec /bin/sh "$base/bench/kernels.sh" "$@"
+fi
 suite=
 sweep=
 style=text
@@ -12,6 +16,7 @@ selected=
 maximum=0
 raw=no
 usage() {
+  printf '%s\n' 'Use blast bench kernels [--json] [--record NEW_DIR | --compare NEW_DIR].' >&2
   printf '%s\n' 'Use blast bench files [--json], blast bench text [--json], blast bench replay [--json], blast bench frames [--json] or blast bench telemetry [--seed 1..2147483646] [--repeat 1..1024] [--row 0..8191] [--json] [--raw] [--enforce] [--max-ns N]. Use --sweep NEW_DIR in place of --seed, --repeat, --row and --raw for a full telemetry run.' >&2
   exit 2
 }

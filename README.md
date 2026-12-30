@@ -88,6 +88,7 @@ Coming from TypeScript? [Write your first Blast program](docs/TYPESCRIPT.md) usi
 | [Workspaces](docs/WORKSPACES.md) | Run `./blast verify --frozen --mutate examples/workspace` across local packages. |
 | [Portable calculations](docs/BOUNDED.md) | Export a checked integer function as a standalone object. |
 | [Signature verification](docs/CRYPTOGRAPHY.md) | Run `./blast crypto check` with a compatible OpenSSL installation. |
+| [Checked integer workloads](docs/PERFORMANCE.md#checked-integer-workloads) | Run `./blast bench kernels` for timings and independent result checks. |
 
 Use `./blast --help` for commands, `./blast self-test` for the native test suite, and `./blast bench telemetry --max-ns 500` to measure a sensor calculation and fail if any individual reading exceeds 500 ns. The [measurement guide](docs/PERFORMANCE.md) includes a reproducible million-call run, raw observations, timer controls and the limits of the result.
 

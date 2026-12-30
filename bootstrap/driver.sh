@@ -27,6 +27,7 @@ Blast · native development toolchain
   blast bench text [--json]
   blast bench replay [--json]
   blast bench frames [--json]
+  blast bench kernels [--json] [--record NEW_DIR | --compare NEW_DIR]
   blast bench telemetry [--seed N] [--repeat N] [--row N] [--json] [--raw] [--enforce] [--max-ns N]
   blast bench telemetry --sweep NEW_DIR [--json] [--enforce] [--max-ns N]
   blast crypto check [--json]

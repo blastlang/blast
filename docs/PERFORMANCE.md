@@ -1,5 +1,52 @@
 # Measuring Blast performance
 
+## Checked integer workloads
+
+```sh
+./blast bench kernels
+work="$(mktemp -d)"
+./blast bench kernels --json --record "$work/native"
+./blast bench/check-kernels.blast --json blast < "$work/native/blast.samples"
+```
+
+The [workload](../bench/kernels.blast) reads a seed at runtime. Each of six processes creates three lists of 262,144 signed 64-bit integers. It performs three warmups and 15 recorded samples per task. A sample times the calculation and one result barrier. Setup, formatting, printing and validation are outside those intervals. Every row, including warmups, must agree with the [independent checks](../bench/check-kernels.blast).
+
+| Task | Work per timed sample | Independent check |
+|---|---|---|
+| Generate | One million steps of a multiplicative recurrence modulo 2,147,483,647 | Apply the million-step multiplier 1,263,606,197 once to the initial state. |
+| Scan | Sum readings in a changing half-open interval over 262,144 elements | An odd stride visits each 16-bit value four times. Sum the selected arithmetic progression. |
+| Follow | Perform 524,287 dependent, bounds-checked list accesses | The next position after the answer must equal the starting position. The permutation has one cycle of length 262,144. |
+| Update | Multiply each of 262,144 values by three, add a changing increment in place and sum | Update the aggregate from its previous value and the count. |
+
+### Compare native programs
+
+The development checkout includes original [Rust](../bench/reference/kernels.rs) and [Blood](../bench/reference/blood/main.blood) implementations. Supply installed `rustc` and `blood` commands, or set `RUSTC` and `BLOOD` to absolute paths. The [runner](../bench/kernels.sh) builds the Blood fixture offline in a temporary directory. The standalone compiler distribution includes the Blast workload and checker.
+
+```sh
+work="$(mktemp -d)"
+./blast bench kernels --compare "$work/runs" --json
+cat "$work/runs/environment.txt"
+cat "$work/runs/order.txt"
+```
+
+Each seed runs once per language. The six seeds in order are 1, 17, 65521, 90000003, 12345 and 2147483600. The runner uses all six permutations of the language order. Each `.samples` file retains the seed, minimum positive increment observed in 10,000 clock reads, sample number, four result and nanosecond pairs, and whole-process peak RSS in bytes. A clock step or RSS reported as 0 means the measurement was unavailable. Timed zeroes stay in the sample count and can be below clock resolution. On Linux, peak RSS collection requires GNU time. Summaries report `null` when RSS is unavailable. Review the raw observations and avoid comparing runs with different inputs or build options.
+
+### Starting measurements
+
+The compiler at `b09c8e9` ran on an Apple M4 Max, macOS 27.2.1 arm64. The host clock reported 42 ns resolution and the smallest observed increment was 41 ns in all 18 processes. Blast used native code with Apple Clang 21 for the runtime (`-std=c11 -O2 -fno-strict-aliasing`) and managed memory accounting disabled. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) used `build --offline --release --opt 3` with its default checked arithmetic.
+
+Each time is **mean / slowest** in microseconds over 90 measured samples. RSS is mean / largest in bytes over six processes. All three implementations passed all 432 result checks. No recorded duration was zero.
+
+| Workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| Generate | 4,224.35 / 4,316.25 | 3,081.55 / 3,119.46 | 3,082.02 / 3,137.83 |
+| Scan | 247.59 / 390.17 | 89.74 / 94.71 | 89.51 / 96.83 |
+| Follow | 4,110.62 / 5,281.92 | 3,702.00 / 4,511.54 | 3,725.70 / 4,523.33 |
+| Update | 448.75 / 476.54 | 108.61 / 142.92 | 113.12 / 144.42 |
+| Peak RSS | 10,600,448 / 10,600,448 | 8,388,608 / 8,388,608 | 8,421,376 / 8,421,376 |
+
+Blast took the most time on all four tasks in this run. The largest gap was the in-place update. These small, single-threaded loops measure a narrow part of a language implementation. They leave I/O, startup cost, large applications and other CPU families unmeasured.
+
 ## Managed storage
 
 Import `managedBytes` and `peakManagedBytes` from `std:perf` to observe the bytes requested for live managed buffers and their high-water mark since startup. Each buffer includes its 32-byte header, element capacity and one trailing byte. Only the last owner releases the storage. Growing a buffer adds the difference in capacity. A copy adds the entire new buffer. A static literal outside the managed heap contributes zero. Allocator bookkeeping, temporary storage inside reallocations, stacks, external libraries and OS resources are outside these counters.
