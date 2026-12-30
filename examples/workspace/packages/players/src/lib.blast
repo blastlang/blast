@@ -1,0 +1,77 @@
+export enum AwardError
+  blankName
+  negativeScore
+  negativePoints
+  overflow
+end
+
+export enum Award
+  granted(player: Player)
+  rejected(reason: AwardError)
+
+  func player(): Player?
+    return match this
+      granted(player) => player
+      rejected(reason) => nil
+    end
+  end
+
+  func granted?()
+    return this.player() !== nil
+  end
+end
+
+export type Player
+  name: text
+  score: int = 0
+
+  func award(points: int): Award
+    if this.name.trim().empty?
+      return .rejected(reason: .blankName)
+    end
+
+    if this.score.negative?
+      return .rejected(reason: .negativeScore)
+    end
+
+    if points.negative?
+      return .rejected(reason: .negativePoints)
+    end
+
+    try
+      return .granted(player: this.with(score: this.score + points))
+    catch error when error.code === "BLAST_OVERFLOW"
+      return .rejected(reason: .overflow)
+    end
+  end
+end
+
+test "a bonus leaves the previous score intact" do
+  const saved = Player(name: "Nova", score: 100)
+  const bonus = saved.award(400)
+
+  expect(bonus.granted?).toEqual(true)
+  expect(bonus.player()).toEqual(Player(name: "Nova", score: 500))
+  expect(saved.score).toEqual(100)
+  expect(saved.award(0).player()).toEqual(saved)
+end
+
+test "invalid players and deductions have distinct errors" do
+  const empty = Player(name: "  ").award(0)
+  const owing = Player(name: "Nova", score: -1).award(1)
+  const deduction = Player(name: "Nova", score: 1).award(-1)
+
+  expect(empty).toEqual(Award.rejected(reason: .blankName))
+  expect(owing).toEqual(Award.rejected(reason: .negativeScore))
+  expect(deduction).toEqual(Award.rejected(reason: .negativePoints))
+  expect(deduction.granted?).toEqual(false)
+  expect(deduction.player()).toEqual(nil)
+end
+
+test "the largest score is valid and the next point is rejected" do
+  const saved = Player(name: "Nova", score: 9223372036854775806)
+
+  expect(saved.award(1).player()?.score).toEqual(9223372036854775807)
+  expect(saved.award(2)).toEqual(Award.rejected(reason: .overflow))
+  expect(saved.score).toEqual(9223372036854775806)
+end

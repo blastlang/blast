@@ -1,0 +1,131 @@
+import "std:perf" { liveObjects, managedBytes }
+
+enum Message
+  empty
+  received(body: text)
+end
+
+func decode(input: text?): Message
+  if input.nil?
+    return .empty
+  end
+
+  return .received(body: input.trim())
+end
+
+func urgent?(body: text)
+  return body.startsWith?("!")
+end
+
+func dispatch(input: text?, send: (text) => void)
+  match decode(input)
+    received(body) if urgent?(body) => send(body.upperASCII())
+
+    received(body) => match body
+      "" => throw "blank"
+      _ => send(body)
+    end
+
+    empty => send("absent")
+  end
+end
+
+func report(body: text)
+  printJSON({body})
+end
+
+export func announce(input: text?)
+  dispatch(input, report)
+end
+
+func stop(body: text)
+  throw body
+end
+
+func observed(input: text?): text
+  try
+    dispatch(input, stop)
+  catch error
+    return error.message
+  end
+
+  return "not called"
+end
+
+test "a guard chooses a callback and its borrowed argument survives a throw" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    expect(observed("  !rush ")).toEqual("!RUSH")
+    expect(observed("  later ")).toEqual("later")
+    expect(observed("   ")).toEqual("blank")
+    expect(observed(nil)).toEqual("absent")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func ignore(input: text)
+end
+
+func reject(flag: bool): int
+  match (flag)
+    true => throw "on"
+    false => throw "off"
+  end
+end
+
+test "normal completion drops the subject and an exhaustive throw cannot fall through" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  80.times do |i|
+    dispatch(i.even? ? " !notice " : " later ", ignore)
+    dispatch(nil, ignore)
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+
+  let caught = 0
+
+  for flag of [true, false]
+    try
+      reject(flag)
+    catch error
+      expect(error.message).toEqual(flag ? "on" : "off")
+
+      caught += 1
+    end
+  end
+
+  expect(caught).toEqual(2)
+end
+
+type Label
+  title: text
+
+  func show()
+    throw this.title
+  end
+end
+
+test "a value match can still supply the receiver of a call" do
+  let seen: text[] = []
+
+  for id of [-1, 0, 1]
+    try
+      match id
+        -1 => Label(title: "prior")
+        0 => Label(title: "now")
+        _ => Label(title: "next")
+      end.show()
+    catch error
+      mut seen.push(error.message)
+    end
+  end
+
+  expect(seen).toEqual(["prior", "now", "next"])
+end

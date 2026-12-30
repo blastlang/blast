@@ -1,0 +1,40 @@
+import "std:http" { Request, Response, json, serve }
+import "std:json" { parseJSON }
+
+import "workspace:players" { Player }
+
+type Bonus
+  name: text
+  score: int
+  points: int
+end
+
+func preview(request: Request): Response
+  if request.path !== "/award"
+    return json({error: "notFound"}).withStatus(404)
+  end
+
+  if request.method !== "POST"
+    return json(Bonus(name: "Nova", score: 100, points: 400))
+  end
+
+  const format = request.header("Content-Type") ?? ""
+
+  if format.split(";")[0].trim().lowerASCII() !== "application/json"
+    return json({error: "expectedJSON"}).withStatus(415)
+  end
+
+  try
+    const bonus: Bonus = parseJSON(request.body)
+    const saved = Player(name: bonus.name, score: bonus.score)
+
+    return match saved.award(bonus.points)
+      granted(player) => json(player)
+      rejected(reason) => json({error: reason}).withStatus(422)
+    end
+  catch error when error.code === "BLAST_FAILURE"
+    return json({error: "invalidBonus"}).withStatus(400)
+  end
+end
+
+serve(0, preview)

@@ -2405,7 +2405,7 @@ end
 
 // Only grouping and negation pass the right to write to their operand.
 // Arguments, indexes and subsequent operators always start as reads.
-func prefix(mut s: State, hint: text, data: text, direct: bool)
+func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
   const t = token(s.src.cursor)
 
   if t.raw === "mut"
@@ -2420,7 +2420,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool)
   end
 
   if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
-    matchExpression(mut s, hint, data)
+    matchExpression(mut s, hint, data, actions)
 
     return
   end
@@ -4548,7 +4548,7 @@ func checkPatternDot(s: State, start: int)
   end
 end
 
-func matchExpression(mut s: State, hint: text, data: text)
+func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   const start = token(s.src.cursor)
   const enclosing = s.matching
 
@@ -4589,12 +4589,19 @@ func matchExpression(mut s: State, hint: text, data: text)
   let kind = ""
 
   const tag = text(s.serial) + "_"
+  const done = "caseDone" + tag
   const depth = s.locals.length
   const before = s.known
 
-  slot(mut s)
+  let place = ""
 
-  const place = s.reg
+  if actions
+    s.serial += 1
+  else
+    slot(mut s)
+
+    place = s.reg
+  end
 
   while peek(s.src.cursor) !== "end"
     const body = "caseBody" + text(s.serial)
@@ -4642,17 +4649,30 @@ func matchExpression(mut s: State, hint: text, data: text)
     else
       const context = caseHint(s, hint, kind)
 
-      parseExpression(mut s, 1, context, data)
+      parseExpression(mut s, 1, context, data, actions: actions)
 
-      if s.result.kind === "void"
+      const action = s.result.kind === "void"
+
+      if action && !actions
         complain(at, "BLAST_MATCH Every case must produce a value.")
       end
 
-      kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+      if kind !== "" && action !== (kind === "void")
+        complain(at, "BLAST_MATCH A match cannot mix actions and values.")
+      end
 
-      mut arms.push(Arm(at: at, result: s.result, finish: finish))
-      restore(mut s, depth)
-      jump(mut s, finish)
+      if action
+        kind = "void"
+
+        restore(mut s, depth)
+        jump(mut s, done)
+      else
+        kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+
+        mut arms.push(Arm(at: at, result: s.result, finish: finish))
+        restore(mut s, depth)
+        jump(mut s, finish)
+      end
     end
 
     s.known = before
@@ -4677,13 +4697,27 @@ func matchExpression(mut s: State, hint: text, data: text)
     )
   end
 
-  if arms.empty?
+  if kind === "" && !actions
     complain(start, "BLAST_MATCH At least one case must produce a value.")
   end
 
   need(mut s.src.cursor, "end")
   unreachable(mut s)
-  finishMatch(mut s, subject, arms, kind, place, "caseDone" + tag)
+
+  if arms.empty?
+    mark(mut s, done)
+    drop(mut s, subject)
+
+    s.result = value("void", "")
+  else
+    if place === ""
+      slot(mut s)
+
+      place = s.reg
+    end
+
+    finishMatch(mut s, subject, arms, kind, place, done)
+  end
 
   s.matching = enclosing
 end
@@ -4782,7 +4816,16 @@ func choose(mut s: State, hint: text, data: text)
   take(mut s, kind, s.reg)
 end
 
-func parseExpression(mut s: State, level: int, hint: text, data: text = "", direct: bool = false)
+// Only a standalone match and its arms may dispatch actions. Its
+// subject, guards and arguments still need values.
+func parseExpression(
+  mut s: State,
+  level: int,
+  hint: text,
+  data: text = "",
+  direct: bool = false,
+  actions: bool = false
+)
   if s.depth > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
   end
@@ -4791,14 +4834,14 @@ func parseExpression(mut s: State, level: int, hint: text, data: text = "", dire
 
   const start = s.src.cursor.pos
 
-  prefix(mut s, hint, data, direct)
+  prefix(mut s, hint, data, direct, actions)
   expressionTail(mut s, start, level, hint, data)
 
   s.depth -= 1
 end
 
-export func directValue(mut s: State, hint: text)
-  parseExpression(mut s, 1, hint, direct: true)
+export func directValue(mut s: State, hint: text, actions: bool = false)
+  parseExpression(mut s, 1, hint, direct: true, actions: actions)
   promote(mut s, hint)
 end
 

@@ -64,6 +64,7 @@ import "../syntax/cursor" {
   assignmentOperator,
   catchFilter,
   endsStatement,
+  startsMatch,
   fileDeclaration,
   missingSemicolon
 }
@@ -350,12 +351,13 @@ end
 
 func effect(mut s: State, terminator: text)
   const start = token(s.src.cursor)
+  const dispatch = terminator === ";" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
 
-  const isCall = start.kind === "name" &&
+  const isCall = !dispatch && start.kind === "name" &&
     (s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "(" || s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "<" || start.raw === "console")
 
-  if isCall
-    directValue(mut s, "")
+  if dispatch || isCall
+    directValue(mut s, "", actions: dispatch)
   else
     expression(mut s, 1, "")
   end
@@ -373,8 +375,16 @@ func effect(mut s: State, terminator: text)
   if endsStatement(s.src.cursor) && terminator === ";" && !assignmentOperator(op)
     const last = s.src.cursor.tokens[s.src.cursor.pos - 1].raw
     const blockCall = last === "}" && (start.raw === "await" || target.kind === "void")
+    const actions = dispatch && last === "end" && target.kind === "void"
 
-    if (!isCall && last !== ")" && !blockCall) || target.place !== ""
+    if dispatch && last === "end" && !actions
+      complain(
+        start,
+        "BLAST_MATCH Use the result of this match or call a void function in each case."
+      )
+    end
+
+    if (!isCall && last !== ")" && !blockCall && !actions) || target.place !== ""
       complain(start, "Expected a call or assignment.")
     end
 

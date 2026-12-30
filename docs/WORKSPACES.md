@@ -33,6 +33,38 @@ The [app](../examples/workspace/apps/race-cli/src/main.blast) imports `Lap` and 
 - `./blast lock PATH` records the resolved local members, entry paths, manifest digests and edges in `dependencies.lock`. `--frozen` rejects missing or stale resolutions and leaves the lock untouched. Editing a local source file changes the program identity without changing the lock. The resolver works offline.
 - `verify` checks the selected graph, runs its reachable tests and builds an optimized executable in a temporary directory. At least one test is required. Use `build` with `-o` to keep a binary. Use `--json` for structured results.
 
+## Share a scoring rule
+
+The [players package](../examples/workspace/packages/players/src/lib.blast) turns the [single-file player example](../examples/player.blast) into a preview that two applications can use. It has no imports. The caller supplies the current score. A preview leaves the original player unchanged and saves nothing.
+
+```sh
+./blast verify --frozen --mutate --package players examples/workspace
+./blast run --frozen --package player-cli examples/workspace Nova 100 400
+```
+
+The [CLI](../examples/workspace/apps/player-cli/src/main.blast) prints `{"name":"Nova","score":500}` and exits with status 0. A rejected award writes one JSON error to standard error and leaves standard output empty. For example, replace `400` with `-1` to get `{"error":"negativePoints"}` and status 1. A missing argument or invalid integer gives status 2.
+
+The package returns an `Award`. Use `award.player()` for an optional preview, `award.granted?` for a decision, or [match both cases](SYNTAX.md#choosing-an-action) to keep the exact reason for rejection.
+
+### Try the same rule over HTTP
+
+```sh
+./blast run --frozen --package player-api examples/workspace
+```
+
+The [server](../examples/workspace/apps/player-api/src/main.blast) prints a loopback URL with a free port. In a second terminal, run these commands and paste that URL at the prompt.
+
+```sh
+printf 'Loopback URL > '
+read -r url
+origin=${url%/}
+curl -q -fsS --noproxy '*' "$origin/award" |
+  curl -q -sS --noproxy '*' "$origin/award" \
+    -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @-
+```
+
+The first request gets a sample bonus. The second posts it and returns the same player as the CLI. Stop the server with Ctrl+C. For a POST, the origin must match the server. A different origin or a missing one gives 403. The handler requires JSON (415), checks field names and types (400) and reports a rejected award with its reason (422). The [integration tests](../tests/check-players.sh) exercise both applications after moving the workspace.
+
 ## Pin an external package
 
 Keep a reviewed source snapshot in `vendor/NAME` under the project or workspace root. Include its manifest, source files, license and notices. Leave out repository metadata, links, local caches, secrets and build outputs. Follow the [reuse guide](REUSE.md) when redistributing a package. Blast neither downloads dependencies nor runs package installation scripts.

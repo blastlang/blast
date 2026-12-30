@@ -73,7 +73,7 @@ for sanitizer in address thread; do
   /bin/sh tests/check-streams.sh "$work/instrumented"
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
-    tests/compiler/constants.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
+    tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
     tests/compiler/reductions.blast tests/compiler/control.blast tests/compiler/catches.blast tests/compiler/search.blast \
     tests/compiler/scalars.blast tests/compiler/products.blast tests/compiler/fill.blast \
     tests/compiler/narrow.blast tests/compiler/patterns.blast tests/compiler/folding.blast \
@@ -133,6 +133,10 @@ instrument address tests/runtime/http.blast
 
 instrument address examples/board
 /bin/sh tests/check-board.sh "$work/instrumented"
+instrument address examples/workspace/apps/player-cli
+mv "$work/instrumented" "$work/player-cli"
+instrument address examples/workspace/apps/player-api
+/bin/sh tests/check-players.sh "$work/player-cli" "$work/instrumented"
 
 instrument address compiler/src/main.blast
 BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh

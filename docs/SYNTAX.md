@@ -476,6 +476,22 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 `match` evaluates its subject once and runs only the selected expression. Cover every case, including `nil` for an optional subject. Group cases that share a result with a comma, as in `pending, refunded => false`. Every arm must agree on a result type. Including `nil` as a result makes that type optional. Adding a case produces a [compile error](../tests/ui/enums/unhandled.blast) at each incomplete decision.
 
+### Choosing an action
+
+A standalone `match` runs the first selected action. Each arm calls a function that returns `void`, runs another action match, or throws. The compiler still checks that every input has a path.
+
+```blast
+for status of [200, 404, 503]
+  match status
+    200..<300 => print("saved")
+    404 => print("missing")
+    _ => print("retry")
+  end
+end
+```
+
+This prints `saved`, `missing` and `retry` on separate lines. A [match used as an argument](../tests/ui/patterns/action-argument.blast) needs a value. Keep [actions and values separate](../tests/ui/patterns/action-with-value.blast). To change a local, first choose the value with a match and then pass it to the update. See [the callback tests](../tests/compiler/actions.blast) for nested matches and error handling.
+
 ### Short case names
 
 Use a leading dot when the surrounding code already supplies the enum type.
