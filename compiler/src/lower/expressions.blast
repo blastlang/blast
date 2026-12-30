@@ -4378,6 +4378,10 @@ func safeMember(mut s: State, hint: text)
     complain(t, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
   end
 
+  // Required fields, indexes and calls share the receiver's presence
+  // check. Keep their inputs on the present path as well.
+  postfix(mut s, hint, chained: true)
+
   present(mut s, s.result)
 
   const kind = s.result.kind
@@ -4391,26 +4395,34 @@ func safeMember(mut s: State, hint: text)
   take(mut s, kind, s.reg)
 end
 
-func postfix(mut s: State, hint: text)
+func postfix(mut s: State, hint: text, chained: bool = false)
   while peek(s.src.cursor) === "." || peek(s.src.cursor) === "[" || peek(s.src.cursor) === "?." ||
     ((peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)) &&
       callable(payload(s.result.kind)))
     const start = s.src.cursor.pos
+    const op = token(s.src.cursor)
+    const next = s.src.cursor.tokens[start + 1]
 
-    if s.matching && peek(s.src.cursor) === "."
+    const jsonTest = op.raw === "." && (s.result.kind === "JSON" || s.result.kind === "JSON?") &&
+      endsWith(next.raw, "?") && next.raw !== "has?"
+
+    // A second optional starts a new decision. Presence tests and JSON
+    // kind questions must also see a missing receiver.
+    if chained && (optional(s.result.kind) || op.raw === "?." || presenceQuestion(s) || jsonTest)
+      return
+    end
+
+    if s.matching && op.raw === "."
       checkPatternDot(s, start)
     end
 
     // A leading list starts a statement. Multiline indexes keep the
     // opening bracket beside the collection they index.
-    if (peek(s.src.cursor) === "[" || peek(s.src.cursor) === "(") &&
-      token(s.src.cursor).line > s.src.cursor.tokens[start - 1].line
+    if (op.raw === "[" || op.raw === "(") && op.line > s.src.cursor.tokens[start - 1].line
       return
     end
 
     if s.src.memberOffset >= 0
-      const op = token(s.src.cursor)
-
       if (op.raw === "." || op.raw === "?.") && op.offset + op.raw.byteLength === s.src.memberOffset
         const writing = s.receiverDepth === s.depth
 
@@ -4418,7 +4430,14 @@ func postfix(mut s: State, hint: text)
           throw toJSON({members: []})
         end
 
-        const choices = members(s.result.kind, op.raw === "?.", s.src.file, s.decls, writing)
+        const choices = members(
+          s.result.kind,
+          op.raw === "?.",
+          s.src.file,
+          s.decls,
+          writing,
+          chained
+        )
 
         // An editor probe ends at this exact dot. Later syntax may
         // still be incomplete, so unwind just like a diagnostic.
@@ -4426,7 +4445,7 @@ func postfix(mut s: State, hint: text)
       end
     end
 
-    if peek(s.src.cursor) === "?."
+    if op.raw === "?."
       safeMember(mut s, hint)
     else if optional(s.result.kind)
       if presenceQuestion(s)
@@ -4444,29 +4463,25 @@ func postfix(mut s: State, hint: text)
         continue
       end
 
-      if s.result.kind === "JSON?" && peek(s.src.cursor) === "."
-        const field = s.src.cursor.tokens[start + 1]
+      if jsonTest
+        advance(mut s.src.cursor)
+        jsonMethod(mut s, s.result, next)
 
-        if endsWith(field.raw, "?") && field.raw !== "has?"
-          advance(mut s.src.cursor)
-          jsonMethod(mut s, s.result, field)
-
-          continue
-        end
+        continue
       end
 
-      if peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)
+      if op.raw === "(" || trailingBlock(s, start)
         complain(
-          token(s.src.cursor),
+          op,
           "BLAST_OPTIONAL Check for nil or supply a fallback with ?? before calling this function."
         )
       end
 
       complain(
-        token(s.src.cursor),
+        op,
         "BLAST_OPTIONAL Use ?. to read an optional value or ?? to supply a fallback."
       )
-    else if peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)
+    else if op.raw === "(" || trailingBlock(s, start)
       indirect(mut s, s.src.cursor.tokens[start - 1])
     else
       member(mut s, hint)
@@ -4474,6 +4489,10 @@ func postfix(mut s: State, hint: text)
 
     if start === s.src.cursor.pos
       return
+    end
+
+    if chained && s.result.kind === "void"
+      complain(op, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
     end
   end
 end

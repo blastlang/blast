@@ -179,6 +179,10 @@ for name in 'canShip?' 'available?'; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done
 done
+./blast test --mutate --json tests/compiler/optional-paths.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"timed?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/enums.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"reversible?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

@@ -1,0 +1,156 @@
+import "std:math" { quotient }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+type Run
+  course: text
+  times: int[]
+  fastest: int?
+
+  func label(n: int): text
+    return `${this.course} · ${n}`
+  end
+end
+
+type Lap
+  run: Run
+  prior: Run?
+  payload: JSON
+  adjust: (int) => int
+end
+
+func sample(value: int?): Lap?
+  return Lap(
+    run: Run(course: "ridge", times: [6, 4, 8], fastest: value),
+    prior: nil,
+    payload: { name: "Ana" },
+    adjust: { |n| n + 1 }
+  )
+end
+
+func invalid(): int
+  throw "evaluated the argument"
+end
+
+func title(lap: Lap?): text
+  return lap?.run.course ?? "practice"
+end
+
+func timed?(lap: Lap?)
+  return lap?.run.times.length.positive? ?? false
+end
+
+test "a missing lap has no recorded times" do
+  expect(timed?(sample(0))).toEqual(true)
+  expect(timed?(nil)).toEqual(false)
+end
+
+test "an optional receiver controls the whole path of required members" do
+  const lap = sample(4)
+  const empty: Lap? = nil
+
+  expect(title(lap)).toEqual("ridge")
+  expect(title(nil)).toEqual("practice")
+  expect(lap?.run.course.length).toEqual(5)
+  expect(lap?.run.times[1].even?).toEqual(true)
+  expect(lap?.run.times[1].odd? ?? true).toEqual(false)
+  expect(lap?.run.times.sort[0]).toEqual(4)
+  expect(lap?.run.label(2).upperASCII()).toEqual("RIDGE · 2")
+  expect(lap?.run.with(course: "park").course).toEqual("park")
+  expect(lap?.adjust(41)).toEqual(42)
+  expect(lap?.run?.course).toEqual("ridge")
+  expect(empty?.run.course.length).toEqual(nil)
+  expect(empty?.run.times[99]).toEqual(nil)
+  expect(empty?.adjust(invalid())).toEqual(nil)
+  expect(empty?.run.times[invalid()]).toEqual(nil)
+  expect(empty?.run.label(invalid())).toEqual(nil)
+end
+
+test "each optional field and grouping boundary ends the current path" do
+  const lap = sample(0)
+  const empty: Lap? = nil
+  const missing = sample(nil)
+
+  expect(lap?.run.fastest ?? 9).toEqual(0)
+  expect(lap?.run.fastest?.zero?).toEqual(true)
+  expect(lap?.prior?.course.length).toEqual(nil)
+  expect(empty?.run.present?).toEqual(false)
+  expect(empty?.run.course.nil?).toEqual(true)
+  expect(lap?.run.course.present?).toEqual(true)
+  expect((lap?.run)?.course).toEqual("ridge")
+  expect(missing?.run.fastest.nil?).toEqual(true)
+  expect(empty?.payload.object?).toEqual(false)
+  expect(empty?.payload?.object?).toEqual(nil)
+  expect(lap?.payload.name.text().upperASCII()).toEqual("ANA")
+end
+
+test "blocks and indexes stay inside the presence check" do
+  const lap = sample(4)
+  const empty: Lap? = nil
+
+  expect(lap?.run.times.map { |n| n * 2 }.sum).toEqual(36)
+  expect(empty?.run.times.map { |n| n * invalid() }.sum).toEqual(nil)
+  expect(lap?.run.times.find { |n| n > 6 }?.positive?).toEqual(true)
+
+  let failure = ""
+
+  try
+    const n = lap?.run.times[invalid()]
+  catch error
+    failure = error.message
+  end
+
+  expect(failure).toEqual("evaluated the argument")
+end
+
+func read(laps: Lap?[]): int
+  let total = 0
+
+  1200.times do
+    for lap of laps
+      const fields = lap?.run.times.length ?? 0
+      const size = lap?.run.course.byteLength ?? 0
+
+      total += fields + size
+    end
+  end
+
+  return total
+end
+
+test "reading required fields through a missing or borrowed lap allocates no boxes" do
+  const laps = [sample(4), sample(nil), nil]
+  const start = heapAllocs()
+  const copies = bufferCopies()
+  const count = liveObjects()
+  const held = managedBytes()
+  const answer = read(laps)
+  const allocated = heapAllocs() - start
+  const moved = bufferCopies() - copies
+
+  expect(answer).toEqual(19_200)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - held).toEqual(0)
+end
+
+func guard(i: int): text
+  try
+    return sample(i)?.run.label(quotient(72, i)).upperASCII() ?? "none"
+  catch error
+    return error.code
+  end
+end
+
+test "owned temporaries unwind on a failure in a required call" do
+  const start = liveObjects()
+  const bytes = managedBytes()
+
+  48.times do
+    expect(guard(2)).toEqual("RIDGE · 36")
+    expect(guard(0)).toEqual("BLAST_ZERO")
+  end
+
+  expect(liveObjects() - start).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

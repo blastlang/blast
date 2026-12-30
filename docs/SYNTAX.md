@@ -753,6 +753,32 @@ This prints `{"before":{"stock":[[2,1],[4,6]]},"totals":[6,10]}`. Indexed writes
 
 A `T?` contains a value of type `T` or `nil`. Use `?.` to continue only when a value exists and `??` to evaluate a fallback only when it is missing. Use `prices.first ?? throw "No prices"` when a missing value should stop the operation. Zero, empty text and `false` are all present values. `text?[]` is a list of optional strings. `text[]?` is an optional list.
 
+One `?.` covers the required fields, indexes and calls that follow it. In the [time-trial view](../examples/workspace/apps/time-trial/src/view.blast), the lap can be missing. Every recorded lap has a run and every run has a course.
+
+```blast
+type Run
+  course: text
+  times: int[]
+end
+
+type Lap
+  run: Run
+  prior: Run?
+end
+
+func show(lap: Lap?)
+  print(lap?.run.course ?? "practice")
+  print(lap?.run.times[0] ?? 0)
+  print(lap?.prior?.course ?? "first lap")
+end
+
+show(nil)
+```
+
+This prints `practice`, `0` and `first lap`. A missing lap skips the index expression and any arguments or blocks inside the path. With a lap present, the normal bounds and error checks apply. Use `lap?.run.times.get(0)` if the list can be empty.
+
+The field `prior` can itself be missing, so it needs its own `?.`. Parentheses end the path. In `(lap?.run)?.course` the grouped value is an optional run. The longer `lap?.run?.course` also works. Use `lap?.run.course.present?` for a Boolean result even when the lap is missing. See the [path tests](../tests/compiler/optional-paths.blast).
+
 Use `??=` to save a default in a writable optional. The right side runs only if the current value is `nil`.
 
 ```blast
