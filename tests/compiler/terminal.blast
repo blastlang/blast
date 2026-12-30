@@ -1,0 +1,120 @@
+import "std:bytes" { fromText, joinBytes, pack, slice }
+import "std:perf" { liveObjects, managedBytes }
+import "std:terminal" { Key, keyDecoder, keyboard }
+
+func split(input: bytes, at: int): Key[]
+  let decoder = keyDecoder()
+
+  const left = mut decoder.feed(slice(input, 0, at))
+  const right = mut decoder.feed(slice(input, at, input.length))
+  const tail = mut decoder.finish()
+
+  return [left, right, tail].flatMap { |batch| batch }
+end
+
+func firstMismatch(input: bytes, expected: Key[]): int?
+  for at of 0..input.length
+    if split(input, at) !== expected
+      return at
+    end
+  end
+
+  return nil
+end
+
+test "an empty decoder has no partial key" do
+  let decoder = keyDecoder()
+
+  expect(decoder.waiting?).toEqual(false)
+
+  const empty = mut decoder.finish()
+
+  expect(empty).toEqual([])
+end
+
+test "arrows and single UTF-8 scalars may straddle any read boundary" do
+  const keys = joinBytes([
+    pack([27, 91, 65, 27, 91, 66]),
+    fromText("Aé€🦀"),
+    pack([27, 79, 67, 27, 79, 68, 9, 10, 13, 8, 127])
+  ])
+
+  expect(firstMismatch(keys, [
+    Key.up, Key.down, Key.character(value: "A"), Key.character(value: "é"),
+    Key.character(value: "€"), Key.character(value: "🦀"), Key.right, Key.left,
+    Key.tab, Key.enter, Key.enter, Key.backspace, Key.backspace
+  ])).toEqual(nil)
+end
+
+test "unknown controls and broken sequences leave the following key intact" do
+  const x = Key.character(value: "x")
+
+  expect(firstMismatch(pack([27, 120, 27]), [Key.escape, x, Key.escape])).toEqual(nil)
+  expect(firstMismatch(pack([27, 91]), [Key.unknown])).toEqual(nil)
+  expect(firstMismatch(pack([27, 91, 51, 59, 53, 68, 120]), [Key.unknown, x])).toEqual(nil)
+  expect(firstMismatch(pack([27, 79, 80, 120]), [Key.unknown, x])).toEqual(nil)
+  expect(firstMismatch(pack([27, 91, 27, 91, 67]), [Key.unknown, Key.right])).toEqual(nil)
+
+  expect(firstMismatch(
+    pack([0, 3, 194, 159, 120]),
+    [Key.unknown, Key.unknown, Key.unknown, x]
+  )).toEqual(nil)
+
+  expect(firstMismatch(pack([240, 159, 120, 226, 130]), [Key.unknown, x, Key.unknown])).toEqual(nil)
+  expect(firstMismatch(pack([255, 128, 120]), [Key.unknown, Key.unknown, x])).toEqual(nil)
+  expect(firstMismatch(pack([224, 128, 128, 120]), [Key.unknown, x])).toEqual(nil)
+  expect(firstMismatch(pack([237, 160, 128, 120]), [Key.unknown, x])).toEqual(nil)
+  expect(firstMismatch(pack([244, 144, 128, 128, 120]), [Key.unknown, x])).toEqual(nil)
+end
+
+test "standalone escape can finish a chunk" do
+  let decoder = keyDecoder()
+
+  const leading = mut decoder.feed(pack([27]))
+
+  expect(leading).toEqual([])
+  expect(decoder.waiting?).toEqual(true)
+
+  const last = mut decoder.finish()
+
+  expect(last).toEqual([Key.escape])
+  expect(decoder.waiting?).toEqual(false)
+end
+
+test "a long parameter list takes bounded space and the decoder is reusable" do
+  let decoder = keyDecoder()
+
+  const start = mut decoder.feed(pack([27, 91, 49]))
+  const more = fromText("00000000000000000000000000000000")
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<1024
+    const skipped = mut decoder.feed(more)
+
+    expect(skipped).toEqual([])
+  end
+
+  expect(start).toEqual([])
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+
+  const keys = mut decoder.feed(fromText("D!"))
+  const tail = mut decoder.finish()
+
+  expect(keys).toEqual([Key.unknown, Key.character(value: "!")])
+  expect(tail).toEqual([])
+end
+
+test "a negative wait fails before accessing the terminal" do
+  let reader = keyboard()
+  let reason = ""
+
+  try
+    mut reader.poll(-1.ns)
+  catch error
+    reason = error.message
+  end
+
+  expect(reason).toEqual("A keyboard wait must be nonnegative.")
+end

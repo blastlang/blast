@@ -1,0 +1,86 @@
+import "std:terminal" { Key, interactive?, keyboard, size }
+import "std:text" { codePoints }
+import "std:time" { monotonicNanos }
+
+func describe(key: Key): text
+  return match key
+    character(value) => text(codePoints(value)[0])
+    left => "left"
+    right => "right"
+    up => "up"
+    down => "down"
+    enter => "enter"
+    escape => "escape"
+    tab => "tab"
+    backspace => "backspace"
+    unknown => "unknown"
+  end
+end
+
+func probe(): text
+  let reader = keyboard()
+
+  try
+    const events = mut reader.poll()
+
+    return events.empty? ? "idle" : "input"
+  catch error
+    return error.code
+  end
+end
+
+async func listen(mode: text)
+  if const screen = size()
+    print(`${screen.columns}x${screen.rows}`)
+  else
+    print("no size")
+  end
+
+  print(interactive?())
+
+  if mode === "pipe"
+    print(probe())
+
+    return
+  end
+
+  const workers = await parallel(0..<8, limit: 4) do |i|
+    return !interactive?() && probe() === "BLAST_TERMINAL"
+  end
+
+  print(workers.all? { |restricted| restricted })
+  print(probe())
+
+  let reader = keyboard()
+
+  const start = monotonicNanos()
+  const none = mut reader.poll(wait: 15.ms)
+
+  if !none.empty? || monotonicNanos() - start < 15_000_000
+    throw "An idle wait must honor its time budget."
+  end
+
+  print("listening")
+
+  while true
+    const keys = mut reader.poll(wait: 2.s)
+
+    if keys.empty?
+      throw "Missing input."
+    end
+
+    for key of keys
+      const name = describe(key)
+
+      if name === "113"
+        print("done")
+
+        return
+      end
+
+      print(name)
+    end
+  end
+end
+
+await listen(args[0])

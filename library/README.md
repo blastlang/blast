@@ -40,12 +40,54 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
 | `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
 | `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep`, `TickClock`, `tickClock` | Read the wall clock in whole seconds, measure elapsed nanoseconds or [advance a simulation](#simulation-clocks). `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
+| `std:terminal` | `interactive?`, `size`, `Size`, `Key`, `Keyboard`, `keyboard`, `KeyDecoder`, `keyDecoder` | [Read keys](#terminal-input) without waiting for a line. |
 | `std:perf` | `heapAllocs`, `bufferCopies`, `liveObjects`, `managedBytes`, `peakManagedBytes`, `blackBox` | Measure [managed storage](../docs/PERFORMANCE.md#managed-storage) and keep an integer visible to an optimized benchmark. |
 | `std:crypto` | `sha256`, `cryptoVersion`, `verifyMlDsa65`, `verifySlhDsaSha2_128s`, `mlKem768SelfTest` | SHA-256 is available in the standard runtime. The remaining operations use an [OpenSSL provider](../docs/CRYPTOGRAPHY.md). |
 
 Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.
 
 Use `readChunk(limit)` for a stream on standard input. It returns up to `min(limit, 65536)` bytes after one successful read. An empty result means end of input. A nonpositive limit raises `BLAST_CHUNK`. A read can split a UTF-8 character. The [editor protocol](../compiler/src/driver/protocol.blast) joins bytes before decoding text.
+
+## Terminal input
+
+Keep one [keyboard](terminal.blast) between updates so a key split across reads can finish on the next call. `poll()` checks for available input immediately. Supply a nonnegative duration to wait for a key. An empty list means no complete key arrived.
+
+```blast
+import "std:terminal" { Key, interactive?, keyboard, size }
+
+if interactive?()
+  const width = size()?.columns ?? 80
+
+  print(`Window width ${width}. Press the left arrow within two seconds.`)
+
+  let keys = keyboard()
+
+  const pressed = mut keys.poll(wait: 2.s)
+
+  if pressed.contains?(Key.left)
+    print("Left")
+  end
+end
+```
+
+`size()` reads the output terminal's columns and rows, or returns `nil` if they are unavailable. `interactive?()` checks that the foreground program has a terminal on both input and output and is outside a parallel task. A keyboard read that cannot use the terminal raises `BLAST_TERMINAL`. For a pipe, use `readChunk` from `std:io`.
+
+Each character event holds one Unicode scalar. The other cases are `up`, `down`, `left`, `right`, `enter`, `tab`, `backspace`, `escape` and `unknown`. Arrow keys use the usual CSI and SS3 sequences. A lone Escape waits up to 35 ms for a continuation. Incomplete or unsupported sequences yield `unknown`. The [terminal driver](native/terminal.h) restores the input settings between reads and leaves signal keys such as Ctrl-C active.
+
+To [test a sequence](../tests/compiler/terminal.blast) without a terminal, feed bytes directly to a decoder. Call `finish()` at the end of the stream to flush a final Escape or incomplete key.
+
+```blast
+import "std:bytes" { pack }
+import "std:terminal" { Key, keyDecoder }
+
+let decoder = keyDecoder()
+
+const first = mut decoder.feed(pack([27, 91]))
+const second = mut decoder.feed(pack([68]))
+
+print(first.empty?)
+print(second === [Key.left])
+```
 
 ## Simulation clocks
 

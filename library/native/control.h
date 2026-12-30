@@ -48,7 +48,9 @@ Word bl_enter_protected(Word frame, Word parent, Word site, Word name, Word root
 typedef Word (*Callback)(Word, Word, Word, Word, Word);
 
 typedef struct Guard {
-  jmp_buf resume;
+  // Each worker keeps its own signal mask. A language error only unwinds
+  // the stack. On Darwin a plain longjmp can change a peer's signal mask.
+  sigjmp_buf resume;
   Word boundary;
   volatile Word error;
 } Guard;
@@ -63,7 +65,7 @@ static Word protect(Callback run, Word frame, Word site, Word captures, Word out
 
   active_guard = &guard;
 
-  if (setjmp(guard.resume) == 0) {
+  if (sigsetjmp(guard.resume, 0) == 0) {
     *status = run(frame, site, captures, out, input);
   } else {
     *status = 0;
@@ -118,7 +120,7 @@ static _Noreturn void propagate(Word frame, Word error) {
 
   guard->error = error;
   release_frames(frame, guard->boundary);
-  longjmp(guard->resume, 1);
+  siglongjmp(guard->resume, 1);
 }
 
 _Noreturn Word bl_rethrow(SITE, Word error) {

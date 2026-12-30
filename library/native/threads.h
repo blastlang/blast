@@ -146,7 +146,9 @@ static void check_sync(int status) {
 
 static void *serve(void *arg) {
   Worker *worker = arg;
+  sigset_t signals = terminal_signals();
 
+  check_sync(pthread_sigmask(SIG_BLOCK, &signals, NULL));
   check_sync(pthread_mutex_lock(&worker->lock));
   for (;;) {
     while (!worker->job && !worker->stopping)

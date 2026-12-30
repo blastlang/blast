@@ -72,6 +72,8 @@ for sanitizer in address thread; do
   /bin/sh tests/check-lazy.sh "$work/instrumented"
   instrument "$sanitizer" tests/runtime/streams.blast
   /bin/sh tests/check-streams.sh "$work/instrumented"
+  instrument "$sanitizer" tests/runtime/terminal.blast
+  /bin/sh tests/check-terminal.sh "$work/instrumented"
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
     tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
@@ -88,7 +90,7 @@ for sanitizer in address thread; do
     tests/compiler/blocks.blast tests/compiler/query-blocks.blast tests/compiler/type-defaults.blast \
     tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/roots.blast \
     tests/compiler/temporary-numbers.blast tests/compiler/grouping.blast tests/compiler/optional-paths.blast \
-    tests/compiler/unit-defaults.blast \
+    tests/compiler/unit-defaults.blast tests/compiler/terminal.blast \
     tests/compiler/methods.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     library/time_tests.blast tests/compiler/ticks.blast \

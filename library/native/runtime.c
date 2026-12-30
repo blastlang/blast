@@ -63,6 +63,7 @@ static _Thread_local Word item_index = -1;
 #include "floats.h"
 #include "tables.h"
 #include "files.h"
+#include "terminal.h"
 #include "threads.h"
 #include "streams.h"
 #include "lazy.h"

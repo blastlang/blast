@@ -1,0 +1,240 @@
+import "std:bytes" { pack, toText, validUtf8 }
+import "std:internal" { terminalReady, terminalSize, terminalRead }
+import "std:math" { min, quotient }
+import "std:text" { codePoint }
+import "std:time" { monotonicNanos }
+
+export type Size
+  columns: int
+  rows: int
+end
+
+export func size(): Size?
+  const screen = terminalSize()
+
+  if screen.nil?
+    return nil
+  end
+
+  return Size(columns: screen[0], rows: screen[1])
+end
+
+export func interactive?()
+  return terminalReady()
+end
+
+export enum Key
+  character(value: text)
+  up
+  down
+  right
+  left
+  enter
+  escape
+  tab
+  backspace
+  unknown
+end
+
+func simple(value: int): Key
+  if value >= 32 && value < 127
+    return Key.character(value: codePoint(value))
+  else if value === 10 || value === 13
+    return Key.enter
+  else if value === 8 || value === 127
+    return Key.backspace
+  else if value === 9
+    return Key.tab
+  end
+
+  return Key.unknown
+end
+
+func arrow(value: int): Key
+  if value === 65
+    return Key.up
+  else if value === 66
+    return Key.down
+  else if value === 67
+    return Key.right
+  else if value === 68
+    return Key.left
+  end
+
+  return Key.unknown
+end
+
+func scalar(sequence: int[]): Key
+  const data = pack(sequence)
+
+  if !validUtf8(data) || (sequence[0] === 194 && sequence[1] < 160)
+    return Key.unknown
+  end
+
+  return Key.character(value: toText(data))
+end
+
+export type KeyDecoder
+  private pending: int[]
+
+  func waiting?
+    return !this.pending.empty?
+  end
+
+  mut func finish(): Key[]
+    if !this.waiting?
+      return []
+    end
+
+    const single = this.pending.length === 1 && this.pending[0] === 27
+
+    this.pending = []
+
+    return [single ? Key.escape : Key.unknown]
+  end
+
+  private mut func escape(value: int, mut keys: Key[]): bool
+    if this.pending.length === 1
+      if value === 91 || value === 79
+        mut this.pending.push(value)
+
+        return true
+      end
+
+      mut keys.push(Key.escape)
+    else if value >= 32 && value < 64
+      // A single marker is enough to reject any parameter list.
+      if this.pending.length === 2
+        mut this.pending.push(value)
+      end
+
+      return true
+    else if value >= 64 && value <= 126
+      mut keys.push(this.pending.length === 2 ? arrow(value) : Key.unknown)
+
+      this.pending = []
+
+      return true
+    else
+      mut keys.push(Key.unknown)
+    end
+
+    this.pending = []
+
+    return false
+  end
+
+  private mut func extend(value: int, mut keys: Key[]): bool
+    const lead = this.pending[0]
+
+    if lead === 27
+      return mut this.escape(value, mut keys)
+    end
+
+    if value < 128 || value > 191
+      mut keys.push(Key.unknown)
+
+      this.pending = []
+
+      return false
+    end
+
+    mut this.pending.push(value)
+
+    const width = lead < 224 ? 2 : (lead < 240 ? 3 : 4)
+
+    if this.pending.length === width
+      mut keys.push(scalar(this.pending))
+
+      this.pending = []
+    end
+
+    return true
+  end
+
+  mut func feed(chunk: bytes): Key[]
+    let keys: Key[] = []
+
+    for i of 0..<chunk.length
+      const value = chunk[i]
+
+      if this.waiting?
+        if mut this.extend(value, mut keys)
+          continue
+        end
+      end
+
+      // A byte that broke a sequence may start the next key.
+      if value === 27 || (value >= 194 && value <= 244)
+        mut this.pending.push(value)
+      else
+        mut keys.push(simple(value))
+      end
+    end
+
+    return keys
+  end
+end
+
+export func keyDecoder(): KeyDecoder
+  return KeyDecoder(pending: [])
+end
+
+// Bound each native wait so an interrupt can restore the terminal and
+// take effect even when the caller is willing to wait much longer.
+const sliceNanos = 50_000_000
+const sequenceNanos = 35_000_000
+
+export type Keyboard
+  private decoder: KeyDecoder
+  private updated: int
+
+  mut func poll(wait: Duration = 0.s): Key[]
+    if wait.negative?
+      throw "A keyboard wait must be nonnegative."
+    end
+
+    const budget = quotient(wait, 1.ns)
+    const start = monotonicNanos()
+
+    let now = start
+
+    while true
+      let limit = min(sliceNanos, budget - (now - start))
+
+      if this.decoder.waiting?
+        const left = sequenceNanos - (now - this.updated)
+
+        if left <= 0
+          return mut this.decoder.finish()
+        end
+
+        limit = min(limit, left)
+      end
+
+      if const chunk = terminalRead(limit)
+        this.updated = monotonicNanos()
+
+        const keys = mut this.decoder.feed(chunk)
+
+        if !keys.empty?
+          return keys
+        end
+      end
+
+      now = monotonicNanos()
+
+      if now - start >= budget
+        if this.decoder.waiting? && now - this.updated >= sequenceNanos
+          return mut this.decoder.finish()
+        end
+
+        return []
+      end
+    end
+  end
+end
+
+export func keyboard(): Keyboard
+  return Keyboard(decoder: keyDecoder(), updated: 0)
+end
