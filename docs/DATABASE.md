@@ -2,6 +2,25 @@
 
 Use `std:database` for a small typed dataset whose records and schema must change together. A snapshot has a positive schema number, a nonnegative revision and the data. One local file holds the entire snapshot. Choose [streaming](FILES.md#read-a-stream) for a large input and a [store](APPS.md#store-a-value) for an unversioned setting.
 
+## Read without creating a file
+
+Use `readSnapshot<T>(path)` to inspect an existing database. This program prints the available cash or zero when the file is missing.
+
+```blast
+import "std:database" { readSnapshot }
+
+type Ledger
+  cash: int
+  reserve: int
+end
+
+const snapshot = readSnapshot<Ledger>(args[0])
+
+print(snapshot?.data.cash ?? 0)
+```
+
+The result is `nil` only for a missing file. Invalid data, a negative revision, an unexpected schema or a read error still raises an error. The default schema is 1. After a migration, supply the new type and schema together, as in `readSnapshot<Account>(path, schema: 2)`.
+
 ## Commit a change
 
 Save the following as `transfer.blast`, then run `./blast transfer.blast ledger.json` in a scratch directory with the launcher available.

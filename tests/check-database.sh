@@ -104,13 +104,19 @@ interrupt() {
 initial='{"schema":1,"revision":0,"data":{"cash":500,"reserve":0}}'
 once='{"schema":1,"revision":1,"data":{"cash":499,"reserve":1}}'
 upgraded='{"schema":2,"revision":2,"data":{"available":499,"saved":1,"currency":"EUR"}}'
+check null inspect ledger
+reject 'Start database schemas at 1.' invalid ledger
+test ! -e ledger
 check "$initial" create ledger
+check "$initial" inspect ledger
 reject 'Stopped after debit to 499.' interrupt ledger
 reject 'Cannot upgrade balance 500.' retry ledger
 printf '%s\n' "$initial" | cmp - ledger
 reject 'Transaction conflict' conflict ledger
 check "$once" read ledger
 check "$upgraded" migrate ledger
+check "$upgraded" later ledger
+reject 'Expected database schema 1. Found 2.' inspect ledger
 check "$upgraded" retry ledger
 reject 'Expected database schema 1. Found 2.' transfer ledger
 reject 'Expected database schema 1. Found 2.' create ledger
@@ -162,6 +168,7 @@ check "$once" read uncertain
 
 printf '%s\n' '{"schema":1,"revision":-1,"data":{"cash":5,"reserve":0}}' > damaged
 cp damaged original
+reject 'Invalid database revision' inspect damaged
 reject 'Invalid database revision' transfer damaged
 cmp original damaged
 printf '%s\n' '{"schema":2,"revision":1,"data":{"available":"bad","saved":0,"currency":"EUR"}}' > damaged
@@ -169,6 +176,7 @@ cp damaged original
 reject 'Expected int at $.data.available.' migrate damaged
 cmp original damaged
 ln -s ledger linked
+reject BLAST_IO inspect linked
 reject BLAST_IO create linked
 printf '%s\n' "$upgraded" | cmp - ledger
 

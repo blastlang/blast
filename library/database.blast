@@ -84,6 +84,18 @@ export type Database<T: JSONData>
   end
 end
 
+export func readSnapshot<T: JSONData>(path: text, schema: int = 1): Snapshot<T>?
+  if schema < 1
+    throw "Start database schemas at 1."
+  end
+
+  if const source = readTextIfPresent(path)
+    return decode<T>(source, schema)
+  end
+
+  return nil
+end
+
 export func openDatabase<T: JSONData>(path: text, schema: int): Database<T>
   const saved = decode<T>(current(path), schema)
 
@@ -91,14 +103,17 @@ export func openDatabase<T: JSONData>(path: text, schema: int): Database<T>
 end
 
 export func database<T: JSONData>(path: text, initial: T): Database<T>
-  if readTextIfPresent(path).nil?
-    const first = Snapshot<T>(schema: 1, revision: 0, data: initial)
-
-    if publish(path, nil, first)
-      return Database<T>(path, schema: 1)
-    end
+  if readSnapshot<T>(path).present?
+    return Database<T>(path, schema: 1)
   end
 
+  const first = Snapshot<T>(schema: 1, revision: 0, data: initial)
+
+  if publish(path, nil, first)
+    return Database<T>(path, schema: 1)
+  end
+
+  // Another creator won the race. Check its schema before opening it.
   return openDatabase<T>(path, 1)
 end
 

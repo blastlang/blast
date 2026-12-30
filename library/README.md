@@ -22,7 +22,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines` | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
-| `std:database` | `Database<T>`, `Snapshot<T>`, `database`, `openDatabase`, `migrate` | [Commit a transaction or change a schema](../docs/DATABASE.md) within one local file. |
+| `std:database` | `Database<T>`, `Snapshot<T>`, `readSnapshot`, `database`, `openDatabase`, `migrate` | [Read a snapshot, commit a transaction or change a schema](../docs/DATABASE.md) within one local file. |
 | `std:streams` | `Reader`, `reader`, `JSONLines<T>`, `jsonLines` | [Stream bytes, UTF-8 lines and typed JSON Lines](../docs/FILES.md#read-a-stream) with bounded input buffers. |
 | `std:http` | `Server`, `Request`, `Response`, `serve`, `plain`, `html`, `json`, `redirect`, `escapeHTML` | [Serve a local tool](../docs/APPS.md#handle-a-request) on IPv4 loopback. Decode typed requests with `request.withJSON`. |
 | `std:tls` | `mutualTLS` | [Load a server identity and client issuers](../docs/APPS.md#require-client-certificates) for `Server.serveTLS`. |
