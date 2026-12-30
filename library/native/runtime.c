@@ -34,8 +34,17 @@ _Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
 #define PTR(w) ((Word *)(intptr_t)(w))
 #define TEXT(w) ((char *)(intptr_t)bl_data(w))
 
-// Implemented in library/core.blast. Keep diagnostic formatting and the
-// worker policy in the language itself.
+// Implemented in library/slots.blast.
+extern Word bl_data(Word);
+extern Word bl_len(Word);
+extern Word bl_slot(Word, Word);
+extern Word bl_get(Word, Word);
+extern Word bl_put(Word, Word, Word);
+extern Word bl_append_item(Word, Word);
+extern Word bl_push(SITE, Word, Word);
+extern Word bl_set_at(SITE, Word, Word, Word);
+
+// Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
 extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
 extern Word bl_diagnostic(SITE, Word, Word, Word, Word);

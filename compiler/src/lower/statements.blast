@@ -354,7 +354,35 @@ func update(mut s: State)
     mut inputs.push(input)
   end
 
-  perform(mut s, op, inputs)
+  if op === "push" && !managed(kind)
+    // A scalar needs no ownership transfer. The reservation guarantees
+    // space for the new item and a representable next length.
+    invoke(mut s, "bl_reserve", [inputs[2], "1"])
+
+    const list = s.reg
+
+    invoke(mut s, "bl_len", [list])
+
+    const length = s.reg
+
+    perform(mut s, "bl_put", [list, length, args[0]])
+    instruction(mut s, "offset", [list, "1"])
+
+    const header = s.reg
+
+    instruction(mut s, "add", [length, "1"])
+    store(mut s, header, s.reg)
+  else if op === "setAt" && !managed(kind)
+    invoke(mut s, "bl_writable_at", [inputs[0], inputs[1], inputs[2], args[0]])
+    store(mut s, s.reg, args[1])
+  else if op === "push"
+    perform(mut s, "bl_push", inputs)
+  else if op === "setAt"
+    perform(mut s, "bl_set_at", inputs)
+  else
+    perform(mut s, "bl_drop_last", inputs)
+  end
+
   drop(mut s, s.result)
 end
 

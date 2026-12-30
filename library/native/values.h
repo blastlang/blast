@@ -66,16 +66,6 @@ Word bl_finish(void) {
   return 0;
 }
 
-Word bl_data(Word value) { return WORD(buffer(value) + 1); }
-Word bl_len(Word value) { return buffer(value)->length; }
-Word bl_slot(Word value, Word index) { return bl_data(value) + index * 8; }
-Word bl_get(Word value, Word index) { return PTR(bl_data(value))[index]; }
-
-Word bl_put(Word value, Word index, Word item) {
-  PTR(bl_data(value))[index] = item;
-  return 0;
-}
-
 static size_t byte_count(Word layout, Word length) {
   if ((UWord)length > (INT64_MAX - sizeof(Buffer) - 1) / sizeof(Word)) no_memory();
   return (size_t)length * (layout < 0 ? 1 : sizeof(Word));
@@ -244,16 +234,6 @@ Word bl_reserve(Word address, Word extra) {
   return reserve_with_spare(address, extra, UINT64_MAX);
 }
 
-Word bl_writable_at(SITE, Word address, Word index) {
-  if ((UWord)index >= (UWord)bl_len(*PTR(address))) FAIL(1);
-
-  return bl_slot(bl_reserve(address, 0), index);
-}
-
-Word bl_find_index(Word list, Word index) {
-  return (UWord)index < (UWord)bl_len(list) ? bl_slot(list, index) : 0;
-}
-
 // A full slice can share the existing buffer. A partial slice retains
 // only the selected entries so the rest of its source can be released.
 Word bl_slice(Word input, Word first, Word stop) {
@@ -273,27 +253,6 @@ Word bl_slice(Word input, Word first, Word stop) {
   return result;
 }
 
-Word bl_last(Word list) {
-  return bl_find_index(list, bl_len(list) - 1);
-}
-
-Word bl_at(SITE, Word list, Word index) {
-  if ((UWord)index >= (UWord)bl_len(list)) FAIL(1);
-
-  return bl_get(list, index);
-}
-
-static Word append_item(Word list, Word item) {
-  if (buffer(list)->layout == 1) bl_keep(item);
-
-  bl_put(list, buffer(list)->length++, item);
-  return 0;
-}
-
-Word push(SITE, Word address, Word item) {
-  return append_item(bl_reserve(address, 1), item);
-}
-
 // This item already exists. Count only the elements after it, so even
 // the full closed signed range has a representable unsigned remainder.
 Word bl_map_push(Word address, Word item, Word current, Word stop, Word inclusive) {
@@ -307,31 +266,7 @@ Word bl_map_push(Word address, Word item, Word current, Word stop, Word inclusiv
     spare = 0;
   }
 
-  return append_item(reserve_with_spare(address, extra, spare), item);
-}
-
-Word setAt(SITE, Word address, Word index, Word item) {
-  Word list = bl_reserve(address, 0);
-  Word previous = bl_at(HERE, list, index);
-
-  if (buffer(list)->layout == 1) {
-    bl_keep(item);
-    bl_drop(previous);
-  }
-
-  bl_put(list, index, item);
-  return 0;
-}
-
-Word dropLast(SITE, Word address) {
-  Word list = bl_reserve(address, 0);
-  Word item = bl_at(HERE, list, bl_len(list) - 1);
-
-  --buffer(list)->length;
-
-  if (buffer(list)->layout == 1) bl_drop(item);
-
-  return 0;
+  return bl_append_item(reserve_with_spare(address, extra, spare), item);
 }
 
 // Every closure entry has the same calling convention. The managed

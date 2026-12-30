@@ -1,6 +1,14 @@
 import "../ir/program" { Instruction, Slot, routine }
 import "../ir/verify_tests" { problem }
-import "./allocation" { allocate, fuses, indexedWrite, dynamicWrite, intrinsic, wordTransform }
+import "./allocation" {
+  allocate,
+  fuses,
+  indexedWrite,
+  dynamicWrite,
+  singleReservation?,
+  intrinsic,
+  wordTransform
+}
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
 import "./inlining_tests" { twoProducts }
@@ -94,6 +102,32 @@ test "calls use the right register rules and only disposable comparisons stay in
   mut fn.steps.setAt(3, Instruction(op: "return", args: ["sign"]))
 
   expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(false)
+end
+
+test "only a request for one extra item can use the short capacity check" do
+  let call = Instruction(op: "call", target: "bl_reserve", args: ["list", "1"], result: "buffer")
+
+  expect(singleReservation?(call)).toEqual(true)
+
+  for amount of ["0", "2", "-1", "count"]
+    call.args[1] = amount
+
+    expect(singleReservation?(call)).toEqual(false)
+  end
+
+  call.args = ["list"]
+
+  expect(singleReservation?(call)).toEqual(false)
+
+  call.args = ["list", "1"]
+  call.result = ""
+
+  expect(singleReservation?(call)).toEqual(false)
+
+  call.result = "buffer"
+  call.target = "bl_slot"
+
+  expect(singleReservation?(call)).toEqual(false)
 end
 
 test "a discarded bounds read must refer to the same slot and the same index" do

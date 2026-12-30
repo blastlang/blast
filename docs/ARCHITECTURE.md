@@ -274,6 +274,12 @@ Each `Lazy<T>` owns a zero-argument loader until its first read. The [runtime](.
 
 ## Values and recovery
 
+The [list runtime](../library/slots.blast) shares the four-word buffer header with the native backends. One unsigned comparison rejects a negative index or a position beyond the last item. Optional lookups return an absent slot. Checked edits validate the position before requesting a unique buffer. Replacing an owned item retains the incoming value before releasing the old one, even when they refer to the same storage.
+
+An integer, Boolean or floating-point list can store a new item without transferring ownership. The [compiler](../compiler/src/lower/statements.blast) reserves a slot before writing it and updates the length last. For one additional item, [Arm64](../compiler/src/codegen/arm.blast) and [x86-64](../compiler/src/codegen/x64.blast) can reuse a buffer after an acquire load confirms sole ownership and the length is below capacity. Shared or full buffers still use the runtime.
+
+The compiler restricts raw word operations to runtime entries. Checked calls borrow the caller's frame and pass the original source location through nested updates. [List tests](../tests/compiler/slots.blast) exercise the last permitted frame, invalid writes on shared lists and the lifetime of nested values.
+
 The [frame initializer](../library/frames.blast) records the caller, source site, function name and depth. An ordinary entry stores the depth directly. A protected entry uses the bitwise complement of the depth to indicate that the frame also owns a cleanup table. It clears the table before publishing that marker. The [compiler](../compiler/src/ir/platform.blast) gives these initializers their exact machine arguments and checks their names before allowing internal frame operations. Application code cannot import those operations.
 
 The [native entry pass](../compiler/src/codegen/frames.blast) emits the stores directly for ordinary functions and for cleanup tables of up to eight words. A leaf that needs the frame only for reporting errors can delay the stores until a failure. It still checks both possible representations of the parent's depth on entry. The [frame tests](../tests/compiler/frames.blast) check the deepest permitted call, the next call, source sites and recovery of owned strings.

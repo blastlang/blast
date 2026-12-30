@@ -6,7 +6,14 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
+import "./allocation" {
+  intrinsic,
+  fuses,
+  indexedWrite,
+  dynamicWrite,
+  singleReservation?,
+  wordTransform
+}
 import "./division" { Division, division, smallDivisor }
 import "./select" { factors }
 import "./encoding" { wide, word }
@@ -798,8 +805,42 @@ func checkIndex(mut m: Machine, base: int, index: int, failure: text)
   condition(mut m, 3, failure)
 end
 
+func loadList(mut m: Machine, slot: text)
+  if m.frame.slots.has?(slot)
+    memory(mut m, 0x8b, 0, 4, -1, m.frame.slots[slot])
+  else
+    const address = read(mut m, slot, 0)
+
+    memory(mut m, 0x8b, 0, address, -1, 0)
+  end
+end
+
 // A naturally aligned word load has acquire ordering on x86-64. Use
 // the runtime when another reference still owns this buffer.
+func requireUnique(mut m: Machine, base: int, shared: text)
+  memory(mut m, 0x8b, 2, base, -1, 0)
+  bytesOf(mut m, [0x48, 0x83, 0xfa, 0x01])
+
+  if m.listing
+    line(mut m, "cmpq $1, %rdx")
+  end
+
+  condition(mut m, 5, shared)
+end
+
+func reserveOne(mut m: Machine, step: Instruction)
+  const shared = "__detach" + step.result
+
+  loadList(mut m, step.args[0])
+  requireUnique(mut m, 0, shared)
+  memory(mut m, 0x8b, 1, 0, -1, 8)
+  memory(mut m, 0x8b, 2, 0, -1, 16)
+  pair(mut m, 0x39, "cmpq", 1, 2)
+  condition(mut m, 3, shared)
+  save(mut m, step.result, 0)
+  mark(mut m, "__written" + step.result)
+end
+
 func writable(mut m: Machine, item: Instruction, write: Instruction)
   const shared = "__detach" + write.result
 
@@ -811,25 +852,14 @@ func writable(mut m: Machine, item: Instruction, write: Instruction)
 
     base = source
     failure = item.target
-  else if m.frame.slots.has?(write.args[2])
-    memory(mut m, 0x8b, 0, 4, -1, m.frame.slots[write.args[2]])
   else
-    const address = read(mut m, write.args[2], 0)
-
-    memory(mut m, 0x8b, 0, address, -1, 0)
+    loadList(mut m, write.args[2])
   end
 
   const index = read(mut m, write.args[3], 1)
 
   checkIndex(mut m, base, index, failure)
-  memory(mut m, 0x8b, 2, base, -1, 0)
-  bytesOf(mut m, [0x48, 0x83, 0xfa, 0x01])
-
-  if m.listing
-    line(mut m, "cmpq $1, %rdx")
-  end
-
-  condition(mut m, 5, shared)
+  requireUnique(mut m, base, shared)
   memory(mut m, 0x8d, 0, base, index, 32)
   save(mut m, write.result, 0)
   mark(mut m, "__written" + write.result)
@@ -1310,6 +1340,9 @@ export func x64(mut m: Machine, fn: Routine)
 
     if fused
       decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+    else if fn.source === "" && !fn.bounded && singleReservation?(fn.steps[i])
+      reserveOne(mut m, fn.steps[i])
+      mut shared.push(fn.steps[i])
     else if write || (fn.source === "" && !fn.bounded && dynamicWrite(fn.steps[i]))
       writable(mut m, fn.steps[i], fn.steps[after - 1])
       mut shared.push(fn.steps[after - 1])

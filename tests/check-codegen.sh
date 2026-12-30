@@ -153,6 +153,7 @@ for name in 'immortal?' 'privateUse?'; do
 done
 ./blast test tests/compiler/roots.blast
 ./blast test tests/compiler/frames.blast
+./blast test tests/compiler/slots.blast
 ./blast test tests/compiler/parse-integer.blast
 ./blast test tests/compiler/buffer-views.blast
 ./blast tests/compiler/buffer-views.blast > "$work/observed"

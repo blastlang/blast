@@ -322,7 +322,7 @@ Word rt_listDir(SITE, Word path) {
 
     Word text = bl_text(name, n);
 
-    push(HERE, WORD(&entries), text);
+    bl_push(HERE, WORD(&entries), text);
     bl_drop(text);
   }
 

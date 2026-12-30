@@ -116,7 +116,7 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
     Word *at = PTR(location);
     Word entry = bl_trace_frame(0, 0, row[2], at[0], at[1], at[2]);
 
-    push(0, 0, WORD(&frames), entry);
+    bl_push(0, 0, WORD(&frames), entry);
     bl_drop(entry);
     current = row[0];
     location = row[1];
@@ -157,12 +157,6 @@ Word rt_exit(SITE, Word code) {
   if ((UWord)code > 255) FAIL(23);
 
   _Exit((int)code);
-}
-
-Word bl_count(SITE, Word n) {
-  if (n < 0) FAIL(10);
-
-  return n;
 }
 
 static Word monotonic_nanos(void) {

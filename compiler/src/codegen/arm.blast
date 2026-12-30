@@ -8,7 +8,14 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 import "../ir/program" { Instruction, Routine }
 import "../ir/relations" { wordTest? }
 import "../ir/verify" { immediate }
-import "./allocation" { intrinsic, fuses, indexedWrite, dynamicWrite, wordTransform }
+import "./allocation" {
+  intrinsic,
+  fuses,
+  indexedWrite,
+  dynamicWrite,
+  singleReservation?,
+  wordTransform
+}
 import "./predicates" { accumulator, incoming, pairable }
 import "./division" { Division, division, smallDivisor }
 import "./invariants" { constants, productSpan }
@@ -748,8 +755,48 @@ func checkIndex(mut m: Machine, base: int, index: int, failure: text)
   condition(mut m, 2, failure)
 end
 
+func loadList(mut m: Machine, slot: text)
+  if m.frame.slots.has?(slot)
+    memory(mut m, true, 0, 31, m.frame.slots[slot])
+  else
+    const address = read(mut m, slot, 0)
+
+    memory(mut m, true, 0, address, 0)
+  end
+end
+
 // Match the runtime's acquire load of the owner count. Only a unique
 // buffer permits direct writes. The allocator still sees the slow call.
+func requireUnique(mut m: Machine, base: int, shared: text)
+  emit(mut m, 0xc8dffc11 + base * 32)
+  emit(mut m, 0xf100063f)
+
+  if m.listing
+    line(mut m, `ldar x17, [${reg(base)}]`)
+    line(mut m, "cmp x17, #1")
+  end
+
+  condition(mut m, 1, shared)
+end
+
+func reserveOne(mut m: Machine, step: Instruction)
+  const shared = "__detach" + step.result
+
+  loadList(mut m, step.args[0])
+  requireUnique(mut m, 0, shared)
+  memory(mut m, true, 16, 0, 8)
+  memory(mut m, true, 17, 0, 16)
+  emit(mut m, 0xeb11021f)
+
+  if m.listing
+    line(mut m, "cmp x16, x17")
+  end
+
+  condition(mut m, 2, shared)
+  save(mut m, step.result, 0)
+  mark(mut m, "__written" + step.result)
+end
+
 func writable(mut m: Machine, item: Instruction, write: Instruction)
   const shared = "__detach" + write.result
 
@@ -761,27 +808,15 @@ func writable(mut m: Machine, item: Instruction, write: Instruction)
 
     base = source
     failure = item.target
-  else if m.frame.slots.has?(write.args[2])
-    memory(mut m, true, 0, 31, m.frame.slots[write.args[2]])
   else
-    const address = read(mut m, write.args[2], 0)
-
-    memory(mut m, true, 0, address, 0)
+    loadList(mut m, write.args[2])
   end
 
   const index = read(mut m, write.args[3], 1)
   const dst = result(m, write.result)
 
   checkIndex(mut m, base, index, failure)
-  emit(mut m, 0xc8dffc11 + base * 32)
-  emit(mut m, 0xf100063f)
-
-  if m.listing
-    line(mut m, `ldar x17, [${reg(base)}]`)
-    line(mut m, "cmp x17, #1")
-  end
-
-  condition(mut m, 1, shared)
+  requireUnique(mut m, base, shared)
   plus(mut m, 16, base, 32, false)
   offset(mut m, dst, 16, index)
   save(mut m, write.result, dst)
@@ -1555,6 +1590,9 @@ export func arm64(mut m: Machine, fn: Routine)
       else
         decide(mut m, code, fn.steps[after - 1], next)
       end
+    else if fn.source === "" && !fn.bounded && singleReservation?(fn.steps[i])
+      reserveOne(mut m, fn.steps[i])
+      mut shared.push(fn.steps[i])
     else if write || (fn.source === "" && !fn.bounded && dynamicWrite(fn.steps[i]))
       writable(mut m, fn.steps[i], fn.steps[after - 1])
       mut shared.push(fn.steps[after - 1])

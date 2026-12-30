@@ -1,0 +1,159 @@
+import "std:perf" { bufferCopies, liveObjects, managedBytes }
+
+func reject(values: text[], index: int, edit: int): int[]
+  let items = values
+
+  const before = bufferCopies()
+
+  try
+    if edit === 0
+      mut items.setAt(index, "new")
+    else if edit === 1
+      mut items.dropLast()
+    else
+      items[index] = "new"
+    end
+
+    throw "expected an invalid position"
+  catch error when error.code === "BLAST_INDEX" && error.file === "slots.blast"
+    const copies = bufferCopies() - before
+
+    if items !== values
+      throw "invalid edit changed the list"
+    end
+
+    return [error.line, copies]
+  end
+end
+
+test "invalid edits leave a shared list untouched" do
+  const empty: text[] = []
+
+  expect(empty.first).toEqual(nil)
+  expect(empty.last).toEqual(nil)
+
+  expect(reject(empty, 0, 1)).toEqual([12, 0])
+
+  const items = ["one", "", "three"]
+
+  for index of [-9223372036854775808, -1, 3, 9223372036854775807]
+    expect(items.get(index)).toEqual(nil)
+
+    expect(reject(items, index, 0)).toEqual([10, 0])
+    expect(reject(items, index, 2)).toEqual([14, 0])
+  end
+
+  expect(items.get(0)).toEqual("one")
+  expect(items.get(1)).toEqual("")
+  expect(items.last).toEqual("three")
+end
+
+func exercise(n: int): text[][][]
+  let rows = [[text(n)], ["old"]]
+
+  const original = rows
+
+  mut rows.setAt(1, rows[0])
+  mut rows.push(rows[1])
+  mut rows.dropLast()
+  mut rows[0].setAt(0, rows[0][0])
+  mut rows[1].push("!")
+
+  return [original, rows]
+end
+
+test "nested edits keep their borrowed input alive and release removed items" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do |i|
+    const result = exercise(i)
+
+    expect(result[0]).toEqual([[text(i)], ["old"]])
+    expect(result[1]).toEqual([[text(i)], [text(i), "!"]])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func depth(n: int, count: int, index: int): int
+  if n > 0
+    return depth(n - 1, count, index)
+  end
+
+  let values: int[] = []
+
+  count.times do |i|
+    mut values.push(i)
+  end
+
+  mut values.setAt(index, 20)
+
+  const saved = values
+  const result = values[index]
+
+  mut values.dropLast()
+
+  return result + values.length + saved[index]
+end
+
+export func run(n: int, count: int, index: int): int
+  try
+    return depth(n, count, index)
+  catch error when error.code === "BLAST_COUNT"
+    return -10
+  catch error when error.code === "BLAST_INDEX"
+    return -20
+  catch error when error.code === "BLAST_DEPTH"
+    return -30
+  end
+end
+
+test "spare capacity still respects snapshots and every scalar kind" do
+  let ids: int[] = []
+  let flags: bool[] = []
+  let lengths: float[] = []
+
+  81.times do |i|
+    mut ids.push(i)
+    mut flags.push(false)
+    mut lengths.push(1.25f)
+  end
+
+  const saved = ids
+  const oldFlags = flags
+  const oldLengths = lengths
+
+  mut ids.push(-1)
+  mut flags.push(true)
+  mut lengths.push(-2.5f)
+
+  mut ids.setAt(0, 100)
+  mut flags.setAt(0, true)
+  mut lengths.setAt(0, 0.5f)
+
+  expect(saved.length).toEqual(81)
+  expect(saved.first).toEqual(0)
+  expect(saved.last).toEqual(80)
+  expect(oldFlags.first).toEqual(false)
+  expect(oldFlags.last).toEqual(false)
+  expect(oldLengths.first).toEqual(1.25f)
+  expect(oldLengths.last).toEqual(1.25f)
+  expect(ids.first).toEqual(100)
+  expect(ids.last).toEqual(-1)
+  expect(flags.first).toEqual(true)
+  expect(flags.last).toEqual(true)
+  expect(lengths.first).toEqual(0.5f)
+  expect(lengths.last).toEqual(-2.5f)
+end
+
+test "list operations and repetition keep the caller's last frame" do
+  expect(run(253, 0, 0)).toEqual(-20)
+  expect(run(253, 3, 2)).toEqual(42)
+  expect(run(253, 3, -1)).toEqual(-20)
+  expect(run(253, 3, 3)).toEqual(-20)
+  expect(run(253, -1, 0)).toEqual(-10)
+  expect(run(253, -9223372036854775808, 0)).toEqual(-10)
+  expect(run(254, 3, 2)).toEqual(-30)
+end

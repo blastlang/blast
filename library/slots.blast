@@ -1,0 +1,112 @@
+import "std:internal" {
+  readWord, writeWord, wordAddress, nextWord, previousWord, wordBelow,
+  callerFailure, reserveWords, retainWord, releaseWord
+}
+
+// The four header words are owners, length, capacity and layout.
+export func bl_data(value: int): int
+  return wordAddress(value, 4)
+end
+
+export func bl_len(value: int): int
+  return readWord(value, 1)
+end
+
+export func bl_slot(value: int, index: int): int
+  return wordAddress(bl_data(value), index)
+end
+
+export func bl_get(value: int, index: int): int
+  return readWord(bl_data(value), index)
+end
+
+export func bl_put(value: int, index: int, item: int): int
+  writeWord(bl_data(value), index, item)
+
+  return 0
+end
+
+// An unsigned comparison rejects negative indices and the past-the-end
+// index together. The empty list's last index wraps to an absent slot.
+export func bl_find_index(list: int, index: int): int
+  if !wordBelow(index, bl_len(list))
+    return 0
+  end
+
+  return bl_slot(list, index)
+end
+
+export func bl_last(list: int): int
+  return bl_find_index(list, previousWord(bl_len(list)))
+end
+
+export func bl_at(list: int, index: int): int
+  if !wordBelow(index, bl_len(list))
+    return callerFailure(1)
+  end
+
+  return bl_get(list, index)
+end
+
+export func bl_writable_at(address: int, index: int): int
+  // Check before detaching a shared list.
+  if !wordBelow(index, bl_len(readWord(address, 0)))
+    return callerFailure(1)
+  end
+
+  return bl_slot(reserveWords(address, 0), index)
+end
+
+export func bl_count(count: int): int
+  if count < 0
+    return callerFailure(10)
+  end
+
+  return count
+end
+
+export func bl_append_item(list: int, item: int): int
+  if readWord(list, 3) === 1
+    retainWord(item)
+  end
+
+  const index = bl_len(list)
+
+  bl_put(list, index, item)
+  writeWord(list, 1, nextWord(index))
+
+  return 0
+end
+
+export func bl_push(address: int, item: int): int
+  return bl_append_item(reserveWords(address, 1), item)
+end
+
+export func bl_set_at(address: int, index: int, item: int): int
+  const slot = bl_writable_at(address, index)
+  const list = readWord(address, 0)
+
+  if readWord(list, 3) === 1
+    // The incoming item may be borrowed from the outgoing one.
+    retainWord(item)
+    releaseWord(readWord(slot, 0))
+  end
+
+  writeWord(slot, 0, item)
+
+  return 0
+end
+
+export func bl_drop_last(address: int): int
+  const index = previousWord(bl_len(readWord(address, 0)))
+  const slot = bl_writable_at(address, index)
+  const list = readWord(address, 0)
+
+  writeWord(list, 1, index)
+
+  if readWord(list, 3) === 1
+    releaseWord(readWord(slot, 0))
+  end
+
+  return 0
+end

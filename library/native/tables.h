@@ -165,10 +165,10 @@ static void insert_row(Word table, Word position, Word key, Word item) {
   Word limit = grow ? capacity : capacity / 2;
   UWord spare = (UWord)((limit < 8 ? 8 : limit) - count);
 
-  append_item(reserve_with_spare(bl_slot(table, 0), 1, spare), key);
+  bl_append_item(reserve_with_spare(bl_slot(table, 0), 1, spare), key);
 
   if (bl_get(table, 1)) {
-    append_item(reserve_with_spare(bl_slot(table, 1), 1, spare), item);
+    bl_append_item(reserve_with_spare(bl_slot(table, 1), 1, spare), item);
   }
 
   if (grow) reindex(table);
@@ -212,7 +212,7 @@ Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
     if (literal) FAIL(30);
     if (bl_get(bl_get(original, 1), row - 1) == item) return 0;
 
-    return setAt(HERE, bl_slot(bl_reserve(address, 0), 1), row - 1, item);
+    return bl_set_at(HERE, bl_slot(bl_reserve(address, 0), 1), row - 1, item);
   }
 
   // A snapshot may detach here. The bucket number stays stable.
