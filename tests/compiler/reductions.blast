@@ -1,0 +1,190 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func total<T, A>(rows: T[], seed: A, combine: (A, T) => A): A
+  return rows.reduce(seed, combine)
+end
+
+func digits(n: int, digit: int): int
+  return n * 10 + digit
+end
+
+func line(output: text, value: int, name: text): text
+  return output + `${name}=${value}.`
+end
+
+func label(output: text, value: int): text
+  return output + text(value)
+end
+
+test "reduce starts from one typed value and visits each item in order" do
+  const values = [3, 0, 7]
+  const blank: int[] = []
+  const names = ["z": 8, "a": 0, "m": 3]
+
+  expect(values.reduce(2) { |n, d| n * 10 + d }).toEqual(2307)
+  expect(values.reduce(2, digits)).toEqual(2307)
+  expect(values.reduce(2, { |n, d| n * 10 + d })).toEqual(2307)
+  expect(values.reduce(2, { |n: int, d: int| n * 10 + d })).toEqual(2307)
+  expect(values.reduce(combine: digits, initial: 2)).toEqual(2307)
+  expect(values.reduce(initial: 2) { |n, d| n * 10 + d }).toEqual(2307)
+  expect(total(values, "#", label)).toEqual("#307")
+  expect(total(values, 2, digits)).toEqual(2307)
+  expect(blank.reduce(7, digits)).toEqual(7)
+  expect((3..1).reduce(7) { |n, i| n + 1 }).toEqual(7)
+  expect(names.reduce("", line)).toEqual("z=8.a=0.m=3.")
+  expect(names.reduce("", { |a, n, k| a + k })).toEqual("zam")
+  expect(names.reduce(1) { |acc, n, key| acc + key.length + n }).toEqual(15)
+  expect([3: 9, 4: 2].reduce(0) { |a, n, id| a + n * id }).toEqual(35)
+  expect((2..5).reduce(1) { |acc, n| acc * n }).toEqual(120)
+  expect((2..5).reduce(0) { |acc, n, i| acc + n * i }).toEqual(26)
+  expect(values.reduce(0, { |a, n, i| a + n * i })).toEqual(14)
+  expect([[3], [0, 7]].reduce(2) { |a, row| row.reduce(a, digits) }).toEqual(2307)
+end
+
+test "the result can differ from the input and the initial value can be missing" do
+  const rows = [[1], [2, 3]]
+  const last: int[] = rows.reduce([]) { |acc, values| values }
+  const optional: int? = [0, 1].reduce(nil) { |a, n| (a ?? 3) + n }
+  const empty: int[] = []
+  const absent: int? = empty.reduce(nil) { |a, n| n }
+  const promoted: int? = [4, 2].reduce(0) { |acc, n| acc + n }
+  const maybe: int[]? = nil
+  const prices = [2.50, 3.50]
+  const initial: int? = nil
+
+  expect(last).toEqual([2, 3])
+  expect(optional).toEqual(4)
+  expect(absent).toEqual(nil)
+  expect(promoted).toEqual(6)
+  expect(maybe?.reduce(1) { |acc, n| acc + n }).toEqual(nil)
+  expect(prices.reduce(10.0) { |balance, price| balance - price }).toEqual(4.0)
+  expect([1, 2, 3].reduce(initial) { |a, n| n === 3 ? nil : n }).toEqual(nil)
+end
+
+type Branch
+  value: int
+  children: Branch[] = []
+end
+
+func tree(): Branch
+  return Branch(value: 1, children: [Branch(value: 2, children: [Branch(value: 3)])])
+end
+
+func keepChild(): int
+  const leaf = [0, 0].reduce(tree()) { |parent, index| parent.children[index] }
+
+  return leaf.value
+end
+
+func captured(): () => int
+  const initial: () => int = { || 5 }
+
+  return (1..3).reduce(initial) { |prior, n| { || prior() + n } }
+end
+
+test "a step may return the accumulator, one of its children or a closure over it" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    expect(keepChild()).toEqual(3)
+
+    const result = captured()
+
+    expect(result()).toEqual(11)
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+
+  let original = ["start"]
+  let result = [1, 2, 3].reduce(original) { |prior, value| prior }
+
+  mut result.push("end")
+  mut original.push("source")
+
+  expect(result).toEqual(["start", "end"])
+  expect(original).toEqual(["start", "source"])
+end
+
+func stopEarly(a: text, n: int): text
+  if n === 4
+    throw "stopped after " + a
+  end
+
+  return a + text(n)
+end
+
+func run(input: int[]): text
+  try
+    return input.reduce(text(9), stopEarly)
+  catch error
+    return error.message
+  end
+end
+
+test "errors release partial results, inputs and function captures" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    expect(run([1, 2, 3, 4, 5])).toEqual("stopped after 9123")
+    expect(run([1, 2, 3])).toEqual("9123")
+
+    const last = "end"
+
+    try
+      const result = (1..7).reduce(last, { |s, n| stopEarly(s + last, n) })
+
+      print(result)
+      expect(true).toEqual(false)
+    catch error
+      expect(error.message).toEqual("stopped after endend1end2end3end")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func unavailable(): (text, int) => text
+  throw "missing callback"
+end
+
+test "failure preparing the callback releases the seed without entering the block" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do |i|
+    try
+      print([i].reduce("prefix" + text(i), unavailable()))
+      expect(true).toEqual(false)
+    catch error
+      expect(error.message).toEqual("missing callback")
+    end
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "a scalar reduction does not build an intermediate collection" do
+  const input = 1..100_000
+  const before = heapAllocs()
+  const sum = input.reduce(0) { |a, n| a + n }
+  const after = heapAllocs()
+
+  expect(sum).toEqual(5_000_050_000)
+  expect(after - before).toEqual(0)
+
+  const high = 9223372036854775807
+
+  expect((high - 1..high).reduce(1) { |acc, n, i| acc + i }).toEqual(2)
+
+  try
+    print([high, 1].reduce(0) { |acc, n| acc + n })
+    expect(true).toEqual(false)
+  catch error
+    expect(error.code).toEqual("BLAST_OVERFLOW")
+  end
+end

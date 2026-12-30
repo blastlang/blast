@@ -538,6 +538,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.compact` | Drop missing entries from a list or table of optional values. A table keeps its remaining keys. |
 | `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
 | `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
+| `items.reduce(start) { \|total, x\| nextValue }` | [Combine items in order](#reducing-a-collection). The result has the starting value's type. |
 | `items.min`, `items.max` | Smallest or largest [ordered value](#ordered-values), or `nil`. A range can answer directly from its endpoints. |
 | `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest ordered key, or `nil` for an empty collection. |
 | `items.sort`, `items.sortBy { \|x\| x.price }` | Order by value or by a key. [Ties keep their input order](#stable-sorting). |
@@ -568,6 +569,26 @@ The [invoice example](../examples/invoices.blast) groups records, then uses `map
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+### Reducing a collection
+
+```blast
+const digits = [3, 0, 7]
+const number = digits.reduce(2) { |n, digit| n * 10 + digit }
+
+print(number)
+
+const sales = ["tea": 3, "coffee": 2]
+const receipt = sales.reduce("") { |s, count, name| s + name + " × " + text(count) + "\n" }
+
+print(receipt)
+```
+
+The first step combines `2` and `3` to get `23`. The next two steps give `230` and `2307`. Each step receives the previous result, then the next item. The optional third input is a zero-based index for lists and ranges, or the original key for tables. The receipt lists tea before coffee.
+
+Use `.sum` for a sum. Use `.reduce` when the next step needs the previous result. The starting value can have a different type from the items. Every step must return its type. On empty input, the starting value is the result, and the block never runs. A thrown error stops the reduction.
+
+You can reuse a function as in `digits.reduce(2, appendDigit)` or name the arguments as in `digits.reduce(initial: 2, combine: appendDigit)`. Give an untyped `nil` or `[]` a type through a variable or a result annotation. The [reduction tests](../tests/compiler/reductions.blast) include nested collections and captured values.
 
 ### Stable sorting
 

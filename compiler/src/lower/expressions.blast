@@ -630,6 +630,11 @@ func resultHint(s: State, hint: text): text
 
   let i = afterGroup(tokens, s.src.cursor.pos)
 
+  if open === "(" && s.src.cursor.pos > 0 && tokens[s.src.cursor.pos - 1].raw === "reduce" &&
+    i >= 0 && tokens[i].raw === "{"
+    i = afterGroup(tokens, i)
+  end
+
   // A sort preserves the shape of a collection literal. Look past its
   // options and key block, stopping before any shape-changing query.
   if open === "[" && element(payload(hint)) !== ""
@@ -1765,6 +1770,10 @@ end
 func blockNames(mut s: State, mut item: Token, mut key: Token)
   need(mut s.src.cursor, "{")
   need(mut s.src.cursor, "|")
+  blockParameters(mut s, mut item, mut key)
+end
+
+func blockParameters(mut s: State, mut item: Token, mut key: Token)
   identifier(s.src.cursor)
 
   item = token(s.src.cursor)
@@ -2019,7 +2028,7 @@ func enumMember(mut s: State, head: Token, base: int, hint: text)
   newCase(mut s, index, member)
 end
 
-func closure(mut s: State, at: Token, hint: text, deferred: bool)
+func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
   const kind = payload(hint)
   const inferred = callable(kind)
   const name = s.prefix + "block" + text(s.serial)
@@ -2040,6 +2049,8 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool)
 
   need(mut s.src.cursor, "{")
 
+  const required = types.length
+
   if deferred && (peek(s.src.cursor) === "|" || peek(s.src.cursor) === "}")
     complain(
       token(s.src.cursor),
@@ -2054,6 +2065,10 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool)
 
     while peek(s.src.cursor) !== "|"
       const input = token(s.src.cursor)
+
+      if extra !== "" && names.length === required
+        mut types.push(extra)
+      end
 
       identifier(s.src.cursor)
       advance(mut s.src.cursor)
@@ -2927,6 +2942,185 @@ func sortValues(mut s: State, at: Token, base: Value, computed: Value, descendin
   sendCall(mut s, at, target(s, index), decl.modes, decl.result, mut values)
 end
 
+func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
+  const example = ".reduce(0) { |total, n| total + n }"
+  const missing = "BLAST_QUERY Start reduce with a value, as in " + example + "."
+
+  if peek(s.src.cursor) !== "("
+    complain(at, missing)
+  end
+
+  const expected = resultHint(s, hint)
+  const names = ["initial", "combine"]
+  const tokens = s.src.cursor.tokens
+
+  let values = [value("", ""), value("", "")]
+  let labelled = false
+  let position = 0
+
+  advance(mut s.src.cursor)
+
+  while peek(s.src.cursor) !== ")"
+    const label = token(s.src.cursor)
+
+    let i = position
+
+    if label.kind === "name" && tokens[s.src.cursor.pos + 1].raw === ":"
+      const index = parameterIndex(mut s, at, label, -1, names)
+
+      i = index
+      labelled = true
+
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+    else if labelled
+      complain(label, "BLAST_ARGUMENT Put positional arguments before named arguments.")
+    else if i > 1
+      complain(label, "BLAST_ARGUMENT Too many arguments to reduce.")
+    end
+
+    reserveInput(mut values, i, label, names[i])
+
+    const start = token(s.src.cursor)
+
+    if start.raw === "," || start.raw === ")"
+      complain(at, missing)
+    end
+
+    const pos = s.src.cursor.pos
+    const after = start.raw === "(" ? afterGroup(tokens, pos) : pos + 1
+
+    if after >= 0 && after < tokens.length && tokens[after].raw === "=>"
+      complain(
+        start,
+        "BLAST_QUERY Put the initial value first and use a block, as in " + example + "."
+      )
+    end
+
+    if i === 0
+      // A typed result can supply the element type of an empty collection
+      // or a missing initial value. Keep concrete seeds unboxed.
+      parseExpression(mut s, 1, expected)
+
+      if s.result.kind === "nil"
+        promote(mut s, expected)
+      end
+
+      if s.result.kind === "nil" || s.result.kind === "void"
+        complain(start, "BLAST_QUERY Give reduce a typed initial value.")
+      end
+    else if start.raw === "{" && values[0].kind !== ""
+      const seed = values[0].kind
+      const item = source === "Range" ? "int" : element(source)
+      const key = keyType(source)
+
+      closure(mut s, start, signature([seed, item], seed), false, key === "" ? "int" : key)
+    else
+      expression(mut s, 1, "")
+
+      if !callable(s.result.kind)
+        complain(at, "BLAST_QUERY Pass a function after the initial value or give reduce a block.")
+      end
+    end
+
+    values[i] = s.result
+    position += 1
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  need(mut s.src.cursor, ")")
+
+  if values[0].kind === ""
+    complain(at, missing)
+  end
+
+  return values
+end
+
+func reduction(mut s: State, at: Token, base: Value, hint: text)
+  const inputs = reductionInputs(mut s, at, base.kind, hint)
+  const initial = inputs[0]
+  const fn = inputs[1]
+
+  let q = queryState("reduce", text(s.serial), base, at)
+  let item = at
+  let key = at
+
+  s.serial += 1
+  q.initial = initial
+  item.raw = ""
+  key.raw = ""
+
+  if fn.kind === ""
+    if peek(s.src.cursor) !== "{"
+      complain(at, "BLAST_QUERY Give reduce a block or pass a function after the initial value.")
+    end
+
+    need(mut s.src.cursor, "{")
+    need(mut s.src.cursor, "|")
+    identifier(s.src.cursor)
+
+    const accumulator = token(s.src.cursor)
+
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== ","
+      complain(
+        at,
+        "BLAST_QUERY A reduce block takes the accumulator, the item and optionally its index or key."
+      )
+    end
+
+    advance(mut s.src.cursor)
+    blockParameters(mut s, mut item, mut key)
+    openQuery(mut s, mut q, item, key)
+    bind(mut s, accumulator, accumulator.raw, initial.kind, false, false, q.result)
+    expression(mut s, 1, initial.kind)
+    need(mut s.src.cursor, "}")
+  else
+    if peek(s.src.cursor) === "{"
+      complain(at, "BLAST_QUERY Supply either a reduce function or a block.")
+    end
+
+    const contract = typeInputs(fn.kind)
+
+    if contract.length !== 3 && contract.length !== 4
+      complain(
+        at,
+        "BLAST_FUNCTION A reduce function takes the accumulator, the item and optionally its index or key."
+      )
+    end
+
+    if contract.length === 4
+      key.raw = "#key" + q.tag
+    end
+
+    openQuery(mut s, mut q, item, key)
+    requireType(at, initial.kind, contract[0])
+    requireType(at, s.result.kind, contract[1])
+    requireType(at, contract[contract.length - 1], initial.kind)
+    instruction(mut s, "load", [q.result])
+
+    let args = [value(initial.kind, s.reg), s.result]
+
+    if contract.length === 4
+      const binding = s.locals[s.locals.length - 1]
+
+      requireType(at, binding.kind, contract[2])
+      instruction(mut s, "load", [binding.slot])
+      mut args.push(value(binding.kind, s.reg))
+    end
+
+    invokeFunction(mut s, at, value(fn.kind, fn.code), args, initial.kind)
+  end
+
+  closeQuery(mut s, q)
+  drop(mut s, fn)
+end
+
 func query(mut s: State, base: Value, hint: text)
   advance(mut s.src.cursor)
 
@@ -2934,6 +3128,12 @@ func query(mut s: State, base: Value, hint: text)
   const sorting = at.raw === "sortBy"
 
   advance(mut s.src.cursor)
+
+  if at.raw === "reduce"
+    reduction(mut s, at, base, hint)
+
+    return
+  end
 
   let descending = value("bool", "0")
 

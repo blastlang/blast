@@ -5,7 +5,7 @@ import "../check/parameters" { opaque, ordered, requireOrdered }
 import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
-  take, watchSlot, forget, State, Value, value, produced, requireType, bind, site, slot, invoke, effect,
+  take, watchSlot, forget, State, Value, value, produced, requireType, bind, site, slot, invoke, effect, releaseAt,
   op, store, branchTo, jump, mark, keep, drop, restore
 }
 import "./optional" { present, unwrap }
@@ -19,6 +19,7 @@ export type Query
   source: Value
   walk: Walk
   at: Token
+  initial: Value? = nil
   result: text = ""
   size: text = ""
   score: text = ""
@@ -363,7 +364,10 @@ end
 // The body determines the output type. Put initialization in a separate
 // block so an empty input still produces the correctly typed identity.
 func initialize(mut s: State, q: Query, kind: text)
-  if q.name === "map" && q.source.kind === "Range"
+  if const initial = q.initial
+    keep(mut s, initial)
+    store(mut s, q.result, initial.code)
+  else if q.name === "map" && q.source.kind === "Range"
     const layout = managed(element(kind)) ? "1" : "0"
 
     invoke(mut s, "bl_map_range", [layout, q.walk.first, q.walk.stop, q.walk.inclusive])
@@ -395,7 +399,20 @@ export func closeQuery(mut s: State, q: Query)
 
   site(mut s, q.at)
 
-  if q.score !== ""
+  if const initial = q.initial
+    kind = initial.kind
+
+    requireType(q.at, item.kind, kind)
+    // A step may keep its accumulator or return one of its children.
+    // Secure that reference before releasing the previous value.
+    keep(mut s, item)
+
+    if managed(kind)
+      releaseAt(mut s, q.result)
+    end
+
+    store(mut s, q.result, item.code)
+  else if q.score !== ""
     kind = maybe(itemKind(q.source.kind))
 
     bestItem(mut s, q, item)

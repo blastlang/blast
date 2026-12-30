@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test tests/compiler/reductions.blast
 ./blast test tests/compiler/sorting.blast
 
 # Change only the private sorting module. Each variant must compile, run

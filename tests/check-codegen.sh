@@ -71,6 +71,16 @@ ice
 [-1,9223372036854775807,-131072,-9223372036854775808,1]
 ["-1/-1","4294967295/-4294967296","1/-9223372036854775808","The bit shift count is out of range.","The bit shift count is out of range."]
 Use a shift count from 0 through 63.
+choose
+start
+3
+4
+235
+start
+choose
+2
+x4a2
+42
 {"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
 [11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
