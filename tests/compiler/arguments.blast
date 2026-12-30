@@ -1,5 +1,9 @@
+import "std:bytes" { fromText, pack }
+import "std:bits" { shiftLeft }
 import "std:json" { parseJSON }
+import "std:math" { clamp as limit, min, pow, quotient }
 import "std:perf" { liveObjects, managedBytes }
+import "std:text" { findText, replaceAll }
 
 import "./argument-data" join, { Layout, Options, describe, read as load }
 
@@ -33,6 +37,48 @@ end
 
 func reject(label: text): text
   throw label
+end
+
+test "named standard arguments agree with positional calls and the receiver" do
+  const input = fromText(text: "Blast")
+
+  expect(input.slice(stop: 4, start: 1).text()).toEqual("las")
+  expect(pack(values: [1, 2, 3]).u16LE(offset: 1)).toEqual(770)
+  expect(shiftLeft(bits: 3, value: 5)).toEqual(40)
+  expect(findText(start: 2, needle: "b", text: "aba b")).toEqual(4)
+  expect(replaceAll("aba", with: "x", pattern: "a")).toEqual("xbx")
+  expect("aba".replaceAll("a", with: "x")).toEqual("xbx")
+  expect("a/b/c".split(separator: "/").join(separator: ".")).toEqual("a.b.c")
+  expect((1..4).get(index: 2) ?? -1).toEqual(3)
+  expect((1..4).contains?(value: 5)).toEqual(false)
+  expect(parseJSON<int>(source: "42")).toEqual(42)
+end
+
+test "a named numeric argument can come first without losing its type" do
+  expect(limit(105, max: 100, min: 0)).toEqual(100)
+  expect(limit(max: 2.s, value: 500.ms, min: 100.ms)).toEqual(500.ms)
+  expect(limit(min: 0.05, max: 2.35, value: 0.01)).toEqual(0.05)
+  expect(min(right: 4.5f, left: 7f)).toEqual(4.5f)
+  expect(pow(exponent: 3f, base: 2f)).toEqual(8f)
+  expect(quotient(divisor: 5.ms, value: 1.s)).toEqual(200)
+end
+
+test "named native inputs fail in written order and drop earlier values" do
+  const before = liveObjects()
+
+  try
+    const changed = replaceAll(
+      with: "x".repeat(3),
+      pattern: reject("pattern"),
+      text: reject("source")
+    )
+
+    expect(changed).toEqual("unexpected")
+  catch error
+    expect(error.message).toEqual("pattern")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
 end
 
 func failure(): text

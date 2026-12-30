@@ -4,23 +4,25 @@ import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./builder" { State, Value, value }
 import "./records" { defaultValue }
 
-export func parameterIndex(mut s: State, fn: Token, label: Token, index: int): int
-  if index < 0
+export func parameterIndex(mut s: State, fn: Token, label: Token, index: int, native: text[]?): int
+  if index < 0 && native.nil?
     complain(label, "BLAST_ARGUMENT This call takes positional arguments.")
   end
 
-  const decl = s.decls[index]
-  const slot = indexOf(decl.names, label.raw)
+  const names = native ?? s.decls[index].names
+  const slot = indexOf(names, label.raw)
 
   if slot < 0 || label.raw === "this"
     misspelled(
       label, "BLAST_ARGUMENT",
       "No parameter named " + label.raw + " in " + fn.raw + ".",
-      decl.names.select { |name| name !== "this" }
+      names.select { |name| name !== "this" }
     )
   end
 
-  if s.options.indexed
+  if index >= 0 && s.options.indexed
+    const decl = s.decls[index]
+
     mut s.references.push(variable(label, decl.sites[slot], decl.types[slot]))
   end
 
@@ -40,21 +42,21 @@ export func reserveInput(mut values: Value[], i: int, at: Token, name: text)
 end
 
 export func completeInputs(
-  mut s: State, t: Token, index: int, mut values: Value[], inferTypes: bool
+  mut s: State, t: Token, index: int, mut values: Value[], inferTypes: bool, native: text[]?
 )
-  if index < 0
+  if index < 0 && native.nil?
     complain(t, "Wrong number of arguments to " + t.raw + ".")
   end
 
-  const decl = s.decls[index]
+  const names = native ?? s.decls[index].names
 
-  for i in decl.names
+  for i in names
     if i < values.length && values[i].kind !== ""
       continue
     end
 
-    if i >= decl.defaults.length || decl.defaults[i].nil?
-      complain(t, "BLAST_ARGUMENT Missing argument " + decl.names[i] + " calling " + t.raw + ".")
+    if index < 0 || i >= s.decls[index].defaults.length || s.decls[index].defaults[i].nil?
+      complain(t, "BLAST_ARGUMENT Missing argument " + names[i] + " calling " + t.raw + ".")
     end
 
     if values.length === i
@@ -63,6 +65,8 @@ export func completeInputs(
 
     // The storage layout of [] depends on the inferred element type.
     if !inferTypes
+      const decl = s.decls[index]
+
       defaultValue(mut s, decl.types[i], decl.defaults[i])
 
       values[i] = s.result

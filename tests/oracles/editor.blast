@@ -790,6 +790,56 @@ func checkConstants(rows: JSON[], main: text, people: text)
   finished(rows[16])
 end
 
+func standardCalls(main: text)
+  const source = `import "std:math" { clamp as fit }
+import "std:json" { parseJSON }
+
+const measured = fit(104, max: 100, min: 0)
+const name = "abc".replaceAll(with: "e", pattern: "a")
+const total = parseJSON<int>(source: "42")`
+
+  start(true)
+  completeAt(main, 1, `import "std:math" { cla }`, 0, 23)
+  change(main, 2, [{text: source}])
+  hover(3, main, 0, 21)
+  hover(4, main, 0, 30)
+  hover(5, main, 3, 17)
+  hover(6, main, 3, 27)
+  hover(7, main, 4, 20)
+  hover(8, main, 4, 31)
+  hover(9, main, 5, 30)
+  locate(10, main, 3, 17)
+  close(main)
+  done()
+end
+
+func checkStandardCalls(rows: JSON[], main: text)
+  require(rows.length === 14, "Unexpected number of standard call replies.")
+  initialized(rows[0])
+
+  const choices = result(rows[2], 2)
+  const inputs = "(value: number, min: number, max: number): number"
+  const named = "func clamp" + inputs
+  const alias = "func fit" + inputs
+  const method = "func replaceAll(pattern: text, with: text): text"
+
+  require(labels(choices) === ["clamp"], "Expected the clamp import.")
+  require(choices[0].detail.text() === named, "Missing labels in the import list.")
+  diagnostics(rows[3], main, 2, 0)
+
+  const expected = [named, alias, alias, "max: int", method, "with: text", "source: text"]
+
+  for i in expected
+    const item = result(rows[i + 4], i + 3)
+
+    require(item.contents.value.text() === expected[i], "Expected " + expected[i] + ".")
+  end
+
+  require(result(rows[11], 10).null?, "A native function has no Blast definition.")
+  diagnostics(rows[12], main, 2, 0)
+  finished(rows[13])
+end
+
 func checkChunks()
   let failures = 0
 
@@ -821,12 +871,19 @@ else if args[1] === "project" ||
   args[1] === "files" ||
   args[1] === "imports" ||
   args[1] === "constants" ||
+  args[1] === "standard" ||
   args[1] === "drafts"
   const root = "file://" + args[2].split("/").map(encodeComponent).join("/")
   const main = root + "/app.blast"
   const people = root + "/people.blast"
 
-  if args[1] === "constants"
+  if args[1] === "standard"
+    if args[0] === "send"
+      standardCalls(main)
+    else
+      checkStandardCalls(replies(), main)
+    end
+  else if args[1] === "constants"
     if args[0] === "send"
       constants(main, people)
     else

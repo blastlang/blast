@@ -1,0 +1,48 @@
+import "../syntax/lexer" { scan }
+import "./builtins" { primitive, standardDetail, standardInputs, standardSignatures }
+
+test "every public runtime input has one distinct usable label" do
+  for signature of standardSignatures
+    const row = signature.split("|")
+    const inputs = standardInputs(row)
+
+    expect(primitive(row[0])).toEqual(row)
+    expect(inputs.types.length).toEqual(row.length - 3)
+
+    if row[0].startsWith?("std:internal::")
+      expect(inputs.names.length).toEqual(0)
+
+      continue
+    end
+
+    expect(inputs.names.length).toEqual(inputs.types.length)
+
+    let seen: text[] = []
+
+    for i in inputs.names
+      const name = inputs.names[i]
+      const tokens = scan(name, "field.blast")
+
+      expect(tokens.length).toEqual(2)
+      expect(tokens[0].kind).toEqual("name")
+      expect(tokens[0].raw).toEqual(name)
+      expect(name === "this").toEqual(false)
+      expect(seen.contains?(name)).toEqual(false)
+      expect(inputs.types[i].empty?).toEqual(false)
+
+      mut seen.push(name)
+    end
+  end
+end
+
+test "editor signatures retain labels, omit receivers and hide private runtime names" do
+  const replace = standardInputs(primitive("std:text::replaceAll"), receiver: true)
+  const quotient = standardInputs(primitive("std:math::quotient"))
+
+  expect(replace.names).toEqual(["this", "pattern", "with"])
+  expect(replace.types).toEqual(["text", "text", "text"])
+  expect(standardDetail("replaceAll", replace, "text")).toEqual("func replaceAll(pattern: text, with: text): text")
+  expect(quotient.names).toEqual(["value", "divisor"])
+  expect(quotient.types).toEqual(["#exact", "#exact"])
+  expect(standardInputs(primitive("std:internal::streamClose")).types).toEqual(["std:internal::FileCursor"])
+end

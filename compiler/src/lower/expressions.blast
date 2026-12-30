@@ -1,6 +1,6 @@
 import "std:text" { startsWith, endsWith }
 
-import "../check/builtins" { primitive, readerLevel }
+import "../check/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../check/collections" { checkContainer, checkKey, element, keyType, tableType }
 import "../check/inference" {
   blockHint,
@@ -31,7 +31,7 @@ import "../check/parameters" {
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
 import "../check/presence" { Presence, given, inverted, combined }
-import "../check/references" { declaration, member as propertyUse, variable }
+import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample }
 import "../check/numbers" { exact, literalRatio }
 import "../check/symbols" {
@@ -289,9 +289,11 @@ func callInputs(
   mut values: Value[],
   params: Parameters?,
   hints: text[],
-  mut solved: text[]
+  mut solved: text[],
+  native: text[]? = nil
 )
   let writes: text[] = []
+  let number = ""
 
   if receiver.kind !== ""
     mut values.push(receiver)
@@ -314,7 +316,7 @@ func callInputs(
         complain(t, "BLAST_PREDICATE Supply arguments to " + t.raw + " in parentheses.")
       end
 
-      completeInputs(mut s, t, index, mut values, params !== nil)
+      completeInputs(mut s, t, index, mut values, params !== nil, native)
     end
 
     return
@@ -350,7 +352,7 @@ func callInputs(
 
       reserveInput(mut values, i, at, s.decls[index].names[i])
     else if labelled
-      const position = parameterIndex(mut s, t, at, index)
+      const position = parameterIndex(mut s, t, at, index, native)
 
       i = position
       placed = true
@@ -402,7 +404,9 @@ func callInputs(
       else if s.result.kind !== "nil"
         requireType(checkAt, s.result.kind, types[i])
       end
-    else if (types[i] === "#number" || types[i] === "#exact") && i === 0
+    else if (types[i] === "#number" || types[i] === "#exact") && number === ""
+      // The first argument written supplies the numeric type. A named
+      // limit can precede the value it constrains.
       expression(mut s, 1, "")
 
       const kind = s.result.kind
@@ -417,12 +421,18 @@ func callInputs(
           "BLAST_TYPE Expected an int, float, decimal or quantity. Got " + typeName(kind) + "."
         )
       end
+
+      number = kind
     else
       const same = types[i] === "#number" || types[i] === "#exact"
-      const expected = same ? values[0].kind : types[i]
+      const expected = same ? number : types[i]
 
       expression(mut s, 1, expected)
       requireType(checkAt, s.result.kind, expected)
+    end
+
+    if labelled && index < 0 && s.options.indexed
+      mut s.references.push(variable(at, nil, s.result.kind))
     end
 
     if exclusive
@@ -455,7 +465,7 @@ func callInputs(
   end
 
   if placed || values.length !== types.length
-    completeInputs(mut s, t, index, mut values, params !== nil)
+    completeInputs(mut s, t, index, mut values, params !== nil, native)
   end
 
   if !trailing
@@ -471,12 +481,13 @@ func arguments(
   types: text[],
   modes: bool[],
   result: text,
-  receiver: Value
+  receiver: Value,
+  native: text[]? = nil
 )
   let values: Value[] = []
   let solved: text[] = []
 
-  callInputs(mut s, t, index, types, modes, receiver, mut values, nil, [], mut solved)
+  callInputs(mut s, t, index, types, modes, receiver, mut values, nil, [], mut solved, native)
   sendCall(mut s, t, callee, modes, result, mut values)
 end
 
@@ -679,19 +690,21 @@ func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value)
     complain(t, "BLAST_PROVIDER Unsupported standard function.")
   end
 
-  let types: text[] = []
-  let modes: bool[] = []
+  const inputs = standardInputs(row, receiver.kind !== "")
+  const modes = inputs.types.map { |kind| false }
+  const names = inputs.names.empty? ? nil : inputs.names
 
-  for (let i = 3; i < row.length; i += 1)
-    mut types.push(row[i])
-    mut modes.push(false)
+  if s.options.indexed
+    const detail = standardDetail(t.raw, inputs, row[2])
+
+    mut s.references.push(Reference(at: t, target: nil, detail))
   end
 
   if receiver.kind !== ""
-    requireType(t, receiver.kind, types[0])
+    requireType(t, receiver.kind, inputs.types[0])
   end
 
-  arguments(mut s, t, -1, row[1], types, modes, row[2], receiver)
+  arguments(mut s, t, -1, row[1], inputs.types, modes, row[2], receiver, names)
 end
 
 // A bare field reads the binding with the same name. Leave that token for
@@ -2912,8 +2925,9 @@ func rangeMember(mut s: State, base: Value)
   if name === "get" || name === "contains?"
     const fn = name === "get" ? "rt_rangeGet" : "rt_rangeContains"
     const kind = name === "get" ? "int?" : "bool"
+    const names = ["this", name === "get" ? "index" : "value"]
 
-    arguments(mut s, at, -1, fn, ["Range", "int"], [false, false], kind, base)
+    arguments(mut s, at, -1, fn, ["Range", "int"], [false, false], kind, base, names)
 
     return
   end

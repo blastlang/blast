@@ -50,7 +50,20 @@ These calls print `450`, `400` and `900`. Positional arguments come first. Named
 
 Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A default can be a scalar literal, `nil` for an optional, `[]` for a collection, an enum case without fields or an earlier [module constant](#module-constants). The declaration determines what a default name means. Use a function body for calculations. A `mut` parameter always needs an argument.
 
-These rules apply to functions and methods declared in Blast, including async calls and generic functions. A parameter name is part of the public interface for callers that use it. A function passed as a value retains its input and result types. Call the value with all its arguments in order. See the [call tests](../tests/compiler/arguments.blast).
+These rules apply to functions and methods declared in Blast, including async calls and generic functions. Standard imports accept names too. A parameter name is part of the public interface for callers that use it.
+
+```blast
+import "std:math" { clamp }
+
+const gain = clamp(105, min: 0, max: 100)
+const path = ["reports", "daily"].join(separator: "/")
+
+printJSON({gain, path})
+```
+
+This prints `{"gain":100,"path":"reports/daily"}`. In `clamp(max: 2.s, value: 500.ms, min: 100.ms)` all three arguments must be durations. A receiver such as the list in `.join(separator: "/")` already supplies the first argument.
+
+A function passed as a value retains its input and result types. Call the value with all its arguments in order. See the [call tests](../tests/compiler/arguments.blast).
 
 ## Functions as values
 

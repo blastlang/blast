@@ -45,7 +45,7 @@ while [ "$i" -lt 128 ]; do
 done
 cp "$folder/parts/p127.blast" "$work/last"
 
-for mode in versioned fallback project completion files imports drafts constants; do
+for mode in versioned fallback project completion files imports drafts constants standard; do
   "$work/client" send "$mode" "$view" > "$work/input"
   ./blast lsp < "$work/input" > "$work/output" 2> "$work/error" || {
     cat "$work/error" >&2

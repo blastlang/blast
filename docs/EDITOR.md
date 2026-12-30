@@ -13,6 +13,8 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 5. Change a field name and look at the diagnostic. A suggested replacement appears as a quick fix only when the compiler can check the corrected buffer. Undo the edit to clear the error.
 6. Run the editor's format command to see the same layout as `./blast fmt`. The editor decides when to save it.
 
+Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/check/builtins.blast).
+
 ## Neovim
 
 Add this to your Lua configuration on a version supporting [`vim.lsp.config`](https://neovim.io/doc/user/lsp/). Replace `/absolute/path/to/blast` with the launcher.
