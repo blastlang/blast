@@ -77,6 +77,20 @@ The six seeds and four workloads above ran on the same Apple M4 Max, macOS 27.2.
 
 Each time is mean / slowest in microseconds over 90 timed samples. RSS is mean / largest in bytes over six processes, rounded to whole bytes. All 432 results per language matched. Every timed sample was positive. Blast's means were within 3.3% of the lowest mean on each task. Its slowest observations were the largest on all four. The scan and update means were within 0.4% of Rust's. Differences this small need repeated runs on more hosts before drawing conclusions.
 
+### Repeating the comparison
+
+Two complete runs at `fd6ebd1` used all six seeds and all six language orders each time. The Apple M4 Max ran macOS 27.2.1 arm64 with a 42 ns clock resolution. Every process observed a minimum positive step of 41 ns. Blast used native output and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` and managed accounting off. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+| Workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| Generate | 3,123.75 / 3,234.21 | 3,082.55 / 3,457.96 | 3,071.97 / 3,605.00 |
+| Scan | 88.55 / 103.75 | 88.36 / 104.92 | 87.07 / 108.38 |
+| Follow | 3,547.11 / 3,953.13 | 3,565.10 / 3,992.46 | 3,572.47 / 4,946.50 |
+| Update | 125.47 / 148.17 | 114.07 / 144.33 | 114.06 / 146.54 |
+| Peak RSS | 8,355,840 / 8,355,840 | 8,395,435 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+Times are **mean / slowest** in microseconds across all 180 recorded samples per task and language. Peak RSS is mean / largest in bytes for twelve processes per language. All 864 results per language matched and no measured duration was zero. All three means were within 2% of one another on each of generate, scan and follow. The gap on update was larger. Blast took about 10% longer on average than the other two implementations.
+
 ## Indexed updates and stable sorting
 
 ```sh
@@ -165,6 +179,29 @@ The [report checker](../tests/oracles/json.blast) verifies the sample counts, ra
 
 On this input validation has a budget of five managed allocations per row and typed decoding has twelve, including validation. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
 
+### JSON measurements
+
+The same program read 96,405 indented bytes and produced 88,213 compact bytes from the 2,048 records above. Each build used its own compiler and library. Runs rotated through all five starting positions twice. All 50 reports passed the result and measurement checks. The last two builds also passed the current allocation limits.
+
+The host was an Apple M4 Max running macOS 27.2.1 arm64 with a 42 ns clock resolution. Blast emitted native instructions. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Managed accounting was on. Each time is **mean / slowest** in microseconds across 510 timed samples per operation, 51 after four warmups in each of ten processes. Peak RSS is mean / largest in bytes from `/usr/bin/time -l` for those ten processes.
+
+| Compiler and library | Encode | Validate | Decode into `Entry[]` | Peak RSS |
+|---|---:|---:|---:|---:|
+| `803cbb4` | 305.68 / 402.46 | 2,266.46 / 2,911.50 | 4,877.48 / 5,838.00 | 3,686,400 / 3,801,088 |
+| `1a7fd26` | 143.58 / 180.79 | 1,757.13 / 2,420.25 | 4,172.01 / 5,302.42 | 3,712,614 / 3,850,240 |
+| `2d6d5c4` | 142.92 / 183.38 | 983.74 / 1,280.38 | 3,302.52 / 4,311.33 | 3,848,602 / 3,948,544 |
+| `0e574dc` | 145.53 / 223.13 | 996.26 / 1,427.54 | 2,232.27 / 3,149.29 | 3,747,021 / 3,768,320 |
+| `7304585` | 144.86 / 175.00 | 981.36 / 1,187.38 | 2,212.66 / 2,563.96 | 3,740,467 / 3,768,320 |
+
+The following counts are **managed allocations / buffer copies per operation**. The output bytes and decoded fields matched throughout. The largest reductions came from writing directly to the output, compacting each input once and sharing a checked field layout across records. Process memory also includes the executable, runtime and allocator. The smallest mean peak RSS was in the first build.
+
+| Compiler and library | Encode | Validate | Decode into `Entry[]` |
+|---|---:|---:|---:|
+| `803cbb4` | 11,278 / 2,049 | 77,844 / 24,577 | 144,416 / 34,817 |
+| `1a7fd26` | 14 / 1 | 45,588 / 16,385 | 100,384 / 26,625 |
+| `2d6d5c4` | 14 / 1 | 8,205 / 2,049 | 61,977 / 5,121 |
+| `0e574dc` and `7304585` | 14 / 1 | 8,205 / 2,049 | 23,065 / 5,121 |
+
 ## Managed storage
 
 ### Local optionals
@@ -178,6 +215,15 @@ On this input validation has a budget of five managed allocations per row and ty
 Each [workload](../bench/optionals.blast) runs 100,000 iterations. One combines successful and missing lookups in a list, an integer table and a range. The other uses literal ranges through indexing, endpoints and length. The inputs and callbacks are ready before timing. Both workloads check the sum after each measurement. The [report checker](../tests/oracles/optionals.blast) checks the four warmups and 51 timed observations per loop and requires zero managed allocations, buffer copies and retained bytes.
 
 The [lifetime tests](../tests/compiler/scalars.blast) also keep results across closures, writes and errors. The [compiler rules](ARCHITECTURE.md#local-scalar-optionals) preserve normal ownership when a result escapes.
+
+The same source at `fd6ebd1` ran against each compiler and its matching library. The twelve pairs of processes alternated which build ran first. These are **mean / slowest** times in microseconds for 612 measured samples per loop and build, with four additional warmups per process. The host was an Apple M4 Max, macOS 27.2.1 arm64, 42 ns clock resolution. Both used native Blast and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Managed accounting was on.
+
+| Compiler | Six lookups per iteration | Seven range operations per iteration | Peak RSS in bytes, mean / largest |
+|---|---:|---:|---:|
+| `2eed5f0` | 9,065.38 / 10,529.88 | 18,652.51 / 21,395.29 | 2,032,981 / 2,048,000 |
+| `7304585` | 1,013.18 / 1,330.50 | 488.66 / 605.75 | 1,981,099 / 1,982,464 |
+
+The lookup and range loops returned 580,000 and 2,024,992 in every sample. The earlier compiler made 560,000 and 1,062,500 managed allocations per sample. The later one made zero in both loops. Neither copied buffers or retained additional managed bytes. Peak RSS includes the entire process and comes from `/usr/bin/time -l` for twelve processes per build. Inputs, including the table and list, were already live before measurement.
 
 ### Range maps and counters
 
