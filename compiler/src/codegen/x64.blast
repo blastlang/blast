@@ -927,6 +927,50 @@ func logical(mut m: Machine, op: text, right: text)
   pair(mut m, code + 1, op + "q", 0, b)
 end
 
+func readBytes(mut m: Machine, step: Instruction, index: int)
+  const width = int(step.args[2])
+
+  // The valid offsets are 0 through length - width, inclusive.
+  memory(mut m, 0x8b, 2, 0, -1, 8)
+  bytesOf(mut m, [0x48, 0x83, 0xea, width])
+
+  if m.listing
+    line(mut m, `subq $${width}, %rdx`)
+  end
+
+  condition(mut m, 2, step.target)
+  pair(mut m, 0x39, "cmpq", index, 2)
+  condition(mut m, 7, step.target)
+  pair(mut m, 0x01, "addq", 0, index)
+
+  if width === 2
+    bytesOf(mut m, [0x0f, 0xb7, 0x40, 32])
+  else if width === 4
+    bytesOf(mut m, [0x8b, 0x40, 32])
+  else
+    bytesOf(mut m, [0x48, 0x8b, 0x40, 32])
+  end
+
+  if m.listing
+    line(mut m, width === 2 ? "movzwl 32(%rax), %eax" :
+      width === 4 ? "movl 32(%rax), %eax" : "movq 32(%rax), %rax")
+  end
+
+  if step.op === "readBE"
+    if width === 2
+      bytesOf(mut m, [0x66, 0xc1, 0xc0, 8])
+    else if width === 4
+      bytesOf(mut m, [0x0f, 0xc8])
+    else
+      bytesOf(mut m, [0x48, 0x0f, 0xc8])
+    end
+
+    if m.listing
+      line(mut m, width === 2 ? "rolw $8, %ax" : width === 4 ? "bswapl %eax" : "bswapq %rax")
+    end
+  end
+end
+
 func binary(mut m: Machine, step: Instruction, b: int)
   const op = step.op
   const failure = step.target
@@ -935,6 +979,8 @@ func binary(mut m: Machine, step: Instruction, b: int)
     pair(mut m, 0x01, "addq", 0, b)
   else if op === "offset"
     memory(mut m, 0x8d, 0, 0, b, 0)
+  else if op === "readLE" || op === "readBE"
+    readBytes(mut m, step, b)
   else if op === "checkedItem" || op === "checkedByte"
     checkIndex(mut m, 0, b, failure)
 

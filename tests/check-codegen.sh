@@ -306,6 +306,7 @@ x4a2
 [64,130,null]
 [6,125,62]
 {"first":[129,63],"repeated":[1,129],"id":131,"left":[0,1,63,64]}
+[513,258,67305985,16909060,578437695752307201,72623859790382856]
 [-9223372036854775808,-129,-9223372036854775681,0,0,0,0,0,-2147483648,9223372034707292159,-9223372034707292160,-9223372032559808513,0,-9151594822560186113,0,-9141386507638288913,0]
 [-81985529216486912,-129,-81985529216486802,0,1985229329,0,1985229329,0,-162254319,81985527069003246,-81985527069003247,-81985528891978258,6076499459549958161,-72133462638775553,9141386507638288913,-2,512]
 [81985529216486784,-1,81985529216486800,128,162254319,2147483648,2309737967,4294967296,-1985229329,-81985527069003248,81985529216486895,81985528891978256,72415231686559045,143910676933365247,-9141386507638288913,0,1504]
@@ -338,14 +339,17 @@ done
 grep -q '__detach' "$work/asm"
 grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"
-if grep -Eq '(bl_(add|sub|mul|rem)|rt_(abs|bitAnd|bitOr|bitXor|quotient|shiftLeft|shiftRight))\(' "$work/c"; then
-  printf '%s\n' 'The instrumented program still needs a word arithmetic helper.' >&2
+if grep -Eq '(bl_(add|sub|mul|rem)|rt_(abs|byteAt|bitAnd|bitOr|bitXor|quotient|shiftLeft|shiftRight))\(' "$work/c"; then
+  printf '%s\n' 'The instrumented program still needs a checked word or byte helper.' >&2
   exit 1
 fi
 grep -Fq '__builtin_add_overflow' "$work/c"
 grep -Fq '__builtin_mul_overflow' "$work/c"
 case "$(uname -m)" in
   arm64|aarch64)
+    grep -Eq 'ldrh w[0-9]+, \[x16, x[0-9]+\]' "$work/asm"
+    grep -Eq 'rev16 w[0-9]+, w[0-9]+' "$work/asm"
+    grep -Eq 'rev w[0-9]+, w[0-9]+' "$work/asm"
     grep -Eq 'and x[0-9]+, x[0-9]+, #2016$' "$work/asm"
     grep -Eq 'msub x[0-9]+, x16, x[3-7], x[0-9]+$' "$work/asm"
     grep -Eq 'smulh x16, x[0-9]+, x[3-7]$' "$work/asm"
@@ -364,6 +368,9 @@ case "$(uname -m)" in
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Fq 'movzwl 32(%rax), %eax' "$work/asm"
+    grep -Fq 'rolw $8, %ax' "$work/asm"
+    grep -Fq 'bswapl %eax' "$work/asm"
     grep -Fq 'andl $4294967295, %eax' "$work/asm"
     grep -Fq 'orq $-2147483648, %rax' "$work/asm"
     grep -Fq 'xorq $127, %rax' "$work/asm"

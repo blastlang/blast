@@ -117,6 +117,47 @@ func failure(data: bytes, width: int, at: int): text
   end
 end
 
+export func reads(data: bytes, offset: int): int[]
+  return [
+    data.u16LE(offset), data.u16BE(offset), data.u32LE(offset),
+    data.u32BE(offset), data.i64LE(offset), data.i64BE(offset)
+  ]
+end
+
+func integer(data: bytes, at: int, width: int, big: bool): text
+  try
+    if width === 2
+      return text(big ? data.u16BE(at) : data.u16LE(at))
+    else if width === 4
+      return text(big ? data.u32BE(at) : data.u32LE(at))
+    end
+
+    return text(big ? data.i64BE(at) : data.i64LE(at))
+  catch error
+    return error.code
+  end
+end
+
+test "a partial word never reads a terminator or bytes past the end" do
+  const data = pack([128, 255, 255, 255, 255, 255, 255, 255, 255])
+
+  for width, i of [2, 4, 8]
+    const last = data.length - width
+    const complete = ["65535", "4294967295", "-1"]
+    const partial = data.slice(0, width - 1)
+
+    for big of [true, false]
+      expect(integer(data, last, width, big)).toEqual(complete[i])
+      expect(integer(partial, 0, width, big)).toEqual("BLAST_INDEX")
+      expect(integer(pack([]), 0, width, big)).toEqual("BLAST_INDEX")
+
+      for at of [-9223372036854775808, -1, last + 1, data.length, 9223372036854775807]
+        expect(integer(data, at, width, big)).toEqual("BLAST_INDEX")
+      end
+    end
+  end
+end
+
 test "byte offsets support both orders without alignment assumptions" do
   const bytes = pack([255, 1, 2, 3, 4, 5, 6, 7, 8])
   const high = pack([128, 0, 0, 0, 0, 0, 0, 0])

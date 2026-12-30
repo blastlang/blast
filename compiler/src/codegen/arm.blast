@@ -946,6 +946,48 @@ func logical(mut m: Machine, step: Instruction, dst: int, a: int)
   three(mut m, 0x8a000000 + code, name, dst, a, b)
 end
 
+// Subtract from the length so a hostile offset cannot wrap into range.
+// A borrow forces the unsigned comparison to fail even at offset zero.
+func readBytes(mut m: Machine, step: Instruction, dst: int, base: int, index: int)
+  const width = int(step.args[2])
+
+  memory(mut m, true, 16, base, 8)
+  emit(mut m, 0xf1000210 + width * 1024)
+  emit(mut m, 0xfa502002 + index * 32)
+
+  if m.listing
+    line(mut m, `subs x16, x16, #${width}`)
+    line(mut m, `ccmp ${reg(index)}, x16, #2, hs`)
+  end
+
+  condition(mut m, 8, step.target)
+  plus(mut m, 16, base, 32, false)
+
+  const opcode = width === 2 ? 0x78606a00 : width === 4 ? 0xb8606a00 : 0xf8606a00
+
+  emit(mut m, opcode + index * 65536 + dst)
+
+  if m.listing
+    const load = width === 2 ? "ldrh" : "ldr"
+    const out = width === 8 ? reg(dst) : "w" + text(dst)
+
+    line(mut m, `${load} ${out}, [x16, ${reg(index)}]`)
+  end
+
+  if step.op === "readBE"
+    const reverse = width === 2 ? 0x5ac00400 : width === 4 ? 0x5ac00800 : 0xdac00c00
+
+    emit(mut m, reverse + dst * 32 + dst)
+
+    if m.listing
+      const swap = width === 2 ? "rev16" : "rev"
+      const out = width === 8 ? reg(dst) : "w" + text(dst)
+
+      line(mut m, `${swap} ${out}, ${out}`)
+    end
+  end
+end
+
 func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
   const op = step.op
   const failure = step.target
@@ -954,6 +996,8 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
     three(mut m, 0x8b000000, "add", dst, a, b)
   else if op === "offset"
     offset(mut m, dst, a, b)
+  else if op === "readLE" || op === "readBE"
+    readBytes(mut m, step, dst, a, b)
   else if op === "checkedItem" || op === "checkedByte"
     checkIndex(mut m, a, b, failure)
     // Compute the fixed displacement independently of a dependent index.

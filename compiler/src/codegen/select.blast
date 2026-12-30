@@ -36,6 +36,15 @@ func checked(name: text): text
   return ""
 end
 
+func byteWidth(name: text): text
+  return match name
+    "rt_u16LE", "rt_u16BE" => "2"
+    "rt_u32LE", "rt_u32BE" => "4"
+    "rt_i64LE", "rt_i64BE" => "8"
+    _ => ""
+  end
+end
+
 func floatOperation(code: text): text
   if code === "43"
     return "floatAdd"
@@ -97,16 +106,16 @@ end
 
 // Materialize diagnostic arguments only on failure. The frame is stable
 // for the whole routine and a source location is immutable static data.
-// Instrumented code shares the checked word operations. Indexed memory
-// and floating-point selection are specific to the machine backends.
-export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
+// Instrumented builds share arithmetic and byte indexing. Keep the Blast
+// implementations of multi-byte reads as a separate path through the checks.
+export func selectInstructions(fn: Routine, portable: bool = false): Routine
   if fn.bounded
     return fn
   end
 
   let indexed: int[by text] = []
 
-  if !wordsOnly
+  if !portable
     indexed = indexedAddresses(fn.steps)
   end
 
@@ -140,7 +149,7 @@ export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
       continue
     end
 
-    if !wordsOnly && step.op === "call" && step.target === "bl_float_compare"
+    if !portable && step.op === "call" && step.target === "bl_float_compare"
       mut out.steps.push(Instruction(
         op: "floatOrder", result: step.result, args: step.args, line: step.line
       ))
@@ -148,7 +157,7 @@ export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
       continue
     end
 
-    if !wordsOnly && step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
+    if !portable && step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
       step.args[0] === "frame" && startsWith(step.args[1], "&")
       const op = floatOperation(step.args[2])
 
@@ -220,7 +229,7 @@ export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
       else if op !== ""
         const index = op === "checkedItem" || op === "checkedByte"
 
-        if wordsOnly && index
+        if portable && op === "checkedItem"
           mut out.steps.push(step)
 
           continue
@@ -241,6 +250,20 @@ export func selectInstructions(fn: Routine, wordsOnly: bool = false): Routine
         ))
 
         continue
+      else if !portable
+        const width = byteWidth(step.target)
+
+        if !width.empty?
+          const failure = onFailure(mut failures, step, "1")
+
+          mut out.steps.push(Instruction(
+            op: step.target.endsWith?("BE") ? "readBE" : "readLE",
+            target: failure, result: step.result,
+            args: [step.args[2], step.args[3], width], line: step.line
+          ))
+
+          continue
+        end
       end
     end
 

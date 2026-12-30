@@ -287,7 +287,7 @@ test "portable and native arithmetic agree on source sites and failure kinds" do
       op: "call", target: name, args: ["frame", "&site", "x", "y"], result: "r"
     )]
 
-    const words = selectInstructions(fn, wordsOnly: true)
+    const words = selectInstructions(fn, portable: true)
     const operation = words.steps[0]
 
     expect(words).toEqual(selectInstructions(fn))
@@ -305,16 +305,52 @@ test "portable and native arithmetic agree on source sites and failure kinds" do
     end
   end
 
-  for name of ["bl_at", "rt_byteAt", "bl_float_compare"]
+  for name of ["bl_at", "bl_float_compare"]
     const inputs = name === "bl_float_compare" ? ["x", "y"] : ["frame", "&site", "x", "y"]
 
     fn.steps = [Instruction(
       op: "call", target: name, args: inputs, result: "r"
     )]
 
-    expect(selectInstructions(fn, wordsOnly: true).steps).toEqual(fn.steps)
+    expect(selectInstructions(fn, portable: true).steps).toEqual(fn.steps)
     expect(selectInstructions(fn).steps[0].op !== "call").toEqual(true)
   end
+end
+
+test "a native read checks the entire width before loading either byte order" do
+  let fn = routine("read", ["input", "offset"])
+
+  for name, i of ["rt_u16LE", "rt_u16BE", "rt_u32LE", "rt_u32BE", "rt_i64LE", "rt_i64BE"]
+    fn.steps = [Instruction(
+      op: "call", target: name, args: ["frame", "&site", "input", "offset"],
+      result: "answer", line: 21
+    )]
+
+    const steps = selectInstructions(fn).steps
+    const expected = i < 2 ? "2" : i < 4 ? "4" : "8"
+
+    expect(steps[0].op).toEqual(i.even? ? "readLE" : "readBE")
+    expect(steps[0].args).toEqual(["input", "offset", expected])
+    expect(steps[0].result).toEqual("answer")
+    expect(steps[0].line).toEqual(21)
+    expect(steps[0].target).toEqual(steps[1].target)
+    expect(steps[2].args).toEqual(["frame", "&site", "1", "0"])
+    expect(selectInstructions(fn, portable: true).steps).toEqual(fn.steps)
+
+    fn.steps[0].args[1] = "site"
+
+    expect(selectInstructions(fn).steps).toEqual(fn.steps)
+  end
+
+  fn.steps = [Instruction(
+    op: "call", target: "rt_byteAt", args: ["frame", "&site", "input", "offset"], result: "r"
+  )]
+
+  const single = selectInstructions(fn, portable: true)
+
+  expect(single).toEqual(selectInstructions(fn))
+  expect(single.steps[0].op).toEqual("checkedByte")
+  expect(single.steps[2].args).toEqual(["frame", "&site", "1", "0"])
 end
 
 test "only a representable nonzero constant selects a fixed divisor" do

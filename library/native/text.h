@@ -106,12 +106,6 @@ Word bl_int(SITE, Word text) {
   return negative ? (Word)-value : (Word)value;
 }
 
-Word rt_byteAt(SITE, Word text, Word index) {
-  if ((UWord)index >= (UWord)bl_len(text)) FAIL(1);
-
-  return (Byte)TEXT(text)[index];
-}
-
 static bool boundary(Word text, Word i) {
   return i == bl_len(text) ||
     ((UWord)i < (UWord)bl_len(text) && (TEXT(text)[i] & 0xc0) != 0x80);
