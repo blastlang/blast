@@ -1,0 +1,204 @@
+import "std:async" { attempt }
+import "std:collections" { queue }
+import "std:perf" { liveObjects, managedBytes }
+
+enum Packet<T = text[]>
+  idle
+  item(id: int, value: T, note: text?)
+  failed(message: text)
+end
+
+enum Light
+  red
+  green
+end
+
+func ready?(signal: Light?)
+  if const .green = signal
+    return true
+  end
+
+  return false
+end
+
+func describe(packet: Packet?): text
+  if const .item(note, value: lines, id) = packet
+    const present: Packet = packet
+
+    return text(id) + ":" + lines.join(",") + ":" + (note ?? "-")
+  else if const .failed(message) = packet
+    return message
+  else if const .idle = packet
+    return "idle"
+  end
+
+  return "none"
+end
+
+func produce(mut calls: int): Packet
+  calls += 1
+
+  if calls % 3 === 0
+    return .failed(message: "last " + text(calls))
+  end
+
+  return .item(id: calls, value: [text(calls)])
+end
+
+func deferred(input: Packet?): () => text
+  if let .item(value: lines, id: number) = input
+    mut lines.push("kept")
+
+    return do
+      return text(number) + lines.join("+")
+    end
+  end
+
+  return { || "none" }
+end
+
+func first(rows: Packet[]): text[]
+  let inbox = queue(rows)
+
+  while let .item(id, value) = mut inbox.dequeue()
+    if id === 1
+      continue
+    end
+
+    if id === 2
+      break
+    end
+
+    mut value.push("picked")
+
+    return value
+  end
+
+  return []
+end
+
+test "a case pattern selects fields by name and refines only the successful branch" do
+  expect(describe(.item(id: 3, value: ["a", "b"]))).toEqual("3:a,b:-")
+  expect(describe(.item(id: 0, value: [], note: "x"))).toEqual("0::x")
+  expect(describe(.failed(message: "bad"))).toEqual("bad")
+  expect(describe(.idle)).toEqual("idle")
+  expect(describe(nil)).toEqual("none")
+  expect(ready?(.green)).toEqual(true)
+  expect(ready?(.red)).toEqual(false)
+  expect(ready?(nil)).toEqual(false)
+end
+
+test "a writable copy and a retained binding survive replacement of the subject" do
+  let packet: Packet? = .item(id: 7, value: ["start"], note: "prior")
+
+  const original = packet
+
+  if let .item(value: lines, id, note) = packet
+    packet = nil
+
+    mut lines.push("end")
+
+    id += 1
+    note = "new"
+
+    expect(lines).toEqual(["start", "end"])
+    expect(id).toEqual(8)
+    expect(note).toEqual("new")
+  end
+
+  expect(packet).toEqual(nil)
+  expect(describe(original)).toEqual("7:start:prior")
+
+  packet = .item(id: 4, value: ["second"])
+
+  if const .item(value) = packet
+    packet = .idle
+
+    expect(value).toEqual(["second"])
+  end
+
+  expect(describe(packet)).toEqual("idle")
+end
+
+test "a loop evaluates the source once per check including the final mismatch" do
+  let seen: text[] = []
+  let calls = 0
+
+  while const .item(value) = produce(mut calls)
+    mut seen.push(value[0])
+  end
+
+  expect(calls).toEqual(3)
+  expect(seen).toEqual(["1", "2"])
+
+  const a = Packet.item(id: 1, value: ["one"])
+  const b = Packet.item(id: 2, value: ["two"])
+  const c = Packet.item(id: 3, value: ["three"])
+
+  expect(first([a, b, c])).toEqual([])
+  expect(first([a, c])).toEqual(["three", "picked"])
+  expect(first([a])).toEqual([])
+  expect(first([a, .idle, c])).toEqual([])
+  expect(describe(c)).toEqual("3:three:-")
+end
+
+test "matching an optional field keeps nil distinct from the wrong case" do
+  const selected: Packet<int?> = .item(id: 2, value: nil)
+
+  if const .item(value) = selected
+    expect(value).toEqual(nil)
+  else
+    throw "missed payload"
+  end
+
+  if const .success(value) = attempt { int("42") }
+    expect(value).toEqual(42)
+  else
+    throw "missed success"
+  end
+
+  if const .failure(error) = attempt { int("none") }
+    expect(error.code).toEqual("BLAST_INPUT")
+  else
+    throw "missed failure"
+  end
+end
+
+test "temporaries, captured fields and unwound iterations release all managed storage" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    let calls = 0
+
+    const read = deferred(.item(id: i, value: ["saved"]))
+
+    expect(read()).toEqual(text(i) + "saved+kept")
+    expect(deferred(nil)()).toEqual("none")
+
+    if const .failed(message) = produce(mut calls)
+      throw message
+    end
+
+    try
+      while let .item(value) = produce(mut calls)
+        mut value.push("stop")
+
+        throw value.join("-")
+      end
+    catch error
+      expect(error.message).toEqual("2-stop")
+    finally
+      expect(calls).toEqual(2)
+    end
+
+    if const .item = produce(mut calls)
+      throw "matched the wrong case"
+    end
+
+    expect(calls).toEqual(3)
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

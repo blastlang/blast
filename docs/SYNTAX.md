@@ -644,6 +644,43 @@ In a match, `moved(y, x)` binds both fields by name. Use `moved(x: left)` to bin
 
 Methods follow the last case in the enum. See [generic methods, snapshots and error recovery](../tests/compiler/variants.blast). Equality compares the case and its fields. `text(event)` shows the case name. JSON writes a case with fields as `{"moved":{"x":7,"y":3}}` and a case without fields as its name. `parse` and `values` are available when every case has no fields. See [plain enums](../tests/compiler/enums.blast) for examples. The [bounded profile](BOUNDED.md) accepts scalar functions only.
 
+### Binding one case
+
+Use `if const` to act on one case and `while const` to keep going while that case matches. A leading dot distinguishes the pattern from an [optional binding](#collections-and-missing-values). Here the queue holds raw readings and a marker between batches.
+
+```blast
+import "std:async" { attempt }
+import "std:collections" { queue }
+
+enum Reading
+  sample(raw: text)
+  pause
+end
+
+let inputs = queue([
+  Reading.sample(raw: "8"),
+  Reading.sample(raw: "?"),
+  Reading.sample(raw: "5"),
+  Reading.pause,
+  Reading.sample(raw: "12")
+])
+
+let total = 0
+
+while const .sample(raw) = mut inputs.dequeue()
+  if const .success(value: count) = attempt { int(raw) }
+    total += count
+  end
+end
+
+print(total)
+printJSON(inputs.peek())
+```
+
+The loop adds 8 and 5, ignores the failed conversion and consumes `pause`. It prints `13` and `{"sample":{"raw":"12"}}`. Each check evaluates the input once. A different case or `nil` ends the loop. A matching case with a `nil` field still enters the body.
+
+Bind only the fields you need, rename a field with `value: count` or omit the parentheses to ignore all fields. The names are local to the selected branch. Use `if let` or `while let` for [writable copies](../tests/compiler/case-bindings.blast). Use `match` when every case needs a decision.
+
 ## Recursive values
 
 A folder can contain folders. An empty list gives the tree a place to stop.

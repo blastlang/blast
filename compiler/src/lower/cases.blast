@@ -1,0 +1,166 @@
+import "../check/optional" { payload }
+import "../check/presence" { Presence }
+import "../check/references" { member as propertyUse }
+import "../check/symbols" { Decl, enumIndex, indexOf }
+import "../ir/builder" {
+  State, Value, bind, branchTo, drop, invoke, jump, keep, mark, op, slot, store, value
+}
+import "../ir/enums" { caseAddress, matchTag }
+import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/diagnostics" { Token, complain, misspelled }
+
+type Field
+  name: Token
+  binding: Token
+end
+
+export type Fields
+  at: Token
+  items: Field[]
+end
+
+// In a conditional binding the pattern precedes the subject. Collect
+// its names now and resolve them once the subject's type is known.
+export func readFields(mut s: State): Fields?
+  if peek(s.src.cursor) !== "("
+    return nil
+  end
+
+  const at = token(s.src.cursor)
+
+  let items: Field[] = []
+
+  advance(mut s.src.cursor)
+
+  while peek(s.src.cursor) !== ")"
+    const name = token(s.src.cursor)
+
+    identifier(s.src.cursor)
+
+    if s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+    end
+
+    const binding = token(s.src.cursor)
+
+    identifier(s.src.cursor)
+    advance(mut s.src.cursor)
+    mut items.push(Field(name, binding))
+
+    if peek(s.src.cursor) !== ")"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+
+  return Fields(at, items)
+end
+
+export func bindFields(
+  mut s: State,
+  fields: Fields,
+  decl: Decl,
+  member: int,
+  subject: Value,
+  mode: text = ""
+)
+  if member >= decl.names.length || decl.variants[member].names.empty?
+    complain(fields.at, "BLAST_MATCH This case has no fields to bind.")
+  end
+
+  if fields.items.empty?
+    complain(fields.at, "BLAST_MATCH Name a field or omit the parentheses to ignore the data.")
+  end
+
+  const variant = decl.variants[member]
+
+  let used: int[] = []
+
+  for item of fields.items
+    const name = item.name.raw
+    const pos = indexOf(variant.names, name)
+
+    if pos < 0
+      misspelled(
+        item.name,
+        "BLAST_MATCH",
+        "Unknown field " + name + " for " + decl.name + "." + decl.names[member] + ".",
+        variant.names
+      )
+    end
+
+    if used.contains?(pos)
+      complain(item.name, "BLAST_MATCH Already bound field " + name + ".")
+    end
+
+    mut used.push(pos)
+    slot(mut s)
+
+    const address = s.reg
+    const kind = decl.types[variant.start + pos]
+
+    bind(mut s, item.binding, item.binding.raw, kind, mode === "let", mode !== "", address)
+    invoke(mut s, "bl_get", [subject.code, text(pos + 1)])
+
+    // A match arm borrows its fields until finishMatch. A branch can
+    // replace the source, so each binding owns its copy before entry.
+    if mode !== ""
+      keep(mut s, value(kind, s.reg))
+    end
+
+    store(mut s, address, s.reg)
+  end
+end
+
+export func selectCase(
+  mut s: State, name: Token, fields: Fields?, mode: text, yes: text, no: text
+): Presence?
+  const subject = s.result
+  const index = enumIndex(s.decls, payload(subject.kind))
+
+  if index < 0
+    complain(name, "BLAST_MATCH A case binding needs an enum or an optional enum.")
+  end
+
+  const decl = s.decls[index]
+  const member = indexOf(decl.names, name.raw)
+
+  if member < 0
+    misspelled(
+      name,
+      "BLAST_MATCH",
+      "Unknown case " + name.raw + " for " + decl.name + ".",
+      decl.names
+    )
+  end
+
+  if s.options.indexed
+    mut s.references.push(propertyUse(name, decl, member))
+  end
+
+  matchTag(mut s, decl, subject)
+  op(mut s, "eq", [s.reg, caseAddress(s, index, member)])
+
+  if subject.owned
+    const skip = "skipCase" + text(s.serial)
+
+    branchTo(mut s, s.reg, yes, skip)
+    mark(mut s, skip)
+    drop(mut s, subject)
+    jump(mut s, no)
+  else
+    branchTo(mut s, s.reg, yes, no)
+  end
+
+  mark(mut s, yes)
+
+  if fields !== nil
+    bindFields(mut s, fields, decl, member, subject, mode)
+  end
+
+  drop(mut s, subject)
+
+  return subject.optionalLocal < 0 ? nil : Presence(yes: [subject.optionalLocal], no: [])
+end

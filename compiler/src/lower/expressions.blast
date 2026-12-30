@@ -144,6 +144,7 @@ import "../syntax/cursor" {
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
+import "./cases" { bindFields, readFields }
 
 func precedence(op: text): int
   if op === "||"
@@ -4596,70 +4597,6 @@ func branchType(left: text, right: text, hint: text): text
   return left
 end
 
-// A pattern borrows fields from the subject. Only the selected arm
-// loads them. finishMatch retains its result before dropping the subject.
-func matchFields(mut s: State, decl: Decl, member: int, subject: Value)
-  const at = token(s.src.cursor)
-
-  if member >= decl.names.length || decl.variants[member].names.empty?
-    complain(at, "BLAST_MATCH This case has no fields to bind.")
-  end
-
-  const variant = decl.variants[member]
-
-  need(mut s.src.cursor, "(")
-
-  if peek(s.src.cursor) === ")"
-    complain(at, "BLAST_MATCH Name a field or omit the parentheses to ignore the data.")
-  end
-
-  let used: int[] = []
-
-  while peek(s.src.cursor) !== ")"
-    const field = token(s.src.cursor)
-    const name = identifier(s.src.cursor)
-    const pos = indexOf(variant.names, name)
-
-    if pos < 0
-      misspelled(
-        field,
-        "BLAST_MATCH",
-        "Unknown field " + name + " for " + decl.name + "." + decl.names[member] + ".",
-        variant.names
-      )
-    end
-
-    if used.contains?(pos)
-      complain(field, "BLAST_MATCH Already bound field " + name + ".")
-    end
-
-    mut used.push(pos)
-
-    if s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
-      advance(mut s.src.cursor)
-      advance(mut s.src.cursor)
-    end
-
-    const binding = token(s.src.cursor)
-    const alias = identifier(s.src.cursor)
-
-    advance(mut s.src.cursor)
-    slot(mut s)
-
-    const address = s.reg
-
-    bind(mut s, binding, alias, decl.types[variant.start + pos], false, false, address)
-    invoke(mut s, "bl_get", [subject.code, text(pos + 1)])
-    store(mut s, address, s.reg)
-
-    if peek(s.src.cursor) !== ")"
-      need(mut s.src.cursor, ",")
-    end
-  end
-
-  advance(mut s.src.cursor)
-end
-
 func enumCase(
   mut s: State,
   subject: Value,
@@ -4719,7 +4656,9 @@ func enumCase(
   mark(mut s, body)
 
   if pattern >= 0
-    matchFields(mut s, decl, pattern, subject)
+    if const fields = readFields(mut s)
+      bindFields(mut s, fields, decl, pattern, subject)
+    end
 
     if peek(s.src.cursor) === ","
       complain(token(s.src.cursor), "BLAST_MATCH Bind fields in a separate arm for each case.")
