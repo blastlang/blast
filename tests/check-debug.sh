@@ -38,6 +38,8 @@ source="$folder/main.blast"
 ./blast build --debug --json "$source" -o "$work/app" > "$work/build"
 grep -Fq '"ok":true,"stage":"build"' "$work/build"
 ./blast build "$source" -o "$work/release" > /dev/null
+./blast build --emit asm "$source" -o "$work/release.s" > /dev/null
+grep -Fq '__leaf' "$work/release.s"
 test ! -e "$work/release.dSYM"
 if LC_ALL=C grep -aFq "$folder" "$work/release"; then
   printf '%s\n' 'An ordinary build recorded the absolute source path.' >&2
@@ -47,15 +49,25 @@ fi
 for exe in app release; do
   "$work/$exe" 4 > "$work/result" 2> "$work/error"
   test "$(cat "$work/result")" = 2 && test ! -s "$work/error" || exit 1
-  result=0
-  "$work/$exe" 0 > "$work/result" 2> "$work/$exe.error" || result=$?
-  test "$result" = 1 && test ! -s "$work/result" || exit 1
-  grep -Fq 'BLAST_ZERO' "$work/$exe.error"
-  grep -Fq 'In tile at frame.blast:5:17' "$work/$exe.error"
-  grep -Fq 'Called by render at frame.blast:9:10' "$work/$exe.error"
-  grep -Fq 'Called by <script> at main.blast:5:7' "$work/$exe.error"
 done
-cmp "$work/app.error" "$work/release.error"
+
+# The release build reconstructs the original call at each failing
+# operation. The debug build keeps the real call and its line table.
+check_trace() {
+  for exe in app release; do
+    result=0
+    "$work/$exe" "$1" > "$work/result" 2> "$work/$exe.error" || result=$?
+    test "$result" = 1 && test ! -s "$work/result" || exit 1
+    grep -Fq "$2" "$work/$exe.error"
+    grep -Fq "In tile at frame.blast:$3" "$work/$exe.error"
+    grep -Fq 'Called by render at frame.blast:9:10' "$work/$exe.error"
+    grep -Fq 'Called by <script> at main.blast:5:7' "$work/$exe.error"
+  done
+  cmp "$work/app.error" "$work/release.error"
+}
+check_trace 9223372036854775807 BLAST_OVERFLOW 2:23
+check_trace 1317624576693539401 BLAST_OVERFLOW 3:24
+check_trace 0 BLAST_ZERO 5:17
 
 reject() {
   result=0

@@ -1,0 +1,310 @@
+import "std:text" { sliceBytes, startsWith }
+
+import "../ir/program" { Unit, Instruction, Routine, Slot }
+import "./select" { selectInstructions }
+
+// A call begins by checking its depth. Only omit that check when all
+// paths into the function fit, including the longest path through a join.
+// Callbacks, unknown parents and cycles keep their original calls.
+type Node
+  callers: int = 0
+  pending: int = 0
+  children: int[]
+  depth: int = 0
+end
+
+func entry(fn: Routine): text
+  if fn.bounded || !fn.source.empty? || fn.steps.empty?
+    return ""
+  end
+
+  const first = fn.steps[0]
+
+  if first.op !== "call" || (first.target !== "bl_enter" && first.target !== "bl_enter_protected") ||
+    first.args[0] !== "frame"
+    return ""
+  end
+
+  return first.args[1]
+end
+
+func direct(step: Instruction): bool
+  return !step.result.empty? && step.args.length >= 2 && step.args[0] === "frame" &&
+    startsWith(step.args[1], "&")
+end
+
+func provenCalls(unit: Unit): int[by text]
+  let index: int[by text] = []
+  let nodes: Node[] = []
+  let ready: int[] = []
+
+  for i in unit.routines
+    const fn = unit.routines[i]
+    const parent = entry(fn)
+
+    mut nodes.push(Node(children: []))
+
+    if parent === "0"
+      mut ready.push(i)
+    else if parent === "caller" && startsWith(fn.name, "blast_f") &&
+      fn.parameters.length >= 2 && fn.parameters[0] === "caller" && fn.parameters[1] === "from"
+      mut index.setAt(fn.name, i)
+    end
+  end
+
+  let known: int[by text] = []
+
+  if index.empty? || ready.empty?
+    return known
+  end
+
+  // An incoming edge is retired only when its caller has a known
+  // depth and uses the ordinary frame and a static source location.
+  for i in unit.routines
+    for step of unit.routines[i].steps
+      if step.op === "call" && index.has?(step.target)
+        const child = index[step.target]
+
+        nodes[child].pending += 1
+
+        if direct(step)
+          nodes[child].callers += 1
+
+          mut nodes[i].children.push(child)
+        end
+      end
+
+      for arg of step.args
+        if startsWith(arg, "&blast_f")
+          const name = sliceBytes(arg, 1, arg.byteLength)
+
+          if index.has?(name)
+            nodes[index[name]].pending += 1
+          end
+        end
+      end
+    end
+  end
+
+  let pos = 0
+
+  while pos < ready.length
+    const i = ready[pos]
+    const next = nodes[i].depth + 1
+
+    pos += 1
+
+    for child of nodes[i].children
+      nodes[child].pending -= 1
+
+      if next > nodes[child].depth
+        nodes[child].depth = next
+      end
+
+      if nodes[child].pending === 0 && nodes[child].depth <= 256
+        mut known.setAt(unit.routines[child].name, nodes[child].callers)
+        mut ready.push(child)
+      end
+    end
+  end
+
+  return known
+end
+
+// A candidate has one return and no effect on caller storage. Checked
+// operations can still raise an error through their cold blocks.
+func scalar(op: text): bool
+  return op === "eq" || op === "ne" || op === "slt" || op === "sle" ||
+    op === "sgt" || op === "sge" || op === "ult" || op === "ugt" ||
+    op === "and" || op === "or" || op === "xor" || op === "select" ||
+    op === "checkedAdd" || op === "checkedSub" || op === "checkedMul" ||
+    op === "shiftLeft" || op === "shiftRight" || op === "remainder" ||
+    op === "floatOrder" || op === "floatAdd" || op === "floatSub" ||
+    op === "floatMul" || op === "floatDiv"
+end
+
+export type Leaf
+  parameters: text[]
+  name: text
+  body: Instruction[]
+  failures: Instruction[]
+  result: text
+end
+
+func leaf(fn: Routine, sites: int): Leaf?
+  if fn.steps.length < 2 || fn.steps.length > 26 || fn.slots.length !== 1 || fn.slots[0].name !== "frame" ||
+    fn.slots[0].words !== 6 || fn.steps[0].target !== "bl_enter" ||
+    !startsWith(fn.steps[0].args[3], "&")
+    return nil
+  end
+
+  const steps = selectInstructions(fn).steps
+  const last = fn.steps.length - 1
+
+  if steps.length < fn.steps.length || steps[last].op !== "return"
+    return nil
+  end
+
+  for i of 1..last
+    const step = steps[i]
+
+    if i !== last && !scalar(step.op)
+      return nil
+    end
+
+    for word of step.args
+      if word === "frame" || word === "caller" || word === "from"
+        return nil
+      end
+    end
+  end
+
+  const failures = steps[last + 1..<steps.length]
+
+  // Count failure paths twice for the extra frame setup. Charge only
+  // copies beyond the original body and credit the removed call setup.
+  const cost = last - 1 + failures.length * 2
+
+  if (cost - 4) * (sites - 1) > 48
+    return nil
+  end
+
+  for step of failures
+    if step.op !== "label" &&
+      step.op !== "stop" &&
+      !(step.op === "call" && step.target === "bl_error")
+      return nil
+    end
+  end
+
+  return Leaf(
+    parameters: fn.parameters,
+    name: fn.steps[0].args[3],
+    body: steps[1..<last],
+    failures,
+    result: steps[last].args[0]
+  )
+end
+
+export func leaves(unit: Unit): Leaf[by text]
+  let found: Leaf[by text] = []
+
+  const known = provenCalls(unit)
+
+  for fn of unit.routines
+    if known.has?(fn.name)
+      if const value = leaf(fn, known[fn.name])
+        mut found.setAt(fn.name, value)
+      end
+    end
+  end
+
+  return found
+end
+
+func expand(mut steps: Instruction[], mut failures: Instruction[], call: Instruction, body: Leaf)
+  const prefix = "__leaf" + text(steps.length) + "_"
+
+  let names: text[by text] = []
+
+  for i of 2..<body.parameters.length
+    mut names.setAt(body.parameters[i], call.args[i])
+  end
+
+  let returned = false
+
+  for original of body.body
+    let step = original
+
+    for i in original.args
+      const arg = original.args[i]
+
+      step.args[i] = names.getOr(arg, arg)
+    end
+
+    if step.target !== ""
+      step.target = prefix + step.target
+    end
+
+    if step.otherwise !== ""
+      step.otherwise = prefix + step.otherwise
+    end
+
+    if step.result === body.result
+      step.result = call.result
+      returned = true
+    else
+      step.result = prefix + step.result
+    end
+
+    mut names.setAt(original.result, step.result)
+    mut steps.push(step)
+  end
+
+  if !returned
+    const word = names.getOr(body.result, body.result)
+
+    mut steps.push(Instruction(op: "add", args: [word, "0"], result: call.result))
+  end
+
+  // No value in this frame escapes. All failure paths can reuse one
+  // slot. Recreate the original stack before reporting the original site.
+  for original of body.failures
+    let step = original
+
+    if step.op === "label"
+      step.target = prefix + step.target
+    else if step.op === "call"
+      mut failures.push(Instruction(
+        op: "call", target: "bl_enter", args: ["leafFrame", "frame", call.args[1], body.name]
+      ))
+
+      step.args[0] = "leafFrame"
+    end
+
+    mut failures.push(step)
+  end
+end
+
+export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
+  if candidates.empty? || fn.bounded
+    return fn
+  end
+
+  let steps: Instruction[] = []
+  let failures: Instruction[] = []
+  let first = true
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    if step.op === "call" && candidates.has?(step.target)
+      if first
+        steps = fn.steps[0..<i]
+        first = false
+      end
+
+      expand(mut steps, mut failures, step, candidates[step.target])
+    else if !first
+      mut steps.push(step)
+    end
+  end
+
+  if first
+    return fn
+  end
+
+  let result = fn
+
+  if !failures.empty?
+    mut result.slots.push(Slot(name: "leafFrame", words: 6))
+
+    for step of failures
+      mut steps.push(step)
+    end
+  end
+
+  result.steps = steps
+
+  return result
+end

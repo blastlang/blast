@@ -1,0 +1,200 @@
+import "../ir/program" { Instruction, Slot, Unit, Routine, routine }
+import "./inlining" { leaves, expandCalls }
+import "./select" { selectInstructions }
+
+func frame(name: text, parent: text): Routine
+  let fn = routine(name, ["caller", "from", "arg0"])
+
+  mut fn.slots.push(Slot(name: "frame", words: 6))
+
+  mut fn.steps.push(Instruction(
+    op: "call", target: "bl_enter", args: ["frame", parent, "from", "&name"]
+  ))
+
+  return fn
+end
+
+func invoke(name: text, into: text, site: text = "&at"): Instruction
+  return Instruction(op: "call", target: name, args: ["frame", site, "arg0"], result: into)
+end
+
+func done(name: text): Instruction
+  return Instruction(op: "return", args: [name])
+end
+
+func program(count: int): Unit
+  let functions: Routine[] = []
+
+  for i of 0..<count
+    let caller = frame(i === 0 ? "blast_script" : "blast_f" + text(i), i === 0 ? "0" : "caller")
+
+    mut caller.steps.push(invoke("blast_f" + text(i + 1), "answer"))
+    mut caller.steps.push(done("answer"))
+    mut functions.push(caller)
+  end
+
+  let last = frame("blast_f" + text(count), "caller")
+
+  mut last.steps.push(Instruction(op: "slt", args: ["arg0", "7"], result: "answer"))
+  mut last.steps.push(done("answer"))
+  mut functions.push(last)
+
+  return Unit(routines: functions, data: [])
+end
+
+test "the longest incoming path determines whether entry can fail" do
+  let atLimit = program(256)
+  let tooDeep = program(257)
+
+  atLimit.routines[0].steps[2] = invoke("blast_f256", "shortcut")
+  tooDeep.routines[0].steps[2] = invoke("blast_f257", "shortcut")
+
+  mut atLimit.routines[0].steps.push(done("shortcut"))
+  mut tooDeep.routines[0].steps.push(done("shortcut"))
+
+  expect(leaves(atLimit).has?("blast_f256")).toEqual(true)
+  expect(leaves(tooDeep).empty?).toEqual(true)
+end
+
+test "recursion, unknown callers, address taking and debug builds keep calls" do
+  let cycle = program(2)
+  let callback = program(2)
+  let indirect = program(2)
+  let debug = program(2)
+  let unknownSite = program(2)
+
+  cycle.routines[1].steps[2] = invoke("blast_f1", "again")
+
+  mut cycle.routines[1].steps.push(done("again"))
+
+  callback.routines[0].steps[0].args[1] = "parent"
+  indirect.routines[0].steps[1].args[2] = "&blast_f2"
+  debug.routines[1].source = "app.blast"
+  unknownSite.routines[1].steps[1] = invoke("blast_f2", "answer", "from")
+
+  expect(leaves(cycle).empty?).toEqual(true)
+  expect(leaves(callback).empty?).toEqual(true)
+  expect(leaves(indirect).empty?).toEqual(true)
+  expect(leaves(debug).empty?).toEqual(true)
+  expect(leaves(unknownSite).empty?).toEqual(true)
+end
+
+func repeated(sites: int, operations: int): Unit
+  let unit = program(1)
+  let steps = [unit.routines[0].steps[0]]
+
+  for i of 0..<sites
+    mut steps.push(invoke("blast_f1", "out" + text(i)))
+  end
+
+  mut steps.push(done("out0"))
+
+  unit.routines[0].steps = steps
+
+  let chain = [unit.routines[1].steps[0]]
+  let previous = "arg0"
+
+  for i of 0..<operations
+    const result = "part" + text(i)
+
+    mut chain.push(Instruction(op: "xor", args: [previous, "3"], result))
+
+    previous = result
+  end
+
+  mut chain.push(done(previous))
+
+  unit.routines[1].steps = chain
+
+  return unit
+end
+
+test "copying long bodies at several sites stays within the growth budget" do
+  expect(leaves(repeated(1, 24)).has?("blast_f1")).toEqual(true)
+  expect(leaves(repeated(1, 25)).empty?).toEqual(true)
+  expect(leaves(repeated(4, 20)).has?("blast_f1")).toEqual(true)
+  expect(leaves(repeated(4, 21)).empty?).toEqual(true)
+end
+
+test "substitution renames each temporary even at repeated call sites" do
+  const unit = repeated(2, 2)
+  const body = expandCalls(unit.routines[0], leaves(unit))
+  const ops = body.steps
+
+  expect(ops.length).toEqual(6)
+  expect(ops[1].result === ops[3].result).toEqual(false)
+  expect(ops[1].args).toEqual(["arg0", "3"])
+  expect(ops[2].args[0]).toEqual(ops[1].result)
+  expect(ops[2].result).toEqual("out0")
+  expect(ops[3].args).toEqual(["arg0", "3"])
+  expect(ops[4].args[0]).toEqual(ops[3].result)
+  expect(ops[4].result).toEqual("out1")
+end
+
+test "ordinary comparisons bind the caller's result without allocating a frame" do
+  const unit = program(1)
+  const chosen = leaves(unit)
+  const expanded = expandCalls(unit.routines[0], chosen)
+
+  expect(expanded.slots.length).toEqual(1)
+  expect(expanded.steps.length).toEqual(3)
+  expect(expanded.steps[1].op).toEqual("slt")
+  expect(expanded.steps[1].args).toEqual(["arg0", "7"])
+  expect(expanded.steps[1].result).toEqual("answer")
+  expect(unit.routines[0].steps[1].op).toEqual("call")
+end
+
+test "a load, an escaping frame or a runtime effect disqualifies a function" do
+  let unit = program(1)
+
+  unit.routines[1].steps[1] = Instruction(op: "load", args: ["arg0"], result: "answer")
+
+  expect(leaves(unit).empty?).toEqual(true)
+
+  unit.routines[1].steps[1] = Instruction(op: "eq", args: ["frame", "arg0"], result: "answer")
+
+  expect(leaves(unit).empty?).toEqual(true)
+
+  unit.routines[1].steps[1] = Instruction(
+    op: "call",
+    target: "bl_keep",
+    args: ["arg0"],
+    result: "answer"
+  )
+
+  expect(leaves(unit).empty?).toEqual(true)
+end
+
+export func twoProducts(): Routine
+  let unit = program(1)
+
+  unit.routines[0].steps[2] = invoke("blast_f1", "again", "&second")
+
+  unit.routines[1].steps[1] = Instruction(
+    op: "call", target: "bl_mul", args: ["frame", "&product", "arg0", "3"], result: "answer"
+  )
+
+  mut unit.routines[0].steps.push(done("again"))
+
+  return expandCalls(selectInstructions(unit.routines[0]), leaves(unit))
+end
+
+test "two sites share one failure frame and keep different return addresses" do
+  const expanded = twoProducts()
+  const steps = expanded.steps
+
+  expect(expanded.slots.length).toEqual(2)
+  expect(expanded.slots[1].words).toEqual(6)
+  expect(steps[1].op).toEqual("checkedMul")
+  expect(steps[2].op).toEqual("checkedMul")
+  expect(steps[3].op).toEqual("return")
+  expect(steps[4].target).toEqual(steps[1].target)
+  expect(steps[8].target).toEqual(steps[2].target)
+  expect(steps[1].target === steps[2].target).toEqual(false)
+  expect(steps[5].target).toEqual("bl_enter")
+  expect(steps[5].args).toEqual(["leafFrame", "frame", "&at", "&name"])
+  expect(steps[9].args).toEqual(["leafFrame", "frame", "&second", "&name"])
+  expect(steps[6].target).toEqual("bl_error")
+  expect(steps[6].args).toEqual(["leafFrame", "&product", "2", "0"])
+  expect(steps[10].args).toEqual(["leafFrame", "&product", "2", "0"])
+end
