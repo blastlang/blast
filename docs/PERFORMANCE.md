@@ -94,6 +94,22 @@ The [workload](../bench/ordering.blast) visits 65,536 indexes in the order `(i *
 
 The JSON report keeps four warmups and 51 measured observations per operation. The [checker](../tests/oracles/ordering.blast) recalculates the mean and checks the ranks of the median, 95th percentile and maximum. Counts of managed allocations and buffer copies cover the 51 measured runs. `resultBytes` is the change in managed bytes held while one result remains live. It excludes scratch storage that the operation already released. The report includes the build flags, host, clock resolution and C compiler. A zero duration can be below clock resolution.
 
+### Measured changes to indexed writes and integer ordering
+
+The table gives mean / slowest time in microseconds for one 65,536-row operation. All three builds ran the same [benchmark](../bench/ordering.blast) from `5fb8dad`. Each of six rounds used a different permutation of execution order. Each process performed four warmups and 51 timed samples per task, for 306 observations per cell. All 18 reports passed the [independent check](../tests/oracles/ordering.blast).
+
+| Compiler and library | Scatter | Sort signed integers | Stable rank by 257 scores |
+|---|---:|---:|---:|
+| Initial sort `f7602b9` | 153.38 / 187.38 | 4,757.13 / 5,545.92 | 4,883.87 / 5,373.92 |
+| Inline writes `433cb0c` | 69.73 / 90.25 | 2,234.72 / 2,957.96 | 2,396.98 / 3,065.75 |
+| Radix sort `542427f` | 70.78 / 119.17 | 758.33 / 1,179.13 | 453.77 / 707.63 |
+
+The host was an Apple M4 Max running macOS 27.2.1, Darwin 27.2.0 Arm64. All builds used Blast native code with managed accounting enabled and Apple Clang 21.0.0 for the runtime with `-std=c11 -O2 -fno-strict-aliasing`. The clock reported 42 ns resolution.
+
+Each signed sort allocated three managed buffers. Each ranking allocated four. Both originally copied one buffer per operation. The radix version copied zero. All three retained 524,321 bytes per result. Scatter used no managed allocations in any build.
+
+Across six processes per build, mean / largest peak resident memory from `/usr/bin/time -l` was 6,635,520 / 8,011,776 bytes for the initial sort, 6,548,139 / 7,487,488 for inline writes and 5,865,472 / 5,881,856 for radix sort. The executable grew from 171,592 to 188,104 to 190,520 bytes. Scatter's slowest sample increased between the last two measurements. These inputs cover a limited set of key distributions on one machine.
+
 ## Managed storage
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
