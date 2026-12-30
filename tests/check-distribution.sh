@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/pixels.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -183,6 +183,20 @@ reject_series 's/"name":"pack565"/"name":"expand565"/' 'Unexpected pixel operati
 reject_series 's/"allocations":0/"allocations":51/2' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'allocated, copied or retained'
 reject_series 's/"resultBytes":0/"resultBytes":8/' 'allocated, copied or retained'
+reject_series 's/"median":[0-9]*/"median":-1/' 'reported rank'
+
+native bench sets --json > "$work/series"
+native build tests/oracles/sets.blast -o "$work/verify-sets" > /dev/null
+verify="$work/verify-sets"
+"$verify" < "$work/series"
+reject_series 's/"rows":65536/"rows":65535/' 'Unexpected set capacity'
+reject_series 's/"name":"sparseBits"/"name":"fullSet"/' 'Unexpected set operation'
+reject_series 's/"allocations":[1-9][0-9]*/"allocations":0/' 'construction counts'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'unique set copied storage'
+reject_series 's/"resultBytes":[0-9]*/"resultBytes":1/' 'Incomplete table storage'
+reject_series 's/"resultBytes":[0-9]*/"resultBytes":8192/2' 'packed set footprint'
+reject_series 's/"allocations":0/"allocations":51/' 'membership scan allocated'
+reject_series 's/"resultBytes":0/"resultBytes":1/2' 'membership scan allocated'
 reject_series 's/"median":[0-9]*/"median":-1/' 'reported rank'
 
 native bench frames --json > "$work/series"

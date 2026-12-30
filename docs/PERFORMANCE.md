@@ -176,6 +176,21 @@ The host was an Apple M4 Max running macOS 27.2.1, Darwin 27.2.0 Arm64. Blast us
 
 Removal detached four buffers in the final build. The original detached three and allocated fresh indexes. The other operations made zero buffer copies in all three builds. Across 12 processes per build, mean / largest peak resident memory from `/usr/bin/time -l` was 11,631,275 / 13,254,656 bytes, 11,494,741 / 13,221,888 bytes and 10,102,101 / 11,485,184 bytes in commit order.
 
+## Integer sets
+
+```sh
+./blast test --mutate bench/sets.blast
+./blast bench sets
+./blast bench sets --json | ./blast tests/oracles/sets.blast
+```
+
+The [set workload](../bench/sets.blast) compares [insertion-ordered sets](../library/README.md#sets) and [bit sets](../library/README.md#bit-sets) for IDs from 0 through 65,535. The input maps each index `i` to `(40503 * i + 7) % 65536`. It checks that every ID occurs exactly once.
+
+- Full construction starts with an empty set and inserts all 65,536 IDs. Sparse construction inserts the first 32 IDs into a fresh set. Both timings include construction and exclude validation. The bit sets reserve the entire domain in both cases.
+- Each lookup pass visits the full permutation in a set containing all even IDs. Half the lookups succeed. The benchmark checks every expected membership before timing and the sum of matching IDs, 1,073,709,056, after each timed pass.
+
+The two representations alternate order. The [report checker](../tests/oracles/sets.blast) verifies 51 measurements after four warmups per operation, including allocation and copy counts. Reported bytes cover the managed storage retained by one result. Inputs and lookup tables built before timing are excluded. Peak process memory includes other storage such as the stack, executable and allocator.
+
 ## JSON
 
 ```sh

@@ -1,0 +1,176 @@
+import "std:collections" { BitSet, Set, bitSet, set }
+import "std:io" { fail }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:time" { monotonicNanos }
+
+import "./series" { Series, record, reportSeries }
+
+const capacity = 65_536
+
+func complete?(order: int[], expected: int[]): bool
+  if order.length !== expected.length
+    return false
+  end
+
+  for i in order
+    if order[i] !== expected[i]
+      return false
+    end
+  end
+
+  return true
+end
+
+test "set construction must preserve every member in its public order" do
+  expect(complete?([1, 2], [1, 2])).toEqual(true)
+  expect(complete?([1, 2], [2, 1])).toEqual(false)
+  expect(complete?([1], [1, 2])).toEqual(false)
+  expect(complete?([1, 1], [1, 2])).toEqual(false)
+end
+
+func insert(mut series: Series, keys: int[])
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+
+  let ids = set<int>()
+
+  for key of keys
+    mut ids.add(key)
+  end
+
+  const count = blackBox(ids.length())
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if count !== keys.length || !complete?(ids.values(), keys)
+    fail("Wrong insertion order or missing keys in Set.")
+  end
+end
+
+func mark(mut series: Series, keys: int[], expected: int[])
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+
+  let ids = bitSet(capacity)
+
+  for key of keys
+    mut ids.add(key)
+  end
+
+  const count = blackBox(ids.length())
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if count !== keys.length || !complete?(ids.values(), expected)
+    fail("Wrong numeric order or missing keys in BitSet.")
+  end
+end
+
+func readSet(mut series: Series, ids: Set<int>, probes: int[])
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+
+  let sum = 0
+
+  for id of probes
+    if ids.contains?(id)
+      sum += id
+    end
+  end
+
+  const check = blackBox(sum)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if check !== 1_073_709_056
+    fail("Wrong Set lookup checksum.")
+  end
+end
+
+func readBits(mut series: Series, ids: BitSet, probes: int[])
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+
+  let sum = 0
+
+  for id of probes
+    if ids.contains?(id)
+      sum += id
+    end
+  end
+
+  const check = blackBox(sum)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  if check !== 1_073_709_056
+    fail("Wrong BitSet lookup checksum.")
+  end
+end
+
+func measure(): Series[]
+  const ascending = (0..<capacity).map { |i| i }
+  const keys = ascending.map { |i| (40_503 * i + 7) % capacity }
+  const sparse = keys[0..<32]
+  const ordered = sparse.sort
+  const evens = (0..<32768).map { |i| 2 * i }
+  const table = set(evens)
+  const bits = bitSet(capacity, evens)
+
+  if keys.sort !== ascending
+    fail("Expected a permutation of all IDs.")
+  end
+
+  for key of keys
+    const present = key % 2 === 0
+
+    if table.contains?(key) !== present || bits.contains?(key) !== present
+      fail("The sets disagree with the expected even IDs.")
+    end
+  end
+
+  let fullSet = Series(name: "fullSet")
+  let fullBits = Series(name: "fullBits")
+  let sparseSet = Series(name: "sparseSet")
+  let sparseBits = Series(name: "sparseBits")
+  let lookupSet = Series(name: "lookupSet")
+  let lookupBits = Series(name: "lookupBits")
+
+  55.times do |i|
+    if i.even?
+      insert(mut fullSet, keys)
+      mark(mut fullBits, keys, ascending)
+      insert(mut sparseSet, sparse)
+      mark(mut sparseBits, sparse, ordered)
+      readSet(mut lookupSet, table, keys)
+      readBits(mut lookupBits, bits, keys)
+    else
+      mark(mut fullBits, keys, ascending)
+      insert(mut fullSet, keys)
+      mark(mut sparseBits, sparse, ordered)
+      insert(mut sparseSet, sparse)
+      readBits(mut lookupBits, bits, keys)
+      readSet(mut lookupSet, table, keys)
+    end
+  end
+
+  return [fullSet, fullBits, sparseSet, sparseBits, lookupSet, lookupBits]
+end
+
+if args.length !== 3
+  fail("Use blast bench sets or blast bench sets --json.")
+end
+
+reportSeries(args, capacity, measure())

@@ -1,0 +1,43 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["fullSet", "fullBits", "sparseSet", "sparseBits", "lookupSet", "lookupBits"]
+const results = observations(summary, names.length)
+
+if summary.rows.int() !== 65_536
+  fail("Unexpected set capacity.")
+end
+
+for i in results
+  const row = results[i]
+  const allocated = row.allocations.int()
+  const bytes = row.resultBytes.int()
+
+  if row.name.text() !== names[i]
+    fail("Unexpected set operation.")
+  end
+
+  if row.bufferCopies.int() !== 0
+    fail("A unique set copied storage.")
+  end
+
+  if i >= 4
+    if allocated !== 0 || bytes !== 0
+      fail("A membership scan allocated or retained storage.")
+    end
+  else if allocated < 51 || allocated % 51 !== 0
+    fail("Missing or inconsistent set construction counts.")
+  else if i === 1 || i === 3
+    // 1,024 eight-byte words, one three-word record and two buffer headers.
+    if bytes !== 8192 + 24 + 2 * 33
+      fail("Unexpected packed set footprint.")
+    end
+  else if bytes < (i === 0 ? 65_536 : 32) * 16
+    fail("Incomplete table storage for the keys and values.")
+  end
+end
+
+print("Verified 306 measurements across full sets, sparse sets and membership scans.")

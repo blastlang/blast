@@ -156,6 +156,12 @@ done
 ./blast test bench/pixels.blast
 ./blast bench pixels --json > "$work/samples.json"
 ./blast tests/oracles/pixels.blast < "$work/samples.json"
+./blast test --mutate --json bench/sets.blast > "$work/sets.json"
+for value in true false; do
+  grep -Fq '"name":"complete?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/sets.json"
+done
+./blast bench sets --json > "$work/samples.json"
+./blast tests/oracles/sets.blast < "$work/samples.json"
 ./blast test --mutate --json bench/frames.blast > "$work/frames.json"
 for value in true false; do
   grep -Fq '"name":"TickClock.behind?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/frames.json"
