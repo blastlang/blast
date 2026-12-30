@@ -7,6 +7,10 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-sanitizers.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1
+overflow=-Werror=overflow
+if cc -Werror -Werror=integer-overflow -fsyntax-only -x c /dev/null >/dev/null 2>&1; then
+  overflow=-Werror=integer-overflow
+fi
 instrument() {
   sanitizer=$1
   extra=${5:-}
@@ -28,6 +32,7 @@ instrument() {
     thread) pattern='__tsan_(read|write)'; checks=thread ;;
   esac
   cc -std=c11 -fno-strict-aliasing -fno-omit-frame-pointer -O1 -g -I library/native \
+    -Werror=tautological-compare "$overflow" \
     -fsanitize="$checks" -fno-sanitize-recover=all -x c "$source" $extra $blast_link -o "$work/instrumented"
   nm "$work/instrumented" > "$work/symbols"
   grep -Eq "$pattern" "$work/symbols"
