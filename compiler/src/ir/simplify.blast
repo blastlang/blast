@@ -7,7 +7,7 @@ import "./fractions" { Fractions, fractions }
 import "./verify" { immediate, verify }
 import "./branches" { directBranches }
 import "./appends" { directAppends }
-import "./scalars" { localScalars }
+import "./scalars" { Plans, localScalars }
 import "./optional_returns" { optionalReturns }
 import "./projections" { projectFields }
 import "./roots" { compactRoots }
@@ -249,7 +249,7 @@ func logical(step: Instruction): Instruction
   return Instruction(op, args, result: step.result, line: step.line)
 end
 
-func rewrite(fn: Routine, mut pool: Fractions, targets: text[by text]): Routine
+func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
   const steps = directBranches(reachable(fn.steps), fn.slots)
   const promoted = promotable(fn, steps)
 
@@ -372,13 +372,13 @@ func rewrite(fn: Routine, mut pool: Fractions, targets: text[by text]): Routine
 
   result.steps = directAppends(result.steps)
 
-  return removeUnused(localScalars(result, targets))
+  return removeUnused(localScalars(result, plans))
 end
 
 // Rewrite a reachable function before following its references so dead
 // branches and folded calls keep neither callees nor source sites alive.
 func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): bool[by text]
-  const targets = optionalReturns(mut routines, data)
+  const plans = optionalReturns(mut routines, data)
 
   let used: bool[by text] = []
   let functions: int[by text] = []
@@ -409,7 +409,7 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
     if functions.has(name)
       const index = functions[name]
 
-      let fn = rewrite(routines[index], mut pool, targets)
+      let fn = rewrite(routines[index], mut pool, plans)
 
       // Removing a tagged root can free more locals for promotion.
       // Bound the extra work even for long chains of dependent values.
@@ -420,7 +420,7 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
           break
         end
 
-        const promoted = rewrite(removeUnused(compacted), mut pool, targets)
+        const promoted = rewrite(removeUnused(compacted), mut pool, plans)
 
         fn = promoted
       end

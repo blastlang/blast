@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -171,6 +171,17 @@ reject_series 's/"rows":100000/"rows":99999/' 'Unexpected optional workload'
 reject_series 's/"name":"ranges"/"name":"lookups"/' 'Unexpected optional operation'
 reject_series 's/"allocations":0/"allocations":51/' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":51/2' 'allocated, copied or retained'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'allocated, copied or retained'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+
+native bench records --json > "$work/series"
+native build tests/oracles/records.blast -o "$work/verify-records" > /dev/null
+verify="$work/verify-records"
+"$verify" < "$work/series"
+reject_series 's/"rows":100000/"rows":100001/' 'Unexpected record workload'
+reject_series 's/"name":"returned"/"name":"carry"/' 'Unexpected record operation'
+reject_series 's/"allocations":0/"allocations":5100051/3' 'allocated, copied or retained'
+reject_series 's/"bufferCopies":0/"bufferCopies":51/4' 'allocated, copied or retained'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 

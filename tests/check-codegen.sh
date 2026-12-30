@@ -87,6 +87,7 @@ if grep -Eq 'call bl_(function|invoke)\(' "$work/queries"; then
 fi
 test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 ./blast test bench/optionals.blast
+./blast test bench/records.blast
 ./blast test compiler/src/ir/simplify.blast
 ./blast test compiler/src/codegen/masks.blast
 ./blast test tests/compiler/masks.blast

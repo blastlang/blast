@@ -1,13 +1,32 @@
 import "./program" { Instruction, Routine, Slot }
 
+export type Entry
+  name: text
+  words: int
+end
+
+export type Plans
+  layouts: int[by text] = []
+  entries: Entry[by text] = []
+end
+
+export type Split
+  body: Routine
+  words: int
+end
+
 // A scalar optional normally owns a one-word box. A zero address means
-// nil. Carry presence and payload separately when no operation needs
-// a real address or another owner. A known constructor is always present.
-// Loads and calls have a dynamic presence flag.
+// nil. A small record of scalars has the same shape with more payload
+// words. Separate presence from the fields only when no operation needs
+// an address. Constructors are present. Loads and calls have a flag.
 type Uses
   boxes: int[by text]
   calls: text[by text]
+  sizes: int[by text]
+  widths: int[by int] = []
+  forwarded: bool[by text] = []
   returning: bool
+  outputWords: int = 0
   groups: int[by text] = []
   slots: bool[by text]
   roots: bool[by text]
@@ -16,18 +35,50 @@ type Uses
   reads: bool[by int]
 end
 
-func createsBox?(steps: Instruction[], i: int)
-  const item = steps[i]
+export func payloadWords(item: Instruction, plans: Plans): int
+  if item.args[0] === "0"
+    return item.args[1] === "1" ? 1 : 0
+  end
 
-  if item.op !== "call" || item.target !== "bl_new" || item.result.empty? ||
-    item.args[0] !== "0" || item.args[1] !== "1" || i + 1 === steps.length
+  const width = plans.layouts.getOr(item.args[0], 0)
+
+  return width > 0 && item.args[1] === text(width) ? width : 0
+end
+
+// A protected constructor may register its owner between allocation
+// and initialization. Accept only that exact pair of instructions.
+// The use check below still requires a private write-only root table.
+func firstWrite(steps: Instruction[], i: int): int
+  const start = i + 1
+
+  if start + 1 >= steps.length || steps[start].op !== "offset" || steps[start].args[0] !== "roots"
+    return start
+  end
+
+  const save = steps[start + 1]
+
+  if save.op === "store" && save.args[0] === steps[start].result && save.args[1] === steps[i].result
+    return start + 2
+  end
+
+  return start
+end
+
+func createsBox?(steps: Instruction[], name: text, start: int, words: int)
+  if start + words > steps.length
     return false
   end
 
-  const write = steps[i + 1]
+  for field of 0..<words
+    const write = steps[start + field]
 
-  return write.op === "call" && write.target === "bl_put" && write.result.empty? &&
-    write.args[0] === item.result && write.args[1] === "0"
+    if write.op !== "call" || write.target !== "bl_put" || !write.result.empty? ||
+      write.args[0] !== name || write.args[1] !== text(field)
+      return false
+    end
+  end
+
+  return true
 end
 
 func link(mut edges: text[][by text], start: text, next: text)
@@ -76,7 +127,7 @@ func follow(mut uses: Uses, fn: Routine): int
 
     const dest = step.args[0]
     const word = step.args[1]
-    const source = uses.boxes.has?(word) || uses.calls.has?(word) ? word : aliases.getOr(word, "")
+    const source = uses.sizes.has?(word) ? word : aliases.getOr(word, "")
 
     // An unknown input is not a box. The full use check below rejects
     // the whole connected component when it encounters that write.
@@ -86,30 +137,32 @@ func follow(mut uses: Uses, fn: Routine): int
     end
   end
 
-  let sources = uses.boxes.keys()
   let count = 0
-
-  for value in uses.calls
-    mut sources.push(value)
-  end
 
   // A use that exposes any one name blocks every box and local in
   // its component. Traverse each edge at most once per direction.
-  for box of sources
+  for box in uses.sizes
     if uses.groups.has?(box)
       continue
     end
 
     count += 1
 
+    const width = uses.sizes[box]
+
     let work = [box]
     let i = 0
 
     mut uses.groups.setAt(box, count)
+    mut uses.widths.setAt(count, width)
 
     while i < work.length
       for next of edges.getOr(work[i], [])
         if !uses.groups.has?(next)
+          if uses.sizes.getOr(next, width) !== width
+            mut uses.blocked.setAt(count, true)
+          end
+
           mut uses.groups.setAt(next, count)
           mut work.push(next)
         end
@@ -160,11 +213,22 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, group: int)
     return step.args[1 - arg] === "0"
   else if step.op === "call" && arg === 0
     if step.target === "bl_get"
-      return step.args[1] === "0"
+      for field of 0..<uses.widths[group]
+        if step.args[1] === text(field)
+          return true
+        end
+      end
+
+      return false
     end
 
-    return step.result.empty? && (step.target === "bl_keep" || step.target === "bl_drop" ||
-      (step.target === "bl_put" && uses.boxes.get(name) === i - 1))
+    if step.target === "bl_put"
+      const at = uses.boxes.getOr(name, -1)
+
+      return at >= 0 && i >= at && i < at + uses.widths[group] && step.result.empty?
+    end
+
+    return step.result.empty? && (step.target === "bl_keep" || step.target === "bl_drop")
   end
 
   return step.op === "branch" || (uses.returning && step.op === "return")
@@ -215,28 +279,53 @@ func eligible(uses: Uses, name: text): int
   return group < 0 || uses.blocked.has?(group) ? -1 : group
 end
 
-func payload(steps: Instruction[], uses: Uses, value: text): text
+func part(name: text, field: int): text
+  return field === 0 ? "scalar_" + name : "scalar_2_" + text(field) + "_" + name
+end
+
+func payload(steps: Instruction[], uses: Uses, value: text, field: int): text
   if value === "0"
     return "0"
   end
 
   if const box = uses.boxes.get(value)
-    return steps[box + 1].args[2]
+    return steps[box + field].args[2]
   end
 
-  return "scalar_" + value
+  return part(value, field)
 end
 
-// A load snapshots both words. A later write to the slot cannot change
+func address(mut output: Routine, base: text, i: int, field: int): text
+  if field === 0
+    return base
+  end
+
+  const result = "scalar_3_" + text(i) + "_" + text(field)
+
+  mut output.steps.push(Instruction(op: "offset", args: [base, text(field)], result))
+
+  return result
+end
+
+// A load snapshots all words. A later write to the slot cannot change
 // the meaning of an earlier load. Presence-only tests need no payload.
 func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
   const step = steps[i]
   const args = step.args
 
   if step.op === "return" && uses.returning
-    const value = payload(steps, uses, args[0])
+    if uses.forwarded.has?(args[0])
+      mut output.steps.push(step)
 
-    mut output.steps.push(Instruction(op: "store", args: ["scalar_0out", value]))
+      return
+    end
+
+    for field of 0..<uses.outputWords
+      const word = payload(steps, uses, args[0], field)
+      const at = address(mut output, "scalar_0out", i, field)
+
+      mut output.steps.push(Instruction(op: "store", args: [at, word]))
+    end
 
     if uses.boxes.has?(args[0])
       mut output.steps.push(step.with(args: ["1"]))
@@ -247,15 +336,30 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
     if uses.calls.has?(step.result) && eligible(uses, step.result) >= 0
       let changed = step.with(target: uses.calls[step.result])
 
+      if uses.forwarded.has?(step.result)
+        mut changed.args.push("scalar_0out")
+        mut output.steps.push(changed)
+
+        return
+      end
+
       mut changed.args.push("scalar_1tmp")
       mut output.steps.push(changed)
 
-      // Each frame owns one scratch word. Save its value before any
-      // later call can overwrite it, even if this result is read last.
-      if uses.reads.has?(uses.groups[step.result])
-        mut output.steps.push(Instruction(
-          op: "load", args: ["scalar_1tmp"], result: "scalar_" + step.result
-        ))
+      // Each frame owns one scratch area. Snapshot all fields before
+      // another call can overwrite them, even if this result is read last.
+      const group = uses.groups[step.result]
+
+      if uses.reads.has?(group)
+        for field of 0..<uses.widths[group]
+          const at = address(mut output, "scalar_1tmp", i, field)
+
+          mut output.steps.push(Instruction(
+            op: "load",
+            args: [at],
+            result: part(step.result, field)
+          ))
+        end
       end
 
       return
@@ -270,7 +374,7 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
 
       if group >= 0
         if step.target === "bl_get" && !step.result.empty?
-          const input = payload(steps, uses, args[0])
+          const input = payload(steps, uses, args[0], int(args[1]))
 
           mut output.steps.push(Instruction(op: "add", args: [input, "0"], result: step.result))
         end
@@ -282,18 +386,22 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
     const group = eligible(uses, args[0])
 
     if group >= 0 && uses.reads.has?(group)
-      mut output.steps.push(Instruction(
-        op: "load", args: ["scalar_" + args[0]], result: "scalar_" + step.result
-      ))
+      for field of 0..<uses.widths[group]
+        mut output.steps.push(Instruction(
+          op: "load", args: [part(args[0], field)], result: part(step.result, field)
+        ))
+      end
     end
   else if step.op === "store"
     const group = eligible(uses, args[0])
 
     if group >= 0
       if uses.reads.has?(group)
-        const word = payload(steps, uses, args[1])
+        for field of 0..<uses.widths[group]
+          const word = payload(steps, uses, args[1], field)
 
-        mut output.steps.push(Instruction(op: "store", args: ["scalar_" + args[0], word]))
+          mut output.steps.push(Instruction(op: "store", args: [part(args[0], field), word]))
+        end
       end
 
       if uses.boxes.has?(args[1])
@@ -327,23 +435,42 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
   mut output.steps.push(step)
 end
 
-export func splitScalars(fn: Routine, targets: text[by text], name: text): Routine?
+export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
   let boxes: int[by text] = []
   let calls: text[by text] = []
+  let sizes: int[by text] = []
 
-  const direct = !targets.empty? && !fn.bounded && fn.source.empty?
+  const direct = !plans.entries.empty? && !fn.bounded && fn.source.empty?
 
   for i in fn.steps
     const step = fn.steps[i]
 
-    if step.target === "bl_new" && createsBox?(fn.steps, i)
-      mut boxes.setAt(step.result, i)
-    else if direct && step.op === "call" && !step.result.empty? && targets.has?(step.target)
-      mut calls.setAt(step.result, targets[step.target])
+    if step.op !== "call" || step.result.empty?
+      continue
+    end
+
+    if step.target === "bl_new"
+      const width = payloadWords(step, plans)
+
+      if width === 0
+        continue
+      end
+
+      const start = firstWrite(fn.steps, i)
+
+      if createsBox?(fn.steps, step.result, start, width)
+        mut boxes.setAt(step.result, start)
+        mut sizes.setAt(step.result, width)
+      end
+    else if direct && plans.entries.has?(step.target)
+      const entry = plans.entries[step.target]
+
+      mut calls.setAt(step.result, entry.name)
+      mut sizes.setAt(step.result, entry.words)
     end
   end
 
-  if (boxes.empty? && calls.empty?) || fn.parameters.any? { |param| param.startsWith?("scalar_") } ||
+  if sizes.empty? || fn.parameters.any? { |param| param.startsWith?("scalar_") } ||
     fn.slots.any? { |slot| slot.name.startsWith?("scalar_") }
     return nil
   end
@@ -351,6 +478,7 @@ export func splitScalars(fn: Routine, targets: text[by text], name: text): Routi
   let uses = Uses(
     boxes,
     calls,
+    sizes,
     returning: !name.empty?,
     slots: [],
     roots: [],
@@ -369,19 +497,28 @@ export func splitScalars(fn: Routine, targets: text[by text], name: text): Routi
   let result = fn.with(steps: [])
 
   if uses.returning
-    let found = false
+    for i in fn.steps
+      const step = fn.steps[i]
 
-    for step of fn.steps
       if step.op === "return" && step.args[0] !== "0"
-        if eligible(uses, step.args[0]) < 0
+        const word = step.args[0]
+        const group = eligible(uses, word)
+
+        if group < 0 || (uses.outputWords > 0 && uses.widths[group] !== uses.outputWords)
           return nil
         end
 
-        found = true
+        uses.outputWords = uses.widths[group]
+
+        // A direct return cannot observe the intermediate copy. Keep
+        // the call and its error site, and lend it the final destination.
+        if i > 0 && fn.steps[i - 1].result === word && uses.calls.has?(word)
+          mut uses.forwarded.setAt(word, true)
+        end
       end
     end
 
-    if !found
+    if uses.outputWords === 0
       return nil
     end
 
@@ -390,19 +527,25 @@ export func splitScalars(fn: Routine, targets: text[by text], name: text): Routi
     mut result.parameters.push("scalar_0out")
   end
 
-  for value in calls
-    if eligible(uses, value) >= 0
-      mut result.slots.push(Slot(name: "scalar_1tmp", words: 1))
+  let scratch = 0
 
-      break
+  for value in calls
+    if !uses.forwarded.has?(value) && eligible(uses, value) >= 0 && sizes[value] > scratch
+      scratch = sizes[value]
     end
+  end
+
+  if scratch > 0
+    mut result.slots.push(Slot(name: "scalar_1tmp", words: scratch))
   end
 
   for slot of fn.slots
     const group = eligible(uses, slot.name)
 
     if group >= 0 && uses.reads.has?(group)
-      mut result.slots.push(Slot(name: "scalar_" + slot.name, words: 1))
+      for field of 0..<uses.widths[group]
+        mut result.slots.push(Slot(name: part(slot.name, field), words: 1))
+      end
     end
   end
 
@@ -410,9 +553,9 @@ export func splitScalars(fn: Routine, targets: text[by text], name: text): Routi
     split(mut result, fn.steps, uses, i)
   end
 
-  return result
+  return Split(body: result, words: uses.outputWords)
 end
 
-export func localScalars(fn: Routine, targets: text[by text] = []): Routine
-  return splitScalars(fn, targets, "") ?? fn
+export func localScalars(fn: Routine, plans: Plans? = nil): Routine
+  return splitScalars(fn, plans ?? Plans(), "")?.body ?? fn
 end

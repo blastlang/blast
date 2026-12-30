@@ -1,6 +1,6 @@
 import "./program" { Data, Instruction, Routine, Slot, routine }
 import "./optional_returns" { optionalReturns }
-import "./scalars" { localScalars }
+import "./scalars" { Entry, Plans, localScalars }
 
 func call(name: text, args: text[], result: text = ""): Instruction
   return Instruction(op: "call", target: name, args, result)
@@ -249,8 +249,8 @@ test "private return paths write a payload for both presence and absence" do
   expect(routines.length).toEqual(4)
   expect(routines[0]).toEqual(forward)
   expect(routines[1]).toEqual(original)
-  expect(names["blast_f3"]).toEqual("optional_blast_f3")
-  expect(names["blast_f1"]).toEqual("optional_blast_f1")
+  expect(names.entries["blast_f3"].name).toEqual("optional_blast_f3")
+  expect(names.entries["blast_f1"].name).toEqual("optional_blast_f1")
   expect(routines[2].parameters).toEqual(["number", "scalar_0out"])
 
   expect(routines[2].steps).toEqual([
@@ -258,16 +258,16 @@ test "private return paths write a payload for both presence and absence" do
     original.steps[5], save("scalar_0out", "0"), finish("0")
   ])
 
+  expect(routines[3].slots.length).toEqual(0)
+
   expect(routines[3].steps).toEqual([
-    call("optional_blast_f3", ["x", "scalar_1tmp"], "n"),
-    load("scalar_1tmp", "scalar_n"),
-    save("scalar_0out", "scalar_n"),
+    call("optional_blast_f3", ["x", "scalar_0out"], "n"),
     finish("n")
   ])
 end
 
 test "a caller snapshots two payloads and leaves a third call managed" do
-  const targets = ["blast_f3": "optional_blast_f3"]
+  const targets = Plans(entries: ["blast_f3": Entry(name: "optional_blast_f3", words: 1)])
   const first = call("blast_f3", ["number"], "first")
   const second = call("blast_f3", ["other"], "second")
   const third = call("blast_f3", ["number"], "shared")
@@ -321,7 +321,7 @@ test "every return must be private and generated names must be free" do
 
     const targets = optionalReturns(mut routines, [])
 
-    expect(targets.length).toEqual(0)
+    expect(targets.entries.length).toEqual(0)
     expect(routines).toEqual([excluded])
   end
 
@@ -334,8 +334,195 @@ test "every return must be private and generated names must be free" do
   const reserved = optionalReturns(mut only, data)
   const duplicate = optionalReturns(mut taken, [])
 
-  expect(reserved.length).toEqual(0)
-  expect(duplicate.length).toEqual(0)
+  expect(reserved.entries.length).toEqual(0)
+  expect(duplicate.entries.length).toEqual(0)
   expect(only).toEqual([fn])
   expect(taken).toEqual([fn, other])
+end
+
+func pairSteps(): Instruction[]
+  return [
+    call("bl_new", ["&pair", "2"], "p"),
+    call("bl_put", ["p", "0", "number"]),
+    call("bl_put", ["p", "1", "other"])
+  ]
+end
+
+test "split only a fully initialized record whose field reads are known" do
+  const plans = Plans(layouts: ["&pair": 2])
+  const create = pairSteps()
+  const read = call("bl_get", ["p", "1"], "second")
+  const original = block([create[0], create[1], create[2], read, call("bl_drop", ["p"])])
+  const answer = Instruction(op: "add", args: ["other", "0"], result: "second")
+
+  expect(localScalars(original, plans).steps).toEqual([answer])
+  expect(localScalars(original)).toEqual(original)
+
+  for wrong of [
+    call("bl_put", ["p", "0", "other"]),
+    call("bl_put", ["p", "2", "other"]),
+    call("bl_put", ["q", "1", "other"]),
+    call("bl_put", ["p", "1", "other"], "alias")
+  ]
+    let bad = original
+
+    mut bad.steps.setAt(2, wrong)
+
+    expect(localScalars(bad, plans)).toEqual(bad)
+  end
+
+  for escape of [
+    call("bl_put", ["p", "1", "other"]),
+    call("bl_get", ["p", "2"], "large"),
+    call("bl_get", ["p", "number"], "variable"),
+    call("bl_get", ["p", "-1"], "small"),
+    call("send", ["p"]),
+    save("other", "p"),
+    finish("p")
+  ]
+    let bad = original
+
+    mut bad.steps.push(escape)
+
+    expect(localScalars(bad, plans)).toEqual(bad)
+  end
+end
+
+test "one caller scratch area accommodates different results and snapshots all fields" do
+  const plans = Plans(entries: [
+    "fetch": Entry(name: "loadPair", words: 2),
+    "read": Entry(name: "loadOne", words: 1)
+  ])
+
+  const input = block([
+    call("fetch", ["number"], "p"), call("read", ["other"], "q"),
+    call("bl_get", ["q", "0"], "x"), call("bl_get", ["p", "1"], "y")
+  ])
+
+  const output = localScalars(input, plans)
+
+  expect(output.slots.last).toEqual(Slot(name: "scalar_1tmp", words: 2))
+
+  expect(output.steps).toEqual([
+    call("loadPair", ["number", "scalar_1tmp"], "p"),
+    load("scalar_1tmp", "scalar_p"),
+    Instruction(op: "offset", args: ["scalar_1tmp", "1"], result: "scalar_3_0_1"),
+    load("scalar_3_0_1", "scalar_2_1_p"),
+    call("loadOne", ["other", "scalar_1tmp"], "q"),
+    load("scalar_1tmp", "scalar_q"),
+    Instruction(op: "add", args: ["scalar_q", "0"], result: "x"),
+    Instruction(op: "add", args: ["scalar_2_1_p", "0"], result: "y")
+  ])
+
+  let mixed = input
+
+  mut mixed.steps.push(save("a", "p"))
+  mut mixed.steps.push(save("a", "q"))
+
+  expect(localScalars(mixed, plans)).toEqual(mixed)
+end
+
+test "return conventions reject mixed widths, owned fields and oversized records" do
+  let body = pairSteps()
+
+  mut body.push(finish("p"))
+
+  const fn = block(body).with(name: "blast_f3")
+  const shape = Data(name: "pair", kind: "layout", text: "00")
+
+  let routines = [fn]
+
+  const plans = optionalReturns(mut routines, [
+    shape, shape.with(name: "limit", text: "0000"), shape.with(name: "large", text: "00000")
+  ])
+
+  expect(plans.entries["blast_f3"].words).toEqual(2)
+  expect(plans.layouts.get("&limit")).toEqual(4)
+  expect(plans.layouts.get("&large")).toEqual(nil)
+
+  expect(routines[1].steps).toEqual([
+    save("scalar_0out", "number"),
+    Instruction(op: "offset", args: ["scalar_0out", "1"], result: "scalar_3_3_1"),
+    save("scalar_3_3_1", "other"),
+    finish("1")
+  ])
+
+  for mask of ["01", "10", "11", "0", "000"]
+    let items = [fn]
+
+    const guarded = optionalReturns(mut items, [shape.with(text: mask)])
+
+    expect(guarded.entries.length).toEqual(0)
+    expect(items).toEqual([fn])
+  end
+
+  const mixed = block([
+    Instruction(op: "branch", args: ["number"], target: "left", otherwise: "right"),
+    Instruction(op: "label", args: [], target: "left"),
+    body[0], body[1], body[2], body[3],
+    Instruction(op: "label", args: [], target: "right"),
+    call("bl_new", ["0", "1"], "box"),
+    call("bl_put", ["box", "0", "number"]),
+    finish("box")
+  ]).with(name: "blast_f3")
+
+  let two = [mixed]
+
+  const guarded = optionalReturns(mut two, [shape])
+
+  expect(guarded.entries.length).toEqual(0)
+  expect(two).toEqual([mixed])
+end
+
+test "only a private registration may separate allocation from the first field" do
+  const plans = Plans(layouts: ["&pair": 2])
+  const enter = call("bl_enter_protected", ["frame", "caller", "site", "name", "roots", "1"])
+  const here = Instruction(op: "offset", args: ["roots", "0"], result: "here")
+  const init = pairSteps()
+  const read = call("bl_get", ["p", "1"], "taken")
+  const drop = call("bl_drop", ["p"])
+  const steps = [enter, init[0], here, save("here", "p"), init[1], init[2], read, drop]
+  const original = block(steps)
+  const answer = Instruction(op: "add", args: ["other", "0"], result: "taken")
+
+  expect(localScalars(original, plans).steps).toEqual([enter, here, save("here", "0"), answer])
+
+  for saveStep of [save("here", "other"), save("other", "p"), call("touch", ["p"])]
+    let changed = original
+
+    mut changed.steps.setAt(3, saveStep)
+
+    expect(localScalars(changed, plans)).toEqual(changed)
+  end
+
+  let observed = original
+
+  mut observed.steps.push(load("here", "captured"))
+
+  expect(localScalars(observed, plans)).toEqual(observed)
+end
+
+test "calls before a return cannot write the output while the source is still live" do
+  const first = producer()
+
+  const second = routine("blast_f4", ["input"]).with(steps: [
+    call("blast_f3", ["input"], "first"),
+    call("blast_f3", ["input"], "other"),
+    call("bl_drop", ["other"]),
+    finish("first")
+  ])
+
+  let routines = [first, second]
+
+  const plans = optionalReturns(mut routines, [])
+
+  expect(plans.entries.length).toEqual(2)
+
+  expect(routines[3].steps).toEqual([
+    call("optional_blast_f3", ["input", "scalar_1tmp"], "first"),
+    load("scalar_1tmp", "scalar_first"),
+    call("optional_blast_f3", ["input", "scalar_1tmp"], "other"),
+    save("scalar_0out", "scalar_first"),
+    finish("first")
+  ])
 end

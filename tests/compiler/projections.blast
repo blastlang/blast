@@ -125,6 +125,124 @@ test "a worker can use one field and send a full record elsewhere" do
   end
 end
 
+type Sample
+  first: int
+  last: int
+  enabled: bool
+  weight: float
+end
+
+func limits(flag: int): Sample?
+  if flag.negative?
+    return nil
+  end
+
+  if flag.zero?
+    return Sample(first: 0, last: 0, enabled: false, weight: 0.0f)
+  end
+
+  return Sample(
+    first: -9223372036854775808, last: 9223372036854775807, enabled: true, weight: -7.5f
+  )
+end
+
+func find(i: int): Sample?
+  return limits(i)
+end
+
+test "four payload words survive later calls of other widths and a missing value" do
+  const before = heapAllocs()
+  const original = find(1)
+  const update = current(15)
+  const zero = find(0)
+  const empty = find(-1)
+  const visits = heapAllocs() - before
+
+  expect(empty.nil?).toEqual(true)
+  expect(zero?.first ?? 2).toEqual(0)
+  expect(zero?.enabled ?? true).toEqual(false)
+  expect(zero?.weight ?? 1.0f).toEqual(0.0f)
+  expect(update.meters).toEqual(30)
+  expect(update.lane).toEqual(1)
+  expect(update.passed).toEqual(15)
+  expect(original?.first ?? 0).toEqual(-9223372036854775808)
+  expect(original?.last ?? 0).toEqual(9223372036854775807)
+  expect(original?.weight ?? 0.0f).toEqual(-7.5f)
+  expect(original?.enabled ?? false).toEqual(true)
+  expect(visits).toEqual(0)
+end
+
+func changed(i: int): Pose
+  let next = current(i)
+
+  next.meters += 5
+
+  return next
+end
+
+test "a writable record can escape alongside a read-only value from the same function" do
+  const before = liveObjects()
+  const memory = managedBytes()
+
+  50.times do |i|
+    let item = current(i)
+
+    const original = item
+    const copy = { || original }
+    const callback: (int) => Pose = current
+    const rows = [item, changed(i)]
+    const pair = callback(i + 1)
+
+    item.passed = 8
+
+    expect(item.passed).toEqual(8)
+    expect(copy().passed).toEqual(i % 24)
+    expect(pair.meters).toEqual(2 * i + 2)
+    expect(rows[0].meters).toEqual(i * 2)
+    expect(rows[1].meters).toEqual(i * 2 + 5)
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(memory)
+end
+
+func report(n: int, mut visits: int[]): text
+  try
+    const earlier = current(3)
+    const { passed, lane } = checked(n, mut visits)
+
+    return `${earlier.meters}/${lane}/${passed}`
+  catch error
+    return error.code
+  end
+end
+
+test "an unselected field still runs before a record can reach its caller" do
+  let visits: int[] = []
+
+  const first = report(5, mut visits)
+  const rejected = report(0, mut visits)
+  const last = report(9, mut visits)
+
+  expect(first).toEqual("6/5/7")
+  expect(rejected).toEqual("BLAST_ZERO")
+  expect(last).toEqual("6/9/7")
+  expect(visits).toEqual([5, 0, 9])
+end
+
+test "parallel workers keep distinct return storage across a second call" do
+  const output = await parallel(0..<513, limit: 7) do |i|
+    const previous = current(i)
+    const { meters, passed } = current(i + 1)
+
+    return [passed, previous.lane, meters, previous.meters]
+  end
+
+  for row, i of output
+    expect(row).toEqual([(i + 1) % 24, i % 5 + 1, i * 2 + 2, i * 2])
+  end
+end
+
 print(sample(1200))
 print(current(7).meters)
 

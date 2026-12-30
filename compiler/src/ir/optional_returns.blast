@@ -1,16 +1,22 @@
 import "./program" { Data, Routine }
-import "./scalars" { splitScalars }
+import "./scalars" { Entry, Plans, payloadWords, splitScalars }
 
-// A private entry point returns presence and writes one caller-owned
-// payload. Keep the ordinary entry for indirect calls and escaping
+// A private entry point returns presence and writes its payload in
+// the caller. Keep the ordinary entry for indirect calls and escaping
 // results. Reachability will discard either entry if nothing uses it.
-export func optionalReturns(mut routines: Routine[], data: Data[]): text[by text]
+export func optionalReturns(mut routines: Routine[], data: Data[]): Plans
   let reserved: bool[by text] = []
   let pending: bool[by int] = []
   let callers: int[][by text] = []
-  let targets: text[by text] = []
+  let plans = Plans()
 
   for item of data
+    // The verifier accepts only 0 and 1 in a layout. One owned field
+    // excludes the entire record. Bound scratch storage to four words.
+    if item.kind === "layout" && item.text.length <= 4 && !item.text.contains?("1")
+      mut plans.layouts.setAt("&" + item.name, item.text.length)
+    end
+
     if item.name.startsWith?("optional_")
       mut reserved.setAt(item.name, true)
     end
@@ -32,7 +38,7 @@ export func optionalReturns(mut routines: Routine[], data: Data[]): text[by text
         continue
       end
 
-      if step.target === "bl_new" && step.args[0] === "0" && step.args[1] === "1"
+      if step.target === "bl_new" && payloadWords(step, plans) > 0
         mut pending.setAt(i, true)
       else if step.target.startsWith?("blast_f")
         if callers.has?(step.target)
@@ -57,13 +63,13 @@ export func optionalReturns(mut routines: Routine[], data: Data[]): text[by text
       const fn = routines[index]
       const name = "optional_" + fn.name
 
-      if targets.has?(fn.name) || reserved.has?(name)
+      if plans.entries.has?(fn.name) || reserved.has?(name)
         continue
       end
 
-      if const copy = splitScalars(fn, targets, name)
-        mut targets.setAt(fn.name, name)
-        mut routines.push(copy)
+      if const copy = splitScalars(fn, plans, name)
+        mut plans.entries.setAt(fn.name, Entry(name, words: copy.words))
+        mut routines.push(copy.body)
 
         for caller of callers.getOr(fn.name, [])
           mut next.setAt(caller, true)
@@ -74,5 +80,5 @@ export func optionalReturns(mut routines: Routine[], data: Data[]): text[by text
     pending = next
   end
 
-  return targets
+  return plans
 end

@@ -383,6 +383,29 @@ The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolut
 
 Returned optionals went from 291,665 managed allocations per sample to zero. The other loops had zero managed allocations throughout. Both builds copied zero buffers and retained zero additional bytes. The executable grew from 213,144 to 213,192 bytes. These results describe this loop with local consumers. A caller that stores a result in a collection still needs an ordinary managed value.
 
+### Local scalar records
+
+```sh
+./blast test bench/records.blast
+./blast bench records
+./blast bench records --json | ./blast tests/oracles/records.blast
+```
+
+Each [workload](../bench/records.blast) processes 100,000 vectors with fields `i`, `2 * i` and `i % 5`, starting at zero. The direct loop constructs each vector locally. The next reads the fields through a wrapper. The third keeps the previous vector while replacing the current one. The last receives `nil` at every index where `i % 4 === 1` and adds 31 there.
+
+Every sample checked its sum. In order, the results were −4,999,750,000, 25,000,350,000, 4,999,949,998 and 11,250,850,000. The [report checker](../tests/oracles/records.blast) checks the sample counts, timings and storage counters. The [lifetime tests](../tests/compiler/projections.blast) also cover values that escape, coexist with a different record width or throw during construction.
+
+We built the same source with `d3acc8b` and with [local scalar records](ARCHITECTURE.md#local-scalar-optionals). In 18 pairs of processes each build ran first nine times. Each process ran four warmups and 51 timed samples per workload. The table shows **mean / slowest** in microseconds over all 918 timed samples per cell. Allocation counts are per sample.
+
+| Workload | Before | After | Managed allocations before | After |
+|---|---:|---:|---:|---:|
+| Construct locally | 1,502.82 / 7,239.25 | 68.48 / 6,205.08 | 100,000 | 0 |
+| Return through a wrapper | 1,797.54 / 8,759.58 | 360.33 / 4,728.83 | 100,000 | 0 |
+| Carry a previous value | 1,910.18 / 10,161.04 | 232.36 / 3,669.83 | 100,001 | 0 |
+| Return an optional | 1,419.92 / 6,770.13 | 337.54 / 3,138.54 | 75,000 | 0 |
+
+The host was an Apple M4 Max running macOS 27.2.1 Arm64 with 42 ns clock resolution. Both builds used native Blast with managed accounting enabled. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Linux guests ran concurrently. Individual samples took several milliseconds in both builds. Both copied zero buffers and retained zero additional bytes. The executable grew from 212,440 to 212,456 bytes.
+
 ### Collection blocks and exact durations
 
 ```sh

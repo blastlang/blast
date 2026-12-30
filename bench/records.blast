@@ -1,0 +1,133 @@
+import "std:io" { fail }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+import "./series" { Series, reportSeries, sample }
+
+type Vector
+  x: int
+  y: int
+  z: int
+end
+
+func vector(i: int): Vector
+  return Vector(x: i, y: i * 2, z: i % 5)
+end
+
+func reading(i: int): Vector
+  return vector(i)
+end
+
+func available(i: int): Vector?
+  if i % 4 === 1
+    return nil
+  end
+
+  return vector(i)
+end
+
+func construct(count: int): int
+  let total = 0
+
+  for i of 0..<count
+    const point = Vector(x: i, y: 2 * i, z: i % 5)
+
+    total += point.x - point.y + point.z
+  end
+
+  return total
+end
+
+func returned(count: int): int
+  let total = 0
+
+  for i of 0..<count
+    const { z, x, y } = reading(i)
+
+    total += x + 2 * y + 3 * z
+  end
+
+  return total
+end
+
+func carry(count: int): int
+  let current = vector(0)
+  let total = 0
+
+  for i of 0..<count
+    const previous = current
+
+    current = vector(i)
+    total += previous.y - current.x + previous.z
+  end
+
+  return total
+end
+
+func missing(count: int): int
+  let total = 0
+
+  for i of 0..<count
+    if const { x, y, z } = available(i)
+      total += x + y + z
+    else
+      total += 31
+    end
+  end
+
+  return total
+end
+
+test "direct, returned, reassigned and optional vectors use no managed storage" do
+  const live = liveObjects()
+  const memory = managedBytes()
+  const before = heapAllocs()
+  const direct = construct(100000)
+  const fields = returned(100000)
+  const moved = carry(100000)
+  const present = missing(100000)
+  const allocations = heapAllocs() - before
+
+  // Indices sum to 4999950000. Every five residues add 10.
+  // The preceding vector omits the last index and its residue of 4.
+  const indices = 50000 * 99999
+  const residues = 20000 * 10
+  const previous = indices - 99999
+  const skipped = 25000 * 49999
+
+  expect(direct).toEqual(residues - indices)
+  expect(fields).toEqual(5 * indices + 3 * residues)
+  expect(moved).toEqual(2 * previous - indices + residues - 4)
+  expect(present).toEqual(3 * (indices - skipped) + 15000 * 10 + 25000 * 31)
+  expect(allocations).toEqual(0)
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(memory)
+end
+
+func measure(count: int): Series[]
+  const local = { || construct(count) }
+  const call = { || returned(count) }
+  const move = { || carry(count) }
+  const check = { || missing(count) }
+
+  let made = Series(name: "construct")
+  let fields = Series(name: "returned")
+  let previous = Series(name: "carry")
+  let optional = Series(name: "missing")
+
+  55.times do |i|
+    sample(mut made, local, -4999750000)
+    sample(mut fields, call, 25000350000)
+    sample(mut previous, move, 4999949998)
+    sample(mut optional, check, 11250850000)
+  end
+
+  return [made, fields, previous, optional]
+end
+
+if args.length !== 3
+  fail("Use blast bench records or blast bench records --json.")
+end
+
+const count = 100000
+
+reportSeries(args, count, measure(count))
