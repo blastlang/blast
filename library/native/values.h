@@ -191,7 +191,7 @@ Word bl_drop(Word value) {
 
 // Growth preserves exclusively owned storage. A copy must retain all
 // managed children before the old owner's reference is released.
-Word bl_reserve(Word address, Word extra) {
+static Word reserve_with_spare(Word address, Word extra, UWord spare) {
   Word *slot = PTR(address);
   Word value = *slot;
   Buffer *b = buffer(value);
@@ -205,6 +205,7 @@ Word bl_reserve(Word address, Word extra) {
   Word next = capacity * 2 + 8;
 
   if (next < need) next = need;
+  if ((UWord)(next - need) > spare) next = need + (Word)spare;
 
   if (owners(b) == 1) {
     if (need <= capacity) return value;
@@ -239,6 +240,10 @@ Word bl_reserve(Word address, Word extra) {
   return copy;
 }
 
+Word bl_reserve(Word address, Word extra) {
+  return reserve_with_spare(address, extra, UINT64_MAX);
+}
+
 Word bl_writable_at(SITE, Word address, Word index) {
   if ((UWord)index >= (UWord)bl_len(*PTR(address))) FAIL(1);
 
@@ -259,13 +264,31 @@ Word bl_at(SITE, Word list, Word index) {
   return bl_get(list, index);
 }
 
-Word push(SITE, Word address, Word item) {
-  Word list = bl_reserve(address, 1);
-
+static Word append_item(Word list, Word item) {
   if (buffer(list)->layout == 1) bl_keep(item);
 
   bl_put(list, buffer(list)->length++, item);
   return 0;
+}
+
+Word push(SITE, Word address, Word item) {
+  return append_item(bl_reserve(address, 1), item);
+}
+
+// This item already exists. Count only the elements after it, so even
+// the full closed signed range has a representable unsigned remainder.
+Word bl_map_push(Word address, Word item, Word current, Word stop, Word inclusive) {
+  UWord spare = (UWord)stop - (UWord)current - (inclusive == 0);
+  Word extra = 1;
+
+  // Once the first transform succeeds, reserve up to 8 MiB in one step.
+  // Larger outputs keep growing incrementally as the walk makes progress.
+  if (buffer(*PTR(address))->capacity == 0 && spare < (8U << 20) / sizeof(Word)) {
+    extra += (Word)spare;
+    spare = 0;
+  }
+
+  return append_item(reserve_with_spare(address, extra, spare), item);
 }
 
 Word setAt(SITE, Word address, Word index, Word item) {

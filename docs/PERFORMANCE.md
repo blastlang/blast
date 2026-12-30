@@ -47,7 +47,25 @@ Each time is **mean / slowest** in microseconds over 90 measured samples. RSS is
 
 Blast took the most time on all four tasks in this run. The largest gap was the in-place update. These small, single-threaded loops measure a narrow part of a language implementation. They leave I/O, startup cost, large applications and other CPU families unmeasured.
 
+### Keeping loop variables in registers
+
+This run used the same host, versions, build options, inputs and check counts as the starting measurements. The clock again reported 42 ns resolution with a 41 ns minimum step in all processes. The [allocator](../compiler/src/codegen/allocation.blast) kept private one-word locals in registers across loop iterations when space allowed. Taking a mutable reference still required a stable address. Half-open range loops could advance without checking for a final closed endpoint.
+
+| Workload | Blast | Rust | Blood |
+|---|---:|---:|---:|
+| Generate | 3,727.86 / 4,587.42 | 2,739.34 / 4,205.25 | 2,805.63 / 3,957.25 |
+| Scan | 125.91 / 157.83 | 80.41 / 124.42 | 80.52 / 108.88 |
+| Follow | 3,367.94 / 4,614.42 | 3,087.52 / 4,504.96 | 3,198.40 / 4,273.42 |
+| Update | 120.63 / 145.29 | 103.87 / 138.71 | 98.62 / 135.08 |
+| Peak RSS | 8,366,763 / 8,372,224 | 8,388,608 / 8,388,608 | 8,421,376 / 8,421,376 |
+
+Times show mean / slowest in microseconds for 90 measured samples. RSS shows mean / largest in bytes for six processes, rounded to whole bytes. All answers matched and all times were positive. Rust and Blood also ran faster on several workloads in this session. Compare languages within a run. The average Blast update went from about four times the Rust time in the starting measurements to 1.16 times here. The small differences in RSS between languages are close to the size of a few memory pages.
+
 ## Managed storage
+
+A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
+
+In a separate alternating comparison of the same six seeds, capping only the final resize left process peak RSS at 10,600,448 / 10,616,832 bytes. Earlier allocations can contribute to the peak. With the deferred reservation, mean / largest peak RSS was 8,366,763 / 8,372,224 bytes against 10,608,640 / 10,616,832 bytes for the original growth policy. Both builds used the new allocator and the same build options as above.
 
 Import `managedBytes` and `peakManagedBytes` from `std:perf` to observe the bytes requested for live managed buffers and their high-water mark since startup. Each buffer includes its 32-byte header, element capacity and one trailing byte. Only the last owner releases the storage. Growing a buffer adds the difference in capacity. A copy adds the entire new buffer. A static literal outside the managed heap contributes zero. Allocator bookkeeping, temporary storage inside reallocations, stacks, external libraries and OS resources are outside these counters.
 

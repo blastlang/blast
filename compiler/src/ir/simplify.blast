@@ -101,6 +101,10 @@ func rewrite(fn: Routine): Routine
 
   let aliases: text[by text] = []
   let result = routine(fn.name, fn.parameters)
+  let written = ""
+  let stored = ""
+  let read = ""
+  let loaded = ""
 
   result.bounded = fn.bounded
   result.source = fn.source
@@ -134,6 +138,29 @@ func rewrite(fn: Routine): Routine
       if aliases.has(arg)
         mut step.args.setAt(i, aliases[arg])
       end
+    end
+
+    // Forward a value only from the exact same address in straight-line
+    // code. Any other store could alias that address. Calls may mutate or
+    // release it, and a block entry can have several reaching definitions.
+    if step.op === "load"
+      const address = step.args[0]
+
+      if address === written || address === read
+        mut aliases.setAt(step.result, address === written ? stored : loaded)
+
+        continue
+      end
+
+      read = address
+      loaded = step.result
+    else if step.op === "store"
+      read = ""
+      written = step.args[0]
+      stored = step.args[1]
+    else if step.op === "call" || step.op === "label" || step.op === "publish"
+      read = ""
+      written = ""
     end
 
     if (

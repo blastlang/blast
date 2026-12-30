@@ -473,6 +473,29 @@ func floating(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
   condition(mut m, 0, step.target)
 end
 
+// An immediate add or subtract uses the same overflow flag as its
+// register form. Only invert a signed operand that fits in twelve bits.
+func addImmediate(mut m: Machine, step: Instruction, dst: int, a: int, value: int)
+  const amount = value < 0 ? -value : value
+  const subtract = (step.op === "checkedSub") !== (value < 0)
+
+  if step.op === "add"
+    plus(mut m, dst, a, amount, subtract)
+
+    return
+  end
+
+  m.overflow = m.overflow || step.target === ""
+
+  emit(mut m, (subtract ? 0xf1000000 : 0xb1000000) + amount * 1024 + a * 32 + dst)
+
+  if m.listing
+    line(mut m, `${subtract ? "subs" : "adds"} ${reg(dst)}, ${reg(a)}, #${amount}`)
+  end
+
+  condition(mut m, 6, step.target === "" ? "__overflow" : step.target)
+end
+
 func binary(mut m: Machine, op: text, dst: int, a: int, b: int, failure: text)
   if op === "add"
     three(mut m, 0x8b000000, "add", dst, a, b)
@@ -652,6 +675,18 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       line(mut m, `csel ${reg(dst)}, ${reg(yes)}, ${reg(no)}, ne`)
     end
   else if op === "load" || op === "store" || op === "publish"
+    if m.frame.cells.has?(args[0])
+      const cell = m.frame.cells[args[0]]
+
+      if op === "load"
+        save(mut m, step.result, cell)
+      else
+        loadInto(mut m, args[1], cell)
+      end
+
+      return
+    end
+
     let base = 31
     let at = 0
 
@@ -674,6 +709,18 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else
     const a = read(mut m, args[0], 0)
+
+    if (op === "add" || op === "checkedAdd" || op === "checkedSub") && immediate(args[1])
+      const value = int(args[1])
+
+      if value >= -4095 && value <= 4095
+        addImmediate(mut m, step, dst, a, value)
+        save(mut m, step.result, dst)
+
+        return
+      end
+    end
+
     const b = read(mut m, args[1], 1)
 
     if startsWith(op, "float")

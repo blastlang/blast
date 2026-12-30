@@ -166,6 +166,57 @@ test "range maps reserve modest results once and still fail in source order" do
   expect(managedBytes() - start).toEqual(0)
 end
 
+func footprint(span: Range): int[]
+  const start = managedBytes()
+  const items = span.map { |value| value }
+  const bytes = managedBytes() - start
+
+  return [items.length, items[0], items[items.length - 1], bytes]
+end
+
+test "the last growth of a large range map stops at the endpoint" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(footprint(0..<131_072)).toEqual([131_072, 0, 131_071, 1_048_609])
+  expect(footprint(0..131_072)).toEqual([131_073, 0, 131_072, 1_048_617])
+  expect(footprint(-131_072..<131_072)).toEqual([262_144, -131_072, 131_071, 2_097_185])
+  expect(footprint(low..low + 300_000)).toEqual([300_001, low, low + 300_000, 2_400_041])
+  expect(footprint(high - 300_000..high)).toEqual([300_001, high - 300_000, high, 2_400_041])
+  expect(footprint(0..<1_048_576)).toEqual([1_048_576, 0, 1_048_575, 8_388_641])
+  expect(footprint(0..1_048_576)).toEqual([1_048_577, 0, 1_048_576, 8_388_649])
+end
+
+func early(value: int, stop: int): text
+  if value === stop
+    throw "done"
+  end
+
+  return text(value)
+end
+
+test "unwinding a partial map releases only completed elements" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const start = managedBytes()
+
+  for span of [low..high, low..<high, 0..<262_144, 0..1_048_576]
+    let failure = ""
+
+    try
+      const labels = span.map { |i| early(i, span.start + 10) }
+
+      failure = text(labels.length)
+    catch error
+      failure = error.message
+    end
+
+    expect(failure).toEqual("done")
+  end
+
+  expect(managedBytes() - start).toEqual(0)
+end
+
 func visit(start: int, stop: int)
   parallel for n of start..<stop
     const owner = threadId()

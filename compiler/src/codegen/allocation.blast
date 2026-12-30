@@ -10,6 +10,7 @@ import "./encoding" { align }
 export type Frame
   locations: int[by text]
   slots: int[by text]
+  cells: int[by text]
   saved: int[]
   saveOffset: int
   size: int
@@ -40,11 +41,11 @@ end
 
 // A use before a back edge can execute again. Keep definitions outside
 // the loop alive through the edge, including across a call in the body.
-func assign(mut a: Allocation, name: text, birth: int)
+func lastUse(a: Allocation, name: text, birth: int): int
   let last = a.last.getOr(name, -1)
 
   if last < 0
-    return
+    return last
   end
 
   if last <= birth
@@ -59,6 +60,14 @@ func assign(mut a: Allocation, name: text, birth: int)
     if head > birth && a.tails[head] > last
       last = a.tails[head]
     end
+  end
+
+  return last
+end
+
+func assign(mut a: Allocation, name: text, birth: int, last: int)
+  if last < 0
+    return
   end
 
   const acrossCall = a.callsBefore[last] > birth
@@ -94,6 +103,108 @@ end
 export func intrinsic(name: text): bool
   return name === "bl_len" || name === "bl_get" || name === "bl_put" || name === "bl_slot" ||
     name === "rt_byteLength" || name === "rt_floatBits" || name === "rt_bitAnd" || name === "rt_bitOr" || name === "rt_bitXor"
+end
+
+// A single-word local can live in a register when every use is a direct
+// load or store. Captures, recovery roots and mutable arguments expose the
+// address, so those slots must keep a fixed home for the entire routine.
+func privateCells(fn: Routine): int[by text]
+  let first: int[by text] = []
+
+  for slot of fn.slots
+    if slot.words === 1
+      mut first.setAt(slot.name, -1)
+    end
+  end
+
+  for i in fn.steps
+    const step = fn.steps[i]
+
+    for j in step.args
+      const name = step.args[j]
+
+      if !first.has?(name)
+        continue
+      end
+
+      if j !== 0 || (step.op !== "load" && step.op !== "store")
+        mut first.remove(name)
+      else if first[name] < 0
+        mut first.setAt(name, i)
+      end
+    end
+  end
+
+  return first
+end
+
+// A cell has several definitions, unlike an instruction result. Reserve
+// it across every intersecting loop, even when the first textual access
+// is inside a conditional block. Calls anywhere in that interval require
+// a preserved register or a spill.
+func cellStarts(fn: Routine, mut a: Allocation): text[][by int]
+  const first = privateCells(fn)
+
+  let starts: text[][by int] = []
+
+  for cell in first
+    let birth = first[cell]
+    let last = a.last.getOr(cell, -1)
+
+    if birth < 0 || last <= birth
+      continue
+    end
+
+    for head of a.heads
+      if head > last
+        break
+      end
+
+      const tail = a.tails[head]
+
+      if tail >= birth
+        if head < birth
+          birth = head
+        end
+
+        if tail > last
+          last = tail
+        end
+      end
+    end
+
+    mut a.last.setAt(cell, last)
+
+    if !starts.has?(birth)
+      mut starts.setAt(birth, [])
+    end
+
+    mut starts[birth].push(cell)
+  end
+
+  return starts
+end
+
+// A read can share a cell's register until the cell changes. Stop at the
+// next write, or the end of the cell's own lifetime. A snapshot that lives
+// through either one needs an independent location.
+func stableUntil(steps: Instruction[], a: Allocation): int[by text]
+  let limit: int[by text] = []
+  let written: int[by text] = []
+
+  for (let i = steps.length - 1; i >= 0; i -= 1)
+    const step = steps[i]
+
+    if step.op === "store"
+      mut written.setAt(step.args[0], i)
+    else if step.op === "load"
+      const cell = step.args[0]
+
+      mut limit.setAt(step.result, written.getOr(cell, a.last.getOr(cell, -1)))
+    end
+  end
+
+  return limit
 end
 
 export func allocate(fn: Routine, arm: bool): Frame
@@ -150,20 +261,28 @@ export func allocate(fn: Routine, arm: bool): Frame
     end
   end
 
-  for label in labels
-    const head = labels[label]
-
-    if a.tails.has?(head)
-      mut a.heads.push(head)
+  for i in fn.steps
+    if fn.steps[i].op === "label" && a.tails.has?(i)
+      mut a.heads.push(i)
     end
   end
 
+  const starts = cellStarts(fn, mut a)
+  const limit = stableUntil(fn.steps, a)
+
   let slots: int[by text] = []
+  let cells: int[by text] = []
+
+  for names of starts
+    for name of names
+      mut cells.setAt(name, -1)
+    end
+  end
 
   a.base = 8 * outgoing
 
   for slot of fn.slots
-    if a.last.has?(slot.name)
+    if a.last.has?(slot.name) && !cells.has?(slot.name)
       mut slots.setAt(slot.name, a.base)
 
       a.base += slot.words * 8
@@ -171,14 +290,55 @@ export func allocate(fn: Routine, arm: bool): Frame
   end
 
   for name of fn.parameters
-    assign(mut a, name, -1)
+    const last = lastUse(a, name, -1)
+
+    assign(mut a, name, -1, last)
   end
 
   for index in fn.steps
-    const result = fn.steps[index].result
+    if starts.has?(index)
+      for cell of starts[index]
+        assign(mut a, cell, index, a.last[cell])
+
+        const home = a.locations[cell]
+
+        if home >= 0
+          mut cells.setAt(cell, home)
+        else
+          mut cells.remove(cell)
+          mut slots.setAt(cell, -home - 8)
+        end
+      end
+    end
+
+    const step = fn.steps[index]
+    const result = step.result
 
     if result !== ""
-      assign(mut a, result, index)
+      const last = lastUse(a, result, index)
+
+      if step.op === "load" &&
+        last >= 0 &&
+        last <= limit[result] &&
+        cells.getOr(step.args[0], -1) >= 0
+        mut a.locations.setAt(result, cells[step.args[0]])
+
+        continue
+      end
+
+      // An immediately consumed result can be produced directly in the
+      // destination register if that cell is already live at this step.
+      if last === index + 1
+        const next = fn.steps[last]
+
+        if next.op === "store" && next.args[1] === result && cells.getOr(next.args[0], -1) >= 0
+          mut a.locations.setAt(result, cells[next.args[0]])
+
+          continue
+        end
+      end
+
+      assign(mut a, result, index, last)
     end
   end
 
@@ -198,6 +358,7 @@ export func allocate(fn: Routine, arm: bool): Frame
   return Frame(
     locations: a.locations,
     slots: slots,
+    cells,
     saved: saved,
     saveOffset: offset,
     size: size,

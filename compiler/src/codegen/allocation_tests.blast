@@ -1,0 +1,148 @@
+import "../ir/program" { Instruction, Slot, routine }
+import "./allocation" { allocate, fuses, intrinsic }
+
+func write(cell: text, value: text): Instruction
+  return Instruction(op: "store", args: [cell, value])
+end
+
+func read(cell: text, result: text): Instruction
+  return Instruction(op: "load", args: [cell], result)
+end
+
+test "calls use the right register rules and only disposable comparisons stay in flags" do
+  expect(intrinsic("bl_get")).toEqual(true)
+  expect(intrinsic("bl_reserve")).toEqual(false)
+
+  let fn = routine("branch", ["x"])
+
+  fn.steps = [
+    Instruction(op: "slt", args: ["x", "0"], result: "sign"),
+    Instruction(op: "branch", args: ["sign"], target: "left", otherwise: "right"),
+    Instruction(op: "label", args: [], target: "left"),
+    Instruction(op: "return", args: ["1"]),
+    Instruction(op: "label", args: [], target: "right"),
+    Instruction(op: "return", args: ["0"])
+  ]
+
+  expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(true)
+
+  mut fn.steps.setAt(3, Instruction(op: "return", args: ["sign"]))
+
+  expect(fuses(allocate(fn, true), fn.steps, 0)).toEqual(false)
+end
+
+test "the old value survives a write and an immediate update reuses its cell" do
+  let fn = routine("snapshot", [])
+
+  fn.slots = [Slot(name: "n", words: 1)]
+
+  fn.steps = [
+    write("n", "3"),
+    read("n", "old"),
+    read("n", "current"),
+    Instruction(op: "checkedAdd", args: ["current", "7"], result: "next"),
+    write("n", "next"),
+    read("n", "after"),
+    Instruction(op: "add", args: ["old", "after"], result: "sum"),
+    Instruction(op: "return", args: ["sum"])
+  ]
+
+  for arm of [true, false]
+    const frame = allocate(fn, arm)
+    const cell = frame.cells["n"]
+
+    expect(frame.locations["old"] !== cell).toEqual(true)
+    expect(frame.locations["current"]).toEqual(cell)
+    expect(frame.locations["next"]).toEqual(cell)
+    expect(frame.slots.has?("n")).toEqual(false)
+  end
+end
+
+test "a mutable argument, a stored address and a multiword object keep stack addresses" do
+  let fn = routine("exposed", [])
+
+  fn.slots = [
+    Slot(name: "borrow", words: 1),
+    Slot(name: "address", words: 1),
+    Slot(name: "pair", words: 2)
+  ]
+
+  fn.steps = [
+    write("borrow", "3"),
+    Instruction(op: "call", args: ["borrow"], target: "change"),
+    write("address", "47"),
+    write("pair", "address"),
+    read("pair", "alias"),
+    read("alias", "number"),
+    Instruction(op: "return", args: ["number"])
+  ]
+
+  for arm of [true, false]
+    const frame = allocate(fn, arm)
+
+    expect(frame.cells.empty?).toEqual(true)
+    expect(frame.slots["borrow"]).toEqual(0)
+    expect(frame.slots["address"]).toEqual(8)
+    expect(frame.slots["pair"]).toEqual(16)
+    expect(frame.saveOffset).toEqual(32)
+  end
+end
+
+test "a back edge preserves loop state across later calls and register pressure" do
+  let fn = routine("loop", ["flag"])
+
+  for i of 0..<30
+    const cell = "v" + text(i)
+
+    mut fn.slots.push(Slot(name: cell, words: 1))
+    mut fn.steps.push(write(cell, text(i)))
+  end
+
+  mut fn.steps.push(Instruction(op: "label", args: [], target: "head"))
+
+  for i of 0..<30
+    const cell = "v" + text(i)
+    const value = "r" + text(i)
+    const next = "n" + text(i)
+
+    mut fn.steps.push(read(cell, value))
+    mut fn.steps.push(Instruction(op: "add", args: [value, "1"], result: next))
+    mut fn.steps.push(write(cell, next))
+  end
+
+  mut fn.steps.push(Instruction(op: "call", args: [], target: "observe"))
+  mut fn.steps.push(Instruction(op: "branch", args: ["flag"], target: "head", otherwise: "done"))
+  mut fn.steps.push(Instruction(op: "label", args: [], target: "done"))
+  mut fn.steps.push(Instruction(op: "return", args: ["0"]))
+
+  for arm of [true, false]
+    const frame = allocate(fn, arm)
+
+    let registers: bool[by int] = []
+    let offsets: bool[by int] = []
+
+    for i of 0..<30
+      const cell = "v" + text(i)
+
+      if frame.cells.has?(cell)
+        const register = frame.cells[cell]
+
+        expect(frame.saved.contains?(register)).toEqual(true)
+        expect(registers.has?(register)).toEqual(false)
+
+        mut registers.setAt(register, true)
+      else
+        const offset = frame.slots[cell]
+
+        expect(offset >= 0 && offset < frame.saveOffset).toEqual(true)
+        expect(offsets.has?(offset)).toEqual(false)
+
+        mut offsets.setAt(offset, true)
+      end
+    end
+
+    expect(registers.length).toEqual(arm ? 9 : 4)
+    expect(offsets.length).toEqual(arm ? 21 : 26)
+    expect(frame.size % 16).toEqual(0)
+  end
+end

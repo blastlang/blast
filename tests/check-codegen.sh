@@ -15,6 +15,7 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical; do
   done
 done
 printf '%s\n' 'IR control-flow examples and ten assertion-based mutation checks passed.'
+./blast test compiler/src/codegen/allocation_tests.blast
 
 # Sum i*(17-i) for i in 1..16. Each adjacent pair in the six-term
 # alternating sum contributes +1 from an odd start and -1 from an even one.
@@ -22,6 +23,9 @@ cat > "$work/expected" <<'RESULT'
 816
 [false,true,true,true,false]
 [3,-3,3]
+[[8,13,4],[21,34,12]]
+["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW"]
+["4096","-4094","-4094","4096","-4095"]
 ["BLAST_OVERFLOW","BLAST_OVERFLOW","BLAST_OVERFLOW","0"]
 ["BLAST_ZERO","BLAST_INDEX","BLAST_INDEX","BLAST_INDEX"]
 ["9","10","240","128"]
