@@ -1,6 +1,7 @@
 import "std:text" { byteLength, findText }
 
 import "./diagnostics" { Token, complain, propose }
+import "./lexer" { scan }
 
 export type Cursor
   tokens: Token[]
@@ -44,6 +45,16 @@ export func endsStatement(c: Cursor): bool
   return peek(c) === ";" ||
     peek(c) === "" ||
     (c.pos > 0 && token(c).line > c.tokens[c.pos - 1].line)
+end
+
+test "a statement ends at a newline, semicolon or end of input" do
+  const tokens = scan("x + y;\nz", "test")
+
+  expect(endsStatement(Cursor(tokens, pos: 0))).toEqual(false)
+  expect(endsStatement(Cursor(tokens, pos: 1))).toEqual(false)
+  expect(endsStatement(Cursor(tokens, pos: 3))).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: 4))).toEqual(true)
+  expect(endsStatement(Cursor(tokens, pos: 5))).toEqual(true)
 end
 
 export func missingSemicolon(c: Cursor)
@@ -109,6 +120,55 @@ export func identifier(c: Cursor): text
   return t.raw
 end
 
+// Before treating a leading sign as a continuation of the previous
+// expression, look for a complete group of patterns and its arrow.
+func integerArm(tokens: Token[], start: int): bool
+  let i = start
+
+  while i < tokens.length - 1
+    if tokens[i].raw === "nil" || tokens[i].raw === "_"
+      i += 1
+    else
+      if tokens[i].raw === "-" || tokens[i].raw === "+"
+        i += 1
+      end
+
+      if tokens[i].kind !== "number"
+        return false
+      end
+
+      i += 1
+
+      if tokens[i].raw === ".." || tokens[i].raw === "..<"
+        i += 1
+
+        if tokens[i].raw === "-" || tokens[i].raw === "+"
+          i += 1
+        end
+
+        if tokens[i].kind !== "number"
+          return false
+        end
+
+        i += 1
+      end
+    end
+
+    if tokens[i].raw !== ","
+      return tokens[i].raw === "=>" || tokens[i].raw === "if"
+    end
+
+    i += 1
+  end
+
+  return false
+end
+
+export func signedArm(tokens: Token[], at: int): bool
+  return (tokens[at].raw === "-" || tokens[at].raw === "+") &&
+    at > 0 && tokens[at].line > tokens[at - 1].line && integerArm(tokens, at)
+end
+
 // Keep match available as a local, a method or an ordinary function.
 // A match expression starts with a subject on the same line.
 export func startsMatch(tokens: Token[], at: int): bool
@@ -129,6 +189,31 @@ export func startsMatch(tokens: Token[], at: int): bool
     return false
   end
 
+  if next.raw === "-" || next.raw === "+"
+    const number = tokens[at + 2]
+
+    return number.kind === "number" && number.offset === next.offset + 1 &&
+      integerArm(tokens, at + 3)
+  end
+
   return next.kind === "name" || next.kind === "string" || next.kind === "number" ||
+    next.kind === "decimalLiteral" || next.kind === "floatLiteral" ||
     (next.raw === "(" && next.offset > head.offset + 5)
+end
+
+test "a signed pattern starts an arm while ordinary arithmetic continues" do
+  for input of ["-1 => 2", "-2..<-1 if cold => 0", "+3, -3, nil => 0", "-1\nif ready => 4"]
+    expect(signedArm(scan("x\n" + input, "test"), 1)).toEqual(true)
+  end
+
+  for input of ["-1", "+2, 3)", "-3..", "-x", "-", "-3,"]
+    expect(signedArm(scan("x\n" + input, "test"), 1)).toEqual(false)
+  end
+
+  expect(signedArm(scan("x -1 => 2", "test"), 1)).toEqual(false)
+  expect(startsMatch(scan("match -1\n_ => 2", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match - 1", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match -1", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match(1)", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match (1)", "test"), 0)).toEqual(true)
 end

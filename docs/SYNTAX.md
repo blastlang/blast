@@ -413,6 +413,30 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 `match` evaluates its subject once and runs only the selected expression. Cover every case, including `nil` for an optional subject. Group cases that share a result with a comma, as in `pending, refunded => false`. Every arm must agree on a result type. Including `nil` as a result makes that type optional. Adding a case produces a [compile error](../tests/ui/enums/unhandled.blast) at each incomplete decision.
 
+### Matching ordinary values
+
+Use `match` on integers, text and Booleans, including optional values. Put specific cases first. The first matching arm whose condition succeeds supplies the result.
+
+```blast
+func response(code: int?): text
+  return match code
+    nil => "offline"
+    200..<300 => "success"
+    404, 410 => "missing"
+    400..499 => "client error"
+    _ => text(code)
+  end
+end
+
+printJSON([response(nil), response(204), response(404), response(429), response(503)])
+```
+
+This prints `["offline","success","missing","client error","503"]`. The upper bound in `200..<300` is excluded. Both ends of `400..499` are included. After `nil` is handled, `code` is an integer in the remaining arms. A guard like `nil if retrying` can fail, so a later arm still needs to handle `nil`.
+
+Use `_` alone to cover the remaining values, including an unhandled `nil`. A text match needs that fallback because quoted strings only cover exact values. For a Boolean, covering `true` and `false` suffices. For integers, the compiler checks for gaps across the full signed 64-bit range. A [completely covered arm](../tests/ui/patterns/all.blast) is an error. See [more examples](../tests/compiler/patterns.blast) for negative ranges, guards and optional results.
+
+Keep spelling out each case of an enum. Adding a case then points to every decision that needs review.
+
 ### Cases with data
 
 A missing price and a missing product can mean different things. In [this lookup](../examples/lookup.blast), `found` carries the price, which can itself be `nil`. There is no price to read on `missing`.

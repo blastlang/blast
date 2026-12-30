@@ -13,6 +13,8 @@ grep -qF '"symbol":"blast_adjust","parameters":[{"name":"enabled","type":"bool"}
 grep -qF '"artifact":{"format":"obj","sha256":"'"$(blast_digest < "$work/ops.o")"'"}' "$work/report"
 grep -qF '"source":"'"$(blast_digest < tests/compiler/bounded.blast)"'"' "$work/report"
 ./blast build --profile bounded bench/sensor.blast -o "$work/sensor.o" > /dev/null
+nm -u "$work/ops.o" > "$work/undefined"
+test ! -s "$work/undefined"
 nm -u "$work/sensor.o" > "$work/undefined"
 test ! -s "$work/undefined"
 ./blast emit --profile bounded bench/sensor.blast > "$work/ir"
@@ -59,7 +61,7 @@ awk '
     print "  if (memcmp(storage, expected, sizeof storage)) return " NR ";"
   }
   END {
-    if (NR<56 || NR>254) exit 3
+    if (NR<74 || NR>254) exit 3
     print "  return 0;\n}"
   }
 ' tests/oracles/bounded.txt > "$work/driver.c"
@@ -109,6 +111,18 @@ reject 'export func f(a:bool):int if (a) return 3; end end' BLAST_RETURN
 reject 'export func f(a:int):int return f(a); end'
 reject 'export func f(a:int):int return int("4"); end'
 reject 'export func f(a:int):int return a / 2; end'
+reject 'export func f(a:int):int const r = 0..a; return a; end'
+reject 'export func f(a:int):int return match a 3 => 1 end end' BLAST_MATCH
+reject 'export func f(a:int):int return match a 0 => throw "empty"; _ => a end end'
+reject 'export func f(a:int):int return match a 0 => 1; _ => f(a) end end'
+branches='a'
+for depth in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  branches="match a 0 if a > 0 => 7; _ => $branches end"
+done
+printf 'export func f(a:int):int return %s; end\n' "$branches" |
+  ./blast build --profile bounded - -o "$work/twelve.o" > /dev/null
+reject "export func f(a:int):int return match a _ => $branches end; end"
+grep -Fq '12 levels of branches' "$work/error"
 reject 'export func f(a:int):int let b:decimal=1; return a; end'
 reject 'export func f(a:string):int return 1; end'
 reject 'export func f<T>(n: int): int return n; end'

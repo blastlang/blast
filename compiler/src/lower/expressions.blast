@@ -31,7 +31,8 @@ import "../check/parameters" {
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
-import "../check/presence" { Presence, given, inverted, combined }
+import "../check/patterns" { Coverage, patterns, checkCoverage }
+import "../check/presence" { Presence, given, inverted, combined, written }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
@@ -56,6 +57,7 @@ import "../check/symbols" {
 }
 import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
 import "../ir/ordering" { compareWords, orderedCall }
+import "../ir/patterns" { literalCase }
 import "../ir/slices" { checkIndex, requireIndex, slice }
 import "../ir/records" { defaultValue, required, scalar }
 import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
@@ -111,7 +113,7 @@ import "../ir/groups" { Group, openGroup, closeGroup }
 import "../ir/functions" { beginClosure, endClosure, namedFunction, invokeFunction }
 import "../project/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../project/modules" { qualify }
-import "../syntax/cursor" { identifier, token, peek, need, advance, startsMatch }
+import "../syntax/cursor" { identifier, token, peek, need, advance, signedArm, startsMatch }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
@@ -189,6 +191,10 @@ func binary(mut s: State, t: Token, left: Value, right: Value)
   const op = t.raw
 
   if op === ".." || op === "..<"
+    if s.options.bounded
+      complain(t, "BLAST_BOUNDED Use an integer range only as a match pattern.")
+    end
+
     if left.kind !== "int" || right.kind !== "int"
       complain(t, "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
     end
@@ -4228,111 +4234,151 @@ func matchFields(mut s: State, decl: Decl, member: int, subject: Value)
   advance(mut s.src.cursor)
 end
 
+func enumCase(
+  mut s: State,
+  subject: Value,
+  index: int,
+  discriminator: text,
+  labels: text[],
+  mut seen: bool[by text],
+  body: text
+): text
+  const decl = s.decls[index]
+
+  let next = ""
+  let group: text[] = []
+  let pattern = -1
+
+  while true
+    const at = token(s.src.cursor)
+    const name = at.raw
+    const member = indexOf(labels, name)
+
+    if member < 0
+      misspelled(at, "BLAST_MATCH", "Unknown case " + name + " for " + decl.name + ".", labels)
+    end
+
+    if (seen.get(name) ?? false) || group.contains?(name)
+      complain(at, "BLAST_MATCH Already handled " + name + ".")
+    end
+
+    mut group.push(name)
+    advance(mut s.src.cursor)
+
+    const expected = name === "nil" ? "0" : caseAddress(s, index, member)
+
+    next = "caseNext" + text(s.serial)
+
+    instruction(mut s, "eq", [discriminator, expected])
+    branchTo(mut s, s.reg, body, next)
+
+    if peek(s.src.cursor) === "("
+      if group.length > 1
+        complain(at, "BLAST_MATCH Bind fields in a separate arm for each case.")
+      end
+
+      pattern = member
+
+      break
+    end
+
+    if peek(s.src.cursor) !== ","
+      break
+    end
+
+    advance(mut s.src.cursor)
+    mark(mut s, next)
+  end
+
+  mark(mut s, body)
+
+  if pattern >= 0
+    matchFields(mut s, decl, pattern, subject)
+
+    if peek(s.src.cursor) === ","
+      complain(token(s.src.cursor), "BLAST_MATCH Bind fields in a separate arm for each case.")
+    end
+  end
+
+  const guarded = peek(s.src.cursor) === "if"
+
+  for name of group
+    mut seen.setAt(name, !guarded)
+  end
+
+  if !group.contains?("nil")
+    s.known = written(s.known, subject.optionalLocal, true)
+  end
+
+  return next
+end
+
 func matchExpression(mut s: State, hint: text, data: text)
   const start = token(s.src.cursor)
+  const enclosing = s.matching
+
+  s.matching = true
 
   advance(mut s.src.cursor)
   expression(mut s, 1, "")
 
   const subject = s.result
-  const index = enumIndex(s.decls, payload(subject.kind))
+  const base = payload(subject.kind)
+  const index = enumIndex(s.decls, base)
 
-  if index < 0
-    complain(start, "BLAST_MATCH Match an enum or an optional enum.")
-  end
+  let labels: text[] = []
+  let discriminator = subject.code
 
-  const decl = s.decls[index]
+  if index >= 0
+    const decl = s.decls[index]
 
-  let labels = decl.names
+    labels = decl.names
 
-  if optional(subject.kind)
-    mut labels.push("nil")
+    if optional(subject.kind)
+      mut labels.push("nil")
+    end
+
+    matchTag(mut s, decl, subject)
+
+    discriminator = s.reg
+  else if base !== "int" && base !== "text" && base !== "bool"
+    complain(
+      start,
+      "BLAST_MATCH Match an enum, int, text, bool or an optional form of these types."
+    )
   end
 
   let seen: bool[by text] = []
+  let covered = Coverage()
   let arms: Arm[] = []
   let kind = ""
-  let tests = 0
 
   const tag = text(s.serial) + "_"
   const depth = s.locals.length
   const before = s.known
-
-  matchTag(mut s, decl, subject)
-
-  const discriminator = s.reg
 
   slot(mut s)
 
   const place = s.reg
 
   while peek(s.src.cursor) !== "end"
-    const body = "caseBody" + tag + text(tests)
+    const body = "caseBody" + text(s.serial)
     const finish = "caseKeep" + tag + text(arms.length)
 
     let next = ""
-    let group: text[] = []
-    let pattern = -1
 
-    while true
-      const at = token(s.src.cursor)
-      const name = at.raw
-      const member = indexOf(labels, name)
+    if index >= 0
+      const continuation = enumCase(mut s, subject, index, discriminator, labels, mut seen, body)
 
-      if member < 0
-        misspelled(at, "BLAST_MATCH", "Unknown case " + name + " for " + decl.name + ".", labels)
-      end
+      next = continuation
+    else
+      const group = patterns(mut s.src.cursor, subject.kind, mut covered)
+      const continuation = literalCase(mut s, subject, group, body)
 
-      if (seen.get(name) ?? false) || group.contains?(name)
-        complain(at, "BLAST_MATCH Already handled " + name + ".")
-      end
-
-      mut group.push(name)
-      advance(mut s.src.cursor)
-
-      const expected = name === "nil" ? "0" : caseAddress(s, index, member)
-
-      tests += 1
-      next = "caseNext" + tag + text(tests)
-
-      instruction(mut s, "eq", [discriminator, expected])
-      branchTo(mut s, s.reg, body, next)
-
-      if peek(s.src.cursor) === "("
-        if group.length > 1
-          complain(at, "BLAST_MATCH Bind fields in a separate arm for each case.")
-        end
-
-        pattern = member
-
-        break
-      end
-
-      if peek(s.src.cursor) !== ","
-        break
-      end
-
-      advance(mut s.src.cursor)
-      mark(mut s, next)
+      next = continuation
     end
 
-    mark(mut s, body)
-
-    if pattern >= 0
-      matchFields(mut s, decl, pattern, subject)
-
-      if peek(s.src.cursor) === ","
-        complain(token(s.src.cursor), "BLAST_MATCH Bind fields in a separate arm for each case.")
-      end
-    end
-
-    const guarded = peek(s.src.cursor) === "if"
-
-    for name of group
-      mut seen.setAt(name, !guarded)
-    end
-
-    if guarded
+    if peek(s.src.cursor) === "if"
       advance(mut s.src.cursor)
 
       const condition = token(s.src.cursor)
@@ -4343,12 +4389,12 @@ func matchExpression(mut s: State, hint: text, data: text)
         complain(condition, "BLAST_MATCH A match condition must produce a bool.")
       end
 
-      const selected = "caseGuard" + tag + text(tests)
+      const selected = "caseGuard" + text(s.serial)
 
       branchTo(mut s, s.result.code, selected, next)
       mark(mut s, selected)
 
-      s.known = given(before, s.result.proof, true)
+      s.known = given(s.known, s.result.proof, true)
     end
 
     need(mut s.src.cursor, "=>")
@@ -4381,14 +4427,16 @@ func matchExpression(mut s: State, hint: text, data: text)
     end
   end
 
-  if seen.length !== labels.length || seen.values().contains?(false)
+  if index < 0
+    checkCoverage(start, subject.kind, covered)
+  else if seen.length !== labels.length || seen.values().contains?(false)
     const missing = labels.select { |label| !(seen.get(label) ?? false) }
     const guard = missing.any? { |label| seen.has?(label) }
     const advice = guard ? " A condition can fail. Add an unguarded arm." : ""
 
     complain(
       start,
-      "BLAST_MATCH The match on " + decl.name + " must also handle " + missing.join(", ") + "." + advice
+      "BLAST_MATCH The match on " + s.decls[index].name + " must also handle " + missing.join(", ") + "." + advice
     )
   end
 
@@ -4399,6 +4447,8 @@ func matchExpression(mut s: State, hint: text, data: text)
   need(mut s.src.cursor, "end")
   unreachable(mut s)
   finishMatch(mut s, subject, arms, kind, place, "caseDone" + tag)
+
+  s.matching = enclosing
 end
 
 func choose(mut s: State, hint: text, data: text)
@@ -4532,6 +4582,11 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)
+
+    if s.matching && signedArm(s.src.cursor.tokens, s.src.cursor.pos)
+      break
+    end
+
     const left = s.result
 
     advance(mut s.src.cursor)

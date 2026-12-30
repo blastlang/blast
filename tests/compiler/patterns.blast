@@ -1,0 +1,192 @@
+import "std:perf" { liveObjects, managedBytes }
+
+export func category(code: int): text
+  return match code
+    200..<300 => "success"
+    404, 410 => "missing"
+    400..499 => "client"
+    500..599 => "server"
+    _ => "other"
+  end
+end
+
+test "specific codes take precedence over a wider interval" do
+  const codes = [199, 200, 299, 300, 400, 404, 410, 499, 500, 599, 600]
+
+  expect(codes.map(category)).toEqual([
+    "other", "success", "success", "other", "client", "missing", "missing", "client",
+    "server", "server", "other"
+  ])
+end
+
+export func magnitude(n: int): int
+  return match n
+    1, -1 => 1
+    4..7 => 4
+    -9223372036854775808..<-1 => -2
+    9..9223372036854775807 => 9
+    2..8 => 2
+    0 => 0
+  end
+end
+
+test "out of order ranges and singletons can cover the entire signed domain" do
+  const limits = [-9223372036854775808, 9223372036854775807]
+
+  expect(limits.map(magnitude)).toEqual([-2, 9])
+  expect((-3..10).map(magnitude)).toEqual([-2, -2, 1, 0, 1, 2, 2, 4, 4, 4, 4, 2, 9, 9])
+end
+
+func offset(n: int?): int
+  return match n
+    -2..2
+      if n === 0 => 0
+
+    -2..2 => n + 1
+    nil => -1
+    _ if n < 0 => n + 2
+    _ => n
+  end
+end
+
+test "a signed arm follows the subject and a negative result" do
+  expect(offset(nil)).toEqual(-1)
+  expect(offset(-3)).toEqual(-1)
+  expect(offset(-2)).toEqual(-1)
+  expect(offset(0)).toEqual(0)
+  expect(offset(3)).toEqual(3)
+
+  const value = match -1
+    -2 => -3
+    -1 => -2
+    +1 => 1
+    _ => 0
+  end
+
+  expect(value).toEqual(-2)
+end
+
+func difference(left: int, right: int): int
+  return left - right
+end
+
+test "ordinary arithmetic and a local named match keep their meaning" do
+  const match = 13
+
+  const result = match
+    -1
+
+  if result <= 0
+    throw "expected a positive difference"
+  end
+
+  expect(difference(match
+    -1, 2)).toEqual(10)
+
+  expect(result).toEqual(12)
+  expect(match -1).toEqual(12)
+end
+
+export func greeting(name: text?): text
+  return match name
+    nil => "missing"
+    "", " " => "empty"
+    "\u0041" => "letter"
+    "💡\u0000" => "idea"
+    _ => name.upperASCII()
+  end
+end
+
+test "text uses decoded bytes including Unicode and embedded zero" do
+  expect(greeting(nil)).toEqual("missing")
+  expect(greeting("")).toEqual("empty")
+  expect(greeting(" ")).toEqual("empty")
+  expect(greeting("A")).toEqual("letter")
+  expect(greeting("a")).toEqual("A")
+  expect(greeting("💡\u0000")).toEqual("idea")
+  expect(greeting("💡\u0000a")).toEqual("💡\u0000A")
+end
+
+export func toggle(flag: bool?): int?
+  return match flag
+    true => 1
+    false => 0
+    nil => nil
+  end
+end
+
+func enabled?(flag: bool?)
+  return match flag
+    nil, false => false
+    true => flag
+  end
+end
+
+test "a late nil result preserves zero and false is distinct from nil" do
+  expect(toggle(false)).toEqual(0)
+  expect(toggle(true)).toEqual(1)
+  expect(toggle(nil)).toEqual(nil)
+  expect(enabled?(nil)).toEqual(false)
+  expect(enabled?(false)).toEqual(false)
+  expect(enabled?(true)).toEqual(true)
+end
+
+enum Connection
+  open
+  closed
+end
+
+func resolved(state: Connection?): Connection
+  return match state
+    open, closed => state
+    nil => Connection.closed
+  end
+end
+
+test "named cases narrow optional enums in a grouped arm" do
+  expect(resolved(Connection.open)).toEqual(Connection.open)
+  expect(resolved(Connection.closed)).toEqual(Connection.closed)
+  expect(resolved(nil)).toEqual(Connection.closed)
+end
+
+func describe(raw: text, strict: bool): text
+  return match raw.trim()
+    "none" if int(raw) > 0 => "unreachable"
+    "a", "b" if strict => throw raw
+    "a", "b" => raw.trim()
+
+    _ => match strict
+      true => "unknown"
+      false => raw.upperASCII()
+    end
+  end
+end
+
+test "managed subjects, guards and nested results unwind cleanly" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  let failures = 0
+
+  64.times do |i|
+    expect(describe(" a ", false)).toEqual("a")
+    expect(describe("z", true)).toEqual("unknown")
+    expect(describe("z", false)).toEqual("Z")
+
+    try
+      describe(i % 2 === 0 ? " b " : "none", true)
+    catch error
+      if i % 2 === 0
+        expect(error.message).toEqual(" b ")
+      else
+        expect(error.code).toEqual("BLAST_INPUT")
+      end
+
+      failures += 1
+    end
+  end
+
+  expect(failures).toEqual(64)
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

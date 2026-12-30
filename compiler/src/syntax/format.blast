@@ -1,7 +1,7 @@
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, findText, sliceBytes, split, startsWith, endsWith, trim }
 
-import "./cursor" { assignmentOperator, startsMatch }
+import "./cursor" { assignmentOperator, signedArm, startsMatch }
 import "./diagnostics" { Token, complain }
 import "./lexer" { scan }
 
@@ -117,13 +117,18 @@ func specialized(tokens: Token[], start: int, stop: int): bool
   return false
 end
 
-func endOfLine(tokens: Token[], start: int): int
+func endOfLine(tokens: Token[], start: int, matching: bool = false): int
   const last = tokens.length - 1
 
   let i = start
+  let inMatch = matching
 
   while i < last
     const token = tokens[i]
+
+    if token.raw === "match" && startsMatch(tokens, i)
+      inMatch = true
+    end
 
     if i > start &&
       (tokens[i - 1].raw === "?" || tokens[i - 1].raw === ">") &&
@@ -133,7 +138,8 @@ func endOfLine(tokens: Token[], start: int): int
     end
 
     if i > start && token.line > tokens[i - 1].line &&
-      (!continues(tokens[i - 1], token) || specialized(tokens, start, i) ||
+      (!continues(tokens[i - 1], token) || (inMatch && signedArm(tokens, i)) ||
+        specialized(tokens, start, i) ||
         (token.raw === "(" && assignment(tokens, i, last)))
       return i
     end
@@ -212,7 +218,7 @@ func opensBlock(tokens: Token[], start: int, stop: int): bool
     tokens[stop - 1].raw === "do" || tokens[stop - 1].raw === "|"
 end
 
-func boundary(tokens: Token[], start: int): int
+func boundary(tokens: Token[], start: int, matching: bool = false): int
   let i = header(tokens, start)
 
   const last = tokens.length - 1
@@ -223,7 +229,7 @@ func boundary(tokens: Token[], start: int): int
   end
 
   if head === "end" && tokens[i + 1].raw === "=>"
-    return endOfLine(tokens, i)
+    return endOfLine(tokens, i, matching)
   end
 
   if head === "try" || head === "catch" || head === "finally" || head === "else" || head === "end"
@@ -297,10 +303,10 @@ func boundary(tokens: Token[], start: int): int
       end
     end
 
-    return endOfLine(tokens, i + 1)
+    return endOfLine(tokens, i + 1, matching)
   end
 
-  return endOfLine(tokens, start)
+  return endOfLine(tokens, start, matching)
 end
 
 func after(t: Token): int
@@ -909,12 +915,12 @@ export func formatSource(input: text, file: text): text
   while start < tokens.length - 1
     const token = tokens[start]
 
-    let stop = boundary(tokens, start)
+    let stop = boundary(tokens, start, matches > 0)
 
     // A guard on its own line continues the pattern. Outside a match,
     // an if following a call on the previous line is a new statement.
     if matches > 0 && token.raw !== "end" && stop < tokens.length && tokens[stop].raw === "if"
-      stop = endOfLine(tokens, stop + 1)
+      stop = endOfLine(tokens, stop + 1, true)
     end
 
     if stop <= start || stop >= tokens.length

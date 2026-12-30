@@ -157,6 +157,16 @@ done
 for value in true false; do
   grep -Fq '"name":"affordable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json compiler/src/check/patterns.blast > "$work/report"
+for name in apart coversValues exact optional; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+./blast test --mutate --json tests/compiler/patterns.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"enabled?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast examples/lookup.blast > "$work/actual"
 cat > "$work/expected" <<'RESULT'
 {"name":"tea","status":"4.5"}

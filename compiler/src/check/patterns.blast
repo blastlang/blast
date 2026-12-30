@@ -1,0 +1,357 @@
+import "std:math" { quotient }
+
+import "../syntax/cursor" { Cursor, advance, peek, token }
+import "../syntax/diagnostics" { Token, complain }
+import "../syntax/lexer" { decoded, scan }
+import "./numbers" { literalRatio }
+import "./optional" { optional, payload }
+
+export type Pattern
+  at: Token
+  kind: text
+  word: text = ""
+  first: int = 0
+  last: int = 0
+end
+
+type Span
+  first: int
+  last: int
+end
+
+export type Coverage
+  complete: bool = false
+  missing: bool = false
+  words: bool[by text] = []
+  spans: Span[] = []
+end
+
+export type Choices
+  items: Pattern[]
+  handledNil: bool
+  present: bool
+  unconditional: bool
+end
+
+func endpoint(mut c: Cursor): int
+  const negative = peek(c) === "-"
+
+  if negative || peek(c) === "+"
+    advance(mut c)
+  end
+
+  const at = token(c)
+
+  if at.kind !== "number"
+    complain(at, "BLAST_MATCH Expected an integer literal.")
+  end
+
+  advance(mut c)
+
+  return literalRatio(at, negative).top
+end
+
+func readPattern(mut c: Cursor, kind: text): Pattern
+  const at = token(c)
+  const base = payload(kind)
+
+  if at.raw === "_" || at.raw === "nil"
+    if at.raw === "nil" && !optional(kind)
+      complain(at, "BLAST_MATCH Only an optional value can be nil.")
+    end
+
+    advance(mut c)
+
+    return Pattern(at, kind: at.raw)
+  end
+
+  if base === "int"
+    const first = endpoint(mut c)
+
+    let last = first
+
+    if peek(c) === ".." || peek(c) === "..<"
+      const exclusive = peek(c) === "..<"
+
+      advance(mut c)
+
+      const limit = endpoint(mut c)
+
+      last = limit
+
+      if first > last || (exclusive && first === last)
+        complain(at, "BLAST_MATCH This range matches no integers.")
+      end
+
+      if exclusive
+        last -= 1
+      end
+    end
+
+    return Pattern(at, kind: base, first, last)
+  end
+
+  if base === "bool"
+    if at.raw !== "true" && at.raw !== "false"
+      complain(at, "BLAST_MATCH Use true, false or _ to match a bool.")
+    end
+
+    advance(mut c)
+
+    return Pattern(at, kind: base, word: at.raw)
+  end
+
+  if at.kind !== "string"
+    complain(at, "BLAST_MATCH Use a quoted string or _ to match text.")
+  end
+
+  advance(mut c)
+
+  return Pattern(at, kind: base, word: decoded(at))
+end
+
+// Keep sorted, disjoint inclusive intervals. Adjacent ranges cover their
+// union. Only advance an endpoint when a larger integer is known to exist.
+func apart(last: int, first: int): bool
+  return last < first && last + 1 < first
+end
+
+func cover(mut spans: Span[], item: Pattern)
+  let left = 0
+  let right = spans.length
+
+  while left < right
+    const middle = left + quotient(right - left, 2)
+
+    if apart(spans[middle].last, item.first)
+      left = middle + 1
+    else
+      right = middle
+    end
+  end
+
+  let first = item.first
+  let last = item.last
+  let i = left
+
+  while i < spans.length && !apart(last, spans[i].first)
+    const span = spans[i]
+
+    if span.first <= item.first && span.last >= item.last
+      complain(item.at, "BLAST_MATCH These integers are already handled.")
+    end
+
+    if span.first < first
+      first = span.first
+    end
+
+    if span.last > last
+      last = span.last
+    end
+
+    i += 1
+  end
+
+  const merged = Span(first, last)
+
+  if i === spans.length && left === i
+    mut spans.push(merged)
+
+    return
+  end
+
+  if i === left
+    mut spans.push(merged)
+
+    let j = spans.length - 1
+
+    while j > left
+      mut spans.setAt(j, spans[j - 1])
+
+      j -= 1
+    end
+  else if i > left + 1
+    let j = left + 1
+
+    while i < spans.length
+      mut spans.setAt(j, spans[i])
+
+      i += 1
+      j += 1
+    end
+
+    while spans.length > j
+      mut spans.dropLast()
+    end
+  end
+
+  mut spans.setAt(left, merged)
+end
+
+func coversValues(seen: Coverage, kind: text): bool
+  if payload(kind) === "bool"
+    return seen.words.has?("true") && seen.words.has?("false")
+  end
+
+  return seen.spans.length === 1 && seen.spans[0].first === -9223372036854775808 &&
+    seen.spans[0].last === 9223372036854775807
+end
+
+func include(mut seen: Coverage, group: Pattern[])
+  for item of group
+    if item.kind === "_"
+      if group.length !== 1
+        complain(item.at, "BLAST_MATCH Use _ in an arm of its own.")
+      end
+
+      seen.complete = true
+    else if item.kind === "int"
+      cover(mut seen.spans, item)
+    else if item.kind === "nil"
+      if seen.missing
+        complain(item.at, "BLAST_MATCH Already handled nil.")
+      end
+
+      seen.missing = true
+    else
+      if seen.words.has?(item.word)
+        complain(item.at, "BLAST_MATCH Already handled " + item.at.raw + ".")
+      end
+
+      mut seen.words.setAt(item.word, true)
+    end
+  end
+end
+
+export func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
+  if seen.complete
+    complain(token(c), "BLAST_MATCH Every value is already handled.")
+  end
+
+  const handledNil = seen.missing
+
+  let group: Pattern[] = []
+  let present = true
+
+  while true
+    const item = readPattern(mut c, kind)
+
+    if item.kind === "nil" || (item.kind === "_" && !handledNil)
+      present = false
+    end
+
+    mut group.push(item)
+
+    if peek(c) !== ","
+      break
+    end
+
+    advance(mut c)
+  end
+
+  // Check duplicates inside guarded groups as well. Only a group that
+  // cannot fall through can remove values from subsequent arms.
+  if peek(c) === "if"
+    let temporary = seen
+
+    include(mut temporary, group)
+  else
+    include(mut seen, group)
+
+    if coversValues(seen, kind) && (!optional(kind) || seen.missing)
+      seen.complete = true
+    end
+  end
+
+  return Choices(
+    items: group,
+    handledNil,
+    present,
+    unconditional: seen.complete || group[0].kind === "_"
+  )
+end
+
+export func checkCoverage(at: Token, kind: text, seen: Coverage)
+  if seen.complete
+    return
+  end
+
+  let missing: text[] = []
+
+  if payload(kind) === "bool"
+    for name of ["true", "false"]
+      if !seen.words.has?(name)
+        mut missing.push(name)
+      end
+    end
+  else if !coversValues(seen, kind)
+    mut missing.push("the remaining " + payload(kind) + " values")
+  end
+
+  if optional(kind) && !seen.missing
+    mut missing.push("nil")
+  end
+
+  if !missing.empty?
+    complain(
+      at,
+      "BLAST_MATCH The match must also handle " + missing.join(", ") + ". Add an unguarded arm or use _."
+    )
+  end
+end
+
+test "adjacent ranges merge without stepping past either machine limit" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(apart(low, high)).toEqual(true)
+  expect(apart(low, low + 1)).toEqual(false)
+  expect(apart(high - 1, high)).toEqual(false)
+  expect(apart(high, high)).toEqual(false)
+  expect(apart(high, low)).toEqual(false)
+
+  let seen = Coverage()
+
+  for input of ["1..9", "-2", "-9223372036854775808..<-2", "10..9223372036854775807"]
+    let cursor = Cursor(tokens: scan(input, "ranges"), pos: 0)
+
+    const choices = patterns(mut cursor, "int", mut seen)
+
+    expect(choices.unconditional).toEqual(false)
+    expect(coversValues(seen, "int")).toEqual(false)
+  end
+
+  let gap = Cursor(tokens: scan("-1, 0", "ranges"), pos: 0)
+
+  const final = patterns(mut gap, "int", mut seen)
+
+  expect(final.unconditional).toEqual(true)
+  expect(coversValues(seen, "int")).toEqual(true)
+  expect(seen.spans.length).toEqual(1)
+  expect(seen.spans[0].first).toEqual(low)
+  expect(seen.spans[0].last).toEqual(high)
+end
+
+test "guards check their own groups without consuming later choices" do
+  let seen = Coverage()
+
+  for input of ["true, false if ready", "true", "false if ready"]
+    let cursor = Cursor(tokens: scan(input, "flags"), pos: 0)
+
+    const choices = patterns(mut cursor, "bool?", mut seen)
+
+    expect(choices.unconditional).toEqual(false)
+    expect(choices.present).toEqual(true)
+    expect(coversValues(seen, "bool?")).toEqual(false)
+  end
+
+  let last = Cursor(tokens: scan("false, nil", "flags"), pos: 0)
+
+  const final = patterns(mut last, "bool?", mut seen)
+
+  expect(final.unconditional).toEqual(true)
+  expect(final.present).toEqual(false)
+  expect(coversValues(seen, "bool?")).toEqual(true)
+  expect(seen.missing).toEqual(true)
+  expect(coversValues(seen, "text")).toEqual(false)
+end

@@ -1,0 +1,70 @@
+import "../check/optional" { optional }
+import "../check/patterns" { Choices, Pattern }
+import "../check/presence" { written }
+import "./builder" { State, Value, op, invoke, stringConstant, branchTo, jump, mark }
+import "./optional" { unwrap }
+
+func compare(mut s: State, item: Pattern, code: text, body: text, next: text)
+  if item.kind === "text"
+    stringConstant(mut s, item.word)
+    invoke(mut s, "bl_equal", [code, s.reg])
+  else if item.kind === "bool"
+    op(mut s, "eq", [code, item.word === "true" ? "1" : "0"])
+  else if item.first === item.last
+    op(mut s, "eq", [code, text(item.first)])
+  else if item.first === -9223372036854775808
+    op(mut s, "sle", [code, text(item.last)])
+  else if item.last === 9223372036854775807
+    op(mut s, "sge", [code, text(item.first)])
+  else
+    op(mut s, "sge", [code, text(item.first)])
+    branchTo(mut s, s.reg, "upper" + next, next)
+    mark(mut s, "upper" + next)
+    op(mut s, "sle", [code, text(item.last)])
+  end
+
+  branchTo(mut s, s.reg, body, next)
+end
+
+// The subject lives until the selected result is retained. Never read
+// a scalar box on a path where the optional can still be absent.
+export func literalCase(mut s: State, subject: Value, group: Choices, body: text): text
+  let next = ""
+
+  for item of group.items
+    if next !== ""
+      mark(mut s, next)
+    end
+
+    next = "caseNext" + text(s.serial)
+    s.serial += 1
+
+    // Once this group covers every remaining value, its tests cannot
+    // fail. Keep a possible guard, but leave no false exit in the IR.
+    if group.unconditional
+      jump(mut s, body)
+
+      break
+    else if item.kind === "nil"
+      branchTo(mut s, subject.code, next, body)
+    else if optional(subject.kind)
+      if !group.handledNil
+        branchTo(mut s, subject.code, "read" + next, next)
+        mark(mut s, "read" + next)
+      end
+
+      unwrap(mut s, subject)
+      compare(mut s, item, s.result.code, body, next)
+    else
+      compare(mut s, item, subject.code, body, next)
+    end
+  end
+
+  mark(mut s, body)
+
+  if group.present
+    s.known = written(s.known, subject.optionalLocal, true)
+  end
+
+  return next
+end
