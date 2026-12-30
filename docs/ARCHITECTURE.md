@@ -205,7 +205,7 @@ Integer `quotient` truncates toward zero. Dividing the smallest integer by `-1` 
 
 Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native, assembled, combined and portable programs.
 
-The Arm64 backend can [load constants before a loop](../compiler/src/codegen/invariants.blast) into `x3` through `x7`. The compiler checks that only the adjacent entry and a single back edge lead to the header. Initial entry runs the loads and the back edge skips them. A call, branch inside the body or alternate entry rules this out. Debug and freestanding functions keep their usual register rules. When more than five words compete, the compiler ranks them by the number of instructions repeated in the loop. [Execution tests](../tests/compiler/loop-constants.blast) cover signed remainders, snapshots and the first failing write.
+The Arm64 backend can [load constants before a loop](../compiler/src/codegen/invariants.blast) into free registers from `x3` through `x7`. The allocator can reuse argument registers that no call in the routine needs. It assigns them from `x8` downwards, leaving the lower registers available for constants. The compiler checks that only the adjacent entry and a single back edge lead to the header. Initial entry runs the loads and the back edge skips them. A call, branch inside the body or alternate entry rules this out. Debug and freestanding functions keep their usual register rules. When more than five words compete, the compiler ranks them by the number of instructions repeated in the loop. [Execution tests](../tests/compiler/loop-constants.blast) cover signed remainders, snapshots and the first failing write.
 
 ## Source boundaries
 
@@ -263,6 +263,10 @@ Handlers and parallel workers finish while the caller is still active. The [call
 Each `Lazy<T>` owns a zero-argument loader until its first read. The [runtime](../library/native/lazy.h) lets one reader claim the work and runs the loader outside the wait lock. It saves either the returned value or a caught error, releases the closure and publishes the final state. Later readers use that state to distinguish a successful `nil` from a failure or an unused handle. The [concurrent tests](../tests/runtime/lazy.blast) use exclusive file creation to detect a second load.
 
 ## Values and recovery
+
+The [frame initializer](../library/frames.blast) records the caller, source site, function name and depth. An ordinary entry stores the depth directly. A protected entry uses the bitwise complement of the depth to indicate that the frame also owns a cleanup table. It clears the table before publishing that marker. The [compiler](../compiler/src/ir/platform.blast) gives these initializers their exact machine arguments and checks their names before allowing internal frame operations. Application code cannot import those operations.
+
+The [native entry pass](../compiler/src/codegen/frames.blast) emits the stores directly for ordinary functions and for cleanup tables of up to eight words. A leaf that needs the frame only for reporting errors can delay the stores until a failure. It still checks both possible representations of the parent's depth on entry. The [frame tests](../tests/compiler/frames.blast) check the deepest permitted call, the next call, source sites and recovery of owned strings.
 
 During error recovery a frame tracks the values it owns. An entry holds a temporary or follows a mutable local so the runtime sees its latest value. The [compiler](../compiler/src/ir/roots.blast) removes entries that can only hold `nil` or permanent constants. It preserves the order of the remaining entries and every write that clears one. If the array can be read or its address escapes, it keeps the original layout. The [recovery cases](../tests/compiler/roots.blast) exercise errors before and after replacing a value on both the caller and worker threads.
 

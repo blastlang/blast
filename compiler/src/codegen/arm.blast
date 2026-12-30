@@ -1,5 +1,5 @@
-// AArch64. Keep x18 available for the platform. The allocator leaves x0-x8
-// and x16-x17 free for argument setup, addresses and multi-instruction ops.
+// AArch64. Keep x18 available for the platform. The allocator reserves
+// argument registers used by calls and x16-x17 for temporary values.
 import "std:bits" { bitAnd, bitXor, shiftRight, trailingZeros }
 import "std:io" { fail }
 import "std:math" { quotient }
@@ -1202,6 +1202,67 @@ func indexedMemory(mut m: Machine, step: Instruction, dst: int)
   end
 end
 
+func enter(mut m: Machine, step: Instruction)
+  const base = read(mut m, step.args[0], 0)
+  const caller = read(mut m, step.args[1], 1)
+  const site = read(mut m, step.args[2], 2)
+
+  emit(mut m, 0xa9000000 + site * 1024 + base * 32 + caller)
+
+  if m.listing
+    line(mut m, `stp ${reg(caller)}, ${reg(site)}, [${reg(base)}]`)
+  end
+
+  move(mut m, 16, caller)
+  testZero(mut m, 16, true, "__entryReady")
+  memory(mut m, true, 16, 16, 24)
+
+  // XOR with the sign mask restores the logical depth of either
+  // parent layout. A null parent leaves x16 at depth zero.
+  emit(mut m, 0xca90fe10)
+
+  if m.listing
+    line(mut m, "eor x16, x16, x16, asr #63")
+  end
+
+  plus(mut m, 16, 16, 1, false)
+  mark(mut m, "__entryReady")
+  loadInto(mut m, step.args[3], 17)
+  emit(mut m, 0xa9014011 + base * 32)
+  emit(mut m, 0xf104021f)
+
+  if m.listing
+    line(mut m, `stp x17, x16, [${reg(base)}, #16]`)
+    line(mut m, "cmp x16, #256")
+  end
+
+  condition(mut m, 8, step.target)
+
+  if step.args.length === 6
+    const roots = read(mut m, step.args[4], 1)
+    const count = int(step.args[5])
+
+    literal(mut m, 17, count)
+    emit(mut m, 0xa9024400 + base * 32 + roots)
+
+    if m.listing
+      line(mut m, `stp ${reg(roots)}, x17, [${reg(base)}, #32]`)
+    end
+
+    for i of 0..<count
+      memory(mut m, false, 31, roots, i * 8)
+    end
+
+    emit(mut m, 0xaa3003f0)
+
+    if m.listing
+      line(mut m, "mvn x16, x16")
+    end
+
+    memory(mut m, false, 16, base, 24)
+  end
+end
+
 func instruction(mut m: Machine, step: Instruction, next: text)
   const op = step.op
   const args = step.args
@@ -1215,6 +1276,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
 
     inlineCall(mut m, step, dst)
+  else if op === "enter"
+    enter(mut m, step)
   else if op === "checkedItem" && !m.frame.locations.has?(step.result)
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)
@@ -1354,6 +1417,10 @@ end
 
 func preload(mut m: Machine, words: int[])
   for i in words
+    if i >= m.frame.preload
+      break
+    end
+
     const n = words[i]
     const dst = i + 3
     const mask = logicalMask(n)

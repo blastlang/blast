@@ -17,6 +17,7 @@ export type Frame
   calls: bool
   bounded: bool
   last: int[by text]
+  preload: int = 5
 end
 
 type Allocation
@@ -216,9 +217,33 @@ func stableUntil(steps: Instruction[], a: Allocation): int[by text]
   return limit
 end
 
+// Reserve x0..x2 for instruction selection. An argument register that
+// no call sets can hold a local after the incoming words have been
+// copied. Stack arguments need x8 as an additional temporary.
+func armRegisters(fn: Routine): int[]
+  let reserved = 3
+
+  for step of fn.steps
+    if step.op === "call" && step.args.length > reserved && !intrinsic(step.target)
+      reserved = step.args.length
+    end
+  end
+
+  let regs = [9, 10, 11, 12, 13, 14, 15]
+
+  for (let i = 8; i >= reserved; i -= 1)
+    mut regs.push(i)
+  end
+
+  for i of 19..28
+    mut regs.push(i)
+  end
+
+  return regs
+end
+
 export func allocate(fn: Routine, arm: bool): Frame
-  let regs = arm ? [9, 10, 11, 12, 13, 14, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] :
-    [10, 11, 3, 12, 13, 14, 15]
+  let regs = arm && !fn.bounded ? armRegisters(fn) : [10, 11, 3, 12, 13, 14, 15]
 
   // A bounded function never calls out. Keep its leading parameters in
   // their incoming registers and use the rest as scratch after last use.
@@ -366,7 +391,20 @@ export func allocate(fn: Routine, arm: bool): Frame
     fail("BLAST_FRAME Reduce the local storage used by " + fn.name + ".")
   end
 
+  // Loop constants grow upwards from x3. Locals use spare argument
+  // registers downwards from x8. Never preload over a local.
+  let preload = 5
+
+  if arm && !fn.bounded
+    for i of 7..<a.volatileCount
+      if a.busy[i] >= 0
+        preload = regs[i] - 3
+      end
+    end
+  end
+
   return Frame(
+    preload,
     locations: a.locations,
     slots: slots,
     cells,

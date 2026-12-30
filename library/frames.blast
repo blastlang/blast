@@ -1,0 +1,48 @@
+import "std:internal" { readWord, writeWord, nextWord, invertWord, depthLimit }
+
+// A negative depth is the bitwise complement of the logical depth. Its
+// two extra words describe the owners to release during error recovery.
+export func bl_enter(frame: int, parent: int, site: int, name: int): int
+  writeWord(frame, 0, parent)
+  writeWord(frame, 1, site)
+  writeWord(frame, 2, name)
+
+  if parent === 0
+    writeWord(frame, 3, 0)
+
+    return 0
+  end
+
+  const previous = readWord(parent, 3)
+  const depth = nextWord(previous < 0 ? invertWord(previous) : previous)
+
+  writeWord(frame, 3, depth)
+
+  if depth > 256
+    depthLimit(frame, site)
+  end
+
+  return 0
+end
+
+export func bl_enter_protected(
+  frame: int, parent: int, site: int, name: int, roots: int, count: int
+): int
+  bl_enter(frame, parent, site, name)
+
+  writeWord(frame, 4, roots)
+  writeWord(frame, 5, count)
+
+  let i = 0
+
+  while i < count
+    writeWord(roots, i, 0)
+
+    i = nextWord(i)
+  end
+
+  // A failure during entry must never follow an uninitialized root.
+  writeWord(frame, 3, invertWord(readWord(frame, 3)))
+
+  return 0
+end

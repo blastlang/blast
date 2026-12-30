@@ -1,0 +1,91 @@
+import "std:perf" { liveObjects, managedBytes }
+
+func finish(n: int): int
+  if n < 0
+    return 100 % n
+  end
+
+  return n + 1
+end
+
+func plain(n: int, extra: bool): int
+  if n === 0
+    return extra ? finish(31) : 32
+  end
+
+  return plain(n - 1, extra)
+end
+
+func owned(n: int, extra: bool): int
+  const label = text(n) + "!"
+
+  if n === 0
+    return extra ? finish(47) : 48
+  end
+
+  const result = owned(n - 1, extra)
+
+  if label.empty?
+    throw "lost owner"
+  end
+
+  return result
+end
+
+// The caller is at depth zero. This function and the protected body
+// add one frame each. The first recursive call starts at depth three.
+export func boundary(n: int, save: bool, extra: bool): int
+  try
+    return save ? owned(n, extra) : plain(n, extra)
+  catch error when error.code === "BLAST_DEPTH"
+    return -1
+  end
+end
+
+test "an extra call consumes one frame from either kind of parent" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for save of [false, true]
+    const answer = save ? 48 : 32
+
+    expect(boundary(253, save, false)).toEqual(answer)
+    expect(boundary(254, save, false)).toEqual(-1)
+    expect(boundary(252, save, true)).toEqual(answer)
+    expect(boundary(253, save, true)).toEqual(-1)
+    expect(boundary(0, save, true)).toEqual(answer)
+  end
+
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func ratio(left: int, right: int): int
+  if right < 0
+    return left * right
+  end
+
+  return left % right
+end
+
+test "errors within a leaf keep their own source coordinates" do
+  try
+    ratio(9223372036854775807, -2)
+
+    throw "expected overflow"
+  catch error
+    expect(error.code).toEqual("BLAST_OVERFLOW")
+    expect(error.file).toEqual("frames.blast")
+    expect(error.line).toEqual(65)
+  end
+
+  try
+    ratio(8, 0)
+
+    throw "expected division by zero"
+  catch error
+    expect(error.code).toEqual("BLAST_ZERO")
+    expect(error.file).toEqual("frames.blast")
+    expect(error.line).toEqual(68)
+  end
+end

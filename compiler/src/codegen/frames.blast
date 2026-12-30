@@ -1,0 +1,165 @@
+import "../ir/program" { Instruction, Routine, Slot }
+import "./allocation" { intrinsic }
+
+// Check both the call and its storage. Large cleanup tables keep the
+// counted loop in the runtime instead of growing the function body.
+func standardEntry?(fn: Routine)
+  if fn.bounded || !fn.source.empty? || fn.steps.empty? || fn.slots.empty? ||
+    fn.slots[0].name !== "frame" || fn.slots[0].words !== 6
+    return false
+  end
+
+  const entry = fn.steps[0]
+
+  if entry.op !== "call" || !entry.result.empty? ||
+    (entry.target !== "bl_enter" && entry.target !== "bl_enter_protected") ||
+    entry.args[0] !== "frame" || !entry.args[3].startsWith?("&")
+    return false
+  end
+
+  if entry.target === "bl_enter_protected"
+    for slot of fn.slots
+      if slot.name === "roots"
+        return entry.args[4] === "roots" && slot.words > 0 && slot.words <= 8 &&
+          entry.args[5] === text(slot.words)
+      end
+    end
+
+    return false
+  end
+
+  return true
+end
+
+// A leaf that never shares its frame needs the call chain only on error.
+// Keep one slow path for all failure sites. No arguments are reevaluated.
+func privateFrame?(fn: Routine)
+  for i of 1..<fn.steps.length
+    const step = fn.steps[i]
+
+    if step.op === "call" && step.target === "bl_error"
+      if !step.result.empty? || step.args[0] !== "frame" || !step.args[1].startsWith?("&") ||
+        step.args[2] === "frame" ||
+        step.args[3] !== "0" || i + 1 >= fn.steps.length || fn.steps[i + 1].op !== "stop"
+        return false
+      end
+    else if step.args.contains?("frame") || (step.op === "call" && !intrinsic(step.target))
+      return false
+    end
+  end
+
+  return true
+end
+
+func mark(name: text): Instruction
+  return Instruction(op: "label", target: name, args: [])
+end
+
+func failAt(mut steps: Instruction[], site: text, kind: text)
+  mut steps.push(Instruction(op: "store", args: ["__entrySite", site]))
+  mut steps.push(Instruction(op: "store", args: ["__entryCode", kind]))
+  mut steps.push(Instruction(op: "jump", target: "__entryFailure", args: []))
+end
+
+// Depth d is stored as d or its complement. A parent at depth 0..255
+// therefore has a signed word in -256..255. The root has no parent.
+func guardDepth(mut steps: Instruction[], parent: text)
+  mut steps.push(Instruction(
+    op: "branch", args: [parent], target: "__entryDepth", otherwise: "__entryBody"
+  ))
+
+  mut steps.push(mark("__entryDepth"))
+  mut steps.push(Instruction(op: "loadIndex", args: [parent, "3"], result: "__entryParent"))
+  mut steps.push(Instruction(op: "add", args: ["__entryParent", "256"], result: "__entryBias"))
+  mut steps.push(Instruction(op: "ugt", args: ["__entryBias", "511"], result: "__entryOver"))
+
+  mut steps.push(Instruction(
+    op: "branch", args: ["__entryOver"], target: "__entryLimit", otherwise: "__entryBody"
+  ))
+
+  mut steps.push(mark("__entryBody"))
+end
+
+// Install the frame at the call site for functions that pass it on.
+// Reload the saved source location only if the depth check fails.
+func directEntry(fn: Routine): Routine
+  const first = fn.steps[0]
+
+  if first.args[1] === "0"
+    return fn
+  end
+
+  let out = fn
+
+  mut out.steps.setAt(0, first.with(op: "enter", target: "__entryLimit"))
+  mut out.steps.push(mark("__entryLimit"))
+  mut out.steps.push(Instruction(op: "loadIndex", args: ["frame", "1"], result: "__entryAt"))
+
+  mut out.steps.push(Instruction(
+    op: "call", target: "bl_error", args: ["frame", "__entryAt", "11", "0"]
+  ))
+
+  mut out.steps.push(Instruction(op: "stop", args: []))
+
+  return out
+end
+
+export func lowerEntry(fn: Routine): Routine
+  if !standardEntry?(fn)
+    return fn
+  end
+
+  if fn.steps[0].target === "bl_enter_protected" || !privateFrame?(fn)
+    return directEntry(fn)
+  end
+
+  const entry = fn.steps[0]
+  const parent = entry.args[1]
+
+  let out = fn.with(steps: [])
+  let failure = false
+  let i = 1
+
+  if parent !== "0"
+    guardDepth(mut out.steps, parent)
+  end
+
+  while i < fn.steps.length
+    const step = fn.steps[i]
+
+    if step.op === "call" && step.target === "bl_error"
+      failAt(mut out.steps, step.args[1], step.args[2])
+
+      failure = true
+      i += 1
+    else
+      mut out.steps.push(step)
+    end
+
+    i += 1
+  end
+
+  if parent !== "0"
+    mut out.steps.push(mark("__entryLimit"))
+    failAt(mut out.steps, entry.args[2], "11")
+  else if !failure
+    out.slots = fn.slots[1..<fn.slots.length]
+
+    return out
+  end
+
+  mut out.slots.push(Slot(name: "__entrySite", words: 1))
+  mut out.slots.push(Slot(name: "__entryCode", words: 1))
+  mut out.steps.push(mark("__entryFailure"))
+  mut out.steps.push(entry)
+  mut out.steps.push(Instruction(op: "load", args: ["__entrySite"], result: "__entryAt"))
+  mut out.steps.push(Instruction(op: "load", args: ["__entryCode"], result: "__entryKind"))
+
+  mut out.steps.push(Instruction(
+    op: "call", target: "bl_error", args: ["frame", "__entryAt", "__entryKind", "0"]
+  ))
+
+  mut out.steps.push(Instruction(op: "stop", args: []))
+
+  return out
+end

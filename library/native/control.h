@@ -1,5 +1,3 @@
-// Each Blast frame stores its caller, the caller's source location, the
-// function name and its depth. Build a trace only on the failure path.
 static Word variant;
 static atomic_flag reporting = ATOMIC_FLAG_INIT;
 
@@ -18,32 +16,6 @@ Word bl_start(Word argc, Word argv, Word source, Word flags) {
 }
 
 Word bl_variant(void) { return variant; }
-
-Word bl_enter(Word frame, Word parent, Word site, Word name) {
-  Word *words = PTR(frame);
-
-  words[0] = parent;
-  words[1] = site;
-  words[2] = name;
-  Word previous = parent ? PTR(parent)[3] : -1;
-  words[3] = parent ? (previous < 0 ? -previous : previous + 1) : 0;
-
-  if (words[3] > 256) FAIL(11);
-
-  return 0;
-}
-
-Word bl_enter_protected(Word frame, Word parent, Word site, Word name, Word roots, Word count) {
-  bl_enter(frame, parent, site, name);
-  Word *words = PTR(frame);
-
-  words[3] = -words[3] - 1;
-  words[4] = roots;
-  words[5] = count;
-  memset(PTR(roots), 0, count * sizeof(Word));
-
-  return 0;
-}
 
 typedef Word (*Callback)(Word, Word, Word, Word, Word);
 

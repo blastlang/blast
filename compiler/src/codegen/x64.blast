@@ -1068,6 +1068,66 @@ func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
   end
 end
 
+func enter(mut m: Machine, step: Instruction)
+  loadInto(mut m, step.args[0], 0)
+  loadInto(mut m, step.args[1], 1)
+  loadInto(mut m, step.args[2], 2)
+  memory(mut m, 0x89, 1, 0, -1, 0)
+  memory(mut m, 0x89, 2, 0, -1, 8)
+  loadInto(mut m, step.args[3], 2)
+  memory(mut m, 0x89, 2, 0, -1, 16)
+  pair(mut m, 0x85, "testq", 1, 1)
+  condition(mut m, 4, "__entryReady")
+  memory(mut m, 0x8b, 1, 1, -1, 24)
+  move(mut m, 2, 1)
+  bytesOf(mut m, [0x48, 0xc1, 0xfa, 63])
+
+  if m.listing
+    line(mut m, "sarq $63, %rdx")
+  end
+
+  pair(mut m, 0x31, "xorq", 1, 2)
+  bytesOf(mut m, [0x48, 0xff, 0xc1])
+
+  if m.listing
+    line(mut m, "incq %rcx")
+  end
+
+  mark(mut m, "__entryReady")
+  memory(mut m, 0x89, 1, 0, -1, 24)
+  bytesOf(mut m, [0x48, 0x81, 0xf9, 0, 1, 0, 0])
+
+  if m.listing
+    line(mut m, "cmpq $256, %rcx")
+  end
+
+  condition(mut m, 7, step.target)
+
+  if step.args.length === 6
+    const count = int(step.args[5])
+
+    loadInto(mut m, step.args[4], 2)
+    memory(mut m, 0x89, 2, 0, -1, 32)
+    bytesOf(mut m, [0x48, 0xf7, 0xd1])
+
+    if m.listing
+      line(mut m, "notq %rcx")
+    end
+
+    for i of 0..<count
+      bytesOf(mut m, [0x48, 0xc7, 0x42, i * 8, 0, 0, 0, 0])
+
+      if m.listing
+        line(mut m, `movq $0, ${i * 8}(%rdx)`)
+      end
+    end
+
+    literal(mut m, 2, count)
+    memory(mut m, 0x89, 2, 0, -1, 40)
+    memory(mut m, 0x89, 1, 0, -1, 24)
+  end
+end
+
 func instruction(mut m: Machine, step: Instruction, next: text)
   const op = step.op
   const args = step.args
@@ -1078,6 +1138,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     else
       call(mut m, step)
     end
+  else if op === "enter"
+    enter(mut m, step)
   else if op === "checkedItem" && !m.frame.locations.has?(step.result)
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)

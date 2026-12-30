@@ -1,0 +1,38 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" { State, effect, op, store, take }
+
+// These entries implement the calling convention itself. They receive
+// exactly the words declared in the runtime ABI, with no implicit caller
+// or source site. A hosted operation that needs a frame fails verification.
+export func frameEntry?(name: text)
+  return name === "bl_enter" || name === "bl_enter_protected"
+end
+
+export func frameOperation(mut s: State, at: Token, name: text, args: text[])
+  if !s.options.core || !frameEntry?(s.body.name)
+    complain(at, "BLAST_PROVIDER Only the runtime can initialize a call frame.")
+  end
+
+  if name === "#frameRead" || name === "#frameWrite"
+    op(mut s, "offset", [args[0], args[1]])
+
+    if name === "#frameRead"
+      op(mut s, "load", [s.reg])
+      take(mut s, "int", s.reg)
+    else
+      store(mut s, s.reg, args[2])
+      take(mut s, "void", "0")
+    end
+  else if name === "#frameNext"
+    op(mut s, "add", [args[0], "1"])
+    take(mut s, "int", s.reg)
+  else if name === "#frameInvert"
+    op(mut s, "xor", [args[0], "-1"])
+    take(mut s, "int", s.reg)
+  else if name === "#frameLimit"
+    effect(mut s, "bl_error", [args[0], args[1], "11", "0"])
+    take(mut s, "void", "0")
+  else
+    complain(at, "BLAST_PROVIDER Unknown call frame operation.")
+  end
+end

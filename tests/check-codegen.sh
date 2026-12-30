@@ -9,12 +9,12 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 32 assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 40 assertion-based mutation checks passed.'
 
 ./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
 for value in true false; do
@@ -128,6 +128,7 @@ for name in 'immortal?' 'privateUse?'; do
   done
 done
 ./blast test tests/compiler/roots.blast
+./blast test tests/compiler/frames.blast
 ./blast test tests/compiler/buffer-views.blast
 ./blast tests/compiler/buffer-views.blast > "$work/observed"
 printf '%s\n' 'aé' 'ok' 'BLAST_SEPARATOR 10 7' 'BLAST_SEPARATOR 12 7' 'BLAST_UNICODE 14 7' 'BLAST_RANGE 16 7' | cmp - "$work/observed"
@@ -336,6 +337,8 @@ fi
 for format in exe obj asm c; do
   ./blast build --emit "$format" "$source" -o "$work/$format" >/dev/null
 done
+grep -q '__entryLimit' "$work/asm"
+grep -q '__entryFailure' "$work/asm"
 grep -q '__detach' "$work/asm"
 grep -q '__written' "$work/asm"
 grep -q 'bl_writable_at' "$work/asm"

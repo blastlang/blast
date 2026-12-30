@@ -491,3 +491,37 @@ test "a back edge preserves loop state across later calls and register pressure"
     expect(frame.size % 16).toEqual(0)
   end
 end
+
+test "spare argument registers never overlap a call or a preloaded constant" do
+  const names = (0..<14).map { |i| "word" + text(i) }
+
+  for arity of [0, 3, 4, 5, 7, 8, 9]
+    let fn = routine("pressure", names)
+
+    mut fn.slots.push(Slot(name: "buffer", words: 1))
+
+    for i in names
+      mut fn.steps.push(Instruction(op: "store", args: ["buffer", names[i]]))
+    end
+
+    const inputs = (0..<arity).map { |i| text(i) }
+
+    mut fn.steps.push(Instruction(op: "call", target: "effect", args: inputs))
+    mut fn.steps.push(Instruction(op: "return", args: ["0"]))
+
+    const frame = allocate(fn, true)
+    const first = arity < 3 ? 3 : arity
+
+    for word of names
+      const register = frame.locations[word]
+
+      if register < 9
+        expect(register >= first).toEqual(true)
+        expect(register >= 3 + frame.preload).toEqual(true)
+      end
+    end
+
+    expect(frame.preload).toEqual(first >= 8 ? 5 : first - 3)
+    expect(frame.saved.length).toEqual(14 - 7 - (9 - first))
+  end
+end

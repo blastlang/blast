@@ -1,4 +1,5 @@
 import "../ir/program" { Instruction, Slot, Unit, Routine, routine }
+import "./frames" { lowerEntry }
 import "./inlining" { leaves, expandCalls }
 import "./select" { selectInstructions }
 
@@ -197,4 +198,68 @@ test "two sites share one failure frame and keep different return addresses" do
   expect(steps[6].target).toEqual("bl_error")
   expect(steps[6].args).toEqual(["leafFrame", "&product", "2", "0"])
   expect(steps[10].args).toEqual(["leafFrame", "&product", "2", "0"])
+end
+
+test "defer only private call frames and reconstruct the original failure" do
+  let fn = frame("blast_f1", "caller")
+
+  mut fn.steps.push(Instruction(
+    op: "call", target: "bl_error", args: ["frame", "&bad", "3", "0"]
+  ))
+
+  mut fn.steps.push(Instruction(op: "stop", args: []))
+
+  const debug = fn.with(source: "debug.blast")
+
+  expect(lowerEntry(debug)).toEqual(debug)
+
+  const out = lowerEntry(fn)
+  const last = out.steps.length - 1
+
+  expect(out.steps[0].op).toEqual("branch")
+  expect(out.steps[0].args).toEqual(["caller"])
+  expect(out.steps[2].args).toEqual(["caller", "3"])
+  expect(out.steps[3].args[1]).toEqual("256")
+  expect(out.steps[4].args[1]).toEqual("511")
+  expect(out.steps[7].args).toEqual(["__entrySite", "&bad"])
+  expect(out.steps[8].args).toEqual(["__entryCode", "3"])
+  expect(out.steps[last - 4]).toEqual(fn.steps[0])
+  expect(out.steps[last - 1].target).toEqual("bl_error")
+  expect(out.steps[last].op).toEqual("stop")
+
+  let shared = frame("blast_f2", "caller")
+
+  mut shared.steps.push(invoke("blast_f1", "answer"))
+  mut shared.steps.push(done("answer"))
+
+  const direct = lowerEntry(shared)
+
+  expect(direct.steps[0].op).toEqual("enter")
+  expect(direct.steps[0].args).toEqual(shared.steps[0].args)
+  expect(direct.steps[1]).toEqual(shared.steps[1])
+  expect(direct.steps[4].args).toEqual(["frame", "1"])
+  expect(direct.steps[5].args).toEqual(["frame", "__entryAt", "11", "0"])
+end
+
+test "only an exact cleanup table through eight words uses direct entry" do
+  for count of [1, 8, 9]
+    let fn = frame("blast_f2", "caller")
+
+    mut fn.slots.push(Slot(name: "roots", words: count))
+
+    fn.steps[0].target = "bl_enter_protected"
+
+    mut fn.steps[0].args.push("roots")
+    mut fn.steps[0].args.push(text(count))
+    mut fn.steps.push(done("arg0"))
+
+    const entry = lowerEntry(fn).steps[0]
+
+    expect(entry.op).toEqual(count <= 8 ? "enter" : "call")
+    expect(entry.args).toEqual(fn.steps[0].args)
+
+    fn.steps[0].args[5] = text(count + 1)
+
+    expect(lowerEntry(fn)).toEqual(fn)
+  end
 end
