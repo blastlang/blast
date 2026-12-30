@@ -1,5 +1,9 @@
 # Independent expectations
 
+## Migration
+
+[Source snapshots](migration) preserve the greeting script and the racing app, library and rules from commit `4d9be52`. Their manifests and lockfile are unchanged. The [workspace checks](../check-workspace.sh) compare the migrated files with the maintained projects, run the greeting with two inputs and check both sides of the qualifying cutoff. Keep these historical inputs unchanged when editing the formatter.
+
 ## Editor sessions
 
 The [editor client](editor.blast) sends framed requests to [the language server](../../compiler/src/driver/editor.blast) over standard input. It reads responses by byte count and checks positions against hand-counted UTF-16 ranges. The [session checks](../check-editor.sh) compare both source files with the originals after a dependency changes in memory and closes.

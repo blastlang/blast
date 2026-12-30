@@ -64,7 +64,7 @@ for sanitizer in address thread; do
   printf 'Checked 73 groups of nested async operations under %s sanitizer.\n' "$sanitizer"
   instrument "$sanitizer" tests/runtime/lazy.blast
   /bin/sh tests/check-lazy.sh "$work/instrumented"
-  for program in tests/compiler/nested.blast tests/compiler/workers.blast tests/compiler/settled.blast tests/compiler/batches.blast tests/compiler/functions.blast tests/compiler/lazy.blast examples/history.blast bench/replay.blast; do
+  for program in tests/compiler/nested.blast tests/compiler/ownership.blast tests/compiler/workers.blast tests/compiler/settled.blast tests/compiler/batches.blast tests/compiler/functions.blast tests/compiler/lazy.blast examples/history.blast bench/replay.blast; do
     instrument "$sanitizer" "$program" test core
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
     test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }

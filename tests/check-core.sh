@@ -27,6 +27,10 @@ for name in History.undo History.redo restore; do
   done
 done
 ./blast test tests/compiler/conditional.blast
+./blast test --mutate --json tests/compiler/inference.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"usable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/generics.blast > "$work/report"
 for name in 'Box.contains?' 'same?'; do
   for value in true false; do

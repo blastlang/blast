@@ -9,6 +9,8 @@
 | Build a task tracker with a CLI, local store and browser view | [Local applications](APPS.md) |
 | Translate familiar collection queries and async calls | [Writing Blast after TypeScript](TYPESCRIPT.md) |
 | Use records, exact decimals, units and parallel loops | [Language syntax](SYNTAX.md) |
+| Understand what the compiler can infer and when a value is present | [Type inference and narrowing](TYPES.md) |
+| Update a project to a newer compiler | [Compatibility and migration](COMPATIBILITY.md) |
 | Extract structured data, documents and spreadsheets | [Files](FILES.md) |
 | Work with text, numbers and other built-in operations | [Standard library](../library/README.md) |
 | Create a project or share a package | [Projects and workspaces](WORKSPACES.md) |

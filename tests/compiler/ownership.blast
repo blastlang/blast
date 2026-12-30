@@ -1,0 +1,115 @@
+import "std:perf" { liveObjects }
+
+type Snapshot
+  path: text[]
+  describe: (text) => text
+end
+
+func walk(path: text[], depth: int, fail: int, mut closed: int[]): Snapshot
+  let next = path
+
+  mut next.push(`level-${depth}`)
+
+  const frozen = next
+  const render: (text) => text = { |suffix| frozen.join("/") + suffix }
+
+  try
+    if depth === fail
+      throw render("!")
+    end
+
+    if depth === 0
+      mut next.push("leaf")
+
+      return Snapshot(path: next, describe: render)
+    end
+
+    return walk(next, depth - 1, fail, mut closed)
+  finally
+    mut closed.push(depth)
+  end
+end
+
+async func traverse(branch: text, fail: int): Snapshot
+  let closed: int[] = []
+
+  try
+    const result = walk([branch], 3, fail, mut closed)
+
+    if closed !== [0, 1, 2, 3]
+      throw "missing cleanup"
+    end
+
+    return result
+  catch error
+    throw error.message + " closed=" + toJSON(closed)
+  end
+end
+
+test "a returned closure owns the original path after every frame has closed" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    let closed: int[] = []
+    let result = walk([text(i)], 2, -1, mut closed)
+
+    const saved = result
+
+    result.path[0] = "edited"
+
+    expect(closed).toEqual([0, 1, 2])
+    expect(saved.path).toEqual([text(i), "level-2", "level-1", "level-0", "leaf"])
+    expect(result.describe("!")).toEqual(text(i) + "/level-2/level-1/level-0!")
+    expect(saved.describe("?")).toEqual(text(i) + "/level-2/level-1/level-0?")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "settled workers preserve captures, unwind in reverse order and release their results" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    const jobs = await parallel.settled(
+      traverse(text(i), -1),
+      traverse("red", 1),
+      traverse("blue", 3)
+    )
+
+    expect(jobs[0].value().describe(".")).toEqual(text(i) + "/level-3/level-2/level-1/level-0.")
+
+    for index of 1..2
+      try
+        const unexpected = jobs[index].value()
+
+        expect(unexpected.path).toEqual([])
+      catch error
+        expect(error.task).toEqual(index)
+        expect(error.message).toEqual(index === 1 ? "red/level-3/level-2/level-1! closed=[1,2,3]" : "blue/level-3! closed=[3]")
+      end
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "a throwing group discards completed siblings before control returns" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    try
+      const results = await parallel(
+        traverse("left", -1),
+        traverse(text(i), 0),
+        traverse("right", -1)
+      )
+
+      expect(results.length).toEqual(-1)
+    catch error
+      expect(error.task).toEqual(1)
+      expect(error.message).toEqual(text(i) + "/level-3/level-2/level-1/level-0! closed=[0,1,2,3]")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end

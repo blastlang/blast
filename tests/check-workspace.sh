@@ -17,6 +17,31 @@ reject() {
     exit 1
   }
 }
+# Historical inputs from 4d9be52. These projects retain their original manifests.
+old="$work/earlier projects"
+mkdir "$old"
+cp -R examples/workspace "$old/workspace"
+cp tests/oracles/migration/greeting.txt "$old/greeting.blast"
+cp tests/oracles/migration/race.txt "$old/workspace/apps/race-cli/src/main.blast"
+cp tests/oracles/migration/racing.txt "$old/workspace/packages/racing/src/lib.blast"
+cp tests/oracles/migration/rules.txt "$old/workspace/packages/racing/src/rules.blast"
+result=0
+./blast fmt --check "$old" > "$work/changes" || result=$?
+test "$result" = 1
+test "$(wc -l < "$work/changes" | tr -d ' ')" = 4
+cmp tests/oracles/migration/race.txt "$old/workspace/apps/race-cli/src/main.blast"
+./blast fmt "$old" > "$work/updated"
+./blast fmt --check "$old"
+cmp examples/greeting.blast "$old/greeting.blast"
+diff -r examples/workspace "$old/workspace"
+./blast verify --frozen --mutate "$old/workspace"
+./blast "$old/greeting.blast" Ada '' > "$work/out"
+printf '%s\n' 'Hello, Ada!' 'Hello, !' | cmp - "$work/out"
+./blast run --frozen "$old/workspace" 73000 2 > "$work/out"
+./blast run --frozen "$old/workspace" 73001 2 >> "$work/out"
+printf '%s\n' '75 s' 'Qualified' '75.001 s' 'Try again' | cmp - "$work/out"
+cmp examples/workspace/dependencies.lock "$old/workspace/dependencies.lock"
+
 ws="$work/relocated workspace"
 cp -R examples/workspace "$ws"
 ./blast graph --frozen --json "$ws" > "$work/graph"

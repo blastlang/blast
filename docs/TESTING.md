@@ -34,6 +34,10 @@ Run `./blast test --mutate ship.blast`. The second test catches a function that 
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
 
+## Value lifetimes
+
+The [ownership tests](../tests/compiler/ownership.blast) keep a closure after a recursive return, edit a separate copy of its captured list and check the cleanup order when tasks throw. The [async checks](../tests/check-async.sh) repeat them with one, two and eight workers. `liveObjects()` counts managed objects after the group has joined and the local scope has ended. It does not measure process memory or detect every invalid access. The [sanitizer checks](../tests/check-sanitizers.sh) also run the portable output with address, undefined behavior and thread instrumentation.
+
 ## Test files
 
 `blast test` and `blast verify` set `BLAST_TEST_DIR` to an empty temporary directory. Test blocks in a process share it. Each mutation starts with a fresh directory. The launcher removes these directories when the command finishes.
