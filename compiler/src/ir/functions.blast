@@ -5,7 +5,7 @@ import "./builder" {
   State, Value, bind, drop, effect, exitCode, finish, invoke, keep, op, site,
   stack, store, stringConstant, take, target
 }
-import "./callbacks" { joinWorker, usedInputs }
+import "./callbacks" { joinWorker, shareBindings, usedInputs }
 import "./program" { Data, Instruction, routine }
 
 // Arguments live in the caller until the function returns. All adapters
@@ -33,6 +33,58 @@ export func namedFunction(mut s: State, index: int)
   mut s.unit.routines.push(adapter)
   invoke(mut s, "bl_function", ["&" + name, "0"])
   take(mut s, signature(decl.types, decl.result), s.reg)
+end
+
+// A trailing query block runs to completion before the next item.
+// Its bindings stay in the caller, including the item and key.
+export func beginQueryBlock(outer: State, mut body: State, at: Token)
+  body.body = routine("blast_fq_" + body.prefix, ["caller", "from"])
+  body.depth = outer.depth
+
+  stack(mut body, "frame", 6)
+  stringConstant(mut body, "<block>")
+  effect(mut body, "bl_enter", ["frame", "caller", "from", body.reg])
+  shareBindings(outer, mut body, at, "")
+end
+
+// Give the used values ordinary parameters. A nested function that
+// escapes can still copy them into its own environment.
+export func invokeQueryBlock(mut s: State, mut body: State, at: Token)
+  const used = usedInputs(body.body.steps, "shared_")
+
+  site(mut s, at)
+
+  let args = ["frame", s.location]
+  let steps = [body.body.steps[0]]
+
+  for i in s.locals
+    const name = "shared_" + text(i)
+
+    if !used.has?(name)
+      continue
+    end
+
+    const arg = "arg" + text(args.length - 2)
+
+    op(mut s, "load", [s.locals[i].slot])
+    mut args.push(s.reg)
+    mut body.body.parameters.push(arg)
+    stack(mut body, name, 1)
+    mut steps.push(Instruction(op: "store", args: [name, arg]))
+  end
+
+  for i of 1..<body.body.steps.length
+    mut steps.push(body.body.steps[i])
+  end
+
+  body.body.steps = steps
+
+  finish(mut body)
+  joinWorker(mut s, body)
+  invoke(mut s, body.body.name, args)
+  take(mut s, body.returns, s.reg)
+
+  s.effects += 1
 end
 
 export func beginClosure(

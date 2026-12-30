@@ -121,7 +121,9 @@ import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
 import "../ir/groups" { Group, openGroup, closeGroup }
-import "../ir/functions" { beginClosure, endClosure, namedFunction, invokeFunction }
+import "../ir/functions" {
+  beginClosure, endClosure, namedFunction, invokeFunction, beginQueryBlock, invokeQueryBlock
+}
 import "../project/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../project/modules" { qualify }
 import "../syntax/cursor" {
@@ -2186,13 +2188,16 @@ func contextualCase(mut s: State, at: Token, hint: text)
   enumMember(mut s, at.with(raw: decl.name), index, hint, true)
 end
 
-func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
+type BlockInputs
+  names: Token[]
+  types: text[]
+  result: text
+end
+
+func blockInputs(mut s: State, at: Token, hint: text, deferred: bool, extra: text): BlockInputs
   const kind = payload(hint)
   const inferred = callable(kind)
   const multiline = peek(s.src.cursor) === "do"
-  const name = s.prefix + "block" + text(s.serial)
-
-  s.serial += 1
 
   let types = typeInputs(inferred ? kind : "")
   let names: Token[] = []
@@ -2289,9 +2294,22 @@ func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = 
     complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + suffix)
   end
 
+  return BlockInputs(names, types, result)
+end
+
+func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
+  const name = s.prefix + "block" + text(s.serial)
+  const multiline = peek(s.src.cursor) === "do"
+
+  s.serial += 1
+
+  const inputs = blockInputs(mut s, at, hint, deferred, extra)
+  const result = inputs.result
+  const types = inputs.types
+
   let body = state(s.src, s.decls, name + "_", s.options)
 
-  beginClosure(s, mut body, at, name, names, types)
+  beginClosure(s, mut body, at, name, inputs.names, types)
 
   if multiline
     statementBlock(mut body, at, result)
@@ -3404,26 +3422,31 @@ func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
   return values
 end
 
+func queryInputs(mut s: State, source: text, seed: text = ""): Token[]
+  const item = source === "Range" ? "int" : element(source)
+  const key = keyType(source)
+  const types = seed === "" ? [item] : [seed, item]
+  const expected = signature(types, "#infer")
+
+  return blockInputs(mut s, token(s.src.cursor), expected, false, key === "" ? "int" : key).names
+end
+
+func queryBody(mut s: State, at: Token, expected: text)
+  const prefix = s.prefix + "query" + text(s.serial) + "_"
+
+  s.serial += 1
+
+  let body = state(s.src, s.decls, prefix, s.options)
+
+  beginQueryBlock(s, mut body, at)
+  statementBlock(mut body, at, expected)
+  invokeQueryBlock(mut s, mut body, at)
+end
+
 func reduction(mut s: State, at: Token, base: Value, hint: text)
   const inputs = reductionInputs(mut s, at, base.kind, hint)
   const initial = inputs[0]
-
-  let fn = inputs[1]
-
-  if fn.kind === "" && peek(s.src.cursor) === "do"
-    const kind = base.kind === "Range" ? "int" : element(base.kind)
-    const key = keyType(base.kind)
-
-    closure(
-      mut s,
-      token(s.src.cursor),
-      signature([initial.kind, kind], initial.kind),
-      false,
-      key === "" ? "int" : key
-    )
-
-    fn = s.result
-  end
+  const fn = inputs[1]
 
   let q = queryState("reduce", text(s.serial), base, at)
   let item = at
@@ -3434,7 +3457,18 @@ func reduction(mut s: State, at: Token, base: Value, hint: text)
   item.raw = ""
   key.raw = ""
 
-  if fn.kind === ""
+  if fn.kind === "" && peek(s.src.cursor) === "do"
+    const names = queryInputs(mut s, base.kind, initial.kind)
+    const accumulator = names[0]
+
+    if names.length === 3
+      key = names[2]
+    end
+
+    openQuery(mut s, mut q, names[1], key)
+    bind(mut s, accumulator, accumulator.raw, initial.kind, false, false, q.result)
+    queryBody(mut s, at, initial.kind)
+  else if fn.kind === ""
     if peek(s.src.cursor) !== "{"
       complain(at, "BLAST_QUERY Give reduce a block or pass a function after the initial value.")
     end
@@ -3461,7 +3495,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text)
     expression(mut s, 1, initial.kind)
     need(mut s.src.cursor, "}")
   else
-    if peek(s.src.cursor) === "{"
+    if blockOpening(peek(s.src.cursor))
       complain(at, "BLAST_QUERY Supply either a reduce function or a block.")
     end
 
@@ -3586,13 +3620,13 @@ func query(mut s: State, base: Value, hint: text)
   if block
     blockNames(mut s, mut item, mut key)
   else if statements
-    const kind = base.kind === "Range" ? "int" : element(base.kind)
-    const index = keyType(base.kind)
-    const expected = signature([kind], context === "" ? "#infer" : context)
+    const names = queryInputs(mut s, base.kind)
 
-    closure(mut s, token(s.src.cursor), expected, false, index === "" ? "int" : index)
+    item = names[0]
 
-    fn = s.result
+    if names.length === 2
+      key = names[1]
+    end
   else if peek(s.src.cursor) === "("
     advance(mut s.src.cursor)
     expression(mut s, 1, "")
@@ -3650,6 +3684,8 @@ func query(mut s: State, base: Value, hint: text)
     end
 
     invokeFunction(mut s, at, value(fn.kind, fn.code), args, contract[contract.length - 1])
+  else if statements
+    queryBody(mut s, at, context)
   else if block
     if q.name === "filterMap"
       // Keep a nonoptional result visible to the block checker.

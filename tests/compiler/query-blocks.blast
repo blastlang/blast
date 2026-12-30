@@ -1,0 +1,146 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes, bufferCopies }
+
+func scan(values: int[], bias: int, repeat: int): int
+  let total = 0
+
+  repeat.times do |i|
+    const shift = i % 3
+
+    const sum = values.reduce(0) do |acc, n, j|
+      if n % 5 === 0
+        return acc
+      end
+
+      return acc + n + j + bias + shift
+    end
+
+    const count = values.count do |n|
+      return n % 2 === 1
+    end
+
+    total += sum + count
+  end
+
+  return total
+end
+
+func retain(names: text[], prefix: text): (() => text)[]
+  return names.map do |name: text, i: int|
+    const full = prefix + name
+
+    return do
+      return full + text(i)
+    end
+  end
+end
+
+func collect(values: text[], last: int): text[]
+  return values.reduce(["first"]) do |items, value, i|
+    if i >= last
+      return items
+    end
+
+    let result = items
+
+    mut result.push(value)
+
+    return result
+  end
+end
+
+func many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int): int
+  return [1, 2, 3].sum do |n, i|
+    const x = a + b + c + d
+    const y = e + f + g + h
+
+    return n * x + i * y
+  end
+end
+
+func found?(values: int[], wanted: int)
+  return values.any? do |n|
+    if n < 0
+      throw "past the end"
+    end
+
+    return n === wanted
+  end
+end
+
+print(scan((1..64).map { |n| n }, 5, 1200))
+
+test "repeated scalar queries borrow their inputs without heap allocation" do
+  const values = (1..64).map { |n| n }
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const copies = bufferCopies()
+  const before = heapAllocs()
+  const result = scan(values, 5, 1200)
+  const allocations = heapAllocs() - before
+
+  // The 52 included items contribute 3,588 before the shift and count.
+  expect(result).toEqual(4406400)
+  expect(allocations).toEqual(0)
+  expect(bufferCopies() - copies).toEqual(0)
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "a returned block owns its inputs after the list and outer frame disappear" do
+  const saved = retain(["one", "two", "three"], "!")
+
+  expect(saved.map { |run| run() }).toEqual(["!one0", "!two1", "!three2"])
+  expect(saved[1]()).toEqual("!two1")
+end
+
+test "a result may be the original accumulator or a detached copy" do
+  const names = ["red", "gold", "blue"]
+
+  expect(collect(names, 2)).toEqual(["first", "red", "gold"])
+  expect(collect(names, 0)).toEqual(["first"])
+  expect(collect([], 3)).toEqual(["first"])
+  expect(names).toEqual(["red", "gold", "blue"])
+end
+
+test "independent inputs can cross the native register limit" do
+  expect(many(1, 2, 3, 4, 5, 6, 7, 8)).toEqual(138)
+end
+
+test "short circuiting stops a block before the first invalid item" do
+  expect(found?([1, 2, -1], 2)).toEqual(true)
+  expect(found?([1, 2], 3)).toEqual(false)
+  expect(found?([], 1)).toEqual(false)
+
+  try
+    found?([1, -1, 2], 2)
+
+    throw "expected failure"
+  catch error
+    expect(error.message).toEqual("past the end")
+  end
+end
+
+test "a nested callback sees each table key and releases failed partial results" do
+  const rows = ["a": [1, 3], "b": [-2, 4]]
+  const before = liveObjects()
+
+  20.times do
+    try
+      const partial = rows.mapValues do |items, key|
+        return items.map do |n|
+          if n < 0
+            throw key
+          end
+
+          return key + text(n)
+        end
+      end
+
+      throw "expected failure"
+    catch error
+      expect(error.message).toEqual("b")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
