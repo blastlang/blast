@@ -1,10 +1,11 @@
 import "std:text" { findText, byteLength, byteAt, sliceBytes, startsWith, endsWith, trim }
 
-import "../project/modules" { Binding, Source, moduleKey, qualify, standardFile }
+import "../project/builtins" { primitive, standardNames }
+import "../project/modules" { Binding, Source, moduleKey, qualify }
+import "../project/standard" { builtinImport }
 import "../syntax/cursor" { Cursor, advance, identifier, need, peek, startsMatch, token }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 import "../syntax/lexer" { decoded }
-import "./builtins" { primitive, standardNames }
 import "./constraints" { constraintName, parameter }
 import "./optional" { maybe, optional, payload }
 import "./parameters" {
@@ -1145,11 +1146,19 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
 end
 
 func publicNames(module: text, decls: Decl[]): text[]
-  if module.startsWith?("std:") && standardFile(module).empty?
-    return standardNames(module)
+  let names: text[] = []
+
+  if module.startsWith?("std:")
+    names = standardNames(module)
   end
 
-  return decls.select { |decl| decl.exposed && decl.token.file === module }.map { |decl| decl.name }
+  for decl of decls
+    if decl.exposed && decl.token.file === module
+      mut names.push(decl.name)
+    end
+  end
+
+  return names
 end
 
 func missingDefault(binding: Binding, decls: Decl[])
@@ -1242,7 +1251,7 @@ func bindImports(mut src: Source, decls: Decl[], core: bool)
       else
         missingDefault(binding, decls)
       end
-    else if startsWith(binding.module, "std:") && standardFile(binding.module) === ""
+    else if builtinImport(binding.module, binding.token.raw)
       const trusted = src.standard && (
         (src.file === "std:http" && startsWith(binding.key, "std:internal::http")) ||
         (src.file === "std:tls" && binding.key === "std:internal::tlsContext") ||

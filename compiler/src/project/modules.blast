@@ -5,6 +5,7 @@ import "../syntax/cursor" { Cursor, advance, endsStatement, identifier, need, pe
 import "../syntax/diagnostics" { Token, complain, problemAt, propose }
 import "../syntax/lexer" { scan, decoded }
 import "./input" { readSource }
+import "./standard" { builtinImport, standardFile }
 import "./workspace" { Project, relative, resolve, ownerOf }
 
 export type Binding
@@ -63,48 +64,6 @@ export func qualify(src: Source, name: text): text
   end
 
   return moduleKey(src.file, name)
-end
-
-// These files travel with the compiler. Only a fixed module name may
-// select a source file under the installation's library directory.
-export func standardFile(module: text): text
-  if module === "std:async"
-    return "async.blast"
-  else if module === "std:collections"
-    return "collections.blast"
-  else if module === "std:collections/sort"
-    return "sort.blast"
-  else if module === "std:store"
-    return "store.blast"
-  else if module === "std:streams"
-    return "streams.blast"
-  else if module === "std:database"
-    return "database.blast"
-  else if module === "std:calendar"
-    return "calendar.blast"
-  else if module === "std:calendar/gregorian"
-    return "calendar/gregorian.blast"
-  else if module === "std:calendar/rules"
-    return "calendar/rules.blast"
-  else if module === "std:calendar/tzif"
-    return "calendar/tzif.blast"
-  else if module === "std:statistics"
-    return "statistics.blast"
-  else if module === "std:tensor"
-    return "tensor.blast"
-  else if module === "std:url"
-    return "url.blast"
-  else if module === "std:http"
-    return "http.blast"
-  else if module === "std:tls"
-    return "tls.blast"
-  else if module === "std:regex"
-    return "regex.blast"
-  else if module === "std:regex/compile"
-    return "regex/compile.blast"
-  end
-
-  return ""
 end
 
 func dependencyPath(project: Project, path: text, request: text, t: Token): text
@@ -339,7 +298,8 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     const resolved = dependencyPath(project, path, request, items[0].token)
     const dependency = startsWith(resolved, "std:") ? resolved : relative(project.root, resolved)
 
-    if !startsWith(resolved, "std:") || standardFile(resolved) !== ""
+    if !startsWith(resolved, "std:") || (standardFile(resolved) !== "" &&
+      items.any? { |binding| binding.primary || !builtinImport(resolved, binding.token.raw) })
       load(mut modules, mut pending, project, resolved)
     end
 

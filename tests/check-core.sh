@@ -53,7 +53,10 @@ for fault in ties reverse sign; do
 done
 
 ./blast test tests/compiler/constants.blast
-./blast test compiler/src/check/builtins_tests.blast
+./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
+for value in true false; do
+  grep -Fq '"name":"builtinImport","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/builtins.json"
+done
 ./blast test --mutate --json tests/compiler/arguments.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"Options.accepts?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

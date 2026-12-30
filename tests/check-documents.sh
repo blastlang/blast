@@ -8,9 +8,22 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-documents.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
+./blast graph tests/compiler/documents.blast > "$work/readers"
+./blast graph tests/compiler/writers.blast > "$work/writers"
+if grep -q '^std:files ' "$work/readers"; then
+  printf '%s\n' 'A reader-only import pulled in the file writers.' >&2
+  exit 1
+fi
+grep -Fxq 'std:files -> std:fs' "$work/writers"
+
 ./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" > /dev/null
 mkdir "$work/data"
 cd "$work/data"
 "$work/fixtures"
 "$root/blast" test "$root/tests/compiler/documents.blast"
 printf '%s\n' 'Document extraction and rejection checks passed.'
+
+mkdir "$work/exports"
+cd "$work/exports"
+BLAST_THREADS=8 "$root/blast" test "$root/tests/compiler/writers.blast"
+printf '%s\n' 'Document output, rejection and concurrent creation checks passed.'

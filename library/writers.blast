@@ -1,0 +1,146 @@
+import "std:fs" { commitText }
+
+// Publish only a complete document. A second writer cannot replace a
+// file that appeared during encoding or while the temporary file synced.
+func publish(path: text, contents: text)
+  if !commitText(path, nil, contents)
+    throw "The destination already exists. Choose a new file."
+  end
+end
+
+export func writeJSON<T: JSONData>(path: text, value: T)
+  publish(path, toJSON(value) + "\n")
+end
+
+export func writeJSONLines<T: JSONData>(path: text, rows: T[])
+  let contents = ""
+
+  for row of rows
+    contents += toJSON(row)
+    contents += "\n"
+  end
+
+  publish(path, contents)
+end
+
+func quoted(value: text, separator: text): text
+  if value.contains?("\"")
+    return "\"" + value.replaceAll("\"", "\"\"") + "\""
+  end
+
+  if value.contains?(separator) ||
+    value.contains?("\n") ||
+    value.contains?("\r") ||
+    value.startsWith?("\ufeff")
+    return "\"" + value + "\""
+  end
+
+  return value
+end
+
+func cell(value: JSON, separator: text, row: int, column: int): text
+  if value.text?
+    return quoted(value.text(), separator)
+  else if value.bool? || value.number?
+    return toJSON(value)
+  end
+
+  throw `Row ${row}, column ${column} needs text, a number or a Boolean.`
+end
+
+func delimited(rows: JSON[], separator: text): text
+  let contents = ""
+  let headers: text[] = []
+  let width = 0
+
+  rows.each do |row, i|
+    if i === 0 && row.object?
+      headers = row.keys()
+
+      if headers.empty? || headers.contains?("")
+        throw "A record needs nonempty column names."
+      end
+
+      contents += headers.map { |key| quoted(key, separator) }.join(separator)
+      contents += "\n"
+    end
+
+    let values: JSON[] = []
+
+    if !headers.empty?
+      if !row.object?
+        throw `Expected a record at row ${i + 1}.`
+      end
+
+      const fields = row.fields()
+
+      if fields.length !== headers.length || !headers.all? { |key| fields.has?(key) }
+        throw `Row ${i + 1} needs the same columns as the first record.`
+      end
+
+      values = headers.map { |key| fields[key] }
+    else
+      if !row.array?
+        throw `Expected a list of cells at row ${i + 1}.`
+      end
+
+      values = row.values()
+    end
+
+    if i === 0
+      width = values.length
+
+      if width === 0
+        throw "A row needs at least one cell."
+      end
+    else if values.length !== width
+      throw `Row ${i + 1} needs ${width} cells.`
+    end
+
+    for j in values
+      if j > 0
+        contents += separator
+      end
+
+      contents += cell(values[j], separator, i + 1, j + 1)
+    end
+
+    contents += "\n"
+  end
+
+  return contents
+end
+
+func writeEncoded(path: text, document: JSON)
+  const name = path.lowerASCII()
+
+  if name.endsWith?(".json")
+    writeJSON(path, document)
+  else if name.endsWith?(".txt") || name.endsWith?(".md") || name.endsWith?(".log")
+    if !document.text?
+      throw "A text file needs a text value."
+    end
+
+    publish(path, document.text())
+  else if name.endsWith?(".jsonl") || name.endsWith?(".ndjson")
+    if !document.array?
+      throw "JSON Lines needs a list of values."
+    end
+
+    writeJSONLines(path, document.values())
+  else if name.endsWith?(".csv") || name.endsWith?(".tsv")
+    if !document.array?
+      throw "Delimited text needs a list of rows or records."
+    end
+
+    const separator = name.endsWith?(".csv") ? "," : "\t"
+
+    publish(path, delimited(document.values(), separator))
+  else
+    throw "Use JSON, JSON Lines, CSV, TSV or a plain text extension for writeData."
+  end
+end
+
+export func writeData<T: JSONData>(path: text, value: T)
+  writeEncoded(path, JSON(value))
+end

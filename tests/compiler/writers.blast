@@ -1,0 +1,199 @@
+import "std:files" {
+  readCSV, readJSON, readJSONLines, readRecords, readText, readTSV,
+  writeData, writeJSON as save, writeJSONLines
+}
+import "std:fs" { createDir, listDir, pathKind }
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects, managedBytes }
+
+type Reading
+  name: text
+  count: int
+  active: bool
+  price: decimal?
+end
+
+type Code
+  name: text
+  id: text
+end
+
+test "typed and inline data use compact JSON with a final line feed" do
+  const row = Reading(name: "🚀", count: -7, active: false, price: 3.25)
+  const empty: int? = nil
+
+  writeData("one.JsON", row)
+  save(value: {row, labels: ["x", "y"], note: null}, path: "nested")
+  writeData("none.json", empty)
+
+  expect(readText("one.JsON")).toEqual(`{"name":"🚀","count":-7,"active":false,"price":3.25}` + "\n")
+  expect(readJSON<Reading>("one.JsON")).toEqual(row)
+  expect(readJSON("nested").row.name.text()).toEqual("🚀")
+  expect(readJSON("nested").labels[1].text()).toEqual("y")
+  expect(readJSON("nested").note.null?).toEqual(true)
+  expect(readText("none.json")).toEqual("null\n")
+end
+
+test "one physical line per JSON value even for indented input and embedded line breaks" do
+  const json = parseJSON("{\n  \"a\": [\r\n   1, 2], \"b\": \"x\\ny\" \n}")
+
+  const rows = [
+    Reading(name: "one\ntwo", count: 1, active: true),
+    Reading(name: "a\rb", count: 0, active: false, price: -0.5)
+  ]
+
+  writeJSONLines(rows: [json, JSON(null), JSON(false)], path: "lines")
+  writeData("items.NdJSON", rows)
+  writeData("simple.jsonl", [{ok: true}, {ok: false}])
+  writeJSONLines<int>("empty.jsonl", [])
+
+  expect(readText("lines")).toEqual(`{"a":[1,2],"b":"x\\u000ay"}` + "\nnull\nfalse\n")
+  expect(readJSONLines("lines")[0].b.text()).toEqual("x\ny")
+  expect(readText("items.NdJSON").lines().length).toEqual(2)
+  expect(readJSONLines<Reading[]>("items.NdJSON")).toEqual(rows)
+  expect(readText("simple.jsonl")).toEqual("{\"ok\":true}\n{\"ok\":false}\n")
+  expect(readText("empty.jsonl")).toEqual("")
+  expect(readJSONLines("empty.jsonl").length).toEqual(0)
+end
+
+test "record headers follow the first row and later keys may arrive out of order" do
+  const items = [Code(name: "Pear, green", id: "0007"), Code(name: "a \"quote\"", id: "")]
+
+  writeData("labels.CSV", items)
+
+  writeData("counts.csv", [
+    JSON({name: "Oak", n: 0, done: true}),
+    JSON({done: false, n: -3.75, name: "Ash"})
+  ])
+
+  expect(readText("labels.CSV")).toEqual("name,id\n\"Pear, green\",0007\n\"a \"\"quote\"\"\",\n")
+  expect(readRecords<Code[]>("labels.CSV")).toEqual(items)
+  expect(readText("counts.csv")).toEqual("name,n,done\nOak,0,true\nAsh,-3.75,false\n")
+
+  const special = parseJSON(`[{"a,b":1,"µ":"\\ufeffvalue"}]`)
+
+  writeData("headers.csv", special)
+
+  expect(readCSV<text[][]>("headers.csv")).toEqual([["a,b", "µ"], ["1", "\ufeffvalue"]])
+end
+
+test "matrix rows keep the byte order mark, empty fields, tabs, quotes and newlines" do
+  const cells = [
+    ["\ufeff第一", "a\tb", "q\"q", ""],
+    ["=1+2", "\r", "b\nc", "one\r\ntwo"],
+    ["  ", "a,b", "0", "\u0000"]
+  ]
+
+  writeData("raw.tsv", cells)
+  writeData("raw.csv", cells)
+  writeData("single.csv", [[""]])
+  writeData("empty.csv", [])
+
+  expect(readTSV<text[][]>("raw.tsv")).toEqual(cells)
+  expect(readCSV<text[][]>("raw.csv")).toEqual(cells)
+  expect(readText("raw.tsv").startsWith?("\"\ufeff第一\"\t\"a\tb\"\t\"q\"\"q\"\t\n")).toEqual(true)
+  expect(readCSV<text[][]>("single.csv")).toEqual([[""]])
+  expect(readText("empty.csv")).toEqual("")
+end
+
+test "plain text stays byte for byte intact without adding a line feed" do
+  const message = "\ufeffLine\nNext\r\n💡\u0000"
+
+  for name of ["π.TXT", "guide.md", "today.log"]
+    writeData(name, message)
+
+    expect(readText(name)).toEqual(message)
+  end
+end
+
+func rejected(path: text, value: JSON): text
+  try
+    writeData(path, value)
+  catch error
+    if error.code !== "BLAST_FAILURE"
+      throw error
+    end
+
+    if pathKind(path) !== "missing"
+      throw "Unexpected partial file"
+    end
+
+    return error.message
+  end
+
+  return "Unexpected success"
+end
+
+test "malformed documents fail with a row or cell location before creating any file" do
+  expect(rejected("bad.tsv", [[1, 2], [1]])).toEqual("Row 2 needs 2 cells.")
+  expect(rejected("bad.csv", [[]])).toEqual("A row needs at least one cell.")
+  expect(rejected("bad.csv", [{}])).toEqual("A record needs nonempty column names.")
+  expect(rejected("bad.csv", parseJSON(`[{"":1}]`))).toEqual("A record needs nonempty column names.")
+  expect(rejected("bad.csv", [{x: 1}, {y: 2}])).toEqual("Row 2 needs the same columns as the first record.")
+
+  expect(rejected(
+    "bad.csv",
+    [{x: 1}, {x: 2, y: 3}]
+  )).toEqual("Row 2 needs the same columns as the first record.")
+
+  expect(rejected("bad.csv", [{x: 1}, [2]])).toEqual("Expected a record at row 2.")
+  expect(rejected("bad.csv", [[1], {x: 2}])).toEqual("Expected a list of cells at row 2.")
+  expect(rejected("bad.csv", [1])).toEqual("Expected a list of cells at row 1.")
+
+  for input of ["[[1, null]]", "[[1, {}]]", "[[1, []]]"]
+    expect(rejected("bad.csv", parseJSON(input))).toEqual("Row 1, column 2 needs text, a number or a Boolean.")
+  end
+
+  expect(rejected("bad.tsv", {})).toEqual("Delimited text needs a list of rows or records.")
+  expect(rejected("bad.jsonl", {})).toEqual("JSON Lines needs a list of values.")
+  expect(rejected("bad.txt", [])).toEqual("A text file needs a text value.")
+
+  for name of ["without", "bad.pdf", "bad.docx", "bad.xlsx", "bad.json.bak"]
+    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, CSV, TSV or a plain text extension for writeData.")
+  end
+end
+
+func rejectRows(): text
+  const source: JSON = [{name: "one"}, {name: "two"}, {name: ["three"]}]
+
+  return rejected("none.csv", source)
+end
+
+test "discard all intermediate columns and buffers on a late error" do
+  const before = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<50
+    expect(rejectRows()).toEqual("Row 3, column 1 needs text, a number or a Boolean.")
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(size)
+end
+
+async func submit(id: int): int
+  writeData("race/winner.json", {id, note: "🎲".repeat(1200)})
+
+  return id
+end
+
+test "only one publisher wins and readers get that complete document" do
+  createDir("race")
+
+  const results = await parallel.settled(0..<16, limit: 4) { |i| submit(i) }
+  const winners = results.select { |result| result.success? }
+  const failures = results.select { |result| result.failure? }
+
+  expect(winners.length).toEqual(1)
+  expect(failures.length).toEqual(15)
+
+  for item of failures
+    expect(item.error()?.message).toEqual("The destination already exists. Choose a new file.")
+  end
+
+  const document = readJSON("race/winner.json")
+
+  expect(document.id.int()).toEqual(winners[0].value())
+  expect(document.note.text()).toEqual("🎲".repeat(1200))
+  expect(listDir("race")).toEqual(["winner.json"])
+end

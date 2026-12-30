@@ -61,7 +61,9 @@ The [constant checker](../compiler/src/check/constants.blast) accepts literal da
 
 ## Standard modules
 
-Standard imports can use built-in functions or load ordinary Blast source. The [module resolver](../compiler/src/project/modules.blast) maps public names to files in the installation. For example, `std:regex` uses [a matcher](../library/regex.blast) and its [private compiler](../library/regex/compile.blast). Both appear in `blast graph`. Their contents contribute to the program fingerprint. A project file of the same name cannot override a standard import.
+Standard imports can mix built-in functions and ordinary Blast source. The [module resolver](../compiler/src/project/modules.blast) checks the [standard module list](../compiler/src/project/standard.blast) and the [built-in signatures](../compiler/src/project/builtins.blast) for each import. For example, `std:files` exposes built-in readers and [writers implemented in Blast](../library/writers.blast). Importing only readers leaves the writer source out of the build.
+
+`std:regex` uses [a matcher](../library/regex.blast) and its [private compiler](../library/regex/compile.blast). Both appear in `blast graph`. Their contents contribute to the program fingerprint. A project file of the same name cannot override a standard import.
 
 The checker enforces private fields and methods at a file boundary. A record with private fields can only be constructed in that file. Automatic JSON encoding includes public fields. The [module tests](../tests/compiler/visibility.blast) use a validating factory and a mutable method across this boundary.
 
@@ -93,7 +95,7 @@ The [return checker](../compiler/src/lower/hosted.blast) accepts a function when
 
 [Presence analysis](../compiler/src/check/presence.blast) records which immutable bindings a Boolean expression proves are present. At a join only facts shared by all incoming paths survive. A branch that returns contributes no incoming path. A loop body may never execute, so it cannot establish a fact after the loop.
 
-The [verifier](../compiler/src/ir/verify.blast) runs before and after simplification. It checks operand names, argument counts and branch destinations. External calls must match a [known runtime signature](../compiler/src/ir/runtime.blast). The verifier takes standard function signatures from the same [table](../compiler/src/check/builtins.blast) as the type checker. A result must be defined on every path reaching its use. The [control-flow pass](../compiler/src/ir/flow.blast) computes immediate dominators in reverse postorder, following the approach described in [A Simple, Fast Dominance Algorithm](https://www.doc.ic.ac.uk/~livshits/classes/CO444H/reading/dom14.pdf). It also checks reads of single-word locals whose addresses stay private to the function. For a read before a block’s first store, walking backwards must encounter a store on every path to the entry. Stores through pointers and calls need separate runtime and compiler tests.
+The [verifier](../compiler/src/ir/verify.blast) runs before and after simplification. It checks operand names, argument counts and branch destinations. External calls must match a [known runtime signature](../compiler/src/ir/runtime.blast). The verifier takes standard function signatures from the same [table](../compiler/src/project/builtins.blast) as the type checker. A result must be defined on every path reaching its use. The [control-flow pass](../compiler/src/ir/flow.blast) computes immediate dominators in reverse postorder, following the approach described in [A Simple, Fast Dominance Algorithm](https://www.doc.ic.ac.uk/~livshits/classes/CO444H/reading/dom14.pdf). It also checks reads of single-word locals whose addresses stay private to the function. For a read before a block’s first store, walking backwards must encounter a store on every path to the entry. Stores through pointers and calls need separate runtime and compiler tests.
 
 The [verifier tests](../compiler/src/ir/verify_tests.blast) enumerate 343 small control-flow graphs for both an instruction result and a local slot. Other cases cover cyclic paths, unreachable definitions, invalid names and bounded outputs. In a [bounded calculation](BOUNDED.md), the verifier requires an output address check on entry, a forward-only graph and a write immediately before each successful return. A local address can appear only as the target of a load or store. Integer arithmetic uses checked operations.
 
@@ -114,7 +116,7 @@ Both native backends use [fixed divisors](../compiler/src/codegen/division.blast
 | Directory | Responsibility | Dependency rule |
 |---|---|---|
 | [compiler](../compiler) | Parse, check and lower the language, including workspace resolution | Rebuild the compiler from the previous native generation |
-| [library](../library/README.md) | Implement standard functions, runtime values and the platform ABI | Keep type signatures in [builtins.blast](../compiler/src/check/builtins.blast) consistent with definitions |
+| [library](../library/README.md) | Implement standard functions, runtime values and the platform ABI | Keep type signatures in [builtins.blast](../compiler/src/project/builtins.blast) consistent with definitions |
 | [bootstrap](../bootstrap) and [blast](../blast) | Select commands, supervise tests, link native objects and verify the seed | Leave language rules in Blast |
 | [tests](../tests) and [bench](../bench) | Check behavior and track performance | Keep expected outputs independent of the implementation under test |
 | [examples](../examples) | Small runnable programs and workspaces | Use implemented features |

@@ -609,6 +609,8 @@ type ImportCase
   source: text
   names: text[]
   insertion: text?
+  detail: text?
+  range: JSON?
 end
 
 // Each | marks the cursor before the edit. The file being imported is
@@ -619,7 +621,7 @@ func importCases(): ImportCase[]
   const readers = ["readJSON", "readJSONLines"]
 
   return [
-    ImportCase(source: `import "./people" |`, names: allNames, insertion: "Card"),
+    ImportCase(source: `import "./people" |`, names: allNames, insertion: "Card", detail: "export default type Card"),
     ImportCase(source: `import "./people" B|`, names: ["Badge"], insertion: "{ Badge }"),
     ImportCase(source: `import "./people" { | }`, names: named, insertion: "Badge"),
     ImportCase(source: `import "./people" {B|}`, names: ["Badge"], insertion: " Badge "),
@@ -628,10 +630,12 @@ func importCases(): ImportCase[]
   |`, names: ["shown?"]),
     ImportCase(source: `import "./people" { Badge as C| }`, names: []),
     ImportCase(source: `import "std:files" { readJ| }`, names: readers),
+    ImportCase(source: `import "std:files" { wr| }`, names: ["writeJSON", "writeJSONLines", "writeData"]),
+    ImportCase(source: `import "std:files" { writeData, readJ| }`, names: readers),
     ImportCase(source: `import "std:files" readJS|ON`, names: readers, insertion: "{ readJSON }"),
     ImportCase(source: `import "std:collections" { que| }`, names: ["queue"]),
     ImportCase(source: `import "std:internal" { | }`, names: []),
-    ImportCase(source: `import "./people" { /* 🌍 */ Ba|dge }`, names: ["Badge"]),
+    ImportCase(source: `import "./people" { /* 🌍 */ Ba|dge }`, names: ["Badge"], range: span(0, 29, 34)),
     ImportCase(source: `import "./people" { /* Ba| */ }`, names: []),
     ImportCase(source: `import "./people" { // Ba|
 }`, names: []),
@@ -731,13 +735,16 @@ func checkImports(rows: JSON[], main: text, people: text)
     if const insertion = expected.insertion
       require(reply[0].textEdit.newText.text() === insertion, `Wrong edit for ${expected.source}.`)
     end
+
+    if const detail = expected.detail
+      require(reply[0].detail.text() === detail, `Wrong declaration for ${expected.source}.`)
+    end
+
+    if const range = expected.range
+      require(reply[0].textEdit.range === range, `Wrong UTF-16 range for ${expected.source}.`)
+    end
   end
 
-  const direct = result(rows[3], 2)[0]
-  const mark = result(rows[23], 12)[0]
-
-  require(direct.detail.text() === "export default type Card", "Expected the default declaration.")
-  require(mark.textEdit.range === span(0, 29, 34), "Partial identifier or wrong UTF-16 range.")
   diagnostics(rows[last], main, cases.length, 0)
   diagnostics(rows[last + 1], people, 1, 0)
   finished(rows[last + 2])
@@ -914,6 +921,14 @@ func callExamples(): CallExample[]
     CallExample(source: "\"text\".split(|)", signature: "func split(separator: text): text[]", active: 0, labels: ["separator"], alternate: "func split(): text[]"),
     CallExample(source: "[\"a\"].join(|)", signature: "func join(separator: text): text", active: 0, labels: ["separator"], alternate: "func join(): text"),
     CallExample(source: "printJSON(|)", signature: "func printJSON(value)", active: 0),
+    CallExample(
+      source: "writeData(\"log.json\", |)", signature: "export func writeData<T: JSONData>(path: text, value: T)",
+      active: 1, labels: ["value"]
+    ),
+    CallExample(
+      source: "writeJSONLines(|)", signature: "export func writeJSONLines<T: JSONData>(path: text, rows: T[])",
+      active: 0, labels: ["path", "rows"]
+    ),
     CallExample(source: "JSON({}).get(|)", signature: "func get(text | int): JSON?", active: 0),
     CallExample(source: "JSON({}).kind(|)", signature: "func kind(): text"),
     CallExample(source: "int(|)", signature: "func int(text | float): int", active: 0),
@@ -995,6 +1010,7 @@ export func rename(mut dest: text, value: text)
 end`
 
   const header = `import "./people" { Item, create, render as paint, rename }
+import "std:files" { writeData, writeJSONLines }
 import "std:math" { clamp as fit }
 import "std:bytes" { fromText }
 import "std:json" { parseJSON }

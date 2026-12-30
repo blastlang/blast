@@ -86,6 +86,14 @@ for sanitizer in address thread; do
     test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
     printf 'Checked %s under %s sanitizer.\n' "$program" "$sanitizer"
   done
+  instrument "$sanitizer" tests/compiler/writers.blast test structured
+  mkdir "$work/writers-$sanitizer"
+  (
+    cd "$work/writers-$sanitizer"
+    BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
+  )
+  test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
+  printf 'Checked structured output and competing file writers under %s sanitizer.\n' "$sanitizer"
   check_thread_start -O1 -g -fno-omit-frame-pointer -fsanitize="$checks" -fno-sanitize-recover=all
   printf 'Checked recovery from failed thread creation under %s sanitizer.\n' "$sanitizer"
 done

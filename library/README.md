@@ -19,7 +19,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 |---|---|---|
 | `std:async` | `Outcome<T>`, `Completion`, `Cancellation`, `cancellation`, `deadline` | Inspect [async results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
 | `std:collections` | `Stack`, `Queue`, `Set`, `stack`, `queue`, `set` | Keep values in [removal order](#stacks-and-queues) or keep [distinct keys](#sets). |
-| `std:files` | `readData`, `readDocument`, `readText`, `readBytes` and [format-specific readers](../docs/FILES.md) | Extract data, text or the original bytes from a local file. |
+| `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines` | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
 | `std:database` | `Database<T>`, `Snapshot<T>`, `database`, `openDatabase`, `migrate` | [Commit a transaction or change a schema](../docs/DATABASE.md) within one local file. |
@@ -190,7 +190,7 @@ Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted
 
 ## Implementation
 
-The [compiler catalog](../compiler/src/check/builtins.blast) maps public names to parameter types, results and runtime symbols. [Core](core.blast) loads the [text](text.blast), [binary](binary.blast) and [range](range.blast) operations. The driver selects [JSON](json.blast), [structured text](structured.blast) or [documents](files.blast) when the program needs them.
+The [compiler catalog](../compiler/src/project/builtins.blast) maps public names to parameter types, results and runtime symbols. [Core](core.blast) loads the [text](text.blast), [binary](binary.blast) and [range](range.blast) operations. The driver selects [JSON](json.blast), [structured text](structured.blast) or [documents](files.blast) when the program needs them.
 
 The [platform runtime](native/runtime.c) supplies [value storage](native/values.h), [file access](native/files.h), [numeric primitives](native/floats.h), [compression](native/documents.h) and [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
 

@@ -1,4 +1,4 @@
-# Reading data and documents
+# Working with data and documents
 
 [Runnable reader](../examples/read.blast) · [Standard library](../library/README.md) · [Format tests](../tests/compiler/documents.blast)
 
@@ -32,6 +32,44 @@ The output is `{"name":"blastc","entry":"src/main.blast"}`. Try a different inpu
 | `.xls`, `.xlsx` | `readXLS`, `readXLSX` | An object keyed by worksheet name. Each sheet contains rows of cells. |
 
 `readDocument` also accepts PDF, DOC and DOCX files and returns `text` directly. With `readData` the same text is a JSON string. Extract it with `.text()`. An unknown extension raises a catchable error.
+
+## Write a new file
+
+Give `writeData` a path and a value. The extension chooses the format, just as it does for `readData`. Try this in an empty directory.
+
+```blast
+import "std:files" { readRecords, writeData }
+
+type Item
+  id: text
+  label: text
+end
+
+const items = [Item(id: "0042", label: "Tea, green"), Item(id: "0075", label: "Rice")]
+
+writeData("items.csv", items)
+writeData("stock.json", {items, count: items.length})
+
+const copy: Item[] = readRecords("items.csv")
+
+print(copy[0].label)
+```
+
+This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes in `0042`.
+
+| Extension | Input | Output |
+|---|---|---|
+| `.json` | A value satisfying `JSONData` | One compact JSON value followed by a newline |
+| `.jsonl`, `.ndjson` | A list | One complete JSON value per line |
+| `.csv`, `.tsv` | A list of records | A header in the first record’s field order, then the same fields from each record |
+| `.csv`, `.tsv` | A list of equal-width rows | Cells in order, with no automatic header |
+| `.txt`, `.md`, `.log` | Text | Exact UTF-8 contents, including any final newline |
+
+Use `writeJSON(path, value)` or `writeJSONLines(path, rows)` to choose the format directly, even for a path without an extension. An empty list gives an empty CSV, TSV or JSON Lines file. For binary output, use `writeBytes` from `std:io`.
+
+For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. They read back as text. Choose an explicit representation for missing or nested data before writing. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
+
+The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
 
 ## Read a typed value
 
