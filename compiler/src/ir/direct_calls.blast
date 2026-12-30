@@ -1,0 +1,89 @@
+import "std:text" { byteLength, sliceBytes }
+
+import "./program" { Instruction, Routine }
+import "./roots" { cleanupPlaces }
+
+// Function entries take the caller, source site, environment and input
+// words. Only a private, capture-free value can lose its ownership calls.
+func privateUse?(step: Instruction, index: int, roots: bool[by text])
+  if step.op === "store"
+    return index === 1 && roots.has?(step.args[0])
+  end
+
+  if step.op !== "call"
+    return false
+  end
+
+  if step.target === "bl_invoke"
+    return index === 2
+  end
+
+  return (step.target === "bl_keep" || step.target === "bl_drop") && step.result.empty?
+end
+
+export func directCalls(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty?
+    return fn
+  end
+
+  let targets: text[by text] = []
+
+  for step of fn.steps
+    if step.op === "call" && step.target === "bl_function" && step.args[1] === "0" &&
+      !step.result.empty?
+      // Verification guarantees a reference to a four-argument routine.
+      const name = step.args[0]
+
+      mut targets.setAt(step.result, sliceBytes(name, 1, byteLength(name)))
+    end
+  end
+
+  if targets.empty?
+    return fn
+  end
+
+  // A shared address or an escaping value must retain its object.
+  const roots = cleanupPlaces(fn)
+
+  for step of fn.steps
+    for index in step.args
+      const word = step.args[index]
+
+      if targets.has?(word) && !privateUse?(step, index, roots)
+        mut targets.remove(word)
+
+        if targets.empty?
+          return fn
+        end
+      end
+    end
+  end
+
+  let result = fn.with(steps: [])
+
+  for step of fn.steps
+    if step.op === "store" && targets.has?(step.args[1])
+      mut result.steps.push(step.with(args: [step.args[0], "0"]))
+
+      continue
+    else if step.op === "call"
+      const args = step.args
+
+      if step.target === "bl_function" && targets.has?(step.result)
+        continue
+      else if (step.target === "bl_drop" || step.target === "bl_keep") && targets.has?(args[0])
+        continue
+      else if step.target === "bl_invoke" && targets.has?(args[2])
+        const target = targets[args[2]]
+
+        mut result.steps.push(step.with(target, args: [args[0], args[1], "0", args[3]]))
+
+        continue
+      end
+    end
+
+    mut result.steps.push(step)
+  end
+
+  return result
+end

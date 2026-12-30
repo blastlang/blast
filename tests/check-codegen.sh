@@ -121,9 +121,11 @@ awk '
   !inside && /call bl_exact\(/ { owned++ }
   END { if (slots!=2 || !owned) exit 1 }
 ' "$work/numbers" || { cat "$work/numbers" >&2; exit 1; }
-./blast test --mutate --json compiler/src/ir/roots_tests.blast > "$work/roots.json"
-for value in true false; do
-  grep -Fq '"name":"immortal?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/roots.json"
+./blast test --mutate --json compiler/src/ir/direct_calls_tests.blast > "$work/roots.json"
+for name in 'immortal?' 'privateUse?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/roots.json"
+  done
 done
 ./blast test tests/compiler/roots.blast
 ./blast test tests/compiler/buffer-views.blast

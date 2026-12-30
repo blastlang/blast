@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 type Action
   label: text
@@ -111,6 +111,93 @@ test "passing a function to a query preserves indices, keys and short circuiting
   expect([3, 0].sum(double)).toEqual(6)
   expect([3, 0].find(positive?)).toEqual(3)
   expect([3, 0].find(matches)).toEqual(3)
+end
+
+func adjusted(value: int): int?
+  if value < 0
+    return nil
+  end
+
+  return value * 2
+end
+
+func throughName(values: int[]): int
+  return values.filterMap(adjusted).sum
+end
+
+func throughBinding(values: int[]): int
+  const convert = adjusted
+
+  return values.filterMap(convert).sum
+end
+
+func throughBlock(values: int[]): int
+  return values.filterMap { |n| adjusted(n) }.sum
+end
+
+func mapped(values: int[], transform: (int) => int?): int?[]
+  return values.map(transform)
+end
+
+func namedSum(values: int[]): int
+  return values.sum(double)
+end
+
+test "a named query and a local alias can return an optional without a box per item" do
+  const source = (-512..512).map { |n| n }
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const direct = throughName(source)
+  const middle = heapAllocs()
+  const saved = throughBinding(source)
+  const after = heapAllocs()
+  const inline = throughBlock(source)
+  const last = heapAllocs()
+  const sum = namedSum(source)
+  const done = heapAllocs()
+
+  expect(direct).toEqual(262656)
+  expect(saved).toEqual(262656)
+  expect(inline).toEqual(262656)
+  expect(sum).toEqual(0)
+  expect(done - last).toEqual(0)
+  expect(middle - before).toEqual(last - after)
+  expect(after - middle).toEqual(last - after)
+  expect(last - after < 16).toEqual(true)
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "an escaping callback and a stored optional result keep their normal representation" do
+  const values = [-1, 0, 12]
+  const viaArgument = mapped(values, adjusted)
+  const stored = values.map(adjusted)
+  const extra = 3
+  const captured = { |n: int| adjusted(n + extra) }
+
+  expect(viaArgument[0]).toEqual(nil)
+  expect(viaArgument[1]).toEqual(0)
+  expect(viaArgument[2]).toEqual(24)
+  expect(stored).toEqual(viaArgument)
+  expect(values.filterMap(captured)).toEqual([4, 6, 30])
+  expect(values.filterMap(adjusted)).toEqual([0, 24])
+end
+
+test "a throwing query releases partial results and propagates the original error" do
+  const before = liveObjects()
+
+  8.times do
+    try
+      printJSON([3, 1, 0, 4].map(failOnZero))
+
+      throw "no failure"
+    catch error
+      expect(error.message).toEqual("missing reading")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
 end
 
 test "a closure keeps a read-only snapshot when the original list changes" do

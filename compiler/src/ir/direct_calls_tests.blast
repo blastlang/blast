@@ -1,0 +1,99 @@
+import "./program" { Instruction, Routine, routine }
+import "./direct_calls" { directCalls }
+import "./roots_tests" { frame }
+
+func call(name: text, args: text[], result: text = ""): Instruction
+  return Instruction(op: "call", target: name, args, result)
+end
+
+func save(address: text, word: text): Instruction
+  return Instruction(op: "store", args: [address, word])
+end
+
+func make(): Instruction
+  return call("bl_function", ["&entry", "0"], "fn")
+end
+
+func run(): Instruction
+  return call("bl_invoke", ["frame", "&site", "fn", "inputs"], "answer").with(line: 18)
+end
+
+func direct(): Instruction
+  return call("entry", ["frame", "&site", "0", "inputs"], "answer").with(line: 18)
+end
+
+test "a private function keeps its arguments, result and call site" do
+  const keep = call("bl_keep", ["fn"])
+  const drop = call("bl_drop", ["fn"])
+  const second = run().with(args: ["frame", "&other", "fn", "0"], result: "")
+
+  const fn = routine("receiver", ["inputs"]).with(steps: [
+    make(), keep, run(), drop, second, drop
+  ])
+
+  expect(directCalls(fn).steps).toEqual([
+    direct(), call("entry", ["frame", "&other", "0", "0"]).with(line: 18)
+  ])
+
+  expect(fn.steps[0]).toEqual(make())
+
+  const debug = fn.with(source: "owner.blast")
+
+  expect(directCalls(debug)).toEqual(debug)
+end
+
+test "other uses keep a function alive regardless of their order" do
+  const drop = call("bl_drop", ["fn"])
+
+  for use of [
+    call("bl_keep", ["fn"], "alias"), call("bl_drop", ["fn"], "used"),
+    save("other", "fn"), save("fn", "0"), call("other", ["fn"]),
+    run().with(args: ["frame", "&site", "fn", "fn"], result: "again"),
+    Instruction(op: "return", args: ["fn"])
+  ]
+    const fn = routine("receiver", []).with(steps: [make(), run(), drop, use])
+
+    expect(directCalls(fn)).toEqual(fn)
+  end
+
+  const capture = make().with(args: ["&nested", "data"], result: "closed")
+  const apply = call("bl_invoke", ["frame", "&site", "closed", "0"])
+  const mixed = routine("receiver", []).with(steps: [capture, make(), run(), apply, drop])
+
+  expect(directCalls(mixed).steps).toEqual([capture, direct(), apply])
+end
+
+func protectedCall(): Routine
+  return frame(2, [
+    make(),
+    Instruction(op: "offset", args: ["roots", "0"], result: "first"),
+    save("first", "fn"),
+    Instruction(op: "offset", args: ["roots", "1"], result: "second"),
+    Instruction(op: "add", args: ["local", "1"], result: "tag"),
+    save("second", "tag"),
+    save("first", "0"),
+    save("local", "fn"),
+    run(),
+    save("second", "0"),
+    Instruction(op: "load", args: ["local"], result: "receiver"),
+    call("bl_drop", ["receiver"])
+  ])
+end
+
+test "only a private registration and a local read solely for release can be cleared" do
+  const fn = protectedCall()
+  const steps = fn.steps
+
+  expect(directCalls(fn).steps).toEqual([
+    steps[0], steps[2], save("first", "0"), steps[4], steps[5], steps[6], steps[7],
+    save("local", "0"), direct(), steps[10], steps[11], steps[12], steps[13]
+  ])
+
+  for word of ["roots", "first", "local", "tag", "receiver"]
+    let shared = fn
+
+    mut shared.steps.setAt(13, call("read", [word]))
+
+    expect(directCalls(shared)).toEqual(shared)
+  end
+end

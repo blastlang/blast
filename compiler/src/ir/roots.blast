@@ -17,8 +17,9 @@ end
 
 // A tag may precede the first assignment. Check all uses before deciding
 // which stores to keep, including assignments on other paths and in loops.
-func analyze(fn: Routine, count: int): Roots?
+func analyze(fn: Routine, count: int, cleanup: bool): Roots?
   let roots = Roots(count)
+  let loaded: text[by text] = []
 
   for slot of fn.slots
     if slot.words === 1 && slot.name !== "roots" && slot.name !== "frame"
@@ -66,10 +67,16 @@ func analyze(fn: Routine, count: int): Roots?
       else if roots.locals.has?(name)
         if j === 0 && step.op === "add" && args[1] === "1"
           mut roots.tags.setAt(step.result, name)
-        else if j === 0 && step.op === "store" && immortal?(args[1])
+        else if j === 0 && step.op === "store" && (cleanup || immortal?(args[1]))
           mut roots.locals.setAt(name, true)
         else if step.op !== "load"
           mut roots.locals.remove(name)
+        else if cleanup
+          mut loaded.setAt(step.result, name)
+        end
+      else if cleanup && loaded.has?(name)
+        if step.op !== "call" || step.target !== "bl_drop" || !step.result.empty?
+          mut roots.locals.remove(loaded[name])
         end
       else if const slot = roots.tags.get(name)
         if step.op !== "store" || j !== 1 || !roots.offsets.has?(args[0])
@@ -117,7 +124,7 @@ func layout(steps: Instruction[], roots: Roots, count: int): int[by int]
   return active
 end
 
-func registrations(fn: Routine): Roots?
+func registrations(fn: Routine, cleanup: bool = false): Roots?
   if !fn.source.empty? || fn.steps.empty? || fn.slots.empty? ||
     fn.slots[0].name !== "frame" || fn.slots[0].words !== 6
     return nil
@@ -142,7 +149,7 @@ func registrations(fn: Routine): Roots?
     return nil
   end
 
-  return analyze(fn, count)
+  return analyze(fn, count, cleanup)
 end
 
 export func privateRootOffsets(fn: Routine): int[by text]
@@ -151,6 +158,27 @@ export func privateRootOffsets(fn: Routine): int[by text]
   end
 
   return []
+end
+
+// A saved local can outlive its last ordinary read just to release the
+// owner. Clearing a store is safe only when every load goes to a drop
+// and every tagged address stays in the private cleanup table.
+export func cleanupPlaces(fn: Routine): bool[by text]
+  let places: bool[by text] = []
+
+  if const roots = registrations(fn, true)
+    for name in roots.offsets
+      mut places.setAt(name, true)
+    end
+
+    for name in roots.locals
+      if roots.locals[name]
+        mut places.setAt(name, true)
+      end
+    end
+  end
+
+  return places
 end
 
 export func compactRoots(fn: Routine): Routine?

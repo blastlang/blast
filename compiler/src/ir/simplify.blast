@@ -6,6 +6,7 @@ import "./folding" { constantWord, identity, unaryWord }
 import "./fractions" { Fractions, fractions }
 import "./verify" { immediate, verify }
 import "./branches" { directBranches }
+import "./direct_calls" { directCalls }
 import "./appends" { directAppends }
 import "./scalars" { Plans, localScalars }
 import "./optional_returns" { optionalReturns }
@@ -256,6 +257,7 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
   let aliases: text[by text] = []
   let result = routine(fn.name, fn.parameters)
   let folded = false
+  let functions = false
   let written = ""
   let stored = ""
   let read = ""
@@ -311,6 +313,8 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
 
       if step.target === "rt_bitAnd" || step.target === "rt_bitOr" || step.target === "rt_bitXor"
         step = logical(step)
+      else if step.target === "bl_function" && step.args[1] === "0"
+        functions = true
       end
     else if step.op === "select"
       const condition = step.args[0]
@@ -371,6 +375,10 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
   end
 
   result.steps = directAppends(result.steps)
+
+  if functions
+    result = directCalls(result)
+  end
 
   return removeUnused(localScalars(result, plans))
 end
