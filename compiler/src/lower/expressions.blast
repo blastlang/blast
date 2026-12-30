@@ -19,6 +19,7 @@ import "../check/instances" {
 import "../check/members" {
   boundMethod,
   byteMethods,
+  enumMembers,
   jsonMethods,
   jsonQuestions,
   members,
@@ -2034,7 +2035,11 @@ func awaited(mut s: State, at: Token, hint: text)
   functionCall(mut s, t, idx, hint, value("", ""))
 end
 
-func enumMember(mut s: State, head: Token, base: int, hint: text)
+func enumMember(mut s: State, head: Token, base: int, hint: text, implicit: bool = false)
+  if token(s.src.cursor).offset + 1 === s.src.memberOffset
+    throw toJSON({members: enumMembers(s.decls[base], !implicit)})
+  end
+
   need(mut s.src.cursor, ".")
 
   const at = token(s.src.cursor)
@@ -2061,7 +2066,9 @@ func enumMember(mut s: State, head: Token, base: int, hint: text)
   const call = peek(s.src.cursor) === "("
 
   if s.options.indexed
-    mut s.references.push(declaration(head, decl))
+    if !implicit
+      mut s.references.push(declaration(head, decl))
+    end
 
     if member >= 0
       mut s.references.push(propertyUse(at, decl, member))
@@ -2078,7 +2085,7 @@ func enumMember(mut s: State, head: Token, base: int, hint: text)
     return
   end
 
-  if call && (name === "values" || name === "parse")
+  if !implicit && call && (name === "values" || name === "parse")
     if tagged(decl)
       complain(at, "BLAST_ENUM " + name + "() needs an enum with no case fields.")
     end
@@ -2115,6 +2122,45 @@ func enumMember(mut s: State, head: Token, base: int, hint: text)
   end
 
   newCase(mut s, index, member)
+end
+
+// A preceding operand or branch can establish a type for .case. Preserve
+// inference for all other expressions, including ordinary member chains.
+func caseHint(s: State, hint: text, previous: text): text
+  if hint !== "" || previous === ""
+    return hint
+  end
+
+  const tokens = s.src.cursor.tokens
+
+  let i = s.src.cursor.pos
+
+  while tokens[i].raw === "("
+    i += 1
+  end
+
+  return tokens[i].raw === "." ? payload(previous) : ""
+end
+
+// The expected type selects exactly one enum. Never scan unrelated
+// declarations to resolve a name or infer a generic specialization.
+func contextualCase(mut s: State, at: Token, hint: text)
+  const kind = payload(hint)
+  const index = enumIndex(s.decls, kind)
+
+  if index < 0 || generic(s.decls[index])
+    complain(at, "BLAST_ENUM A leading dot needs an enum type. Write the enum name before the dot.")
+  end
+
+  const decl = s.decls[index]
+  const origin = decl.params?.origin ?? -1
+  const owner = origin < 0 ? decl : s.decls[origin]
+
+  if owner.token.file !== s.src.file && !owner.exposed && !owner.primary
+    complain(at, "BLAST_PRIVATE This enum is private to its module.")
+  end
+
+  enumMember(mut s, at.with(raw: decl.name), index, hint, true)
 end
 
 func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
@@ -2379,6 +2425,12 @@ func prefix(mut s: State, hint: text, data: text, direct: bool)
     return
   end
 
+  if t.raw === "."
+    contextualCase(mut s, t, hint)
+
+    return
+  end
+
   if t.raw === "nil"
     if s.options.bounded
       complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
@@ -2391,7 +2443,11 @@ func prefix(mut s: State, hint: text, data: text, direct: bool)
     return
   end
 
-  const context = t.raw === "(" || t.raw === "[" ? resultHint(s, hint) : hint
+  let context = t.raw === "(" || t.raw === "[" ? resultHint(s, hint) : hint
+
+  if t.raw === "(" && context === "" && hint !== ""
+    context = caseHint(s, "", hint)
+  end
 
   // Only a known callback type can distinguish an unmarked block from
   // an ordinary brace literal. Keep data literals on their existing path.
@@ -4125,6 +4181,10 @@ func postfix(mut s: State, hint: text)
       callable(payload(s.result.kind)))
     const start = s.src.cursor.pos
 
+    if s.matching && peek(s.src.cursor) === "."
+      checkPatternDot(s, start)
+    end
+
     // A leading list starts a statement. Multiline indexes keep the
     // opening bracket beside the collection they index.
     if (peek(s.src.cursor) === "[" || peek(s.src.cursor) === "(") &&
@@ -4462,6 +4522,32 @@ func enumCase(
   return next
 end
 
+// A dot at the start of the next line normally continues a member
+// chain. An enum case followed by an arm arrow is a misplaced pattern.
+func checkPatternDot(s: State, start: int)
+  const tokens = s.src.cursor.tokens
+
+  if start + 2 >= tokens.length || tokens[start].line === tokens[start - 1].line
+    return
+  end
+
+  const index = enumIndex(s.decls, payload(s.result.kind))
+
+  if index < 0 || !s.decls[index].names.contains?(tokens[start + 1].raw)
+    return
+  end
+
+  let next = start + 2
+
+  if tokens[next].raw === "("
+    next = afterGroup(tokens, next)
+  end
+
+  if next >= 0 && tokens[next].raw === "=>"
+    complain(tokens[start], "BLAST_MATCH Omit the leading dot on a case pattern.")
+  end
+end
+
 func matchExpression(mut s: State, hint: text, data: text)
   const start = token(s.src.cursor)
   const enclosing = s.matching
@@ -4554,7 +4640,9 @@ func matchExpression(mut s: State, hint: text, data: text)
       raise(mut s, at)
       restore(mut s, depth)
     else
-      parseExpression(mut s, 1, hint, data)
+      const context = caseHint(s, hint, kind)
+
+      parseExpression(mut s, 1, context, data)
 
       if s.result.kind === "void"
         complain(at, "BLAST_MATCH Every case must produce a value.")
@@ -4648,7 +4736,7 @@ func choose(mut s: State, hint: text, data: text)
 
   s.known = given(before, proof, false)
 
-  let context = hint
+  let context = caseHint(s, hint, left.kind)
 
   if hint === "" && peek(s.src.cursor) === "[" &&
     tokens[s.src.cursor.pos + 1].raw === "]" && element(payload(left.kind)) !== ""
@@ -4731,7 +4819,10 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
     if op.raw === "&&" || op.raw === "||"
       shortCircuit(mut s, op, left)
     else
-      expression(mut s, precedence(op.raw) + 1, "")
+      const equality = op.raw === "===" || op.raw === "!=="
+      const context = equality ? caseHint(s, "", left.kind) : ""
+
+      expression(mut s, precedence(op.raw) + 1, context)
       binary(mut s, op, left, s.result)
     end
 

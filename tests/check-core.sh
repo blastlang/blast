@@ -175,6 +175,10 @@ done
 for value in true false; do
   grep -Fq '"name":"reversible?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/case-names.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"paid?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/variants.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"moved?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

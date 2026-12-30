@@ -4,7 +4,8 @@ import "./numbers" { numericKind }
 import "./optional" { optional, payload }
 import "./parameters" { baseName, label, ordered, substitute, typeInputs }
 import "./references" { describe }
-import "./symbols" { Decl, errorNames, errorTypes, findDecl }
+import "./signatures" { constructor }
+import "./symbols" { Decl, errorNames, errorTypes, findDecl, tagged }
 
 export func numericQuestions(kind: text): text[]
   if kind === "int"
@@ -50,6 +51,43 @@ export type Member
   detail: text
   method: bool
   emptyCall: bool = false
+  variant: bool = false
+end
+
+export func enumMembers(decl: Decl, qualified: bool, defaults: bool = false): Member[]
+  let items: Member[] = []
+
+  const owner = label(decl.key)
+
+  for i in decl.names
+    const name = decl.names[i]
+    const fields = decl.variants[i]
+
+    if defaults && !fields.names.empty?
+      continue
+    end
+
+    const detail = fields.names.empty? ? owner + "." + name :
+      constructor(decl, fields, i, false, false).label
+
+    mut items.push(Member(name, detail, method: false, variant: true))
+  end
+
+  if qualified && !defaults && !tagged(decl) && (decl.params?.origin ?? 0) >= 0
+    if !decl.names.contains?("parse")
+      const detail = owner + ".parse(text): " + owner + "?"
+
+      mut items.push(Member(name: "parse", detail, method: true))
+    end
+
+    if !decl.names.contains?("values")
+      const detail = owner + ".values(): " + owner + "[]"
+
+      mut items.push(Member(name: "values", detail, method: true, emptyCall: true))
+    end
+  end
+
+  return items
 end
 
 func emptyCall(kind: text, name: text): bool

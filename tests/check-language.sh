@@ -28,6 +28,24 @@ reject_private_access 'mut sample.clear()' 12 'method clear'
 reject_private_access 'print(sample.normalized(4))' 14 'method normalized'
 reject_private_access 'print(toJSON(Reading(label: "a", readings: [])))' 14 'Meter has private fields'
 
+cat > "$work/decision.blast" <<'END'
+enum Choice<T>
+  approved(value: T)
+end
+
+export func accept(choice: Choice<int>): text
+  return text(choice)
+end
+END
+printf '%s\n' 'import "./decision" { accept }' 'print(accept(.approved(value: 1)))' > "$work/choice.blast"
+for action in check test; do
+  result=0
+  ./blast "$action" "$work/choice.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  grep -Fxq 'choice.blast:2:14 · BLAST_PRIVATE · This enum is private to its module.' "$work/error"
+done
+
 printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").readins)' > "$work/typo.blast"
 result=0
 ./blast check --json "$work/typo.blast" > "$work/out" 2> "$work/error" || result=$?

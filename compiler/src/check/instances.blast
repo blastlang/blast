@@ -4,6 +4,7 @@ import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
 import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter }
 import "./layout" { validateLayouts }
+import "./members" { enumMembers }
 import "./numbers" { exact }
 import "./optional" { optional, payload }
 import "./parameters" {
@@ -244,7 +245,7 @@ export func specialize(mut decls: Decl[], index: int, args: text[], at: Token)
   end
 end
 
-func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
+func checkCaseDefault(decls: Decl[], kind: text, initial: Token, probing: bool)
   const i = enumIndex(decls, payload(kind))
 
   if i < 0
@@ -252,6 +253,11 @@ func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
   end
 
   const decl = decls[i]
+
+  if probing
+    throw toJSON({members: enumMembers(decl, false, defaults: true)})
+  end
+
   const member = indexOf(decl.names, initial.raw)
 
   if member < 0
@@ -266,7 +272,9 @@ func checkCaseDefault(decls: Decl[], kind: text, initial: Token)
   end
 end
 
-export func validateDecls(mut decls: Decl[])
+export func validateDecls(
+  mut decls: Decl[], entry: text = "", memberOffset: int = -1
+)
   const original = decls.length
 
   for index of 0..<original
@@ -279,7 +287,9 @@ export func validateDecls(mut decls: Decl[])
     for i in decl.defaults
       if const initial = decl.defaults[i]
         if initial.token.kind === "case"
-          checkCaseDefault(decls, decl.types[i], initial.token)
+          const probing = initial.token.offset === memberOffset && initial.token.file === entry
+
+          checkCaseDefault(decls, decl.types[i], initial.token, probing)
         end
       end
     end

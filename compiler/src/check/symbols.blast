@@ -491,14 +491,18 @@ func readDefault(mut src: Source, decls: Decl[], kind: text, parameter: bool): D
     return Default(token: first.with(kind: "empty", raw: "[]"))
   end
 
-  if !negative && first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."
-    if qualify(src, first.raw) !== baseName(payload(kind))
-      const subject = parameter ? "parameter" : "field"
+  if !negative && (first.raw === "." ||
+    (first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."))
+    if first.raw !== "."
+      if qualify(src, first.raw) !== baseName(payload(kind))
+        const subject = parameter ? "parameter" : "field"
 
-      complain(first, "BLAST_ENUM Choose a case of the " + subject + "'s declared type.")
+        complain(first, "BLAST_ENUM Choose a case of the " + subject + "'s declared type.")
+      end
+
+      advance(mut src.cursor)
     end
 
-    advance(mut src.cursor)
     advance(mut src.cursor)
     identifier(src.cursor)
 
@@ -814,6 +818,7 @@ func collectOne(
 
   const predicate = role === "func" && endsWith(name, "?")
   const bare = predicate && peek(src.cursor) !== "("
+  const probing = src.callOffset >= 0 || src.memberOffset >= 0
 
   if role === "func"
     if !bare
@@ -840,6 +845,12 @@ func collectOne(
   end
 
   while !bare && peek(src.cursor) !== close
+    // A completion can be inside a default or a method before its
+    // enclosing declaration has a closing delimiter.
+    if probing && peek(src.cursor) === ""
+      break
+    end
+
     const restricted = (role === "type" || role === "enum") && peek(src.cursor) === "private" &&
       src.cursor.tokens[src.cursor.pos + 1].raw !== ":"
 
@@ -923,6 +934,10 @@ func collectOne(
 
       mut defaults.push(initial)
 
+      if probing && peek(src.cursor) === ""
+        break
+      end
+
       if role === "func" && peek(src.cursor) !== "," && peek(src.cursor) !== ")"
         complain(token(src.cursor), "BLAST_DEFAULT A default must be a single value.")
       end
@@ -937,7 +952,7 @@ func collectOne(
     end
   end
 
-  if !bare
+  if !bare && (!probing || peek(src.cursor) !== "")
     advance(mut src.cursor)
   end
 
@@ -959,7 +974,7 @@ func collectOne(
   const start = src.cursor.pos
 
   if role === "func"
-    skipBody(mut src.cursor, src.callOffset >= 0 || src.memberOffset >= 0)
+    skipBody(mut src.cursor, probing)
   end
 
   mut decls.push(Decl(

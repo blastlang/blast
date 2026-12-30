@@ -1,0 +1,102 @@
+import "./payment" { Order, Payment as State, action, status }
+
+enum Delivery
+  pending
+  sent
+end
+
+type Ticket
+  payment: State = .pending
+  delivery: Delivery = .pending
+  seat: Lookup<int>? = .missing
+end
+
+enum Lookup<T>
+  missing
+  found(value: T)
+end
+
+enum Branch
+  leaf
+  fork(left: Branch, right: Branch?)
+end
+
+func find<T>(item: T?): Lookup<T>
+  if item.nil?
+    return .missing
+  end
+
+  return .found(value: item)
+end
+
+func initial(payment: State = .paid): Order
+  return Order(id: "order", state: payment, previous: .pending)
+end
+
+export func advance(state: State?): State
+  return match state
+    nil => .pending
+    pending => .paid
+    paid => .refunded
+    refunded => .pending
+  end
+end
+
+func paid?(state: State?)
+  return state === .paid && state !== (.refunded)
+end
+
+test "a field, argument or assignment determines which pending case to use" do
+  let ticket = Ticket()
+
+  expect(ticket.payment).toEqual(State.pending)
+  expect(ticket.delivery).toEqual(Delivery.pending)
+  expect(ticket.seat).toEqual(Lookup<int>.missing)
+  expect(initial().state).toEqual(State.paid)
+  expect(initial(.refunded).previous).toEqual(State.pending)
+  expect(action(.paid)).toEqual("ship")
+
+  ticket.delivery = .sent
+  ticket.seat = .found(value: 7)
+
+  expect(ticket.delivery).toEqual(Delivery.sent)
+  expect(ticket.seat).toEqual(Lookup<int>.found(value: 7))
+end
+
+test "typed cases can have generic, nested and optional fields" do
+  const seat: Lookup<int> = .found(value: 7)
+  const reply: Lookup<State> = .found(value: .pending)
+  const pair: Branch = .fork(left: .leaf, right: .fork(left: .leaf))
+
+  expect(find(7)).toEqual(seat)
+  expect(find<int>(nil)).toEqual(Lookup<int>.missing)
+  expect(reply).toEqual(Lookup<State>.found(value: State.pending))
+  expect(pair).toEqual(Branch.fork(left: Branch.leaf, right: Branch.fork(left: Branch.leaf)))
+end
+
+test "an earlier result supplies the enum for later alternatives" do
+  const stored = [State.pending, .paid, .refunded]
+  const latest = status("paid") ?? .pending
+  const next = paid?(latest) ? State.refunded : .paid
+
+  const inferred = match next
+    pending => Delivery.pending
+    paid, refunded => .sent
+  end
+
+  let states: State[] = [.pending, .paid]
+  let previous: State? = nil
+
+  previous ??= .pending
+
+  mut states.push(.refunded)
+
+  expect(previous).toEqual(State.pending)
+  expect(stored).toEqual(states)
+  expect(inferred).toEqual(Delivery.sent)
+  expect(advance(nil)).toEqual(State.pending)
+  expect(advance(.paid)).toEqual(State.refunded)
+  expect(paid?(nil)).toEqual(false)
+  expect(paid?(.pending)).toEqual(false)
+  expect(paid?(.paid)).toEqual(true)
+end

@@ -476,6 +476,27 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 `match` evaluates its subject once and runs only the selected expression. Cover every case, including `nil` for an optional subject. Group cases that share a result with a comma, as in `pending, refunded => false`. Every arm must agree on a result type. Including `nil` as a result makes that type optional. Adding a case produces a [compile error](../tests/ui/enums/unhandled.blast) at each incomplete decision.
 
+### Short case names
+
+Use a leading dot when the surrounding code already supplies the enum type.
+
+```blast
+enum Payment
+  pending
+  paid
+end
+
+func title(status: Payment = .pending): text
+  return status === .paid ? "Ready" : "Waiting"
+end
+
+printJSON([title(), title(.paid)])
+```
+
+This prints `["Waiting","Ready"]`. Here the parameter type supplies the case for the default and the call. The comparison gets its type from `status`. A typed binding, assignment, field, return type or earlier result in a list, conditional or match can also supply the type.
+
+When there is [no expected enum](../tests/ui/enums/no-type.blast), write `Payment.paid`. A leading dot always constructs a case. Keep the type name on `Payment.parse(input)` and `Payment.values()`. In a match pattern, write just `paid`. See [the case tests](../tests/compiler/case-names.blast) for imports, optional values and two enums with the same case name.
+
 ### Matching ordinary values
 
 Use `match` on integers, text and Booleans, including optional values. Put specific cases first. The first matching arm whose condition succeeds supplies the result.
@@ -512,10 +533,10 @@ end
 
 func lookup<T>(table: T[by text], key: text): Lookup<T>
   if table.has?(key)
-    return Lookup.found(value: table[key])
+    return .found(value: table[key])
   end
 
-  return Lookup.missing
+  return .missing
 end
 
 const prices: decimal?[by text] = ["tea": 4.50, "coffee": nil, "water": 0.00]
@@ -531,7 +552,7 @@ for name of ["tea", "coffee", "water", "cocoa"]
 end
 ```
 
-The statuses are `"4.5"`, `"price pending"`, `"0"` and `"unknown item"`. The return type `Lookup<T>` tells Blast what `Lookup.missing` means. Without that context, write `Lookup<decimal?>.missing`.
+The statuses are `"4.5"`, `"price pending"`, `"0"` and `"unknown item"`. The return type `Lookup<T>` tells Blast what `.missing` means. Without that context, write `Lookup<decimal?>.missing`.
 
 The `if` after a pattern is a **guard**. Blast tests the case first, binds its fields, then checks the guard. The first matching arm with a true guard wins. A false guard continues to the next arm. A thrown error leaves the match. In this example the first arm can use `value` as a decimal, including zero. The second arm handles a product with no price.
 
