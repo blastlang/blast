@@ -633,6 +633,22 @@ This prints `{"retries":0,"label":"Local"}`. You can fill a local, field or exis
 
 Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check a local once. When a missing value returns early, the rest of the function sees the payload until something can replace it.
 
+You can also compare an optional directly with a value of its underlying type. A missing value is unequal to every present value, including zero, `false` and empty text.
+
+```blast
+func invitation(code: text?): text
+  if code === "vip" || code === "guest"
+    return code.upperASCII()
+  end
+
+  return "CHECK IN"
+end
+
+printJSON([invitation("vip"), invitation("guest"), invitation(nil)])
+```
+
+This prints `["VIP","GUEST","CHECK IN"]`. Both ways into the branch prove that `code` holds text. Either operand can be optional. If both are optional, two missing values compare equal, so a match alone proves nothing about presence. A test like [`count !== 0`](../tests/ui/presence/inequality.blast) can also succeed for a missing value. See the [comparison tests](../tests/compiler/comparisons.blast).
+
 ```blast
 func firstPrice(prices: int[]): text
   const price = prices.first

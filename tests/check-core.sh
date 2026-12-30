@@ -125,6 +125,12 @@ done
 for value in true false; do
   grep -Fq '"name":"Parcel.sameAs?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/comparisons.blast > "$work/report"
+for name in 'matches?' 'differs?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
 ./blast test tests/compiler/json.blast
 ./blast test tests/compiler/json-input.blast
 ./blast tests/runtime/json-escapes.blast

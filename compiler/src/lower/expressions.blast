@@ -110,6 +110,7 @@ import "../ir/optional" {
   selected,
   testMissing,
   testPresence,
+  testValue,
   replaceLocal
 }
 import "../ir/queries" { queryState, openQuery, closeQuery }
@@ -229,12 +230,23 @@ func binary(mut s: State, t: Token, left: Value, right: Value)
     return
   end
 
-  if (optional(left.kind) || optional(right.kind)) &&
-    (op !== "===" && op !== "!==" || left.kind !== right.kind)
-    complain(
-      t,
-      "BLAST_OPTIONAL Check for nil before using this value or supply a fallback with ??."
-    )
+  if optional(left.kind) || optional(right.kind)
+    if op !== "===" && op !== "!=="
+      complain(
+        t,
+        "BLAST_OPTIONAL Check for nil before using this value or supply a fallback with ??."
+      )
+    end
+
+    if optional(left.kind) !== optional(right.kind)
+      const maybeValue = optional(left.kind) ? left : right
+      const other = optional(left.kind) ? right : left
+
+      requireType(t, other.kind, payload(maybeValue.kind))
+      testValue(mut s, maybeValue, other, op === "===")
+
+      return
+    end
   end
 
   if exact(left.kind) ||

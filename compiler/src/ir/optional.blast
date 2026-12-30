@@ -1,6 +1,6 @@
 import "../check/optional" { maybe, optional, payload }
 import "../check/presence" { Presence, written }
-import "../check/symbols" { managed }
+import "../check/symbols" { enumIndex, managed, tagged }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, State, Value, value, produced, op, invoke, effect, keep, slot, store,
@@ -70,7 +70,48 @@ end
 export func testPresence(mut s: State, x: Value, exists: bool)
   op(mut s, exists ? "ne" : "eq", [x.code, "0"])
   drop(mut s, x)
+  comparison(mut s, x, exists)
+end
 
+// Compare an optional with a value of exactly its payload type. Both
+// operands have already run. A missing value is unequal to every payload.
+export func testValue(mut s: State, x: Value, other: Value, equal: bool)
+  const predicate = equal ? "eq" : "ne"
+  const enumeration = enumIndex(s.decls, other.kind)
+
+  if enumeration >= 0 && !tagged(s.decls[enumeration])
+    op(mut s, predicate, [x.code, other.code])
+  else if managed(other.kind)
+    // A managed optional is the value's address or zero. Structural
+    // equality checks for zero before inspecting either operand.
+    invoke(mut s, "bl_equal", [x.code, other.code])
+    op(mut s, predicate, [s.reg, "1"])
+  else
+    // Do not box the ordinary operand. The scalar's existing box can
+    // still be eliminated if its contents never escape this function.
+    slot(mut s)
+
+    const result = s.reg
+    const read = "comparePresent" + result
+    const done = "compared" + result
+
+    store(mut s, result, equal ? "0" : "1")
+    branchTo(mut s, x.code, read, done)
+    mark(mut s, read)
+    invoke(mut s, "bl_get", [x.code, "0"])
+    op(mut s, predicate, [s.reg, other.code])
+    store(mut s, result, s.reg)
+    jump(mut s, done)
+    mark(mut s, done)
+    op(mut s, "load", [result])
+  end
+
+  drop(mut s, x)
+  drop(mut s, other)
+  comparison(mut s, x, equal)
+end
+
+func comparison(mut s: State, x: Value, exists: bool)
   s.result = value("bool", s.reg)
 
   if x.optionalLocal >= 0

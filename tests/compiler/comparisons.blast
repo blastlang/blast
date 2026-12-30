@@ -1,0 +1,136 @@
+import "std:perf" { heapAllocs, liveObjects }
+
+const truth = [false, true, true, false, false, true]
+
+export enum State
+  waiting
+  paid
+end
+
+enum Event
+  empty
+  arrived(id: int, name: text)
+end
+
+type Ticket
+  name: text
+  seats: int[]
+end
+
+func matches?<T>(actual: T?, expected: T)
+  return actual === expected
+end
+
+func differs?<T>(expected: T, actual: T?)
+  return expected !== actual
+end
+
+func compare<T>(absent: T?, value: T, other: T): bool[]
+  return [
+    matches?(absent, value), differs?(value, absent),
+    matches?(value, value), differs?(value, value),
+    matches?(value, other), differs?(other, value)
+  ]
+end
+
+test "the comparison accepts only the payload type and distinguishes absence from zero" do
+  expect(compare(nil, 0, -1)).toEqual(truth)
+  expect(compare(nil, -9_223_372_036_854_775_808, 9_223_372_036_854_775_807)).toEqual(truth)
+  expect(compare(nil, false, true)).toEqual(truth)
+  expect(compare(nil, 0f, 0.01f)).toEqual(truth)
+  expect(compare(nil, 0.00, 0.01)).toEqual(truth)
+  expect(compare(nil, 0.ms, 1.ms)).toEqual(truth)
+  expect(compare(nil, "", "0")).toEqual(truth)
+  expect(compare(nil, State.waiting, State.paid)).toEqual(truth)
+  expect(compare(nil, Event.empty, Event.arrived(id: 0, name: ""))).toEqual(truth)
+  expect(matches?(-0.0f, 0f)).toEqual(true)
+  expect(matches?(1500.ms, 1.5.s)).toEqual(true)
+  expect(matches?(1.20, 1.2)).toEqual(true)
+end
+
+test "separate but equal values use structural equality" do
+  expect(compare(nil, [1, 2], [2, 1])).toEqual(truth)
+  expect(compare(nil, ["k": 1], ["k": 2])).toEqual(truth)
+  expect(compare(nil, Ticket(name: "A", seats: [1]), Ticket(name: "A", seats: [2]))).toEqual(truth)
+
+  const ticket: Ticket? = Ticket(name: "A", seats: [1, 2])
+  const seats: int[]? = [1, 2]
+  const entry: Event? = Event.arrived(id: 3, name: "ab")
+
+  expect(ticket === Ticket(seats: [1, 2], name: "A")).toEqual(true)
+  expect([1, 2] !== seats).toEqual(false)
+  expect(Event.arrived(name: "a" + "b", id: 3) === entry).toEqual(true)
+  expect(matches?<int?>(nil, nil)).toEqual(true)
+  expect(differs?<int?>(1, nil)).toEqual(true)
+end
+
+export func label(count: int?, state: State?): text
+  if count === 0
+    return text(count + 1)
+  end
+
+  if State.paid !== state
+    return "pending"
+  end
+
+  if count === 2 && count.positive?
+    return text(state) + text(count)
+  end
+
+  return text(state)
+end
+
+test "only equality with a present value proves that the local is present" do
+  expect(label(nil, nil)).toEqual("pending")
+  expect(label(0, nil)).toEqual("1")
+  expect(label(1, State.waiting)).toEqual("pending")
+  expect(label(2, State.paid)).toEqual("paid2")
+  expect(label(nil, State.paid)).toEqual("paid")
+end
+
+func measured(actual: int?, n: int): int[]
+  const before = heapAllocs()
+
+  let count = 0
+
+  for i of 0..<n
+    if actual === i % 4
+      count += 1
+    end
+  end
+
+  const allocated = heapAllocs() - before
+
+  return [count, allocated]
+end
+
+func nothing(): text?
+  return nil
+end
+
+func fail(): text
+  throw "evaluated"
+end
+
+test "both operands run and neither needs a new box" do
+  expect(measured(nil, 10000)).toEqual([0, 0])
+  expect(measured(0, 10000)).toEqual([2500, 0])
+  expect(measured(3, 10000)).toEqual([2500, 0])
+
+  const before = liveObjects()
+
+  for i of 0..<32
+    let result = ""
+
+    try
+      result = text(nothing() === fail())
+    catch error
+      result = error.message
+    end
+
+    expect(result).toEqual("evaluated")
+    expect(nothing() !== text(i)).toEqual(true)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
