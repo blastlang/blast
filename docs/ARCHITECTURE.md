@@ -57,6 +57,12 @@ The [type checker](../compiler/src/check/parameters.blast) gives each parameter 
 
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
+## Arguments
+
+The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.
+
+The declaration pass resolves default names in the defining module. Calls, constructors and typed JSON reads use the [same default values](../compiler/src/ir/records.blast). Omitted optional record fields can start as `nil`. A caller can omit an optional parameter only when it declares a default.
+
 ## Control flow
 
 [Presence analysis](../compiler/src/check/presence.blast) records which immutable bindings a Boolean expression proves are present. At a join only facts shared by all incoming paths survive. A branch that returns contributes no incoming path. A loop body may never execute, so it cannot establish a fact after the loop.

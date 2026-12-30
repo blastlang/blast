@@ -27,7 +27,7 @@ const input = tensor([2, 2], [1f, 2f, -3f, 4f])
 const plan = model.plan(2)
 
 if plan.fits?(112)
-  const scores = model.predict(input, 112)
+  const scores = model.predict(input, limit: 112)
 
   printJSON(scores.values())
   print(scores.at([1, 0]))

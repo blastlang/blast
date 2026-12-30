@@ -1,0 +1,202 @@
+import "std:json" { parseJSON }
+import "std:perf" { liveObjects, managedBytes }
+
+import "./argument-data" join, { Layout, Options, describe, read as load }
+
+func total(value: int, count: int = 2): int
+  return value * count
+end
+
+func format(prefix: text = "id", n: int, suffix: text = "!"): text
+  return prefix + text(n) + suffix
+end
+
+func offset(
+  n: int = -0x8000_0000_0000_0000, scale: float = -1.25f,
+  rate: decimal = -0.125, digits: int? = 0
+): text
+  return toJSON({n, scale, rate, digits})
+end
+
+func replace(mut target: text[], source: text[], marker: text = "edited"): text[]
+  target[0] = marker
+
+  return source
+end
+
+func swap(mut left: int, mut right: int)
+  const before = left
+
+  left = right
+  right = before
+end
+
+func reject(label: text): text
+  throw label
+end
+
+func failure(): text
+  try
+    return join(
+      split: ".".repeat(12),
+      right: reject("first"),
+      left: reject("second")
+    )
+  catch error
+    return error.message
+  end
+end
+
+func append<T>(item: T, items: T[] = [], extra: T? = nil): T[]
+  let copy = items
+
+  mut copy.push(item)
+
+  if const next = extra
+    mut copy.push(next)
+  end
+
+  return copy
+end
+
+func insert<T>(mut items: T[], item: T, history: T[] = [], next: T? = nil): T[]
+  mut items.push(item)
+
+  if const value = next
+    mut items.push(value)
+  end
+
+  return history
+end
+
+func show<T, U>(value: T, tag: text = "", transform: (T) => U): U
+  return transform(value)
+end
+
+func apply(start: int = 40, change: (int) => int): int
+  return change(start)
+end
+
+func empty<T>(items: T[] = []): T[]
+  return items
+end
+
+test "positional calls keep working and labels can be reordered after a prefix" do
+  const separator = "/"
+  const product = total
+
+  expect(total(21)).toEqual(42)
+  expect(total(12, 3)).toEqual(36)
+  expect(total(count: 3, value: 12)).toEqual(36)
+  expect(total(12, count: 3)).toEqual(36)
+  expect(product(7, 8)).toEqual(56)
+  expect(join(right: "B", left: "A")).toEqual("A.B")
+  expect(join("A", split: separator, right: "B")).toEqual("A/B")
+  expect(format(n: 7)).toEqual("id7!")
+  expect(format("one", suffix: ".", n: 2)).toEqual("one2.")
+end
+
+test "scalar defaults preserve the minimum int, signed floats and exact decimals" do
+  expect(offset()).toEqual("{\"n\":-9223372036854775808,\"scale\":-1.25,\"rate\":-0.125,\"digits\":0}")
+  expect(offset(digits: nil, n: 5)).toEqual("{\"n\":5,\"scale\":-1.25,\"rate\":-0.125,\"digits\":null}")
+end
+
+test "methods use labels after the receiver and keep mut explicit" do
+  let item = Options()
+
+  expect(item.accepts?).toEqual(true)
+  expect(item.accepts?(limit: 0, count: 1)).toEqual(false)
+  expect(item.accepts?(count: -1)).toEqual(false)
+  expect(item.label(suffix: "?", prefix: "doc")).toEqual("doc.default?")
+
+  const before = mut item.rename(record: false, title: "other")
+
+  expect(before).toEqual("default")
+  expect(item.history.length).toEqual(0)
+
+  mut item.rename(title: "last")
+  expect(item.history).toEqual(["other"])
+  expect(Options().history.length).toEqual(0)
+end
+
+test "constant and empty defaults agree in calls, constructors and typed JSON" do
+  let options = describe(filter: "Oak", title: "ready")
+
+  mut options.index.setAt("x", 12)
+
+  options.weights[0][0] = 0
+
+  const plain = describe("ready")
+  const decoded = parseJSON<Options>("{}")
+
+  expect(plain.filter).toEqual(nil)
+  expect(plain.index.length).toEqual(0)
+  expect(plain.weights[0][0]).toEqual(5)
+  expect(plain.layout).toEqual(Layout.plain)
+  expect(decoded).toEqual(Options())
+  expect(decoded.layout).toEqual(Layout.grouped)
+  expect(decoded.weights[0][0]).toEqual(5)
+  expect(options.filter).toEqual("Oak")
+end
+
+test "labels keep writable paths disjoint and snapshot values before the call" do
+  let words = ["old"]
+  let pair = [2, 7]
+
+  const saved = replace(source: words, target: mut words)
+
+  expect(saved).toEqual(["old"])
+  expect(words).toEqual(["edited"])
+
+  swap(right: mut pair[0], left: mut pair[1])
+
+  expect(pair).toEqual([7, 2])
+end
+
+test "errors follow source order and release earlier named arguments" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  128.times do |i|
+    expect(failure()).toEqual("first")
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "generic layouts resolve before empty and nil defaults are produced" do
+  const ids: int[] = empty()
+  const names = empty<text>()
+
+  expect(ids).toEqual([])
+  expect(names).toEqual([])
+  expect(append(item: "Oak", extra: "Elm")).toEqual(["Oak", "Elm"])
+  expect(append(extra: 4, items: [2], item: 3)).toEqual([2, 3, 4])
+  expect(append(3)).toEqual([3])
+  expect(show(value: 9) { |n| text(n + 1) }).toEqual("10")
+  expect(apply { |n| n + 2 }).toEqual(42)
+  expect(apply(start: 12) { |n| n * 2 }).toEqual(24)
+  expect(apply(change: { |n| n - 3 })).toEqual(37)
+end
+
+test "generic writes keep snapshots after filling empty and optional defaults" do
+  let labels = ["a"]
+
+  const start = insert(item: "b", items: mut labels)
+  const previous = insert(history: labels, items: mut labels, item: "c", next: "d")
+
+  expect(start).toEqual([])
+  expect(previous).toEqual(["a", "b"])
+  expect(labels).toEqual(["a", "b", "c", "d"])
+end
+
+test "named async calls and group controls have separate scopes" do
+  const item = await load(scale: 3, key: "4")
+  const jobs = await parallel(load("1"), load(offset: 3, key: "2"), limit: 1)
+  const batch = await parallel(["2", "3"], limit: 2) { |key| load(key: key, offset: 4) }
+
+  expect(item).toEqual(11)
+  expect(jobs).toEqual([1, 7])
+  expect(batch).toEqual([8, 10])
+end

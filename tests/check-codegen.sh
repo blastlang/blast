@@ -44,6 +44,8 @@ cat > "$work/expected" <<'RESULT'
 0
 {"labels":["time","東京","\"quoted\""],"data":[[5,2],[3,4],[5,2]],"changed":[[[5,0],[3,4],[5,2]],[[5,2],[3,4],[5,2]]],"bits":[true,false],"base":5}
 {"bounds":[-9223372036854775808,9223372036854775807],"rates":[-0.125,1.5],"values":[0,-0.5,1.25],"empty":[[],[]]}
+{"total":816,"label":"doc.new?","path":"A.B","item":{"title":"new","layout":"plain","filter":"Oak","history":[],"index":{},"weights":[[5,2],[3,4],[5,2]]}}
+[11,4]
 {"before":[-3],"after":[2,2,2],"at":3,"value":"0"}
 [{"done":{"value":3}},{"skipped":{"reason":"blank"}},{"skipped":{"reason":"BLAST_INPUT"}},{"done":{"value":0}},"pending"]
 [[-2,-1],[0,1],[2]]

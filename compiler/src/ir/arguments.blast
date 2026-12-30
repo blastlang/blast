@@ -1,0 +1,71 @@
+import "../check/references" { variable }
+import "../check/symbols" { indexOf }
+import "../syntax/diagnostics" { Token, complain, misspelled }
+import "./builder" { State, Value, value }
+import "./records" { defaultValue }
+
+export func parameterIndex(mut s: State, fn: Token, label: Token, index: int): int
+  if index < 0
+    complain(label, "BLAST_ARGUMENT This call takes positional arguments.")
+  end
+
+  const decl = s.decls[index]
+  const slot = indexOf(decl.names, label.raw)
+
+  if slot < 0 || label.raw === "this"
+    misspelled(
+      label, "BLAST_ARGUMENT",
+      "No parameter named " + label.raw + " in " + fn.raw + ".",
+      decl.names.select { |name| name !== "this" }
+    )
+  end
+
+  if s.options.indexed
+    mut s.references.push(variable(label, decl.sites[slot], decl.types[slot]))
+  end
+
+  return slot
+end
+
+// Evaluate expressions in source order. Gaps represent parameters the
+// caller can still supply later, including a final trailing block.
+export func reserveInput(mut values: Value[], i: int, at: Token, name: text)
+  if i < values.length && values[i].kind !== ""
+    complain(at, "BLAST_ARGUMENT Argument " + name + " was already supplied.")
+  end
+
+  while values.length < i
+    mut values.push(value("", ""))
+  end
+end
+
+export func completeInputs(
+  mut s: State, t: Token, index: int, mut values: Value[], inferTypes: bool
+)
+  if index < 0
+    complain(t, "Wrong number of arguments to " + t.raw + ".")
+  end
+
+  const decl = s.decls[index]
+
+  for i in decl.names
+    if i < values.length && values[i].kind !== ""
+      continue
+    end
+
+    if i >= decl.defaults.length || decl.defaults[i].nil?
+      complain(t, "BLAST_ARGUMENT Missing argument " + decl.names[i] + " calling " + t.raw + ".")
+    end
+
+    if values.length === i
+      mut values.push(value("", ""))
+    end
+
+    // The storage layout of [] depends on the inferred element type.
+    if !inferTypes
+      defaultValue(mut s, decl.types[i], decl.defaults[i])
+
+      values[i] = s.result
+    end
+  end
+end

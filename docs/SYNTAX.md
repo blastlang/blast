@@ -32,6 +32,26 @@ print(laps.sum)
 
 Use `of` to walk values and `in` to walk indexes or table keys. `laps.each do |seconds, i|` gives you both. The [range tests](../tests/compiler/ranges.blast) cover empty ranges, early exits and integer limits.
 
+## Named arguments and defaults
+
+Give an argument its parameter name when a bare number or Boolean would be hard to read. Keep obvious arguments positional. For example, the [digit classifier](../examples/digits.blast) calls `display().predict(input, limit: 65_536)`.
+
+```blast
+func price(cents: int, count: int = 1, discount: int = 0): int
+  return cents * count - discount
+end
+
+print(price(450))
+print(price(450, discount: 50))
+print(price(count: 2, cents: 450))
+```
+
+These calls print `450`, `400` and `900`. Positional arguments come first. Named arguments can follow in any order. Blast evaluates each argument once in the order written. A trailing block supplies the final function parameter. Use `target: mut words` when a named argument permits a write.
+
+Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A default can be a scalar literal, `nil` for an optional, `[]` for a collection, an enum case without fields or an earlier [module constant](#module-constants). The declaration determines what a default name means. Use a function body for calculations. A `mut` parameter always needs an argument.
+
+These rules apply to functions and methods declared in Blast, including async calls and generic functions. A parameter name is part of the public interface for callers that use it. A function passed as a value retains its input and result types. Call the value with all its arguments in order. See the [call tests](../tests/compiler/arguments.blast).
+
 ## Functions as values
 
 A function type names its inputs and result. A block can return from a function, live in a record or travel with a job. Its inputs come from the expected type or from annotations on the block itself.

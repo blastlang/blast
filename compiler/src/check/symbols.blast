@@ -16,7 +16,7 @@ import "./parameters" {
   signature,
   label as typeName
 }
-import "./collections" { collectionSuffix }
+import "./collections" { collectionSuffix, element }
 import "./constants" { Earlier, Literal, beforeDeclaration, initializer }
 import "./numbers" { exact, literalRatio, literalFloat }
 
@@ -25,6 +25,11 @@ import "./numbers" { exact, literalRatio, literalFloat }
 export type Variant
   names: text[]
   start: int
+end
+
+export type Default
+  token: Token
+  reference: int = -1
 end
 
 export type Decl
@@ -42,7 +47,7 @@ export type Decl
   asynchronous: bool = false
   names: text[]
   sites: Token[]
-  defaults: Token[]
+  defaults: Default?[]
   types: text[]
   modes: bool[]
   result: text
@@ -346,13 +351,13 @@ func simpleReturn(c: Cursor, start: int, modes: bool[]): bool
   return true
 end
 
-func checkedDefault(t: Token, kind: text, negative: bool): Token
+func checkedDefault(t: Token, kind: text, negative: bool, parameter: bool): Token
   if optional(kind)
     if !negative && t.raw === "nil"
       return t
     end
 
-    return checkedDefault(t, payload(kind), negative)
+    return checkedDefault(t, payload(kind), negative, parameter)
   end
 
   if (
@@ -367,14 +372,7 @@ func checkedDefault(t: Token, kind: text, negative: bool): Token
     end
 
     if negative
-      return Token(
-        kind: t.kind,
-        raw: "-" + t.raw,
-        leading: "",
-        file: t.file,
-        line: t.line,
-        column: t.column
-      )
+      return t.with(raw: "-" + t.raw)
     end
 
     return t
@@ -387,10 +385,86 @@ func checkedDefault(t: Token, kind: text, negative: bool): Token
   end
 
   if negative || kind !== "bool" || (t.raw !== "true" && t.raw !== "false")
+    if parameter
+      complain(t, "BLAST_DEFAULT Supply a literal or constant of type " + typeName(kind) + ".")
+    end
+
     complain(t, "A field default must be a scalar literal of type " + typeName(kind) + ".")
   end
 
   return t
+end
+
+// Defaults are values. Resolve names here, in the defining module, before
+// the caller introduces aliases or locals of its own.
+func readDefault(mut src: Source, decls: Decl[], kind: text, parameter: bool): Default
+  need(mut src.cursor, "=")
+
+  const negative = peek(src.cursor) === "-"
+
+  if negative
+    advance(mut src.cursor)
+  end
+
+  const first = token(src.cursor)
+
+  if !negative && first.raw === "[" && element(payload(kind)) !== ""
+    advance(mut src.cursor)
+
+    if peek(src.cursor) !== "]"
+      complain(first, "BLAST_DEFAULT Use [] or name a module constant for a nonempty list.")
+    end
+
+    advance(mut src.cursor)
+
+    return Default(token: first.with(kind: "empty", raw: "[]"))
+  end
+
+  if !negative && first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."
+    if qualify(src, first.raw) !== baseName(payload(kind))
+      const subject = parameter ? "parameter" : "field"
+
+      complain(first, "BLAST_ENUM Choose a case of the " + subject + "'s declared type.")
+    end
+
+    advance(mut src.cursor)
+    advance(mut src.cursor)
+    identifier(src.cursor)
+
+    const choice = token(src.cursor)
+
+    advance(mut src.cursor)
+
+    return Default(token: choice.with(kind: "case"))
+  end
+
+  if !negative && first.kind === "name" && first.raw !== "true" &&
+    first.raw !== "false" && first.raw !== "nil"
+    const key = qualify(src, first.raw)
+    const index = findDecl(decls, key)
+
+    if index >= 0 && decls[index].role === "const"
+      const actual = decls[index].result
+
+      if actual !== payload(kind)
+        complain(first, "BLAST_TYPE Expected " + typeName(kind) + ". Got " + typeName(actual) + ".")
+      end
+
+      if src.indexed
+        mut src.annotations.push(Binding(module: src.file, name: first.raw, key, token: first))
+      end
+
+      advance(mut src.cursor)
+
+      return Default(token: first, reference: index)
+    end
+  end
+
+  const scalar = checkedDefault(first, kind, negative, parameter)
+
+  advance(mut src.cursor)
+
+  return Default(token: scalar)
 end
 
 func caseFields(mut src: Source, name: text, mut variant: Variant, mut types: text[])
@@ -657,7 +731,7 @@ func collectOne(
 
   let names: text[] = []
   let sites: Token[] = []
-  let defaults: Token[] = []
+  let defaults: Default?[] = []
   let types: text[] = []
   let modes: bool[] = []
   let privateFields: text[] = []
@@ -762,39 +836,27 @@ func collectOne(
     readType(mut src, mut kind)
     mut types.push(kind)
 
-    if role === "type"
-      let initial = fieldToken
-
-      if peek(src.cursor) === "="
-        advance(mut src.cursor)
-
-        const negative = peek(src.cursor) === "-"
-
-        if negative
-          advance(mut src.cursor)
-        end
-
-        const first = token(src.cursor)
-
-        if !negative && first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."
-          if qualify(src, first.raw) !== baseName(payload(kind))
-            complain(first, "BLAST_ENUM Choose a case of the field's declared type.")
-          end
-
-          advance(mut src.cursor)
-          advance(mut src.cursor)
-          identifier(src.cursor)
-
-          initial = token(src.cursor)
-          initial.kind = "case"
-        else
-          initial = checkedDefault(first, kind, negative)
-        end
-
-        advance(mut src.cursor)
+    if peek(src.cursor) === "="
+      if editable
+        complain(fieldToken, "BLAST_DEFAULT A mut parameter needs a writable argument.")
       end
 
+      while defaults.length + 1 < names.length
+        mut defaults.push(nil)
+      end
+
+      const initial = readDefault(mut src, decls, kind, role === "func")
+
       mut defaults.push(initial)
+
+      if role === "func" && peek(src.cursor) !== "," && peek(src.cursor) !== ")"
+        complain(token(src.cursor), "BLAST_DEFAULT A default must be a single value.")
+      end
+    else if role === "type"
+      mut defaults.push(nil)
+    end
+
+    if role === "type"
       need(mut src.cursor, ";")
     else if peek(src.cursor) !== ")"
       need(mut src.cursor, ",")
@@ -876,7 +938,7 @@ func collectTest(mut c: Cursor, mut decls: Decl[])
 
   let names: text[] = []
   let modes: bool[] = []
-  let defaults: Token[] = []
+  let defaults: Default?[] = []
 
   mut decls.push(Decl(
     key: key,

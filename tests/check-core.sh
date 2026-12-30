@@ -9,6 +9,14 @@ trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
 ./blast test tests/compiler/constants.blast
+./blast test --mutate --json tests/compiler/arguments.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"Options.accepts?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
+result=0
+./blast check --json tests/ui/arguments/typo.blast 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json tests/compiler/functions.blast > "$work/report"
 for value in true false; do

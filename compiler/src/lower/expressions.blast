@@ -37,7 +37,8 @@ import "../check/symbols" {
 }
 import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
 import "../ir/ordering" { orderedCall }
-import "../ir/records" { defaultField, required, scalar }
+import "../ir/records" { defaultValue, required, scalar }
+import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
 import "../ir/arithmetic" { numeric, convertFloat, literalNumber, quantity, fraction }
 import "../ir/builder" {
@@ -74,7 +75,7 @@ import "../ir/json" { encode, jsonText }
 import "../ir/decoding" { decode }
 import "../ir/optional" { present, promote, unwrap, selected, testMissing, testPresence }
 import "../ir/queries" { queryState, openQuery, closeQuery }
-import "../ir/tables" { newTable, setEntry, readEntry, column }
+import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
 import "../ir/groups" { Group, openGroup, closeGroup }
@@ -266,6 +267,7 @@ end
 func callInputs(
   mut s: State,
   t: Token,
+  index: int,
   types: text[],
   modes: bool[],
   receiver: Value,
@@ -288,12 +290,16 @@ func callInputs(
     end
   end
 
-  let i = values.length
+  let placed = false
   let trailing = trailingBlock(s, s.src.cursor.pos)
 
   if endsWith(t.raw, "?") && peek(s.src.cursor) !== "(" && !trailing
     if values.length !== types.length
-      complain(t, "BLAST_PREDICATE Supply arguments to " + t.raw + " in parentheses.")
+      if index < 0 || s.decls[index].defaults.empty?
+        complain(t, "BLAST_PREDICATE Supply arguments to " + t.raw + " in parentheses.")
+      end
+
+      completeInputs(mut s, t, index, mut values, params !== nil)
     end
 
     return
@@ -305,7 +311,9 @@ func callInputs(
 
   while true
     if peek(s.src.cursor) === ")"
-      trailing = i + 1 === types.length && callable(types[i]) &&
+      const last = types.length - 1
+
+      trailing = last >= 0 && (last >= values.length || values[last].kind === "") && callable(types[last]) &&
         trailingBlock(s, s.src.cursor.pos + 1)
 
       if !trailing
@@ -313,6 +321,30 @@ func callInputs(
       end
 
       advance(mut s.src.cursor)
+    end
+
+    const at = token(s.src.cursor)
+    const labelled = at.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+    const checkAt = labelled ? at : t
+
+    let i = values.length
+
+    if trailing && index >= 0 && !types.empty? && callable(types[types.length - 1])
+      i = types.length - 1
+      placed = true
+
+      reserveInput(mut values, i, at, s.decls[index].names[i])
+    else if labelled
+      const position = parameterIndex(mut s, t, at, index)
+
+      i = position
+      placed = true
+
+      reserveInput(mut values, i, at, at.raw)
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+    else if placed
+      complain(at, "BLAST_ARGUMENT Put positional arguments before named arguments.")
     end
 
     if i >= types.length
@@ -351,13 +383,11 @@ func callInputs(
 
       if wanted !== ""
         promote(mut s, wanted)
-        requireType(t, s.result.kind, wanted)
+        requireType(checkAt, s.result.kind, wanted)
       else if s.result.kind !== "nil"
-        requireType(t, s.result.kind, types[i])
+        requireType(checkAt, s.result.kind, types[i])
       end
     else if (types[i] === "#number" || types[i] === "#exact") && i === 0
-      const at = token(s.src.cursor)
-
       expression(mut s, 1, "")
 
       const kind = s.result.kind
@@ -377,26 +407,28 @@ func callInputs(
       const expected = same ? values[0].kind : types[i]
 
       expression(mut s, 1, expected)
-      requireType(t, s.result.kind, expected)
+      requireType(checkAt, s.result.kind, expected)
     end
 
     if exclusive
       if s.result.place === ""
-        complain(t, "BLAST_IMMUTABLE Expected a writable variable or field.")
+        complain(checkAt, "BLAST_IMMUTABLE Expected a writable variable or field.")
       end
 
       for prior of writes
         if overlaps(prior, s.result.place)
-          complain(t, "BLAST_BORROW Overlapping mutable arguments.")
+          complain(checkAt, "BLAST_BORROW Overlapping mutable arguments.")
         end
       end
 
       mut writes.push(s.result.place)
     end
 
-    mut values.push(s.result)
-
-    i += 1
+    if i === values.length
+      mut values.push(s.result)
+    else
+      values[i] = s.result
+    end
 
     if trailing
       break
@@ -407,32 +439,19 @@ func callInputs(
     end
   end
 
-  if values.length !== types.length
-    complain(t, "Wrong number of arguments to " + t.raw + ".")
+  if placed || values.length !== types.length
+    completeInputs(mut s, t, index, mut values, params !== nil)
   end
 
   if !trailing
     advance(mut s.src.cursor)
-  end
-
-  if writes.length > 0
-    i = 0
-
-    while i < values.length
-      if !modes[i] && managed(values[i].kind) && !values[i].owned
-        keep(mut s, values[i])
-        watch(mut s, values[i].code)
-        mut values.setAt(i, produced(values[i].kind, values[i].code))
-      end
-
-      i += 1
-    end
   end
 end
 
 func arguments(
   mut s: State,
   t: Token,
+  index: int,
   callee: text,
   types: text[],
   modes: bool[],
@@ -442,11 +461,34 @@ func arguments(
   let values: Value[] = []
   let solved: text[] = []
 
-  callInputs(mut s, t, types, modes, receiver, mut values, nil, [], mut solved)
-  sendCall(mut s, t, callee, modes, result, values)
+  callInputs(mut s, t, index, types, modes, receiver, mut values, nil, [], mut solved)
+  sendCall(mut s, t, callee, modes, result, mut values)
 end
 
-func sendCall(mut s: State, t: Token, callee: text, modes: bool[], result: text, values: Value[])
+func sendCall(
+  mut s: State,
+  t: Token,
+  callee: text,
+  modes: bool[],
+  result: text,
+  mut values: Value[]
+)
+  // Generic defaults have their final layout now. Snapshot borrowed
+  // values before the first writable path can detach shared storage.
+  if modes.contains?(true)
+    let j = 0
+
+    while j < values.length
+      if !modes[j] && managed(values[j].kind) && !values[j].owned
+        keep(mut s, values[j])
+        watch(mut s, values[j].code)
+        mut values.setAt(j, produced(values[j].kind, values[j].code))
+      end
+
+      j += 1
+    end
+  end
+
   let i = 0
 
   site(mut s, t)
@@ -557,7 +599,18 @@ func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut valu
     end
   end
 
-  callInputs(mut s, t, decl.types, decl.modes, value("", ""), mut values, params, hints, mut solved)
+  callInputs(
+    mut s,
+    t,
+    index,
+    decl.types,
+    decl.modes,
+    value("", ""),
+    mut values,
+    params,
+    hints,
+    mut solved
+  )
 
   if params === nil
     return
@@ -576,6 +629,12 @@ func functionInputs(mut s: State, t: Token, hint: text, mut index: int, mut valu
 
   for i in values
     const kind = s.decls[index].types[i]
+
+    if values[i].kind === ""
+      defaultValue(mut s, kind, decl.defaults[i])
+
+      values[i] = s.result
+    end
 
     if values[i].kind === "nil" && optional(kind)
       values[i].kind = kind
@@ -597,7 +656,7 @@ func functionCall(mut s: State, t: Token, index: int, hint: text)
     mut s.references.push(declaration(t, decl))
   end
 
-  sendCall(mut s, t, target(s, actual), decl.modes, decl.result, values)
+  sendCall(mut s, t, target(s, actual), decl.modes, decl.result, mut values)
 end
 
 func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value)
@@ -617,7 +676,7 @@ func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value)
     requireType(t, receiver.kind, types[0])
   end
 
-  arguments(mut s, t, row[1], types, modes, row[2], receiver)
+  arguments(mut s, t, -1, row[1], types, modes, row[2], receiver)
 end
 
 // A bare field reads the binding with the same name. Leave that token for
@@ -761,18 +820,18 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
     const kind = decl.types[shape.start + i]
     const name = shape.names[i]
-    const initial = member < 0 ? decl.defaults[i] : t
+    const initial = member < 0 ? decl.defaults[i] : nil
 
     if original !== nil
       invoke(mut s, "bl_get", [original.code, text(i)])
 
       s.result = value(kind, s.reg)
-    else if required(kind, name, initial, member)
+    else if required(kind, initial)
       const target = member < 0 ? decl.name : decl.name + "." + decl.names[member]
 
       complain(t, "BLAST_FIELD Missing field " + name + " constructing " + target + ".")
     else
-      defaultField(mut s, kind, name, initial, member)
+      defaultValue(mut s, kind, initial)
     end
 
     keep(mut s, s.result)
@@ -1170,28 +1229,6 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   functionCall(mut s, t, idx, hint)
-end
-
-func emptyCollection(mut s: State, at: Token, hint: text)
-  const kind = payload(hint)
-  const item = element(kind)
-  const key = keyType(kind)
-
-  if item === ""
-    complain(at, "Give an empty collection a type such as int[] or int[by text].")
-  end
-
-  checkContainer(at, item)
-
-  const layout = managed(item) ? "1" : "0"
-
-  if key === ""
-    invoke(mut s, "bl_new", [layout, "0"])
-  else
-    invoke(mut s, "bl_table_new", [managed(key) ? "1" : "0", layout])
-  end
-
-  take(mut s, kind, s.reg)
 end
 
 func collection(mut s: State, hint: text)
@@ -1931,7 +1968,7 @@ func indirect(mut s: State, at: Token)
 
   const modes = types.map { |input| false }
 
-  callInputs(mut s, at, types, modes, value("", ""), mut values, nil, [], mut solved)
+  callInputs(mut s, at, -1, types, modes, value("", ""), mut values, nil, [], mut solved)
   invokeFunction(mut s, at, fn, values, result)
 end
 
@@ -2577,7 +2614,7 @@ export func method(mut s: State, base: Value, changes: bool)
     s.effects += 1
   end
 
-  arguments(mut s, t, target(s, idx), decl.types, decl.modes, decl.result, base)
+  arguments(mut s, t, idx, target(s, idx), decl.types, decl.modes, decl.result, base)
 end
 
 // Only the final query in a chain can use the declared result. A map
@@ -2783,7 +2820,7 @@ func rangeMember(mut s: State, base: Value)
     const fn = name === "get" ? "rt_rangeGet" : "rt_rangeContains"
     const kind = name === "get" ? "int?" : "bool"
 
-    arguments(mut s, at, fn, ["Range", "int"], [false, false], kind, base)
+    arguments(mut s, at, -1, fn, ["Range", "int"], [false, false], kind, base)
 
     return
   end

@@ -1,11 +1,13 @@
 import "../check/optional" { optional, payload }
-import "../check/symbols" { enumIndex, indexOf }
+import "../check/symbols" { Default, enumIndex, indexOf }
 import "../syntax/diagnostics" { Token }
 import "../syntax/lexer" { decoded }
 import "./arithmetic" { literalNumber }
 import "./builder" { State, value, requireType, stringConstant }
+import "./constants" { constant }
 import "./enums" { newCase }
 import "./optional" { promote }
+import "./tables" { emptyCollection }
 
 export func scalar(mut s: State, t: Token)
   if t.kind === "number" || t.kind === "decimalLiteral" || t.kind === "floatLiteral"
@@ -21,22 +23,34 @@ end
 
 // Omission has the same meaning in a constructor and a decoded record.
 // An explicit JSON null never selects a declared default.
-export func required(kind: text, name: text, initial: Token, member: int): bool
-  return !optional(kind) && (member >= 0 || (initial.raw === name && initial.kind !== "case"))
+export func required(kind: text, initial: Default?): bool
+  return !optional(kind) && initial === nil
 end
 
-export func defaultField(mut s: State, kind: text, name: text, initial: Token, member: int)
-  if member < 0 && initial.kind === "case"
+export func defaultValue(mut s: State, kind: text, initial: Default?)
+  if initial === nil
+    s.result = value(kind, "0")
+
+    return
+  end
+
+  const t = initial.token
+
+  if initial.reference >= 0
+    s.result = constant(s.decls, initial.reference, s.options.core)
+  else if t.kind === "case"
     const enumeration = enumIndex(s.decls, payload(kind))
-    const choice = indexOf(s.decls[enumeration].names, initial.raw)
+    const choice = indexOf(s.decls[enumeration].names, t.raw)
 
     newCase(mut s, enumeration, choice)
-  else if member >= 0 || initial.raw === name || initial.raw === "nil"
+  else if t.kind === "empty"
+    emptyCollection(mut s, t, kind)
+  else if t.raw === "nil"
     s.result = value(kind, "0")
   else
-    scalar(mut s, initial)
+    scalar(mut s, t)
   end
 
   promote(mut s, kind)
-  requireType(initial, s.result.kind, kind)
+  requireType(t, s.result.kind, kind)
 end
