@@ -387,7 +387,21 @@ print(mut jobs.dequeue() ?? "idle")
 
 This prints `review`, `publish`, then `idle`. A [leading call](../tests/compiler/first-input.blast) finishes before the next argument runs. The outer function must have no mutable parameters. A method already has a first argument, its receiver.
 
-Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). Use `if` when the fallback itself needs to mutate a value.
+Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). After a read-only test, either result of `? :` or the fallback of `??` may start with a mutating call. Only the selected path runs.
+
+```blast
+import "std:collections" { queue }
+
+let jobs = queue(["review", "publish"])
+
+const requests: text?[] = ["urgent", nil, nil, nil]
+
+for request of requests
+  print(request ?? mut jobs.dequeue() ?? "idle")
+end
+```
+
+This prints `urgent`, `review`, `publish` and `idle`. The first request leaves the queue untouched. A [second pop in the same expression](../tests/ui/borrow/mut-return-fallback.blast) requires a separate statement. The compiler [checks each branch](../tests/compiler/lazy-edits.blast) and requires a new presence check if either could have cleared a value.
 
 During `for mut item of inventory.items` the body can update the item and cannot otherwise access `inventory`. Use `mut list.setAt(i, value)` to replace a list entry. See the [record tests](../tests/compiler/records.blast) and [player example](../examples/player.blast).
 

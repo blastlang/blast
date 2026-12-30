@@ -121,6 +121,10 @@ for value in true false; do
 done
 ./blast tests/compiler/first-input.blast > "$work/received"
 printf '%s\n' 1 2 3 4 4 | cmp - "$work/received"
+./blast test --mutate --json tests/compiler/lazy-edits.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"first?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/conditions.blast > "$work/report"
 for name in 'newItem?' advance replace; do
   for value in true false; do

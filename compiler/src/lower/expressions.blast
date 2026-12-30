@@ -694,6 +694,8 @@ func sendCall(
   // Generic defaults have their final layout now. Snapshot borrowed
   // values before the first writable path can detach shared storage.
   if modes.contains?(true)
+    s.mutatingCalls += 1
+
     let j = 0
 
     while j < values.length
@@ -4467,7 +4469,7 @@ export func raise(mut s: State, at: Token)
   unreachable(mut s)
 end
 
-func fallback(mut s: State)
+func fallback(mut s: State, direct: bool)
   const left = s.result
   const at = token(s.src.cursor)
 
@@ -4494,11 +4496,19 @@ func fallback(mut s: State)
   if peek(s.src.cursor) === "throw"
     raise(mut s, token(s.src.cursor))
   else
-    expression(mut s, 1, kind)
+    const before = s.known
+    const calls = s.mutatingCalls
+
+    parseExpression(mut s, 1, kind, direct: direct)
+    promote(mut s, kind)
     requireType(at, s.result.kind, kind)
     keep(mut s, s.result)
     store(mut s, result, s.result.code)
     jump(mut s, "settled" + tag)
+
+    if calls !== s.mutatingCalls
+      s.known = common(before, s.known)
+    end
   end
 
   mark(mut s, "settled" + tag)
@@ -4915,7 +4925,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   s.matching = enclosing
 end
 
-func choose(mut s: State, hint: text, data: text)
+func choose(mut s: State, hint: text, data: text, direct: bool)
   const t = token(s.src.cursor)
 
   requireType(t, s.result.kind, "bool")
@@ -4941,6 +4951,7 @@ func choose(mut s: State, hint: text, data: text)
   s.known = given(before, proof, true)
 
   const yesStart = s.body.steps.length
+  const calls = s.mutatingCalls
 
   // A bare [] can borrow its type from either arm. Delay only that
   // literal so the selected arm alone allocates a list or a table.
@@ -4957,10 +4968,11 @@ func choose(mut s: State, hint: text, data: text)
 
     s.result = value("", "0")
   else
-    parseExpression(mut s, 1, hint, data)
+    parseExpression(mut s, 1, hint, data, direct: direct)
   end
 
   const left = s.result
+  const afterYes = s.known
   const ready = s.body.steps.length === yesStart
 
   jump(mut s, "keepYes" + tag)
@@ -4978,9 +4990,10 @@ func choose(mut s: State, hint: text, data: text)
     context = left.kind
   end
 
-  parseExpression(mut s, 1, context, data)
+  parseExpression(mut s, 1, context, data, direct: direct)
 
-  s.known = before
+  // Only one arm runs. Either can invalidate a proof about an optional.
+  s.known = calls === s.mutatingCalls ? before : common(afterYes, s.known)
 
   const right = s.result
 
@@ -5103,6 +5116,7 @@ func parseExpression(
   s.depth += 1
 
   const start = s.src.cursor.pos
+  const calls = direct ? s.mutatingCalls : -1
 
   if peek(s.src.cursor) === "("
     while peek(s.src.cursor) === "("
@@ -5120,7 +5134,7 @@ func parseExpression(
     prefix(mut s, hints.get(count - 1) ?? "", data, direct, false)
 
     for (let i = count - 1; i >= 0; i -= 1)
-      expressionTail(mut s, start + i + 1, 1, hints.get(i) ?? "", data)
+      expressionTail(mut s, start + i + 1, 1, hints.get(i) ?? "", data, calls)
 
       s.depth -= 1
       s.grouped -= 1
@@ -5131,7 +5145,7 @@ func parseExpression(
     prefix(mut s, hint, data, direct, actions)
   end
 
-  expressionTail(mut s, start, level, hint, data)
+  expressionTail(mut s, start, level, hint, data, calls)
 
   s.depth -= 1
 end
@@ -5141,7 +5155,7 @@ export func directValue(mut s: State, hint: text, actions: bool = false)
   promote(mut s, hint)
 end
 
-func expressionTail(mut s: State, start: int, level: int, hint: text, data: text)
+func expressionTail(mut s: State, start: int, level: int, hint: text, data: text, calls: int)
   postfix(mut s, hint)
 
   while precedence(peek(s.src.cursor)) >= level
@@ -5178,10 +5192,12 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
   end
 
   if level === 1
+    // A completed read can choose an arm before the first write.
+    // A write in the condition consumes that permission on both paths.
     if peek(s.src.cursor) === "??"
-      fallback(mut s)
+      fallback(mut s, calls === s.mutatingCalls)
     else if peek(s.src.cursor) === "?"
-      choose(mut s, hint, data)
+      choose(mut s, hint, data, calls === s.mutatingCalls)
     end
   end
 end

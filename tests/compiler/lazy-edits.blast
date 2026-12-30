@@ -1,0 +1,159 @@
+import "std:collections" { queue }
+import "std:perf" { liveObjects, managedBytes }
+
+func advance(mut count: int, amount: int): int
+  count += amount
+
+  return count
+end
+
+func label(mut count: int, amount: int): text
+  const id = advance(mut count, amount)
+
+  return "item " + text(id)
+end
+
+func select(flag: bool, mut n: int): text
+  return flag ? label(mut n, 1) : label(mut n, 7)
+end
+
+func missing(mut count: int): int
+  count += 25
+
+  throw "missing"
+end
+
+func first?(mut count: int)
+  count += 1
+
+  return count === 1
+end
+
+test "false is present and a missing Boolean checks the fallback once" do
+  let count = 0
+  let answers: bool[] = []
+
+  const flags: bool?[] = [false, nil, true, nil]
+
+  for flag of flags
+    const answer = flag ?? first?(mut count)
+
+    mut answers.push(answer)
+  end
+
+  expect(answers).toEqual([false, true, true, false])
+  expect(count).toEqual(2)
+end
+
+test "only the chosen result changes a value" do
+  let counter = 0
+
+  const first = select(true, mut counter)
+  const second = select(false, mut counter)
+  const third = (counter > 0) ? advance(mut counter, -2) : missing(mut counter)
+
+  expect([first, second]).toEqual(["item 1", "item 8"])
+  expect(third).toEqual(6)
+  expect(counter).toEqual(6)
+end
+
+test "a present zero skips the fallback and a missing value consumes one item" do
+  let jobs = queue([8, 12])
+  let observed: int[] = []
+
+  const saved = jobs
+  const overrides: int?[] = [0, nil, 3, nil, nil]
+
+  for value of overrides
+    const next = value ?? mut jobs.dequeue() ?? -1
+
+    mut observed.push(next)
+  end
+
+  expect(observed).toEqual([0, 8, 3, 12, -1])
+  expect(saved.peek()).toEqual(8)
+  expect(jobs.empty?).toEqual(true)
+end
+
+func clear(mut n: int?): int
+  n = nil
+
+  return 3
+end
+
+func check(flag: bool): int[]
+  let n: int? = 6
+
+  if n.nil?
+    throw "expected present input"
+  end
+
+  const value = flag ? clear(mut n) : n + 2
+
+  return [value, n ?? 4]
+end
+
+func lookup(input: int?): int[]
+  let n: int? = 6
+
+  const value = input ?? clear(mut n)
+
+  return [value, n ?? 4]
+end
+
+test "branches begin with separate knowledge of optional values" do
+  expect(check(true)).toEqual([3, 4])
+  expect(check(false)).toEqual([8, 6])
+  expect(lookup(0)).toEqual([0, 6])
+  expect(lookup(nil)).toEqual([3, 4])
+end
+
+func settle(present: int?, mut count: int): int
+  return present ?? missing(mut count)
+end
+
+test "a throwing fallback keeps its edit and skips the assignment" do
+  let count = 1
+  let answer = 2
+
+  answer = settle(7, mut count)
+
+  expect(count).toEqual(1)
+
+  try
+    answer = settle(nil, mut count)
+
+    throw "expected failure"
+  catch error
+    expect(error.message).toEqual("missing")
+  end
+
+  expect(answer).toEqual(7)
+  expect(count).toEqual(26)
+end
+
+func add(mut names: text[], n: int): text
+  mut names.push(text(n))
+
+  return names.last ?? "none"
+end
+
+test "a selected managed result outlives the edit and temporary owners" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do |i|
+    let names = ["first"]
+
+    const saved = names
+    const value = i.even? ? add(mut names, i) : names[0]
+
+    names = []
+
+    expect(value).toEqual(i.even? ? text(i) : "first")
+    expect(saved).toEqual(["first"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
