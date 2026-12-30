@@ -1,8 +1,100 @@
-import "std:http" { Request, Server, html, plain, json, redirect, escapeHTML }
+import "std:http" { Request, Response, Server, html, plain, json, redirect, escapeHTML }
+import "std:perf" { liveObjects, managedBytes }
 
 type Reading
   label: text
   count: int
+end
+
+func post(body: text, media: text = "application/json"): Request
+  return Request(method: "POST", path: "/", query: [], headers: ["content-type": media], body)
+end
+
+func refuse(value: int): Response
+  throw "Handler refused " + text(value)
+end
+
+test "the declared media type and the decoded value are independent" do
+  const input = post(`{"label":"Tea ☕","count":4}`, " Application/JSON ; charset=UTF-8")
+
+  expect(input.json?).toEqual(true)
+
+  const reading: Reading = input.json()
+
+  expect(reading).toEqual(Reading(label: "Tea ☕", count: 4))
+  expect(input.json<JSON>().label.text()).toEqual("Tea ☕")
+  expect(post("{").json?).toEqual(true)
+  expect(post("1", "application/jsonp").json?).toEqual(false)
+  expect(Request(method: "GET", path: "/", query: [], headers: [], body: "").json?).toEqual(false)
+
+  const total = post("[1,2,3]").withJSON do |values: int[]|
+    return json(values.sum)
+  end
+
+  expect(total.status).toEqual(200)
+  expect(total.body).toEqual("6")
+
+  const nullable = post("null").withJSON<int?> do |value|
+    return json({value})
+  end
+
+  expect(nullable.status).toEqual(200)
+  expect(nullable.body).toEqual(`{"value":null}`)
+end
+
+test "only the body decoder can turn a failure into a bad request" do
+  const wrong = post("1", "text/plain")
+  const unsupported = wrong.withJSON(handle: refuse)
+
+  expect(unsupported.status).toEqual(415)
+  expect(unsupported.body).toEqual(`{"error":"expectedJSON"}`)
+
+  let failures: text[] = []
+
+  try
+    print(wrong.json<int>())
+  catch error
+    mut failures.push(error.message)
+  end
+
+  for body of ["", "1x", "true", "null", "[1]"]
+    const result = post(body).withJSON(invalid: "invalidCount", handle: refuse)
+
+    expect(result.status).toEqual(400)
+    expect(result.body).toEqual(`{"error":"invalidCount"}`)
+  end
+
+  try
+    post("42").withJSON(handle: refuse)
+  catch error
+    mut failures.push(error.message)
+  end
+
+  expect(failures).toEqual(["Expected a JSON request body.", "Handler refused 42"])
+end
+
+test "a request releases partial data and decoded values after a response" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  20.times do
+    for tail of [`,{"count":8}`, ""]
+      const input = post(`[{"label":"one","count":1}${tail}]`)
+
+      const result = input.withJSON<Reading[]> do |rows|
+        return json(rows[0])
+      end
+
+      if tail.empty?
+        expect(result.body).toEqual(`{"label":"one","count":1}`)
+      else
+        expect(result.body).toEqual(`{"error":"invalidJSON"}`)
+      end
+    end
+  end
+
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
 end
 
 test "responses keep their status, body and typed encoding separate" do

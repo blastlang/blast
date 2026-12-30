@@ -17,6 +17,7 @@ instrument() {
   source=$(mktemp "$work/input.XXXXXXXX")
   if [ "${3:-}" = test ]; then
     if [ "${4:-}" = files ]; then extra="-DBLAST_DOCUMENTS -lz"; fi
+    if [ "$2" = tests/compiler/http.blast ]; then extra="-DBLAST_HTTP"; fi
     compiler=${BLASTC:-"$PWD/out/blastc"}
     {
       printf '%s\n' '#include "runtime.c"'
@@ -82,7 +83,7 @@ for sanitizer in address thread; do
     tests/compiler/keys.blast tests/compiler/sets.blast tests/compiler/bitsets.blast tests/compiler/unique.blast \
     tests/compiler/table-edits.blast tests/compiler/slices.blast tests/compiler/tally.blast \
     tests/compiler/scan.blast tests/compiler/appends.blast tests/compiler/json-input.blast tests/compiler/decoding.blast \
-    tests/compiler/arguments.blast tests/compiler/workers.blast tests/compiler/settled.blast \
+    tests/compiler/arguments.blast tests/compiler/http.blast tests/compiler/workers.blast tests/compiler/settled.blast \
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/blocks.blast tests/compiler/query-blocks.blast \
     tests/compiler/methods.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
@@ -90,7 +91,7 @@ for sanitizer in address thread; do
     examples/history.blast bench/replay.blast; do
     library=core
     case "$program" in
-      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast|tests/compiler/json-input.blast|tests/compiler/decoding.blast) library=json ;;
+      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast|tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast) library=json ;;
     esac
     instrument "$sanitizer" "$program" test "$library"
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }

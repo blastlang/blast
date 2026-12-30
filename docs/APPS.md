@@ -84,6 +84,26 @@ Use `json({path: request.path, ok: true})` for a small response or `json(order)`
 
 A handler can be a named function or a [closure](SYNTAX.md#functions-as-values). The board passes its store to a closure and reads the current value on each request.
 
+For a JSON endpoint, name the input type once and work with its fields in the block. The [player API](../examples/workspace/apps/player-api/src/main.blast) uses the same pattern with the scoring rules from its CLI.
+
+```blast
+import "std:http" { Request, Response, json }
+
+type Bonus
+  name: text
+  score: int
+  points: int
+end
+
+func preview(request: Request): Response
+  return request.withJSON<Bonus>(invalid: "invalidBonus") do |bonus|
+    return json({name: bonus.name, score: bonus.score + bonus.points})
+  end
+end
+```
+
+The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds. A different or missing media type gives 415 with `{"error":"expectedJSON"}`. Invalid JSON or a type mismatch gives 400 with `{"error":"invalidBonus"}` here. Omit `invalid:` for `"invalidJSON"`. An error thrown by the block propagates to the caller. The server turns an uncaught error into a generic 500.
+
 | Operation | Contract |
 |---|---|
 | `serve(port, handler)` | Accept one request at a time on `127.0.0.1`. Print the bound URL before accepting. |
@@ -91,6 +111,9 @@ A handler can be a named function or a [closure](SYNTAX.md#functions-as-values).
 | `request.method`, `request.path`, `request.query`, `request.body` | Read the method, raw path, decoded query table and UTF-8 body. The path excludes the query. |
 | `request.header("Content-Type")` | Look up an optional header ignoring ASCII case. |
 | `request.form()` | Read a URL-encoded form. Duplicate field names and invalid escapes are errors. |
+| `request.json?` | Check for `application/json` ignoring ASCII case and media type parameters. This does not parse the body. |
+| `request.json<Bonus>()` | Decode the body or throw. A type annotation also works with `const bonus: Bonus = request.json()`. |
+| `request.withJSON<Bonus> do \|bonus\| … end` | Decode the body and return the block's response or a 400 or 415 response. |
 | `plain(text)`, `html(markup)`, `json(value)` | Produce a response with the corresponding media type. Use `escapeHTML` for untrusted text and quoted attribute values inside HTML. |
 | `redirect("/path")` | Return a 303 redirect to a path on this server. |
 | `response.withStatus(404)` | Return a copy with another HTTP status. |

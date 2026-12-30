@@ -1,8 +1,10 @@
+import "std:async" { attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
   httpListen, httpPort, httpAccept, httpHandshake, httpRead, httpWrite, httpClose
 }
 import "std:io" { warn }
+import "std:json" { parseJSON }
 import "std:text" { findText, sliceBytes }
 import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
@@ -18,11 +20,40 @@ export type Request
     return this.headers.get(name.lowerASCII())
   end
 
-  func form(): text[by text]
+  private func mediaType(): text
     const contentType = this.header("Content-Type") ?? ""
-    const media = contentType.split(";")[0].trim().lowerASCII()
 
-    if media !== "application/x-www-form-urlencoded"
+    return contentType.split(";")[0].trim().lowerASCII()
+  end
+
+  func json?
+    return this.mediaType() === "application/json"
+  end
+
+  func json<T: JSONData>(): T
+    if !this.json?
+      throw "Expected a JSON request body."
+    end
+
+    return parseJSON<T>(this.body)
+  end
+
+  func withJSON<T: JSONData>(invalid: text = "invalidJSON", handle: (T) => Response): Response
+    if !this.json?
+      return json({error: "expectedJSON"}).withStatus(415)
+    end
+
+    const decoded = attempt { parseJSON<T>(this.body) }
+
+    return match decoded
+      success(value) => handle(value)
+      failure(error) if error.code === "BLAST_FAILURE" => json({error: invalid}).withStatus(400)
+      failure(error) => throw error
+    end
+  end
+
+  func form(): text[by text]
+    if this.mediaType() !== "application/x-www-form-urlencoded"
       throw "Expected URL-encoded form data."
     end
 

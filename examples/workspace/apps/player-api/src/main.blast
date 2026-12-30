@@ -1,5 +1,4 @@
 import "std:http" { Request, Response, json, serve }
-import "std:json" { parseJSON }
 
 import "workspace:players" { Player }
 
@@ -18,22 +17,13 @@ func preview(request: Request): Response
     return json(Bonus(name: "Nova", score: 100, points: 400))
   end
 
-  const format = request.header("Content-Type") ?? ""
-
-  if format.split(";")[0].trim().lowerASCII() !== "application/json"
-    return json({error: "expectedJSON"}).withStatus(415)
-  end
-
-  try
-    const bonus: Bonus = parseJSON(request.body)
+  return request.withJSON<Bonus>(invalid: "invalidBonus") do |bonus|
     const saved = Player(name: bonus.name, score: bonus.score)
 
     return match saved.award(bonus.points)
       granted(player) => json(player)
       rejected(reason) => json({error: reason}).withStatus(422)
     end
-  catch error when error.code === "BLAST_FAILURE"
-    return json({error: "invalidBonus"}).withStatus(400)
   end
 end
 
