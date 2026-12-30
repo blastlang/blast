@@ -224,8 +224,13 @@ for name in Order.free? Order.costsMoreThan? decision?; do
   done
 done
 
+./blast test --mutate --json tests/compiler/catches.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"accepts?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 for workers in 1 2 3 8 64; do
   BLAST_THREADS=$workers ./blast test tests/compiler/errors.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/catches.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/nested.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/table-edits.blast
 done

@@ -56,6 +56,71 @@ test "a fallback expression and an assignment have separate operators" do
   end
 end
 
+// A JSON key can share its spelling with a block keyword in either
+// a script or a function. Count only actual block delimiters.
+export func fieldName(c: Cursor): bool
+  if token(c).kind !== "name"
+    return false
+  end
+
+  const before = c.pos > 0 ? c.tokens[c.pos - 1].raw : ""
+
+  return before === "." || before === "?." || c.tokens[c.pos + 1].raw === ":"
+end
+
+test "field names can look like block delimiters" do
+  for source of ["if: true", "end: 1", "catch: 0"]
+    expect(fieldName(Cursor(tokens: scan(source, "case"), pos: 0))).toEqual(true)
+  end
+
+  for source of ["row.try", "row?.while"]
+    expect(fieldName(Cursor(tokens: scan(source, "case"), pos: 2))).toEqual(true)
+  end
+
+  for source of ["if ok", "try", "end", ""]
+    expect(fieldName(Cursor(tokens: scan(source, "case"), pos: 0))).toEqual(false)
+  end
+end
+
+// "when" starts a filter only on the header of a named catch. Keep
+// ordinary uses of an identifier named when, including when(...).
+export func catchFilter(tokens: Token[], start: int): bool
+  if start + 3 >= tokens.length || tokens[start].raw !== "catch" ||
+    tokens[start + 1].kind !== "name" || tokens[start + 2].raw !== "when" ||
+    tokens[start + 2].line !== tokens[start].line
+    return false
+  end
+
+  const next = tokens[start + 3]
+  const op = next.raw
+  const marker = tokens[start + 2]
+
+  if (op === "(" || op === "[") && next.offset === marker.offset + marker.raw.byteLength
+    return false
+  end
+
+  return !assignmentOperator(op) && op !== "." && op !== "?." && op !== "<" &&
+    op !== "{" && op !== "do"
+end
+
+test "when is a contextual marker in a catch header" do
+  for source of [
+    "catch error when error.code",
+    "catch e when (valid)",
+    "catch when when !ok",
+    "catch e when [1]"
+  ]
+    expect(catchFilter(scan(source, "case"), 0)).toEqual(true)
+  end
+
+  for source of [
+    "catch", "catch when", "catch error\nwhen = 1", "catch e when(x)",
+    "catch e when = 2", "catch e when.add()", "catch e when[0] = 1", "catch e\nwhen ready"
+  ]
+    expect(catchFilter(scan(source, "case"), 0)).toEqual(false)
+  end
+end
+
 // A newline can end a complete statement. An unfinished expression
 // consumes its next operand before the parser asks for a boundary.
 export func endsStatement(c: Cursor): bool

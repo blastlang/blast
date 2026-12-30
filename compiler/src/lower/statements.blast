@@ -6,7 +6,7 @@ import "../check/optional" { optional }
 import "../check/presence" { common, either, given, replaces?, written }
 import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
-import "../check/symbols" { managed, readType, skipBody }
+import "../check/symbols" { findDecl, managed, readType, skipBody }
 import "../ir/arithmetic" { numeric }
 import "../ir/batches" { Batches, beginBatches, endBatches }
 import "../ir/builder" {
@@ -54,6 +54,7 @@ import "../ir/optional" { replaceLocal, unwrap }
 import "../ir/program" { Instruction, routine }
 import "../ir/ranges" { Walk, prepareRange, rangeBounds, rangeHead, rangePosition, rangeStep }
 import "../ir/tables" { setEntry, writableItems }
+import "../project/modules" { qualify }
 import "../syntax/cursor" {
   advance,
   identifier,
@@ -61,6 +62,7 @@ import "../syntax/cursor" {
   peek,
   token,
   assignmentOperator,
+  catchFilter,
   endsStatement,
   fileDeclaration,
   missingSemicolon
@@ -1352,26 +1354,116 @@ func exitStatement(mut s: State, t: Token)
   s.serial += 1
 end
 
+// Compile every clause into the same protected callback. A failed
+// filter falls through. A failure raised by the filter or body goes
+// straight to finally, never to another clause in this list.
+func catchClauses(mut s: State)
+  const depth = s.locals.length
+
+  let clauses = 0
+
+  while true
+    const at = token(s.src.cursor)
+
+    let guarded = catchFilter(s.src.cursor.tokens, s.src.cursor.pos)
+
+    // A call or indexed update can already follow a binding on this
+    // line. An existing name keeps that meaning with or without space.
+    if guarded
+      const next = s.src.cursor.tokens[s.src.cursor.pos + 3].raw
+
+      if next === "(" || next === "["
+        guarded = local(s, "when") < 0 && findDecl(s.decls, qualify(s.src, "when")) < 0
+      end
+    end
+
+    advance(mut s.src.cursor)
+
+    if token(s.src.cursor).line === at.line
+      const binding = token(s.src.cursor)
+      const name = identifier(s.src.cursor)
+
+      advance(mut s.src.cursor)
+      slot(mut s)
+      bind(mut s, binding, name, "Error", false, false, s.reg)
+      store(mut s, s.reg, "failure")
+    end
+
+    if !guarded
+      block(mut s)
+      restore(mut s, depth)
+
+      if peek(s.src.cursor) === "catch"
+        complain(token(s.src.cursor), "BLAST_TRY A catch without a filter must come last.")
+      end
+
+      if clauses > 0
+        jump(mut s, "handled")
+      end
+
+      break
+    end
+
+    const tag = text(clauses)
+    const filter = token(s.src.cursor)
+
+    clauses += 1
+
+    need(mut s.src.cursor, "when")
+
+    const first = token(s.src.cursor)
+
+    if first.line !== at.line || first.raw === "end" || first.raw === ""
+      complain(filter, "BLAST_TRY Write a Boolean condition after when.")
+    end
+
+    directValue(mut s, "bool")
+    requireType(first, s.result.kind, "bool")
+    headerEnd(mut s, false)
+
+    const proof = s.result.proof
+    const before = s.known
+
+    branchTo(mut s, s.result.code, "handle" + tag, "skipCatch" + tag)
+    mark(mut s, "handle" + tag)
+
+    s.known = given(before, proof, true)
+
+    block(mut s)
+    restore(mut s, depth)
+    jump(mut s, "handled")
+    mark(mut s, "skipCatch" + tag)
+
+    s.known = given(before, proof, false)
+
+    if peek(s.src.cursor) !== "catch"
+      site(mut s, at)
+      perform(mut s, "bl_rethrow", ["frame", s.location, "failure"])
+      unreachable(mut s)
+
+      break
+    end
+  end
+
+  if clauses > 0
+    mark(mut s, "handled")
+  end
+end
+
 func protectedBody(mut s: State, mut h: Handler, at: Token)
   const name = s.prefix + at.raw + "_" + h.tag
 
   let worker = state(s.src, s.decls, name + "_", s.options)
-  let binding = at
 
-  binding.raw = ""
+  beginHandler(mut s, mut worker, at, name)
 
-  advance(mut worker.src.cursor)
-
-  if at.raw === "catch" && token(worker.src.cursor).line === at.line
-    identifier(worker.src.cursor)
-
-    binding = token(worker.src.cursor)
-
+  if at.raw === "catch"
+    catchClauses(mut worker)
+  else
     advance(mut worker.src.cursor)
+    block(mut worker)
   end
 
-  beginHandler(mut s, mut worker, at, name, binding)
-  block(mut worker)
   endHandler(mut s, mut worker, mut h, at)
 end
 
@@ -1408,7 +1500,7 @@ func tryStatement(mut s: State, at: Token)
   end
 
   if peek(s.src.cursor) === "catch" || peek(s.src.cursor) === "finally"
-    complain(token(s.src.cursor), "BLAST_TRY Use one catch before an optional finally.")
+    complain(token(s.src.cursor), "BLAST_TRY Put all catches before a single finally.")
   end
 
   need(mut s.src.cursor, "end")

@@ -6,6 +6,7 @@ import "../project/standard" { builtinImport }
 import "../syntax/cursor" {
   Cursor,
   advance,
+  fieldName,
   fileDeclaration,
   identifier,
   need,
@@ -356,15 +357,13 @@ export func skipBody(mut c: Cursor, probing: bool, matching: bool = false)
   while depth > 0
     const raw = peek(c)
 
-    // An editor query can reach an argument before the enclosing block
-    // has its end. Normal checking still requires every closing token.
+    // A member or argument query can arrive before the closing end.
+    // Normal checking still requires every closing token.
     if probing && raw === ""
       return
     end
 
-    // A JSON field can share its spelling with a block keyword.
-    const field = token(c).kind === "name" &&
-      (last === "." || last === "?." || c.tokens[c.pos + 1].raw === ":")
+    const field = fieldName(c)
 
     if !field && raw === "end"
       if (matches.last ?? 0) === depth
@@ -960,7 +959,7 @@ func collectOne(
   const start = src.cursor.pos
 
   if role === "func"
-    skipBody(mut src.cursor, src.callOffset >= 0)
+    skipBody(mut src.cursor, src.callOffset >= 0 || src.memberOffset >= 0)
   end
 
   mut decls.push(Decl(
@@ -1062,7 +1061,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
   )
     if peek(src.cursor) === "test"
-      collectTest(mut src.cursor, mut decls, src.callOffset >= 0)
+      collectTest(mut src.cursor, mut decls, src.callOffset >= 0 || src.memberOffset >= 0)
 
       continue
     end
@@ -1131,20 +1130,20 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const word = peek(c)
 
     if word === "test" && c.tokens[c.pos + 1].kind === "string"
-      collectTest(mut c, mut decls, src.callOffset >= 0)
+      collectTest(mut c, mut decls, src.callOffset >= 0 || src.memberOffset >= 0)
     else if !main
       complain(
         token(c),
         "BLAST_INITIALIZER Imported modules can only declare constants, types, functions and tests."
       )
     else
-      const block = word === "if" || word === "do" || word === "for" || word === "while" ||
-        startsMatch(c.tokens, c.pos)
+      const block = (word === "if" || word === "do" || word === "for" || word === "while" ||
+        word === "try" || startsMatch(c.tokens, c.pos)) && !fieldName(c)
 
       advance(mut c)
 
       if block
-        skipBody(mut c, src.callOffset >= 0, word === "match")
+        skipBody(mut c, src.callOffset >= 0 || src.memberOffset >= 0, word === "match")
       end
     end
   end

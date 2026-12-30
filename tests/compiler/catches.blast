@@ -1,0 +1,183 @@
+import "std:collections" { set }
+import "std:perf" { liveObjects }
+
+func accepts?(mut visited: text[], code: text, expected: text)
+  mut visited.push(expected)
+
+  return code === expected
+end
+
+export func convert(input: text, mut visited: text[]): int
+  try
+    if input === ""
+      throw "empty"
+    end
+
+    return 42 % int(input)
+  catch problem when accepts?(mut visited, problem.code, "BLAST_INPUT")
+    return -1
+  catch problem when accepts?(mut visited, problem.code, "BLAST_ZERO")
+    return -2
+  catch problem
+    mut visited.push(problem.message)
+
+    return -3
+  finally
+    mut visited.push("close")
+  end
+end
+
+test "only a failure checks the filters and the first match ends the search" do
+  let steps: text[] = []
+
+  const valid = convert("4", mut steps)
+  const invalid = convert("x", mut steps)
+  const zero = convert("0", mut steps)
+  const empty = convert("", mut steps)
+
+  expect([valid, invalid, zero, empty]).toEqual([2, -1, -2, -3])
+
+  expect(steps).toEqual([
+    "close",
+    "BLAST_INPUT", "close",
+    "BLAST_INPUT", "BLAST_ZERO", "close",
+    "BLAST_INPUT", "BLAST_ZERO", "empty", "close"
+  ])
+end
+
+func failAtSource()
+  throw "source"
+end
+
+test "no matching clause preserves the location and runs both cleanups" do
+  let steps: text[] = []
+
+  try
+    try
+      failAtSource()
+    catch error when error.code === "BLAST_ZERO"
+      mut steps.push("wrong")
+    catch error when error.message === "another"
+      mut steps.push("wrong")
+    finally
+      mut steps.push("inner")
+    end
+  catch error
+    expect(error.file).toEqual("catches.blast")
+    expect(error.line).toEqual(49)
+    expect(error.column).toEqual(3)
+    expect(error.code).toEqual("BLAST_FAILURE")
+    expect(error.task).toEqual(nil)
+
+    mut steps.push(error.message)
+  finally
+    mut steps.push("outer")
+  end
+
+  expect(steps).toEqual(["inner", "source", "outer"])
+end
+
+func retry(number: int, mut trace: text[])
+  try
+    throw "first"
+  catch problem when int(problem.message + "1") === number
+    mut trace.push("wrong")
+  catch
+    mut trace.push("wrong")
+  finally
+    mut trace.push("filter")
+  end
+end
+
+func nextFailure(mut trace: text[])
+  try
+    throw "original"
+  catch error when error.message === "original"
+    throw "replacement"
+  catch
+    mut trace.push("wrong")
+  finally
+    mut trace.push("body")
+  end
+end
+
+test "a failure in a filter or a handler cannot reenter the same catches" do
+  const before = liveObjects()
+
+  for i of 0..<128
+    let trace: text[] = []
+
+    try
+      retry(i, mut trace)
+    catch problem
+      mut trace.push(problem.code)
+    end
+
+    try
+      nextFailure(mut trace)
+    catch problem
+      mut trace.push(problem.message)
+    end
+
+    expect(trace).toEqual(["filter", "BLAST_INPUT", "body", "replacement"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "loop transfers leave through finally exactly once" do
+  let seen = set<text>()
+  let trace: text[] = []
+
+  for item of ["a", "a", "b", "b", "c"]
+    try
+      throw item
+    catch error when mut seen.add(error.message)
+      continue
+    catch error when error.message === "b"
+      break
+    catch error
+      mut trace.push("repeat")
+    finally
+      mut trace.push(item)
+    end
+  end
+
+  expect(seen.values()).toEqual(["a", "b"])
+  expect(trace).toEqual(["a", "repeat", "a", "b", "b"])
+end
+
+func label(name: text?): text
+  try
+    throw "missing"
+  catch error when name.nil?
+    return error.message
+  catch
+    return name.upperASCII()
+  end
+end
+
+test "the false path can prove presence in the next clause" do
+  expect(label(nil)).toEqual("missing")
+  expect(label("ok")).toEqual("OK")
+end
+
+async func parse(input: text): int
+  return int(input)
+end
+
+test "worker metadata is still available to a later filter" do
+  let reason = ""
+
+  try
+    const [first, second] = await parallel(parse("1"), parse("bad"))
+
+    reason = text(first + second)
+  catch error when (error.task ?? -1) === 0
+    reason = "first"
+  catch error when (error.task ?? -1) === 1 && error.code === "BLAST_INPUT"
+    reason = "second"
+  end
+
+  expect(reason).toEqual("second")
+end

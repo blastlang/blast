@@ -930,6 +930,28 @@ The [file comparison example](../examples/async.blast) runs two reads together. 
 
 A group joins before returning to the caller. When a handler catches several task failures, the first failure in input order wins. Each error carries a zero-based task position. Siblings can finish their work even if one task fails. Nested groups run locally. See the [recovery tests](../tests/compiler/errors.blast).
 
+### Catching selected errors
+
+Add `when` after the error name to handle just the failures you expect. The first matching clause runs. An optional catch without a filter goes last.
+
+```blast
+func ratio(divisor: text): text
+  try
+    return text(120 / int(divisor))
+  catch error when error.code === "BLAST_INPUT"
+    return "Enter a whole number"
+  catch error when error.code === "BLAST_ZERO"
+    return "Cannot divide by zero"
+  end
+end
+
+printJSON([ratio("4"), ratio("bad"), ratio("0")])
+```
+
+This prints `["30","Enter a whole number","Cannot divide by zero"]`. A filter must return `bool`. Its error name is local to that clause. If no filter matches, Blast propagates the original error with its stack and task index. A new error from a filter or its body goes to the enclosing handler. In every case `finally` still runs once. See the [recovery tests](../tests/compiler/catches.blast) and the [HTTP request reader](../library/http.blast).
+
+Keep `when` and the start of the filter on the catch line. The name `when` remains available in ordinary code. If you already have a function or list named `when`, a call or indexed update after the error name retains its original meaning. Put ordinary statements on the following line for clarity.
+
 ### Collect every result
 
 Use `await parallel.settled(...)` to receive a [typed outcome](../library/README.md#async-results) for every task, including each catchable failure. Use a block for a list, table or range whose length is known at runtime.

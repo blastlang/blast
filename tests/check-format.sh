@@ -11,12 +11,40 @@ mkdir "$work/src"
   cat "$work/mutations" >&2
   exit 1
 }
-for name in oneEdit assignmentOperator fileDeclaration endsStatement startsMatch letter digit pair closesType punctuation question \
+for name in oneEdit assignmentOperator fieldName fileDeclaration catchFilter endsStatement startsMatch letter digit pair closesType punctuation question \
             continuation continues opensBlock assignment specialized textSpelling jsonArray signedArm integerArm; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/mutations"
   done
 done
+
+# Both of these were ordinary statements before filtered catches.
+cat > "$work/call.blast" <<'CALL'
+func when(message: text)
+  print(message)
+end
+
+try
+  throw "call"
+catch e when (e.message)
+end
+CALL
+cat > "$work/index.blast" <<'INDEX'
+let when = [1]
+
+try
+  throw "index"
+catch e when [0] = 2
+end
+
+print(when[0])
+INDEX
+test "$(./blast "$work/call.blast")" = call
+test "$(./blast "$work/index.blast")" = 2
+./blast fmt "$work/call.blast" "$work/index.blast" > "$work/changed"
+./blast fmt --check "$work/call.blast" "$work/index.blast"
+test "$(./blast "$work/call.blast")" = call
+test "$(./blast "$work/index.blast")" = 2
 
 cat > "$work/adjacent.blast" <<'ADJACENT'
 type Box<T>
