@@ -92,13 +92,21 @@ static Word table_index(Word count) {
   return index;
 }
 
-Word bl_table_new(Word keys, Word values) {
+static Word make_table(Word keys, Word values) {
   Word table = bl_new(1, 3);
 
   bl_put(table, 0, bl_new(keys, 0));
-  bl_put(table, 1, bl_new(values, 0));
+  bl_put(table, 1, values);
   bl_put(table, 2, table_index(0));
   return table;
+}
+
+Word bl_table_new(Word keys, Word values) {
+  return make_table(keys, bl_new(values, 0));
+}
+
+Word bl_key_index(Word keys) {
+  return make_table(keys, 0);
 }
 
 Word bl_table_has(Word table, Word key) {
@@ -148,6 +156,39 @@ static void reindex(Word table) {
   for (Word i = 0; i < count; ++i) *probe(table, bl_get(keys, i)) = i + 1;
 }
 
+// A table can grow up to half its bucket count before it needs a new
+// index. Keep spare capacity in the two columns within the same bound.
+static void insert_row(Word table, Word position, Word key, Word item) {
+  Word count = bl_len(bl_get(table, 0)) + 1;
+  Word capacity = bl_len(bl_get(table, 2));
+  bool grow = count > capacity / 2;
+  Word limit = grow ? capacity : capacity / 2;
+  UWord spare = (UWord)((limit < 8 ? 8 : limit) - count);
+
+  append_item(reserve_with_spare(bl_slot(table, 0), 1, spare), key);
+
+  if (bl_get(table, 1)) {
+    append_item(reserve_with_spare(bl_slot(table, 1), 1, spare), item);
+  }
+
+  if (grow) reindex(table);
+  else {
+    Word index = bl_reserve(bl_slot(table, 2), 0);
+
+    bl_put(index, position, count);
+  }
+}
+
+// A private key index belongs to one query for its entire lifetime.
+Word bl_mark_key(Word table, Word key, Word item) {
+  Word *entry = probe(table, key);
+
+  if (*entry) return 0;
+
+  insert_row(table, entry - PTR(bl_data(bl_get(table, 2))), key, item);
+  return 1;
+}
+
 Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
   Word original = *PTR(address);
   Word *entry = probe(original, key);
@@ -162,20 +203,8 @@ Word bl_table_set(SITE, Word address, Word key, Word item, Word literal) {
 
   // A snapshot may detach here. The bucket number stays stable.
   Word position = entry - PTR(bl_data(bl_get(original, 2)));
-  Word table = bl_reserve(address, 0);
 
-  push(HERE, bl_slot(table, 0), key);
-  push(HERE, bl_slot(table, 1), item);
-
-  Word n = bl_len(bl_get(table, 0));
-
-  if (n * 2 > bl_len(bl_get(table, 2))) reindex(table);
-  else {
-    Word index = bl_reserve(bl_slot(table, 2), 0);
-
-    bl_put(index, position, n);
-  }
-
+  insert_row(bl_reserve(address, 0), position, key, item);
   return 0;
 }
 

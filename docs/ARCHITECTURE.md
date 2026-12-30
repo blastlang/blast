@@ -24,7 +24,7 @@ When an enum carries data, slot zero stores the immutable case name. The remaini
 
 The [query checker](../compiler/src/check/queries.blast) recognizes collection blocks and can propose a type-checked rewrite for familiar spellings. The [query emitter](../compiler/src/ir/queries.blast) walks items directly. It derives the output type from the block and emits initialization on a path that also runs for empty inputs. Each `groupBy` list belongs to a private table until the query finishes. A later item with the same key appends to that list. A `flatMap` block releases its temporary list before moving to the next item.
 
-`unique` on a list returns the key column of its private table. A range already contains distinct integers, so it only needs a result list. `uniqueBy` stores projected keys separately and appends the original item on its first occurrence. The [deduplication tests](../tests/compiler/unique.blast) check ordering and the lifetime of the partial result and its index.
+`unique` on a list uses a private index with just a key column and returns that column directly. A range already contains distinct integers, so it only needs a result list. For lists and ranges, `uniqueBy` stores the first item for each projected key and returns the value column. Table queries keep a separate key index so they can preserve each original row's key. The [deduplication tests](../tests/compiler/unique.blast) check ordering, retained storage and cleanup on failure.
 
 `reduce` starts with a typed value in an accumulator slot. A step may return the previous value or one of its children, so the emitter retains the next result before dropping the old one. The [reduction tests](../tests/compiler/reductions.blast) track managed storage across failures and check that scalar steps can walk a range without allocating a list.
 
@@ -138,7 +138,7 @@ A direct `await` is an ordinary call after type checking. There are no detached 
 
 ### Editing a table
 
-A [table](../library/native/tables.h) stores keys and values in insertion order. Its lookup index stores one-based row numbers. Zero marks an empty bucket. Each column may still belong to a snapshot, so a write detaches only the storage it changes. An unchanged value and a missing key on removal leave the storage shared.
+A [table](../library/native/tables.h) stores keys and values in insertion order. Its lookup index stores one-based row numbers. Zero marks an empty bucket. The index doubles when more than half the buckets would be occupied. Beyond the first eight rows, column growth stops at the number of rows the index can hold. Each column may still belong to a snapshot, so a write detaches only the storage it changes. An unchanged value and a missing key on removal leave the storage shared.
 
 The last row was inserted after every other row, even when the index was rebuilt. A lookup for an earlier row can never depend on the last row's bucket. Removing the last row clears just that bucket if the index keeps its size. Removing an earlier row changes subsequent row numbers. The runtime rebuilds in insertion order and reuses an exclusively owned index of the right size. The [table edit tests](../tests/compiler/table-edits.blast) compare the surviving rows with a fresh table and check every lookup through repeated removals and reinsertions.
 
