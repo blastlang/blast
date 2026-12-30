@@ -41,8 +41,6 @@ extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
 extern Word bl_diagnostic(SITE, Word, Word, Word, Word);
 extern Word bl_worker_count(SITE, Word, Word);
 extern Word bl_kind(SITE, Word);
-extern Word bl_split(SITE, Word, Word);
-extern Word bl_replace(SITE, Word, Word, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
 Word bl_drop(Word value);

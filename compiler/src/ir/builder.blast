@@ -451,6 +451,18 @@ export func branchTo(mut s: State, condition: text, yes: text, no: text)
   mut s.body.steps.push(Instruction(op: "branch", args: [condition], target: yes, otherwise: no))
 end
 
+// The current word is a predicate, a length or a nullable result.
+// Keep it available after the guard and report the original call site.
+export func requireNonzero(mut s: State, error: text)
+  const tag = text(s.serial)
+
+  branchTo(mut s, s.reg, "valid" + tag, "invalid" + tag)
+  mark(mut s, "invalid" + tag)
+  effect(mut s, "bl_error", ["frame", s.location, error, "0"])
+  unreachable(mut s)
+  mark(mut s, "valid" + tag)
+end
+
 // Check counts before allocating a result or starting any worker. Only
 // positive integer literals have a canonical operand starting in 1..9.
 export func requirePositive(mut s: State, at: Token, word: text, error: text)
@@ -462,14 +474,8 @@ export func requirePositive(mut s: State, at: Token, word: text, error: text)
     return
   end
 
-  const tag = text(s.serial)
-
   op(mut s, "slt", ["0", word])
-  branchTo(mut s, s.reg, "positive" + tag, "invalidCount" + tag)
-  mark(mut s, "invalidCount" + tag)
-  effect(mut s, "bl_error", ["frame", s.location, error, "0"])
-  unreachable(mut s)
-  mark(mut s, "positive" + tag)
+  requireNonzero(mut s, error)
 end
 
 export func target(s: State, index: int): text

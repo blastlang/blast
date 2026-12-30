@@ -126,6 +126,18 @@ for value in true false; do
   grep -Fq '"name":"immortal?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/roots.json"
 done
 ./blast test tests/compiler/roots.blast
+./blast test tests/compiler/buffer-views.blast
+./blast tests/compiler/buffer-views.blast > "$work/observed"
+printf '%s\n' 'aé' 'ok' 'BLAST_SEPARATOR 10 7' 'BLAST_SEPARATOR 12 7' 'BLAST_UNICODE 14 7' 'BLAST_RANGE 16 7' | cmp - "$work/observed"
+./blast emit tests/compiler/buffer-views.blast > "$work/views"
+grep -Fq 'call bl_split(' "$work/views"
+grep -Fq 'call bl_replace(' "$work/views"
+grep -Fq 'call bl_slice(' "$work/views"
+grep -Fq 'call rt_validUtf8(' "$work/views"
+if grep -Eq 'call rt_(fromText|toText|byteLength|slice|split|replaceAll)\(' "$work/views"; then
+  printf '%s\n' 'A buffer operation still depends on a removed runtime wrapper.' >&2
+  exit 1
+fi
 ./blast tests/compiler/roots.blast > "$work/observed"
 printf '%s\n' '306' 'lap 3 1002 16' | cmp - "$work/observed"
 ./blast emit tests/compiler/roots.blast > "$work/owners"

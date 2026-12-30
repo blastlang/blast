@@ -106,8 +106,6 @@ Word bl_int(SITE, Word text) {
   return negative ? (Word)-value : (Word)value;
 }
 
-Word rt_byteLength(SITE, Word text) { return bl_len(text); }
-
 Word rt_byteAt(SITE, Word text, Word index) {
   if ((UWord)index >= (UWord)bl_len(text)) FAIL(1);
 
@@ -174,18 +172,6 @@ Word rt_findText(SITE, Word text, Word needle, Word start) {
   return p ? p - TEXT(text) : -1;
 }
 
-Word rt_split(SITE, Word text, Word separator) {
-  if (!bl_len(separator)) FAIL(15);
-
-  return bl_split(HERE, text, separator);
-}
-
-Word rt_replaceAll(SITE, Word text, Word pattern, Word replacement) {
-  if (!bl_len(pattern)) FAIL(15);
-
-  return bl_replace(HERE, text, pattern, replacement);
-}
-
 Word rt_codePoint(SITE, Word c) {
   if ((UWord)c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) FAIL(5);
 
@@ -201,16 +187,8 @@ Word rt_codePoint(SITE, Word c) {
   return bl_text(bytes, n);
 }
 
-Word rt_fromText(SITE, Word text) { return bl_keep(text); }
-
 Word rt_validUtf8(SITE, Word input) {
   return valid_utf8((Byte *)TEXT(input), bl_len(input));
-}
-
-Word rt_toText(SITE, Word input) {
-  if (!rt_validUtf8(HERE, input)) FAIL(5);
-
-  return bl_keep(input);
 }
 
 Word rt_findByte(SITE, Word input, Word byte, Word start) {
@@ -220,13 +198,6 @@ Word rt_findByte(SITE, Word input, Word byte, Word start) {
   char *p = memchr(TEXT(input) + start, (int)byte, bl_len(input) - start);
 
   return p ? p - TEXT(input) : -1;
-}
-
-Word rt_slice(SITE, Word input, Word start, Word end) {
-  Word out = bl_slice(input, start, end);
-
-  if (!out) FAIL(52);
-  return out;
 }
 
 Word rt_joinBytes(SITE, Word pieces) {

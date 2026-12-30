@@ -1,0 +1,112 @@
+import "std:bytes" { fromText, pack, slice, toText }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:text" { byteLength, replaceAll, split }
+
+func rejection(i: int): text
+  const value = "item " + text(i)
+
+  try
+    if i % 4 === 0
+      split(value, "")
+    else if i % 4 === 1
+      replaceAll(value, "", toText(fromText(value + "!")))
+    else if i % 4 === 2
+      toText(slice(fromText(value + "é"), byteLength(value), byteLength(value) + 1))
+    else
+      slice(fromText(value + "!"), 1, 0)
+    end
+  catch error
+    return `${error.code} ${error.line} ${error.column}`
+  end
+
+  return "unexpected success"
+end
+
+func retained(s: text): bytes
+  const original = fromText(s)
+
+  let changed = toText(original)
+
+  changed += "!"
+
+  if changed !== s + "!"
+    throw "The edited text lost its suffix."
+  end
+
+  return original
+end
+
+func roundTrip(s: text): text
+  return toText(fromText(toText(fromText(s))))
+end
+
+test "round trips share storage while later writes keep the old bytes" do
+  const input = "a\u0000é" + text(7)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const converted = roundTrip(input)
+  const made = heapAllocs() - before
+  const copied = bufferCopies() - copies
+  const saved = retained(input)
+
+  expect(converted).toEqual("a\u0000é7")
+  expect(made).toEqual(0)
+  expect(copied).toEqual(0)
+  expect(saved).toEqual(pack([97, 0, 195, 169, 55]))
+  expect(toText(slice(saved, 2, 4))).toEqual("é")
+  expect(toText(slice(saved, 3, 3))).toEqual("")
+  expect(toText(slice(saved, 5, 5))).toEqual("")
+  expect(toText(slice(saved, 0, 5))).toEqual(input)
+  expect(split(converted, "\u0000")).toEqual(["a", "é7"])
+  expect(converted.replaceAll(with: "|", pattern: "\u0000")).toEqual("a|é7")
+end
+
+func verifyFailures()
+  const wanted = [
+    "BLAST_SEPARATOR 10 7",
+    "BLAST_SEPARATOR 12 7",
+    "BLAST_UNICODE 14 7",
+    "BLAST_RANGE 16 7"
+  ]
+
+  256.times do |i|
+    const actual = rejection(i)
+
+    if actual !== wanted[i % 4]
+      throw `Unexpected failure at ${i}, got ${actual}.`
+    end
+  end
+end
+
+test "discarded calls still report their source sites and release their live temporaries" do
+  const before = liveObjects()
+  const memory = managedBytes()
+
+  verifyFailures()
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(memory)
+end
+
+test "sibling tasks can unwind and reuse one shared input" do
+  const shared = fromText("x\u0000🚀")
+
+  const replies = await parallel(0..255, limit: 5) do |i|
+    const saved = toText(shared)
+
+    return saved + rejection(i)
+  end
+
+  expect(replies.length).toEqual(256)
+  expect(replies[0]).toEqual("x\u0000🚀BLAST_SEPARATOR 10 7")
+  expect(replies[249]).toEqual("x\u0000🚀BLAST_SEPARATOR 12 7")
+  expect(replies[254]).toEqual("x\u0000🚀BLAST_UNICODE 14 7")
+  expect(replies[255]).toEqual("x\u0000🚀BLAST_RANGE 16 7")
+end
+
+print(roundTrip("aé"))
+print(toText(retained("ok")))
+
+4.times do |i|
+  print(rejection(i))
+end

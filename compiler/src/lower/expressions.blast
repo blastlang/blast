@@ -87,6 +87,7 @@ import "../ir/builder" {
   snapshot,
   requireType,
   requirePositive,
+  requireNonzero,
   site,
   slot,
   invoke,
@@ -723,6 +724,31 @@ func sendCall(
 
   if result === "#number"
     orderedCall(mut s, callee, values)
+  else if callee === "#fromText" || callee === "#toText"
+    if callee === "#toText"
+      invoke(mut s, "rt_validUtf8", inputs)
+      requireNonzero(mut s, "5")
+    end
+
+    // Bytes and text share the same storage. A temporary transfers
+    // its owner and unwind root. A borrowed buffer needs one owner.
+    const buffer = snapshot(mut s, values[0])
+
+    s.result = Value(kind: result, code: buffer.code, owned: true)
+
+    return
+  else if callee === "#byteLength"
+    invoke(mut s, "bl_len", [values[0].code])
+    take(mut s, result, s.reg)
+  else if callee === "#slice"
+    invoke(mut s, "bl_slice", [values[0].code, values[1].code, values[2].code])
+    requireNonzero(mut s, "52")
+    take(mut s, result, s.reg)
+  else if callee === "#split" || callee === "#replaceAll"
+    invoke(mut s, "bl_len", [values[1].code])
+    requireNonzero(mut s, "15")
+    invoke(mut s, callee === "#split" ? "bl_split" : "bl_replace", inputs)
+    take(mut s, result, s.reg)
   else
     const exactDivision = callee === "rt_quotient" && values[0].kind !== "int"
 
