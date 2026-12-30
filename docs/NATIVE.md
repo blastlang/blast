@@ -46,7 +46,7 @@ For a complete local application, try the [project board](../examples/board/src/
 
 Run `./blast bootstrap --check-seed -o out/blastc` in a clean checkout. Blast creates `out/` after the checks pass. Other output directories must already exist. Use a fresh path. The default compiler path rejects symbolic links at `out` and `out/blastc`. Set `BLASTC` to select a trusted alternative.
 
-The [bootstrapper](../bootstrap/native.sh) checks the decompressed [seed](../bootstrap/seed/compiler.c.gz) against its recorded SHA-256. This detects accidental changes. Trust in the initial source and seed still comes from how you obtained them. The bootstrapper compiles the portable C seed with the system toolchain, recompiles the [Blast compiler](../compiler/src/main.blast) and requires three generations to produce matching seed source, compiler objects and core objects. It runs a separate program and checks a rejected program at every generation. `--check-seed` also compares the final generated C with the starting seed.
+The [bootstrapper](../bootstrap/native.sh) checks the four decompressed assembly sources against their [recorded digest](../bootstrap/seed/sha256). This detects accidental changes. Trust in the compiler and seed comes from how you obtained them. The system assembler builds the source for your host. The linker combines it with the platform runtime. Blast then rebuilds its [compiler](../compiler/src/main.blast). Three generations must produce identical host assembly, compiler objects and core objects. Each generation runs an example and rejects a program with a type error. `--check-seed` also compares the assembly for every target against the archived sources.
 
 ## Write a program
 

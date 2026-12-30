@@ -33,7 +33,9 @@ test ! -s "$work/links"
 find . -type f > "$work/files"
 while IFS= read -r file; do
   case "$file" in
-    ./blast|./LICENSE|./bootstrap/seed/compiler.c.gz|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|./library/native/runtime.c|./library/native/*.h|*.sh|*.md|*.toml|*.lock|*.txt) ;;
+    ./bootstrap/seed/darwin-arm64.s.gz|./bootstrap/seed/darwin-x86_64.s.gz) ;;
+    ./bootstrap/seed/linux-aarch64.s.gz|./bootstrap/seed/linux-x86_64.s.gz) ;;
+    ./blast|./LICENSE|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|./library/native/runtime.c|./library/native/*.h|*.sh|*.md|*.toml|*.lock|*.txt) ;;
     *) printf 'Unexpected distribution file %s\n' "$file" >&2; exit 1 ;;
   esac
 done < "$work/files"
@@ -89,6 +91,18 @@ test ! -e out/blastc
 grep -qF 'recorded digest' "$work/error"
 cp "$work/digest" bootstrap/seed/sha256
 test ! -e out
+# Corruption on another platform must fail before any compiler runs.
+for target in darwin-arm64 darwin-x86_64 linux-aarch64 linux-x86_64; do
+  archive="bootstrap/seed/$target.s.gz"
+  mv "$archive" "$work/clean.gz"
+  printf '.text\n' | gzip -n -c > "$archive"
+  result=0
+  native bootstrap -o out/blastc > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -e out
+  grep -qF 'recorded digest' "$work/error"
+  mv "$work/clean.gz" "$archive"
+done
 native bootstrap --json --check-seed -o out/blastc > "$work/report" || {
   cat "$work/report" >&2
   exit 1

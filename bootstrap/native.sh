@@ -1,5 +1,5 @@
 #!/bin/sh
-# The portable seed is generated from the same checked IR as the native compiler.
+# Blast emits assembly for each host. The system assembler starts the first compiler.
 # Keep all temporary products private until the three comparisons succeed.
 set -eu
 umask 077
@@ -48,48 +48,72 @@ cd "$base"
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-bootstrap.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
-compile_seed() {
-  cc -std=c11 -O2 -fno-strict-aliasing -I library/native -x c -c - -o "$2.o" < "$1"
-  cc "$2.o" $blast_link -o "$2"
+machines='darwin-arm64 darwin-x86_64 linux-aarch64 linux-x86_64'
+
+# One identity for the complete set of sources, independent of gzip's
+# compression level and which machine is reading it. Each row names the
+# target so the boundary between two sources is unambiguous.
+seed_digest() {
+  for system in $machines; do
+    digest=$(blast_digest < "$1/$system.s") || return 1
+    printf '%s %s\n' "$system" "$digest"
+  done > "$1/manifest"
+  blast_digest < "$1/manifest"
 }
+
 if [ -z "$from" ] || [ "$check_seed" = yes ]; then
-  gzip -dc bootstrap/seed/compiler.c.gz > "$work/seed.c"
-  actual=$(blast_digest < "$work/seed.c")
+  mkdir "$work/seed"
+  for machine in $machines; do
+    gzip -dc "bootstrap/seed/$machine.s.gz" > "$work/seed/$machine.s"
+  done
+  actual=$(seed_digest "$work/seed")
   expected=$(cat bootstrap/seed/sha256)
   if [ "$expected" != "$actual" ]; then
     printf '%s\n' 'The bootstrap seed does not match its recorded digest.' >&2
     exit 1
   fi
 fi
+
+cc -std=c11 -O2 -fno-strict-aliasing -c library/native/runtime.c -o "$work/runtime.o"
 if [ -z "$from" ]; then
-  compile_seed "$work/seed.c" "$work/stage0"
+  cc -x assembler -c "$work/seed/$blast_host.s" -o "$work/stage0.o"
+  cc "$work/stage0.o" "$work/runtime.o" $blast_link -o "$work/stage0"
   from="$work/stage0"
 fi
 
-# An older seed may generate different instructions for current sources.
-# Use it once to obtain a compiler with the current emitter, then compare
-# the output of three successive compilers built from these same sources.
-render() {
-  BLASTC="$from" ./blast build --emit c compiler/src/main.blast -o "$1" >/dev/null
-}
-cc -std=c11 -O2 -fno-strict-aliasing -c library/native/runtime.c -o "$work/runtime.o"
-build_native() {
-  BLAST_LIBRARY="$base/library" "$from" --driver build info "$work/stage$1" compiler/src/main.blast "" no no obj "$blast_host"
+# Keep the entry point, library selection and build settings identical
+# for assembly and native objects. Neither depends on the host assembler
+# when rendering source for a different target.
+generate() {
+  BLAST_LIBRARY="$base/library" "$from" --driver build info "$1" compiler/src/main.blast "" no no "$3" "$4" > "$1.body"
   library=core
-  if [ -s "$work/stage$1.library" ]; then
-    library=$(cat "$work/stage$1.library")
+  if [ -s "$1.library" ]; then
+    library=$(cat "$1.library")
     case "$library" in json) ;; *) printf '%s\n' 'Unexpected compiler library.' >&2; exit 1 ;; esac
   fi
-  "$from" --core "library/$library.blast" "$work/core$1" obj "$blast_host"
+  "$from" --core "library/$library.blast" "$2" "$3" "$4" > "$2.body"
+}
+
+render() {
+  generate "$1.unit" "$1.core" asm "$2"
+  cat "$1.core.body" "$1.unit.body" > "$1"
+  rm "$1.core.body" "$1.unit.body"
+}
+
+build_native() {
+  generate "$work/stage$1" "$work/core$1" obj "$blast_host"
   cc "$work/stage$1.o" "$work/core$1.o" "$work/runtime.o" $blast_link -o "$work/stage$1"
 }
+
+# An older seed may emit different instructions. Build the current
+# compiler once before checking three consecutive native generations.
 build_native current
 from="$work/stagecurrent"
 for stage in 1 2 3; do
-  render "$work/$stage.c"
+  render "$work/$stage.s" "$blast_host"
   build_native "$stage"
   if [ "$stage" -gt 1 ]; then
-    cmp "$work/1.c" "$work/$stage.c"
+    cmp "$work/1.s" "$work/$stage.s"
     cmp "$work/core1.o" "$work/core$stage.o"
     cmp "$work/stage1.o" "$work/stage$stage.o"
   fi
@@ -107,11 +131,28 @@ for stage in 1 2 3; do
   grep -qF 'Expected int' "$work/error"
 done
 
-if [ "$check_seed" = yes ]; then cmp "$work/seed.c" "$work/3.c"; fi
+# A routine local build uses only the host compiler. A checked or
+# published seed must also reproduce every other supported target.
+if [ "$check_seed" = yes ] || [ -n "$seed_output" ] || [ "$json" = yes ]; then
+  mkdir "$work/generated"
+  for machine in $machines; do
+    source="$work/generated/$machine.s"
+    if [ "$machine" = "$blast_host" ]; then
+      cp "$work/3.s" "$source"
+    else
+      render "$source" "$machine"
+    fi
+    if [ "$check_seed" = yes ]; then cmp "$work/seed/$machine.s" "$source"; fi
+  done
+  generated=$(seed_digest "$work/generated")
+fi
+
 if [ -n "$seed_output" ]; then
   mkdir "$seed_output"
-  gzip -n -9 -c "$work/3.c" > "$seed_output/compiler.c.gz"
-  blast_digest < "$work/3.c" > "$seed_output/sha256"
+  for machine in $machines; do
+    gzip -n -9 -c "$work/generated/$machine.s" > "$seed_output/$machine.s.gz"
+  done
+  printf '%s\n' "$generated" > "$seed_output/sha256"
 fi
 if [ "$local_output" = yes ]; then
   blast_check_local_compiler "$base"
@@ -119,7 +160,7 @@ if [ "$local_output" = yes ]; then
 fi
 if [ -n "$destination" ]; then blast_publish "$from" "$destination" 700; fi
 if [ "$json" = yes ]; then
-  printf '{"schema":1,"ok":true,"stage":"bootstrap","stages":3,"backend":"blast","target":"%s","generatedSha256":"%s","objectSha256":"%s","nativeObjectsMatch":true,"seedSha256":"%s"}\n' "$blast_host" "$(blast_digest < "$work/3.c")" "$(blast_digest < "$work/stage3.o")" "$(blast_digest < "$work/3.c")"
+  printf '{"schema":1,"ok":true,"stage":"bootstrap","stages":3,"backend":"blast","target":"%s","generatedSha256":"%s","objectSha256":"%s","nativeObjectsMatch":true,"seedSha256":"%s"}\n' "$blast_host" "$generated" "$(blast_digest < "$work/stage3.o")" "$generated"
 else
   printf '%s\n' 'Three native compiler generations matched in seed source, compiler objects and core objects. All passed the program and rejection checks.'
   if [ -n "$destination" ]; then printf 'Built %s\n' "$destination"; fi
