@@ -333,7 +333,7 @@ The [word tests](../tests/compiler/words.blast) use powers of two to check each 
 
 The [compiler catalog](../compiler/src/project/builtins.blast) maps public names to parameter types, results and runtime symbols. [Core](core.blast) loads the [text](text.blast), [binary](binary.blast) and [range](range.blast) operations. The driver selects [JSON](json.blast), [structured text](structured.blast) or [documents](files.blast) when the program needs them.
 
-Blast handles [startup](start.blast), [value storage](heap.blast), [ownership](owners.blast) and [numeric operations](math.blast). The [platform runtime](native/runtime.c) supplies [file access](native/files.h), [compression](native/documents.h) and [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
+Blast handles [startup](start.blast), [value storage](heap.blast), [ownership](owners.blast) and [numeric operations](math.blast). [File reads](input.blast) and [snapshots](snapshots.blast) use [descriptor operations](descriptors.blast). The [platform runtime](native/runtime.c) supplies [file metadata](native/files.h), [compression](native/documents.h) and [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
 
 ```sh
 /bin/sh tests/check-core.sh

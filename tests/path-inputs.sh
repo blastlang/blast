@@ -20,3 +20,14 @@ check_keys() {
   if [ -s keys.err ]; then cat keys.err >&2; return 1; fi
   cmp expected-keys actual-keys
 }
+
+check_file_recovery() {
+  dd if=/dev/zero bs=8192 count=1 2>/dev/null | tr '\000' x > full
+  cp full more
+  printf '\000🚀' >> more
+  printf 'a\377' > bad
+  unset BLAST_ABSENT_TEXT
+  BLAST_INVALID_TEXT=$(printf '\377') BLAST_VALID_TEXT=🦊 BLAST_EMPTY_TEXT='' \
+    "$1" 'two words' '🚀' > out 2> errors || { cat out errors >&2; return 1; }
+  test ! -s out && test ! -s errors && test ! -e new || { cat out errors >&2; return 1; }
+}

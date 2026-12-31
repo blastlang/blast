@@ -1,0 +1,31 @@
+import "./system" { systemSymbol, systemCall?, portableSystemCall }
+
+test "thread error access follows the target" do
+  expect(systemSymbol("bl_errno_address", true)).toEqual("__error")
+  expect(systemSymbol("bl_errno_address", false)).toEqual("__errno_location")
+  expect(portableSystemCall("bl_errno_address", [])).toEqual("(W)(intptr_t)&errno")
+
+  for name of ["read", "pread", "write", "writev", "close", "lseek", "strlen", "getenv"]
+    expect(systemCall?(name)).toEqual(true)
+    expect(systemSymbol(name, true)).toEqual(name)
+    expect(systemSymbol(name, false)).toEqual(name)
+  end
+
+  for name of ["readBytes", "rt_readStdin", "bl_read_chunk", "rt_write", "bl_errno", "readdir"]
+    expect(systemCall?(name)).toEqual(false)
+  end
+end
+
+test "positioned reads pass the full offset and ordinary reads pass no offset" do
+  expect(portableSystemCall("pread", ["f", "p", "n", "pos"])).toEqual(
+    "pread((int)f, (void *)(intptr_t)p, (size_t)n, (off_t)pos)"
+  )
+
+  expect(portableSystemCall("read", ["f", "p", "n"])).toEqual(
+    "read((int)f, (void *)(intptr_t)p, (size_t)n)"
+  )
+
+  expect(portableSystemCall("writev", ["f", "p", "n"])).toEqual(
+    "writev((int)f, (const struct iovec *)(intptr_t)p, (int)n)"
+  )
+end

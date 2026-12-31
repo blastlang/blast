@@ -1,0 +1,49 @@
+import "std:io" { fail }
+
+// errno belongs to the calling thread. Resolve its accessor for the
+// selected target, including when the compiler runs on a different OS.
+export func systemSymbol(name: text, darwin: bool): text
+  if name === "bl_errno_address"
+    return darwin ? "__error" : "__errno_location"
+  end
+
+  return name
+end
+
+export func systemCall?(name: text)
+  return match name
+    "bl_errno_address", "strlen", "getenv", "read", "pread", "write", "writev", "lseek", "close" => true
+    _ => false
+  end
+end
+
+// Use the system declarations in an instrumented build. Only the
+// private word operations can request these calls.
+export func portableSystemCall(name: text, inputs: text[]): text
+  if name === "bl_errno_address"
+    return "(W)(intptr_t)&errno"
+  end
+
+  const first = inputs[0]
+
+  if name === "strlen"
+    return `(W)strlen((const char *)(intptr_t)${first})`
+  else if name === "getenv"
+    return `(W)(intptr_t)getenv((const char *)(intptr_t)${first})`
+  else if name === "close"
+    return `close((int)${first})`
+  else if name === "lseek"
+    return `lseek((int)${first}, (off_t)${inputs[1]}, (int)${inputs[2]})`
+  else if name === "writev"
+    return `writev((int)${first}, (const struct iovec *)(intptr_t)${inputs[1]}, (int)${inputs[2]})`
+  else if name === "read" || name === "write" || name === "pread"
+    const data = `(void *)(intptr_t)${inputs[1]}, (size_t)${inputs[2]}`
+    const offset = name === "pread" ? `, (off_t)${inputs[3]}` : ""
+
+    return `${name}((int)${first}, ${data}${offset})`
+  end
+
+  fail("Unknown system operation " + name)
+
+  return ""
+end

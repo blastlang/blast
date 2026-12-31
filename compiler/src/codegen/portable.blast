@@ -6,6 +6,7 @@ import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
 import "../ir/program" { Unit, Routine, Instruction, Data }
 import "../ir/platform" { platformMath? }
 import "./select" { selectInstructions }
+import "./system" { systemCall?, portableSystemCall }
 
 func operand(name: text): text
   if startsWith(name, "&")
@@ -95,7 +96,8 @@ func declarations(unit: Unit): text
     end
 
     for step of fn.steps
-      if step.op === "call" && !memoryFunction?(step.target) && !platformMath?(step.target) &&
+      if step.op === "call" && !systemCall?(step.target) &&
+        !memoryFunction?(step.target) && !platformMath?(step.target) &&
         step.target !== "bl_invoke" && step.target !== "rt_blackBox" && step.target !== "_Exit"
         mut functions.setAt(step.target, step.args.length)
       else if step.op === "runtimeState"
@@ -107,6 +109,7 @@ func declarations(unit: Unit): text
   let out = "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\ntypedef int64_t W;\n"
 
   out += "#include <float.h>\n#include <math.h>\n"
+  out += "#include <errno.h>\n#include <unistd.h>\n#include <sys/uio.h>\n"
   out += "_Static_assert(sizeof(double) == 8 && FLT_RADIX == 2 && DBL_MANT_DIG == 53 && "
   out += "DBL_MAX_EXP == 1024 && DBL_MIN_EXP == -1021, \"Blast requires binary64\");\n"
 
@@ -241,7 +244,9 @@ func statement(step: Instruction): text
       mut inputs.push(operand(input))
     end
 
-    if target === "_Exit"
+    if systemCall?(target)
+      return lhs + portableSystemCall(target, inputs) + ";"
+    else if target === "_Exit"
       return `_Exit((int)${inputs[0]});`
     else if target === "rt_blackBox"
       const write = lhs.empty? ? "" : " " + lhs + "opaque_;"

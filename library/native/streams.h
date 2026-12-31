@@ -21,7 +21,7 @@ static void destroy_stream(Word input) {
 }
 
 Word bl_stream_open(SITE, Word path) {
-  int fd = open_file(HERE, path, false);
+  int fd = (int)bl_checked_open(HERE, path, 0);
   Word input = bl_new(STREAM_LAYOUT, sizeof(FileCursor));
   FileCursor *cursor = file_cursor(input);
 

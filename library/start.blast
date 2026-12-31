@@ -1,8 +1,13 @@
 import "std:bits" { bitAnd }
 import "std:internal" {
   readWord, writeWord, runtimeState, wordBelow, beginTests, callerFailure, workerIndex,
-  terminateProcess
+  terminateProcess, newBuffer, releaseWord, retainWord, nextWord, previousWord,
+  searchOctet, stringSize, environmentValue
 }
+
+import "./buffers" { bl_from_memory }
+import "./slots" { bl_data, bl_len, bl_put }
+import "./validation" { bl_valid_utf8, bl_external_text }
 
 // The launcher passes the flags as one word. Workers only read these
 // settings. Shared memory counters occupy words two through six.
@@ -39,6 +44,48 @@ end
 
 export func bl_source(): int
   return readWord(runtimeState(), sourceId)
+end
+
+export func bl_args(argc: int, argv: int): int
+  const args = newBuffer(1, argc > 0 ? previousWord(argc) : 0)
+
+  let i = 1
+
+  while i < argc
+    const arg = readWord(argv, i)
+    const n = stringSize(arg)
+
+    if !bl_valid_utf8(arg, n)
+      releaseWord(args)
+
+      return callerFailure(5)
+    end
+
+    bl_put(args, previousWord(i), bl_from_memory(arg, n))
+
+    i = nextWord(i)
+  end
+
+  return args
+end
+
+export func rt_envOr(key: int, fallback: int): int
+  const name = bl_data(key)
+  const n = bl_len(key)
+
+  if n === 0 || searchOctet(name, 0, n) !== 0 || searchOctet(name, 61, n) !== 0
+    return callerFailure(22)
+  end
+
+  const value = environmentValue(name)
+
+  if value === 0
+    retainWord(fallback)
+
+    return fallback
+  end
+
+  return bl_external_text(value, stringSize(value))
 end
 
 export func rt_exit(code: int): int

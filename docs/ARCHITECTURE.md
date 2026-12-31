@@ -302,6 +302,10 @@ The [heap routines](../library/heap.blast) check each length before computing th
 
 The [output routines](../library/output.blast) write a text value and its newline together. A short write resumes at the first unsent byte, including a newline left on its own. Printing an integer writes its digits and newline into three stack words. The [output checks](../tests/compiler/output.blast) exercise both signed limits, embedded zeroes and failed writes at the original call site.
 
+The [descriptor routines](../library/descriptors.blast) retry interrupted transfers on the calling thread. [Whole-file reads](../library/input.blast) treat the initial file size as a hint and keep reading until EOF. A chunk read returns after the first successful transfer so that a protocol can answer before its peer closes the pipe.
+
+[Batch reads](../library/snapshots.blast) check paths in order. Each completed buffer belongs to the result before UTF-8 validation, and the index records a path only after validation succeeds. Failure releases the partial result before reporting the original call site. The [recovery test](../tests/runtime/file-recovery.blast) follows duplicate, missing and malformed inputs with valid batches and checks live storage.
+
 The [list runtime](../library/slots.blast) shares the four-word buffer header with the native backends. One unsigned comparison rejects a negative index or a position beyond the last item. Optional lookups return an absent slot. Checked edits validate the position before requesting a unique buffer. Replacing an owned item retains the incoming value before releasing the old one, even when they refer to the same storage.
 
 An integer, Boolean or floating-point list can store a new item without transferring ownership. The [compiler](../compiler/src/lower/statements.blast) reserves a slot before writing it and updates the length last. For one additional item, [Arm64](../compiler/src/codegen/arm.blast) and [x86-64](../compiler/src/codegen/x64.blast) can reuse a buffer after an acquire load confirms sole ownership and the length is below capacity. Shared or full buffers still use the runtime.

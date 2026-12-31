@@ -52,6 +52,10 @@ mkdir "$work/keys"
 instrument address tests/runtime/keys.blast
 (cd "$work/keys" && check_keys "$work/instrumented")
 printf '%s\n' 'Checked 200 path lengths and Unicode names under address sanitizer.'
+mkdir "$work/recovery"
+instrument address tests/runtime/file-recovery.blast
+(cd "$work/recovery" && check_file_recovery "$work/instrumented")
+printf '%s\n' 'Checked recovery after partial file batches under address and undefined behavior sanitizers.'
 for sanitizer in address thread; do
   instrument "$sanitizer" tests/compiler/workers.blast
   BLAST_THREADS=8 "$work/instrumented" 2049 -6 > "$work/actual" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }

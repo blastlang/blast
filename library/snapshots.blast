@@ -1,0 +1,168 @@
+import "std:internal" {
+  callerFailure, newBuffer, nextWord, previousWord, wordSum, wordDifference,
+  retainWord, releaseWord, allocateBytes, allocationFailure, freeBytes, searchBytes, moveBytes,
+  closeDescriptor, seekDescriptor
+}
+
+import "./descriptors" { bl_open_path, bl_checked_open, bl_read_chunk }
+import "./input" { bl_read_input }
+import "./slots" { bl_data, bl_len, bl_get, bl_put }
+import "./tables" { bl_table_index, bl_probe, bl_table_has }
+import "./validation" { bl_valid_utf8 }
+
+export func rt_readRange(path: int, offset: int, count: int): int
+  const fd = bl_checked_open(path, 0)
+  const size = seekDescriptor(fd, 0, 2)
+
+  // Subtract only after proving the start is in range. An empty read
+  // at EOF is valid even though a single byte there would fail.
+  if offset < 0 || offset > size || count < 0 || count > wordDifference(size, offset)
+    closeDescriptor(fd)
+
+    return callerFailure(20)
+  end
+
+  const data = newBuffer(-2, count)
+
+  let pos = 0
+
+  while pos < count
+    const dest = wordSum(bl_data(data), pos)
+    const got = bl_read_chunk(fd, dest, wordDifference(count, pos), wordSum(offset, pos))
+
+    if got <= 0
+      closeDescriptor(fd)
+      releaseWord(data)
+
+      return callerFailure(20)
+    end
+
+    pos = wordSum(pos, got)
+  end
+
+  closeDescriptor(fd)
+
+  return data
+end
+
+// A match can straddle any pair of reads. Keep at most n - 1 bytes
+// and make the next read at least as wide as a long search string.
+export func bl_search_stream(fd: int, needle: int): int
+  const n = bl_len(needle)
+
+  if n === 0
+    return 1
+  end
+
+  const size = n > 65536 ? n : 65536
+  const buffer = allocateBytes(wordSum(size, previousWord(n)))
+
+  if buffer === 0
+    return allocationFailure()
+  end
+
+  let kept = 0
+
+  while true
+    const got = bl_read_chunk(fd, wordSum(buffer, kept), size, -1)
+
+    if got <= 0
+      freeBytes(buffer)
+
+      return got
+    end
+
+    const length = wordSum(kept, got)
+
+    if searchBytes(buffer, length, bl_data(needle), n) !== 0
+      freeBytes(buffer)
+
+      return 1
+    end
+
+    kept = length < n ? length : previousWord(n)
+
+    if kept > 0 && kept < length
+      moveBytes(buffer, wordSum(buffer, wordDifference(length, kept)), kept)
+    end
+  end
+end
+
+export func rt_fileContains(path: int, needle: int): int
+  const fd = bl_checked_open(path, 0)
+  const found = bl_search_stream(fd, needle)
+
+  closeDescriptor(fd)
+
+  return found < 0 ? callerFailure(7) : found
+end
+
+// The table owns every completed read. Install a new buffer before
+// validating it, so one release cleans up the entire partial result.
+// Never publish a row until both the path and its contents are valid.
+export func bl_snapshot(names: int, layout: int): int
+  const n = bl_len(names)
+  const table = newBuffer(1, 3)
+  const values = newBuffer(1, n)
+  const index = bl_table_index(n)
+
+  retainWord(names)
+  bl_put(table, 0, names)
+  bl_put(table, 1, values)
+  bl_put(table, 2, index)
+
+  let i = 0
+
+  while i < n
+    const path = bl_get(names, i)
+    const position = bl_probe(table, path)
+
+    if bl_get(index, position) !== 0
+      releaseWord(table)
+
+      return callerFailure(19)
+    end
+
+    const data = bl_read_input(bl_open_path(path, 0), 1, layout)
+
+    if data === 0
+      releaseWord(table)
+
+      return callerFailure(7)
+    end
+
+    bl_put(values, i, data)
+
+    if layout === -1 && !bl_valid_utf8(bl_data(data), bl_len(data))
+      releaseWord(table)
+
+      return callerFailure(5)
+    end
+
+    i = nextWord(i)
+
+    bl_put(index, position, i)
+  end
+
+  return table
+end
+
+export func rt_loadFiles(names: int): int
+  return bl_snapshot(names, -2)
+end
+
+export func rt_loadTextFiles(names: int): int
+  return bl_snapshot(names, -1)
+end
+
+export func rt_hasFile(files: int, path: int): bool
+  return bl_table_has(files, path)
+end
+
+export func rt_hasTextFile(files: int, path: int): bool
+  return bl_table_has(files, path)
+end
+
+export func bl_file_count(files: int): int
+  return bl_len(bl_get(files, 0))
+end

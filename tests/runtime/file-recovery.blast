@@ -1,0 +1,91 @@
+import "std:fs" { loadFiles, loadTextFiles, readRange, fileContains }
+import "std:io" { readChunk, readText, writeText }
+import "std:perf" { liveObjects, managedBytes }
+import "std:process" { envOr }
+
+func batch(paths: text[], binary: bool): text
+  try
+    if binary
+      return text(loadFiles(paths).length)
+    end
+
+    return text(loadTextFiles(paths).length)
+  catch error
+    if error.file !== "file-recovery.blast" || error.line !== (binary ? 9 : 12)
+      throw error
+    end
+
+    return error.code
+  end
+end
+
+func checkBatch()
+  if batch(["full", "more", "full", "missing"], false) !== "BLAST_FILE_KEY" ||
+    batch(["full", "more", "missing", "full"], true) !== "BLAST_IO" ||
+    batch(["full", "more", "bad", "missing"], false) !== "BLAST_UNICODE" ||
+    batch(["bad", "bad"], true) !== "BLAST_FILE_KEY" ||
+    batch(["full", "more\u0000tail"], false) !== "BLAST_IO" ||
+    batch(["full", "more", "bad"], true) !== "3" ||
+    batch(["full", "more", "./full"], false) !== "3"
+    throw "Expected the first error in path order, followed by a usable snapshot."
+  end
+end
+
+func invalid(which: int): text
+  try
+    if which === 0
+      return envOr("a=b", "no")
+    else if which === 1
+      return envOr("name\u0000tail", "no")
+    else if which === 2
+      return envOr("BLAST_INVALID_TEXT", "no")
+    else if which === 3
+      return text(readChunk(0).length)
+    else if which === 4
+      return text(fileContains("missing", ""))
+    else if which === 5
+      return text(readRange("missing", -1, 2).length)
+    else if which === 6
+      writeText("full", "replacement")
+    else
+      writeText("new\u0000tail", "")
+    end
+  catch error
+    return error.code
+  end
+
+  return "unexpected success"
+end
+
+if args !== ["two words", "🚀"] || envOr("BLAST_VALID_TEXT", "no") !== "🦊" ||
+  envOr("BLAST_EMPTY_TEXT", "no") !== "" || envOr("BLAST_ABSENT_TEXT", "yes") !== "yes"
+  throw "Expected exact argument and environment bytes."
+end
+
+const failures = (0..7).map { |which| invalid(which) }
+
+if failures !== [
+  "BLAST_ENV", "BLAST_ENV", "BLAST_UNICODE", "BLAST_CHUNK",
+  "BLAST_IO", "BLAST_IO", "BLAST_IO", "BLAST_IO"
+]
+  throw toJSON(failures)
+end
+
+const objects = liveObjects()
+const size = managedBytes()
+
+128.times do
+  checkBatch()
+end
+
+if liveObjects() !== objects || managedBytes() !== size
+  throw "Part of a failed file batch is still live."
+end
+
+const prefix = "x".repeat(8192)
+
+if readText("full") !== prefix || readText("more") !== prefix + "\u0000🚀" ||
+  !fileContains("more", "x\u0000🚀") || fileContains("more", "x\u0000π") ||
+  readRange("more", 8192, 5).text() !== "\u0000🚀"
+  throw "A full read or a read past the first buffer changed the file contents."
+end

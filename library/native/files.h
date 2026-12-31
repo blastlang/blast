@@ -1,5 +1,4 @@
 #include <sys/file.h>
-#include <sys/uio.h>
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -29,35 +28,14 @@ Word rt_sha256(SITE, Word input) {
   return out;
 }
 
-Word bl_args(SITE, Word argc, Word argv) {
-  char **v = (char **)(intptr_t)argv;
-  Word result = bl_new(1, argc > 0 ? argc - 1 : 0);
-
-  for (Word i = 1; i < argc; ++i) {
-    bl_put(result, i - 1, bl_external_text(HERE, WORD(v[i]), (Word)strlen(v[i])));
-  }
-
-  return result;
-}
-
-Word rt_envOr(SITE, Word key, Word fallback) {
-  Word n = bl_len(key);
-
-  if (!n || memchr(TEXT(key), 0, n) || memchr(TEXT(key), '=', n)) FAIL(22);
-
-  const char *p = getenv(TEXT(key));
-
-  return p ? bl_external_text(HERE, WORD(p), (Word)strlen(p)) : bl_keep(fallback);
-}
-
 static const char *path_text(SITE, Word path, Word error) {
   if (memchr(TEXT(path), 0, bl_len(path))) FAIL(error);
 
   return TEXT(path);
 }
 
-static int open_file(SITE, Word path, bool output) {
-  const char *p = path_text(HERE, path, output ? 8 : 7);
+Word bl_open_descriptor(Word address, Word output) {
+  const char *p = (const char *)(intptr_t)address;
   int flags = output ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY;
   int fd;
 
@@ -65,184 +43,16 @@ static int open_file(SITE, Word path, bool output) {
     fd = open(p, flags | O_CLOEXEC, 0600);
   } while (fd < 0 && errno == EINTR);
 
-  if (fd < 0) FAIL(output ? 8 : 7);
-
   return fd;
 }
 
+Word bl_regular_size(Word fd) {
+  struct stat st;
+
+  return !fstat((int)fd, &st) && S_ISREG(st.st_mode) ? st.st_size : -1;
+}
+
 static size_t chunk(Word n) { return n > 1073741824 ? 1073741824 : (size_t)n; }
-
-Word bl_write_chunk(Word fd, Word address, Word size, Word newline) {
-  void *data = (void *)(intptr_t)address;
-  struct iovec parts[] = {{data, (size_t)size}, {"\n", 1}};
-  ssize_t sent;
-
-  do {
-    sent = newline ? writev((int)fd, parts, 2) : write((int)fd, data, (size_t)size);
-  } while (sent < 0 && errno == EINTR);
-
-  return sent;
-}
-
-Word rt_writeText(SITE, Word path, Word text) {
-  int fd = open_file(HERE, path, true);
-  bool done = bl_send(fd, text, 0);
-
-  if (close(fd) || !done) FAIL(8);
-
-  return 0;
-}
-
-Word rt_writeBytes(SITE, Word path, Word contents) {
-  return rt_writeText(HERE, path, contents);
-}
-
-static Word read_input(SITE, int fd, bool file, Word layout) {
-  Word data = bl_new(layout, 8192);
-
-  buffer(data)->length = 0;
-
-  for (;;) {
-    Word pos = bl_len(data);
-    Word room = buffer(data)->capacity - pos;
-
-    if (!room) {
-      Word need = 1;
-      struct stat st;
-
-      if (file && pos == 8192 && !fstat(fd, &st) && S_ISREG(st.st_mode) &&
-          st.st_size > pos && st.st_size - pos < 1073741824) {
-        need += st.st_size - pos;
-      }
-
-      bl_reserve(WORD(&data), need);
-      continue;
-    }
-
-    ssize_t got = read(fd, TEXT(data) + pos, chunk(room));
-
-    if (!got) break;
-    if (got < 0 && errno == EINTR) continue;
-
-    if (got < 0) {
-      if (file) close(fd);
-      bl_drop(data);
-      FAIL(7);
-    }
-
-    buffer(data)->length += got;
-  }
-
-  if (file) close(fd);
-
-  TEXT(data)[bl_len(data)] = 0;
-
-  if (layout == -1 && !rt_validUtf8(HERE, data)) {
-    bl_drop(data);
-    FAIL(5);
-  }
-
-  return data;
-}
-
-Word rt_readText(SITE, Word path) { return read_input(HERE, open_file(HERE, path, false), true, -1); }
-Word rt_readBytes(SITE, Word path) { return read_input(HERE, open_file(HERE, path, false), true, -2); }
-Word rt_readStdin(SITE) { return read_input(HERE, 0, false, -1); }
-Word rt_readStdinBytes(SITE) { return read_input(HERE, 0, false, -2); }
-
-// Return after a single successful read. A caller speaking a framed
-// protocol must be able to reply while the input pipe is still open.
-Word rt_readChunk(SITE, Word limit) {
-  if (limit < 1) FAIL(42);
-
-  size_t size = limit < 65536 ? (size_t)limit : 65536;
-  Word data = bl_new(-2, size);
-  ssize_t n;
-
-  do {
-    n = read(0, TEXT(data), size);
-  } while (n < 0 && errno == EINTR);
-
-  if (n < 0) {
-    bl_drop(data);
-    FAIL(7);
-  }
-
-  buffer(data)->length = n;
-  TEXT(data)[n] = 0;
-  return data;
-}
-
-Word rt_readRange(SITE, Word path, Word offset, Word count) {
-  int fd = open_file(HERE, path, false);
-  off_t end = lseek(fd, 0, SEEK_END);
-
-  if (offset < 0 || offset > end || count < 0 || count > end - offset) {
-    close(fd);
-    FAIL(20);
-  }
-
-  Word bytes = bl_new(-2, count);
-
-  for (Word pos = 0; pos < count;) {
-    ssize_t got = pread(fd, TEXT(bytes) + pos, chunk(count - pos), offset + pos);
-
-    if (got < 0 && errno == EINTR) continue;
-
-    if (got <= 0) {
-      close(fd);
-      bl_drop(bytes);
-      FAIL(20);
-    }
-
-    pos += got;
-  }
-
-  close(fd);
-  return bytes;
-}
-
-Word rt_fileContains(SITE, Word path, Word needle) {
-  int fd = open_file(HERE, path, false);
-  Word n = bl_len(needle);
-
-  if (!n) {
-    close(fd);
-    return 1;
-  }
-
-  size_t size = n > 65536 ? (size_t)n : 65536;
-  char *buf = malloc(size + n);
-  size_t kept = 0;
-  bool found = false;
-  bool bad = false;
-
-  if (!buf) bl_no_memory();
-
-  while (!found) {
-    ssize_t got = read(fd, buf + kept, chunk(size));
-
-    if (got < 0 && errno == EINTR) continue;
-
-    if (got <= 0) {
-      bad = got < 0;
-      break;
-    }
-
-    size_t length = kept + got;
-
-    found = memmem(buf, length, TEXT(needle), n) != NULL;
-    kept = length < (size_t)n ? length : (size_t)n - 1;
-    memmove(buf, buf + length - kept, kept);
-  }
-
-  free(buf);
-  close(fd);
-
-  if (bad) FAIL(7);
-
-  return found;
-}
 
 Word rt_pathKind(SITE, Word path) {
   struct stat st;
@@ -385,14 +195,12 @@ Word rt_readTextIfPresent(SITE, Word path) {
 
   if (fd < 0) return 0;
 
-  struct stat st;
-
-  if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+  if (bl_regular_size(fd) < 0) {
     close(fd);
     FAIL(7);
   }
 
-  return read_input(HERE, fd, true, -1);
+  return bl_input(HERE, fd, 1, -1);
 }
 
 // Lock the file we observed, then check the name again. A writer ahead
@@ -482,49 +290,3 @@ Word rt_replaceTextFile(SITE, Word path, Word contents) {
 Word rt_rewriteTextFile(SITE, Word path, Word contents) {
   return replace_file(HERE, path, contents, true);
 }
-
-static Word read_snapshot(SITE, Word names, Word table, Word layout) {
-  Word n = bl_len(names);
-  Word values = bl_get(table, 1);
-
-  for (Word i = 0; i < n; ++i) {
-    Word path = bl_get(names, i);
-    Word *pos = PTR(bl_slot(bl_get(table, 2), bl_probe(table, path)));
-
-    if (*pos) FAIL(19);
-
-    bl_put(values, i, read_input(HERE, open_file(HERE, path, false), true, layout));
-    *pos = i + 1;
-  }
-
-  return 0;
-}
-
-static Word snapshot(SITE, Word names, Word layout) {
-  Word n = bl_len(names);
-  Word table = bl_new(1, 3);
-
-  bl_put(table, 0, bl_keep(names));
-  bl_put(table, 1, bl_new(1, n));
-  bl_put(table, 2, bl_table_index(n));
-
-  if (active_guard) {
-    Word status;
-    Word error = protect(read_snapshot, HERE, names, table, layout, &status);
-
-    if (error) {
-      bl_drop(table);
-      bl_propagate(frame, error);
-    }
-  } else {
-    read_snapshot(HERE, names, table, layout);
-  }
-
-  return table;
-}
-
-Word rt_loadFiles(SITE, Word names) { return snapshot(HERE, names, -2); }
-Word rt_loadTextFiles(SITE, Word names) { return snapshot(HERE, names, -1); }
-Word rt_hasFile(SITE, Word files, Word path) { return bl_table_has(files, path); }
-Word rt_hasTextFile(SITE, Word files, Word path) { return bl_table_has(files, path); }
-Word bl_file_count(SITE, Word files) { return bl_len(bl_get(files, 0)); }

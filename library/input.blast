@@ -1,0 +1,132 @@
+import "std:internal" {
+  callerFailure, nextWord, wordSum, wordDifference, scratchWords,
+  readWord, writeWord, writeOctet, newBuffer, reserveWords, releaseWord,
+  closeDescriptor, regularSize
+}
+
+import "./descriptors" { bl_open_path, bl_checked_open, bl_read_chunk }
+import "./slots" { bl_data, bl_len }
+import "./validation" { bl_valid_utf8 }
+import "./output" { bl_send }
+
+// A regular file can grow or shrink between calls. Consult its size
+// only after the first full read. Leave room for a final EOF probe.
+export func bl_read_input(fd: int, owned: int, layout: int): int
+  if fd < 0
+    return 0
+  end
+
+  const owner = scratchWords(1)
+
+  let data = newBuffer(layout, 8192)
+  let pos = 0
+
+  writeWord(owner, 0, data)
+  writeWord(data, 1, 0)
+
+  while true
+    if pos === readWord(data, 2)
+      let need = 1
+
+      if owned !== 0 && pos === 8192
+        const size = regularSize(fd)
+        const left = wordDifference(size, pos)
+
+        if left > 0 && left < 1073741824
+          need = nextWord(left)
+        end
+      end
+
+      data = reserveWords(owner, need)
+    end
+
+    const room = wordDifference(readWord(data, 2), pos)
+    const got = bl_read_chunk(fd, wordSum(bl_data(data), pos), room, -1)
+
+    if got <= 0
+      if owned !== 0
+        closeDescriptor(fd)
+      end
+
+      if got < 0
+        releaseWord(data)
+
+        return 0
+      end
+
+      writeOctet(bl_data(data), pos, 0)
+
+      return data
+    end
+
+    pos = wordSum(pos, got)
+
+    writeWord(data, 1, pos)
+  end
+end
+
+export func bl_input(fd: int, owned: int, layout: int): int
+  const data = bl_read_input(fd, owned, layout)
+
+  if data === 0
+    return callerFailure(7)
+  end
+
+  if layout === -1 && !bl_valid_utf8(bl_data(data), bl_len(data))
+    releaseWord(data)
+
+    return callerFailure(5)
+  end
+
+  return data
+end
+
+export func rt_readText(path: int): int
+  return bl_input(bl_open_path(path, 0), 1, -1)
+end
+
+export func rt_readBytes(path: int): int
+  return bl_input(bl_open_path(path, 0), 1, -2)
+end
+
+export func rt_readStdin(): int
+  return bl_input(0, 0, -1)
+end
+
+export func rt_readStdinBytes(): int
+  return bl_input(0, 0, -2)
+end
+
+// A framed protocol must be able to reply while the input pipe is
+// still open. Return after one successful read, even a short one.
+export func rt_readChunk(limit: int): int
+  if limit < 1
+    return callerFailure(42)
+  end
+
+  const size = limit < 65536 ? limit : 65536
+  const data = newBuffer(-2, size)
+  const got = bl_read_chunk(0, bl_data(data), size, -1)
+
+  if got < 0
+    releaseWord(data)
+
+    return callerFailure(7)
+  end
+
+  writeWord(data, 1, got)
+  writeOctet(bl_data(data), got, 0)
+
+  return data
+end
+
+export func rt_writeText(path: int, contents: int): int
+  const fd = bl_checked_open(path, 1)
+  const done = bl_send(fd, contents, 0)
+
+  return closeDescriptor(fd) !== 0 || done === 0 ? callerFailure(8) : 0
+end
+
+export func rt_writeBytes(path: int, contents: int): int
+  return rt_writeText(path, contents)
+end

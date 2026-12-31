@@ -1,0 +1,64 @@
+import "std:internal" {
+  callerFailure, read32, scratchWords, writeWord, literalData, searchOctet,
+  errorAddress, openDescriptor, readDescriptor, readAt, writeDescriptor, writeParts
+}
+
+import "./slots" { bl_data, bl_len }
+
+// Both supported systems report an interrupted transfer as EINTR (4).
+// Only inspect the calling thread's errno immediately after a failure.
+const interrupted = 4
+
+export func bl_errno(): int
+  return read32(errorAddress(), 0)
+end
+
+export func bl_open_path(path: int, output: int): int
+  const name = bl_data(path)
+
+  if searchOctet(name, 0, bl_len(path)) !== 0
+    return -1
+  end
+
+  return openDescriptor(name, output)
+end
+
+export func bl_checked_open(path: int, output: int): int
+  const fd = bl_open_path(path, output)
+
+  return fd < 0 ? callerFailure(output === 0 ? 7 : 8) : fd
+end
+
+// A negative offset consumes the next bytes. A nonnegative offset
+// leaves the file position alone, including on a short read.
+export func bl_read_chunk(fd: int, data: int, room: int, offset: int): int
+  const n = room > 1073741824 ? 1073741824 : room
+
+  while true
+    const got = offset < 0 ? readDescriptor(fd, data, n) : readAt(fd, data, n, offset)
+
+    if got >= 0 || bl_errno() !== interrupted
+      return got
+    end
+  end
+end
+
+export func bl_write_chunk(fd: int, data: int, size: int, newline: int): int
+  // The two iovec records each hold one address and one byte count.
+  const parts = scratchWords(4)
+
+  if newline !== 0
+    writeWord(parts, 0, data)
+    writeWord(parts, 1, size)
+    writeWord(parts, 2, literalData("\n"))
+    writeWord(parts, 3, 1)
+  end
+
+  while true
+    const sent = newline === 0 ? writeDescriptor(fd, data, size) : writeParts(fd, parts, 2)
+
+    if sent >= 0 || bl_errno() !== interrupted
+      return sent
+    end
+  end
+end

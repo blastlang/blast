@@ -6,10 +6,13 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-io-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 BLAST_MEMORY_AUDIT=1 ./blast "$@" build tests/runtime/files.blast -o "$work/check"
+BLAST_MEMORY_AUDIT=1 ./blast "$@" build tests/runtime/file-recovery.blast -o "$work/recover"
 BLAST_MEMORY_AUDIT=1 ./blast "$@" build tests/runtime/paths.blast -o "$work/paths"
 BLAST_MEMORY_AUDIT=1 ./blast "$@" build tests/runtime/keys.blast -o "$work/keys"
 BLAST_MEMORY_AUDIT=1 ./blast "$@" build tests/runtime/utf8.blast -o "$work/utf8"
 . ./tests/path-inputs.sh
+mkdir "$work/recovery"
+(cd "$work/recovery" && check_file_recovery "$work/recover")
 mkdir "$work/many"
 (cd "$work/many" && check_keys "$work/keys")
 cd "$work"

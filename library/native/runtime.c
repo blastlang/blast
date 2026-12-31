@@ -43,11 +43,8 @@ extern Word bl_source(void);
 // Implemented in library/slots.blast.
 extern Word bl_data(Word);
 extern Word bl_len(Word);
-extern Word bl_slot(Word, Word);
-extern Word bl_get(Word, Word);
 extern Word bl_put(Word, Word, Word);
 extern Word bl_push(SITE, Word, Word);
-extern Word bl_set_at(SITE, Word, Word, Word);
 
 // Implemented in library/storage.blast.
 extern Word bl_reserve(Word, Word);
@@ -64,13 +61,10 @@ extern Word bl_send(Word, Word, Word);
 
 // Implemented in library/validation.blast.
 extern Word bl_valid_utf8(Word, Word);
-extern Word rt_validUtf8(SITE, Word);
-extern Word bl_external_text(SITE, Word, Word);
 
-// Implemented in library/tables.blast.
-extern Word bl_table_index(Word);
-extern Word bl_probe(Word, Word);
-extern Word bl_table_has(Word, Word);
+// Implemented in library/descriptors.blast and library/input.blast.
+extern Word bl_checked_open(SITE, Word, Word);
+extern Word bl_input(SITE, Word, Word, Word);
 
 // Implemented in library/cancellation.blast.
 extern Word rt_monotonicNanos(SITE);
