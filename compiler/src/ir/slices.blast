@@ -1,7 +1,8 @@
+import "../check/collections" { keyType }
 import "../check/optional" { maybe, payload }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
-  State, Value, invoke, effect, branchTo, mark, unreachable, site, take, drop, requireType
+  State, Value, invoke, effect, op, branchTo, mark, unreachable, site, take, drop, requireType
 }
 import "./ranges" { Walk, rangeBounds }
 
@@ -11,6 +12,38 @@ export func checkIndex(at: Token, kind: text)
   else if kind !== "int" && kind !== "Range"
     requireType(at, kind, "int or Range")
   end
+end
+
+// Unlike a subscript, a count can exceed the available input. Compare
+// before computing offsets, even when the requested count is maxInt.
+export func portion(mut s: State, source: Value, count: text, dropping: bool)
+  if source.kind === "text" || source.kind === "Range"
+    const fn = source.kind === "text" ? "rt_textPart" : "rt_rangePart"
+
+    invoke(mut s, fn, ["frame", s.location, source.code, count, dropping ? "1" : "0"])
+  else
+    const table = keyType(source.kind) !== ""
+
+    if table
+      invoke(mut s, "bl_get", [source.code, "0"])
+      invoke(mut s, "bl_len", [s.reg])
+    else
+      invoke(mut s, "bl_len", [source.code])
+    end
+
+    const size = s.reg
+
+    op(mut s, "ult", [count, size])
+    op(mut s, "select", [s.reg, count, size])
+
+    const first = dropping ? s.reg : "0"
+    const stop = dropping ? size : s.reg
+
+    invoke(mut s, table ? "bl_table_slice" : "bl_slice", [source.code, first, stop])
+  end
+
+  take(mut s, source.kind, s.reg)
+  drop(mut s, source)
 end
 
 // The checked and optional forms share the lookup. An empty sequence

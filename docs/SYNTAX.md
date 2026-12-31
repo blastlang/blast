@@ -116,6 +116,7 @@ printJSON({first, rest})
 For north with value 4 followed by west with value 7, the first result is the north record and `rest` is 7. Both operations use the same reader. If north is missing, `find` reaches the end and `rest` is zero.
 
 - `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
+- [`take(n)`](#taking-and-dropping-items) reads up to `n` items. `drop(n)` skips that many and collects the rest. Both return lists.
 - `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
 - `select`, `map`, `flatMap`, `filterMap`, `groupBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
 
@@ -1252,6 +1253,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.get(i)`, `items[i]` | Read a list, range, text or bytes at one index. A missing position gives `nil` with `get` or raises `BLAST_INDEX` with brackets. |
 | `items.get(1..3)`, `items[1..<4]` | Take a [slice](#slices) of the same type. Both examples select positions 1, 2 and 3. |
 | `items.first`, `items.last` | Optional first or last value for a list, range or text. |
+| `items.take(n)`, `items.drop(n)` | Keep or skip the first `n` items. The count can exceed the number of available items. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
 | `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
 | `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
@@ -1314,6 +1316,25 @@ printJSON(jobs.findKey { |remaining, name| remaining === 0 && name !== "render" 
 This prints `0`, `3`, `"render"` and `"send"`. These searches stop at the first match. A table returns its original key, including an empty string or a negative integer. Use `if const` to work with the result or `??` to supply a fallback.
 
 On a range, `(10..20).indexOf(12)` gives `2` by subtraction after checking the bounds. A matching offset beyond `int` raises `BLAST_OVERFLOW`. On text, `"🌍 fox".indexOf("fox")` gives `2` in Unicode scalars. The empty string matches at position zero. The [search tests](../tests/compiler/search.blast) cover repeated matches, exact Unicode spelling, optional values and errors inside a predicate.
+
+### Taking and dropping items
+
+Use `take` to keep a prefix and `drop` to keep the rest. Both accept a nonnegative integer. An oversized count takes everything or drops everything. A negative count raises `BLAST_RANGE` before any cursor read.
+
+```blast
+const cities = ["Lima", "Quito", "Sucre", "Bogotá"]
+const page = cities.drop(1).take(2)
+
+printJSON(page)
+print("🌍abc".take(2))
+print((20..24).drop(count: 3))
+```
+
+This prints `["Quito","Sucre"]`, `🌍a` and `23..24`. Lists, tables, text, bytes and ranges keep their type. A table keeps the selected keys and values in insertion order. Text counts Unicode scalars and bytes count octets. Range operations work directly on the endpoints, even if the full length would overflow.
+
+On a [cursor](#cursors), `take(0)` makes no reads. After `rows.take(5)`, a shared reader still has its sixth item, if one exists. Each operation finishes before the next one starts. Calling `rows.drop(1)` collects every remaining row into a list. For a large or unbounded source, use `take`, a loop or [batches](#batches) to bound the amount you keep in memory.
+
+The [tests](../tests/compiler/portions.blast) also cover nested edits, missing values and failures during a read.
 
 ### Slices
 

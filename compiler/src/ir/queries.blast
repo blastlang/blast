@@ -110,13 +110,23 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   end
 
   if !range
-    store(mut s, q.index, cursor.empty? ? "0" : "-1")
+    store(mut s, q.index, q.name === "drop" ? q.size : (cursor.empty? ? "0" : "-1"))
   end
 
   jump(mut s, "beginQuery" + q.tag)
   mark(mut s, "query" + q.tag)
 
   if cursor !== ""
+    if q.name === "take"
+      // Test the length before calling next so a shared reader stays at
+      // the first unread item, even when the requested count is zero.
+      op(mut s, "load", [q.result])
+      invoke(mut s, "bl_len", [s.reg])
+      op(mut s, "ult", [s.reg, q.size])
+      branchTo(mut s, s.reg, "read" + q.tag, "doneQuery" + q.tag)
+      mark(mut s, "read" + q.tag)
+    end
+
     nextItem(mut s, q.at, cursor, q.method)
     branchTo(mut s, s.result.code, "inspect" + q.tag, "doneQuery" + q.tag)
     mark(mut s, "inspect" + q.tag)
@@ -124,6 +134,20 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
     const item = bindPayload(mut s, q.at, "#queryItem" + q.tag, false)
 
     q.item = item
+
+    if q.name === "drop"
+      op(mut s, "load", [q.index])
+
+      const left = s.reg
+
+      branchTo(mut s, left, "skip" + q.tag, "collect" + q.tag)
+      mark(mut s, "skip" + q.tag)
+      op(mut s, "sub", [left, "1"])
+      store(mut s, q.index, s.reg)
+      releaseTo(mut s, q.depth)
+      jump(mut s, "query" + q.tag)
+      mark(mut s, "collect" + q.tag)
+    end
 
     if position || q.name === "findIndex"
       advancePosition(mut s, q.at, q.index)
@@ -517,6 +541,11 @@ func initialize(mut s: State, q: Query, kind: text)
   if const initial = q.initial
     keep(mut s, initial)
     store(mut s, q.result, initial.code)
+  else if q.name === "take"
+    op(mut s, "ult", [q.size, "8"])
+    op(mut s, "select", [s.reg, q.size, "8"])
+    invoke(mut s, "bl_map_range", [managed(q.input) ? "1" : "0", "0", s.reg, "0"])
+    store(mut s, q.result, s.reg)
   else if q.name === "map" && q.source.kind === "Range"
     const layout = managed(element(kind)) ? "1" : "0"
 
@@ -593,7 +622,7 @@ export func closeQuery(mut s: State, q: Query)
     kind = item.kind
 
     appendList(mut s, q, item)
-  else if q.name === "map" || q.name === "mapValues"
+  else if q.name === "map" || q.name === "mapValues" || q.name === "take" || q.name === "drop"
     if item.kind === "nil" || item.kind === "void"
       complain(
         q.at,
@@ -609,7 +638,12 @@ export func closeQuery(mut s: State, q: Query)
 
     keep(mut s, item)
 
-    if q.method >= 0
+    if q.name === "take"
+      op(mut s, "load", [q.result])
+      invoke(mut s, "bl_len", [s.reg])
+      invoke(mut s, "bl_map_reserve", [q.result, s.reg, q.size, "0"])
+      appendReserved(mut s, s.reg, item.code)
+    else if q.method >= 0
       invoke(mut s, "bl_reserve", [q.result, "1"])
       appendReserved(mut s, s.reg, item.code)
     else if q.size === ""

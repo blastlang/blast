@@ -30,6 +30,7 @@ for name in 'ready?' 'second?'; do
   done
 done
 ./blast test tests/compiler/slices.blast
+./blast test tests/compiler/portions.blast
 ./blast test --mutate --json library/range_tests.blast > "$work/offsets.json"
 for name in rt_rangeEmpty rt_rangeContains validOffset; do
   for value in true false; do

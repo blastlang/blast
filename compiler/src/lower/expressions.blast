@@ -77,7 +77,7 @@ import "../ir/ordering" { compareWords, orderedCall }
 import "../ir/patterns" { literalCase }
 import "../ir/platform" { checkedEntry?, rawEntry? }
 import "../ir/word_ops" { wordOperation }
-import "../ir/slices" { checkIndex, requireIndex, slice }
+import "../ir/slices" { checkIndex, portion, requireIndex, slice }
 import "../ir/records" { defaultValue, required, scalar }
 import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
@@ -4086,6 +4086,45 @@ func lazyMember(mut s: State, base: Value)
   drop(mut s, base)
 end
 
+func countedPart(mut s: State, base: Value, name: Token, shape: text, cursor: int)
+  advance(mut s.src.cursor)
+  advance(mut s.src.cursor)
+
+  if requested(s.src)
+    throw toJSON({call: provided(name.raw, ["int"], ["count"], typeName(shape))})
+  end
+
+  singleInput(mut s, name, "count")
+
+  if peek(s.src.cursor) === ")"
+    complain(name, "BLAST_QUERY Give " + name.raw + " a nonnegative item count.")
+  end
+
+  expression(mut s, 1, "int")
+  requireType(name, s.result.kind, "int")
+  need(mut s.src.cursor, ")")
+
+  const count = s.result.code
+
+  site(mut s, name)
+  instruction(mut s, "sge", [count, "0"])
+  requireNonzero(mut s, s.reg, "56")
+
+  if cursor < 0
+    portion(mut s, base, count, name.raw === "drop")
+
+    return
+  end
+
+  let q = queryState(name.raw, text(s.serial), base, name, cursor, shape)
+
+  s.serial += 1
+  q.size = count
+
+  openQuery(mut s, mut q, false)
+  closeQuery(mut s, q)
+end
+
 func member(mut s: State, hint: text, chained: bool)
   const base = s.result
   const t = token(s.src.cursor)
@@ -4145,6 +4184,17 @@ func member(mut s: State, hint: text, chained: bool)
           return
         end
       end
+    end
+  end
+
+  if t.raw !== "[" &&
+    (collection || cursor >= 0 || base.kind === "text" || base.kind === "bytes")
+    const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+    if name.raw === "take" || name.raw === "drop"
+      countedPart(mut s, base, name, shape, cursor)
+
+      return
     end
   end
 

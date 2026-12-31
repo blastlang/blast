@@ -1,0 +1,216 @@
+import "std:bytes" { fromText, pack }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Steps<T>
+  values: T[]
+  stop: int = -1
+  index: int = 0
+
+  mut func next(): T?
+    if this.index === this.stop
+      throw "Unexpected read"
+    end
+
+    const result = this.values.get(this.index)
+
+    this.index += 1
+
+    return result
+  end
+end
+
+type Entry
+  name: text
+  scores: int[]
+end
+
+type Custom
+  take: int
+
+  func next(): text?
+    return nil
+  end
+
+  func drop(count: text): text
+    return count
+  end
+end
+
+func head<T>(items: T[], count: int): T[]
+  return items.take(count)
+end
+
+func rest<K: Key, T>(items: T[by K], count: int): T[by K]
+  return items.drop(count)
+end
+
+test "counts stop at the end and preserve optional items and declared methods" do
+  const flags: bool?[] = [nil, false, true, nil]
+  const empty: bool?[] = []
+  const high = 9223372036854775807
+  const custom = Custom(take: 17)
+
+  expect(head(flags, 0)).toEqual(empty)
+  expect(head(flags, 2)).toEqual([nil, false])
+  expect(flags.drop(1).take(count: 2)).toEqual([false, true])
+  expect(flags.drop(0)).toEqual(flags)
+  expect(flags.take(high)).toEqual(flags)
+  expect(flags.drop(high)).toEqual(empty)
+  expect(empty.take(5)).toEqual(empty)
+  expect(empty.drop(5)).toEqual(empty)
+  expect(custom.take).toEqual(17)
+  expect(custom.drop("word")).toEqual("word")
+end
+
+test "text positions are scalars and a byte count can split them" do
+  const word = "a🌍e\u0301!"
+  const data = fromText(word)
+  const high = 9223372036854775807
+
+  expect(word.take(2)).toEqual("a🌍")
+  expect(word.drop(2).take(1)).toEqual("e")
+  expect(word.take(4).drop(3)).toEqual("\u0301")
+  expect(word.drop(high)).toEqual("")
+  expect(word.take(high)).toEqual(word)
+  expect(data.take(2)).toEqual(pack([97, 240]))
+  expect(data.drop(2).take(3)).toEqual(pack([159, 140, 141]))
+  expect(data.drop(high)).toEqual(pack([]))
+  expect(data.take(high)).toEqual(data)
+
+  const repeated = "🌍a".repeat(97)
+
+  expect(repeated.take(131)).toEqual("🌍a".repeat(65) + "🌍")
+  expect(repeated.drop(131)).toEqual("a" + "🌍a".repeat(31))
+end
+
+test "range endpoints fit even if the number of items cannot" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const all = low..high
+  const last = high - 1..high
+
+  expect(all.take(high)).toEqual(low ..< -1)
+  expect(all.drop(high)).toEqual(-1..high)
+  expect(all.drop(high).drop(high)).toEqual(high - 1..high)
+  expect(all.take(0).empty?).toEqual(true)
+  expect(all.drop(0)).toEqual(all)
+  expect(last.take(1)).toEqual(high - 1..<high)
+  expect(last.take(high)).toEqual(last)
+  expect(last.drop(1)).toEqual(high..high)
+  expect(last.drop(2).empty?).toEqual(true)
+  expect((41..10).take(1).empty?).toEqual(true)
+  expect((41..10).drop(0)).toEqual(41..10)
+  expect((11..<14).drop(1)).toEqual(12..<14)
+end
+
+test "ordered tables keep their selected keys, independent columns and lookup index" do
+  const initial = ["z": [4, 5], "b": [8], "a": [1], "d": [7]]
+  const zero = initial.take(0)
+
+  let page = rest(initial, 1).take(2)
+  let full = initial.drop(0)
+
+  expect(page.keys()).toEqual(["b", "a"])
+  expect(page["b"]).toEqual([8])
+  expect(page.has?("z")).toEqual(false)
+  expect(zero.empty?).toEqual(true)
+  expect(zero.has?("z")).toEqual(false)
+
+  mut page["b"].push(19)
+  mut page.remove("a")
+  mut page.setAt("end", [6, 7])
+  mut full.setAt("d", [11])
+
+  expect(page.keys()).toEqual(["b", "end"])
+  expect(page["b"]).toEqual([8, 19])
+  expect(full["d"]).toEqual([11])
+  expect(initial["b"]).toEqual([8])
+  expect(initial["d"]).toEqual([7])
+  expect(initial["a"]).toEqual([1])
+
+  const lots = (0..<513).groupBy { |i| 1024 - i }
+  const middle = lots.drop(181).take(259)
+
+  expect(middle.length).toEqual(259)
+
+  for i of 0..<513
+    const key = 1024 - i
+
+    expect(middle.has?(key)).toEqual(i >= 181 && i < 440)
+
+    if i >= 181 && i < 440
+      expect(middle[key]).toEqual([i])
+    end
+  end
+end
+
+test "a shared full prefix can detach at the first edit" do
+  const items = [Entry(name: "go", scores: [2]), Entry(name: "rest", scores: [5])]
+  const before = heapAllocs()
+
+  let copy = items.take(10)
+
+  expect(heapAllocs() - before).toEqual(0)
+
+  mut copy[0].scores.push(3)
+
+  expect(items[0].scores).toEqual([2])
+  expect(copy[0].scores).toEqual([2, 3])
+end
+
+test "a cursor does not read past the requested prefix" do
+  const noRead = Steps(values: [false], stop: 0)
+  const guarded = Steps(values: ["", "b", "unread"], stop: 2)
+  const flags = Steps(values: [false, true, false])
+  const high = 9223372036854775807
+
+  expect(noRead.take(0).length).toEqual(0)
+  expect(guarded.take(2)).toEqual(["", "b"])
+  expect(guarded.index).toEqual(0)
+  expect(flags.take(high)).toEqual([false, true, false])
+  expect(flags.drop(0)).toEqual([false, true, false])
+  expect(flags.drop(1)).toEqual([true, false])
+  expect(flags.drop(high).empty?).toEqual(true)
+end
+
+func failure(count: int, mode: int): text
+  const items = (0..<17).map { |i| Entry(name: text(i), scores: [i]) }
+  const source = Steps(values: items, stop: 12)
+
+  try
+    if mode === 0
+      return text(source.take(count).length)
+    else if mode === 1
+      return text(source.drop(count).length)
+    else if mode === 2
+      return text(items.take(count).length)
+    else if mode === 3
+      return text(items.drop(count).length)
+    else if mode === 4
+      return "input".take(count)
+    else if mode === 5
+      return text((1..10).drop(count))
+    end
+
+    return text(["a": 3].take(count).length)
+  catch error
+    return error.message === "Unexpected read" ? "reader" : error.code
+  end
+end
+
+test "negative counts fail before reading and partial results unwind" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  for mode of 0..6
+    expect(failure(-1, mode)).toEqual("BLAST_RANGE")
+    expect(failure(-9223372036854775808, mode)).toEqual("BLAST_RANGE")
+  end
+
+  expect(failure(12, 0)).toEqual("12")
+  expect(failure(13, 0)).toEqual("reader")
+  expect(failure(7, 1)).toEqual("reader")
+  expect(failure(20, 1)).toEqual("reader")
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -165,6 +165,9 @@ check '{"sensor":"💡","value":0}
 {"sensor":"ok","value":-1}' typed readings
 printf '\n{"sensor":"late","value":"oops"}\n' >> readings
 check '💡' first readings
+check '[]
+[0]
+[-1]' prefix readings
 if [ "$#" = 0 ]; then
   ./first-match readings ok > actual
   printf '%s\n' '{"sensor":"ok","value":-1,"note":null}' | cmp - actual
