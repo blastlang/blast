@@ -139,7 +139,7 @@ end
 
 This prints 3, 1 and 2. Write `if !mut seen.add(id)` to print the repeats instead. In `while advance(mut cursor)`, the call runs once per check, including the last check that returns `false`.
 
-Keep the call first. Parentheses and `!` are fine. A function with no mutable parameters can also take that call as its first argument. A [later argument](../tests/ui/borrow/condition-input.blast) or the [right side of a short-circuit operator](../tests/ui/borrow/condition-twice.blast) needs a separate step. Replacing an optional value [clears the earlier presence check](../tests/ui/presence/condition-changed.blast). See the [condition tests](../tests/compiler/conditions.blast).
+Put the call at the start of the condition or of an argument to a read-only function. Parentheses and `!` are fine. A [second write](../tests/ui/borrow/condition-input.blast) or the [right side of a short-circuit operator](../tests/ui/borrow/condition-twice.blast) needs a separate step. Replacing an optional value [clears the earlier presence check](../tests/ui/presence/condition-changed.blast). See the [condition tests](../tests/compiler/conditions.blast).
 
 ## Named arguments and defaults
 
@@ -448,7 +448,25 @@ print(mut jobs.dequeue() ?? "idle")
 print(mut jobs.dequeue() ?? "idle")
 ```
 
-This prints `review`, `publish`, then `idle`. A [leading call](../tests/compiler/first-input.blast) finishes before the next argument runs. The outer function must have no mutable parameters. A method already has a first argument, its receiver.
+This prints `review`, `publish`, then `idle`. One argument to a function with no mutable parameters can start with an edit. Earlier arguments keep the values they read. Later ones see the change.
+
+```blast
+func advance(mut n: int): int
+  n += 1
+
+  return n
+end
+
+func record(before: int, current: int, after: int)
+  printJSON({before, current, after})
+end
+
+let n = 7
+
+record(n, advance(mut n), n)
+```
+
+This prints `{"before":7,"current":8,"after":8}`. [Named arguments](../tests/compiler/first-input.blast) also run in written order. Keep an edit separate when the [outer call takes a mutable argument](../tests/ui/borrow/input-outer-write.blast) or [already has a receiver](../tests/ui/borrow/input-receiver.blast). In a [test](TESTING.md#check-an-edit), `expect` can take the edit directly.
 
 Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). After a read-only test, either result of `? :` or the fallback of `??` may start with a mutating call. Only the selected path runs.
 

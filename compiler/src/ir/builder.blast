@@ -372,6 +372,37 @@ export func snapshot(mut s: State, x: Value): Value
   return produced(x.kind, x.code)
 end
 
+// A later argument can replace storage borrowed by an earlier one.
+// Once lowering confirms a write, move only the retains and their unwind
+// roots ahead of that input, including any conditional path into it.
+export func preserveInputs(mut s: State, mut values: Value[], start: int)
+  const stop = s.body.steps.length
+
+  for i in values
+    if values[i].kind !== "" && !values[i].owned && managed(values[i].kind)
+      const pinned = snapshot(mut s, values[i])
+
+      mut values.setAt(i, pinned)
+    end
+  end
+
+  const endAt = s.body.steps.length
+
+  if endAt === stop
+    return
+  end
+
+  const retains = s.body.steps[stop..<endAt]
+
+  for (let i = stop - 1; i >= start; i -= 1)
+    mut s.body.steps.setAt(i + retains.length, s.body.steps[i])
+  end
+
+  for step, i of retains
+    mut s.body.steps.setAt(start + i, step)
+  end
+end
+
 export func drop(mut s: State, x: Value)
   if x.owned
     forget(mut s, x.code)

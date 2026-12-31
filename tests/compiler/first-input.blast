@@ -142,6 +142,156 @@ test "an error skips later arguments and preserves the completed edit" do
   expect(result).toEqual([9, 10])
 end
 
+type Label
+  value: text
+end
+
+func swapLabels(mut values: Label[], id: int): text
+  const old = values[0].value
+
+  values = [Label(value: "new" + text(id))]
+
+  return old + "!"
+end
+
+func join(first: text, middle: text, last: text = "last"): text
+  return first + "/" + middle + "/" + last
+end
+
+func triple<T>(a: T, b: T, c: T): T[]
+  return [a, b, c]
+end
+
+func accept(enabled: bool, added: bool): bool
+  return enabled && added
+end
+
+func replace(mut items: text[], next: text): text[]
+  items = [next]
+
+  return items
+end
+
+func interrupted(mut items: text[]): text
+  items = ["changed"]
+
+  throw "updated"
+end
+
+test "the actual expression of an assertion accepts one edit" do
+  let pending = queue(["review", "publish"])
+  let count = 0
+
+  expect(mut pending.dequeue()).toEqual("review")
+  expect(mut pending.dequeue()).toEqual("publish")
+  expect(mut pending.dequeue()).toEqual(nil)
+  expect(step(mut count)).toEqual(1)
+  expect(pair(count, step(mut count))).toEqual([1, 2])
+  expect(count).toEqual(2)
+end
+
+test "a later edit sees earlier reads in written order, including named arguments" do
+  let count = 3
+  let seen = set<int>()
+  let unique: int[] = []
+
+  const reversed = pair(second: count, first: step(mut count))
+
+  for n of [3, 1, 3, 2, 1]
+    if accept(n > 0, (mut seen.add(n)))
+      mut unique.push(n)
+    end
+  end
+
+  expect(reversed).toEqual([4, 3])
+  expect(unique).toEqual([3, 1, 2])
+  expect(accept(false, mut seen.add(9))).toEqual(false)
+  expect(seen.values()).toEqual([3, 1, 2, 9])
+end
+
+test "earlier managed values survive replacement of their only owner" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<100
+    let data = [Label(value: "old" + text(i))]
+
+    const result = join(data[0].value, swapLabels(mut data, i), data[0].value)
+
+    const reordered = join(
+      last: data[0].value,
+      middle: swapLabels(mut data, i + 1),
+      first: data[0].value
+    )
+
+    expect(result).toEqual(`old${i}/old${i}!/new${i}`)
+    expect(reordered).toEqual(`new${i + 1}/new${i}!/new${i}`)
+
+    let values = ["first" + text(i)]
+
+    const lists = triple(values, replace(mut values, "other"), values)
+
+    expect(lists).toEqual([["first" + text(i)], ["other"], ["other"]])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "nested wrappers and a conditional edit retain previous inputs on every path" do
+  for enabled of [true, false]
+    let data = [Label(value: "old" + text(8))]
+
+    const result = join(
+      data[0].value,
+      join(data[0].value, enabled ? swapLabels(mut data, 9) : "kept"),
+      data[0].value
+    )
+
+    expect(result).toEqual(enabled ? "old8/old8/old8!/last/new9" : "old8/old8/kept/last/old8")
+  end
+end
+
+test "unwinding an edited input releases snapshots and skips later arguments" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<96
+    let values = ["current" + text(i)]
+    let output = "before"
+
+    try
+      output = join(values[0], interrupted(mut values), text(later()))
+    catch error
+      expect(error.message).toEqual("updated")
+    end
+
+    expect(values).toEqual(["changed"])
+    expect(output).toEqual("before")
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func clear(mut note: text?): text
+  note = nil
+
+  return "cleared"
+end
+
+test "clearing an optional preserves a captured payload and changes the final read" do
+  let note: text? = "old" + text(4)
+
+  if note.present?
+    expect(join(note, clear(mut note), note ?? "missing")).toEqual("old4/cleared/missing")
+  else
+    throw "missing note"
+  end
+
+  expect(note.nil?).toEqual(true)
+end
+
 let c = Counter(count: 0)
 
 print(mut c.next())

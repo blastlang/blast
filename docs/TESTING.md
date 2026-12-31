@@ -22,6 +22,23 @@ end
 
 Run `./blast test --mutate ship.blast`. The second test catches a function that always returns `true`. The first catches one that always returns `false`. A function that accepts zero can still pass both. The [dispatch example](../examples/dispatch.blast) adds that missing case.
 
+## Check an edit
+
+`expect` can call a method that changes its receiver or a function with a `mut` argument. The [expected value](../tests/ui/borrow/assertion-expected.blast) stays read-only.
+
+```blast
+import "std:collections" { queue }
+
+test "the first job leaves the queue" do
+  let jobs = queue(["review"])
+
+  expect(mut jobs.dequeue()).toEqual("review")
+  expect(mut jobs.dequeue()).toEqual(nil)
+end
+```
+
+The second check catches a queue that returned the first job without removing it. For a call with several arguments, see the [evaluation order](SYNTAX.md#records-and-methods).
+
 ## Run the examples
 
 ```sh

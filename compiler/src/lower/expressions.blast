@@ -98,6 +98,7 @@ import "../ir/builder" {
   restore,
   value,
   snapshot,
+  preserveInputs,
   requireType,
   requirePositive,
   requireNonzero,
@@ -473,6 +474,9 @@ func callInputs(
     throw toJSON({call})
   end
 
+  const calls = s.mutatingCalls
+  const acceptsWrite = s.mutableDepth === s.depth && receiver.kind.empty? && !modes.contains?(true)
+
   let writes: text[] = []
   let number = ""
 
@@ -524,10 +528,8 @@ func callInputs(
     const at = token(s.src.cursor)
     const labelled = at.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
     const checkAt = labelled ? at : t
-
-    // Only the first argument written can finish a mutation before
-    // another input is borrowed. A receiver already counts as an input.
-    const direct = s.mutableDepth === s.depth && values.empty? && !modes.contains?(true)
+    const direct = acceptsWrite && calls === s.mutatingCalls
+    const start = s.body.steps.length
 
     let i = values.length
 
@@ -618,6 +620,10 @@ func callInputs(
 
       inputValue(mut s, trailing, expected, direct)
       requireType(checkAt, s.result.kind, expected)
+    end
+
+    if direct && calls !== s.mutatingCalls && !values.empty?
+      preserveInputs(mut s, mut values, start)
     end
 
     if labelled && index < 0 && s.options.indexed
@@ -2641,8 +2647,8 @@ export func change(mut s: State, target: Value, hint: text = "")
   s.mutableDepth = -1
 end
 
-// Grouping, negation and the first input of a read-only function
-// preserve the start of the expression. Later operands are reads.
+// Grouping, negation and a read-only function's inputs preserve the
+// opportunity for a single leading write. Later operands are reads.
 func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
   const t = token(s.src.cursor)
 
