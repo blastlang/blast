@@ -4,13 +4,43 @@ import "../syntax/diagnostics" { Token }
 // reads extend a subject with the field index at each step of the path.
 export type Subject
   binding: int
-  path: text = ""
+  field: int = -1
+  parent: Subject? = nil
+
+  func child(index: int): Subject
+    return Subject(binding: this.binding, field: index, parent: this)
+  end
 end
 
 // Each exit names the subjects known to have a value on that path.
 export type Presence
   yes: Subject[]
   no: Subject[]
+end
+
+// A present result from order?.item?.units proves all three reads.
+// A missing result cannot identify which step returned nil.
+func ancestors(tested: Subject): Subject[]
+  let path = [tested]
+  let next = tested.parent
+
+  while const step = next
+    mut path.push(step)
+
+    next = step.parent
+  end
+
+  return path
+end
+
+export func proofOf(tested: Subject?, exists: bool = true): Presence?
+  if tested === nil
+    return nil
+  end
+
+  const path = ancestors(tested)
+
+  return exists ? Presence(yes: path, no: []) : Presence(yes: [], no: path)
 end
 
 export func either(left: Subject[], right: Subject[]): Subject[]
@@ -38,11 +68,7 @@ export func written(known: Subject[], local: Subject?, present: bool): Subject[]
     return known.select { |id| id !== local }
   end
 
-  let result = known
-
-  mut result.push(local)
-
-  return result
+  return either(known, ancestors(local))
 end
 
 // At a back edge all paths matter, including break, continue and an

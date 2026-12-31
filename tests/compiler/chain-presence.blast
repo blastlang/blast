@@ -1,0 +1,90 @@
+type Item
+  name: text?
+  quantity: int?
+  listed: bool
+end
+
+type Order
+  item: Item?
+  code: text
+end
+
+func price(order: Order?): int
+  if order?.item?.quantity.nil?
+    return -1
+  end
+
+  return order.item.quantity + 1
+end
+
+func title(order: Order?): text
+  if const name = order?.item?.name
+    return order.code + "/" + name + "/" + order.item.name
+  end
+
+  return "missing"
+end
+
+func listed?(order: Order?)
+  if order?.item?.quantity.present? || order?.item?.name.present?
+    return order.item.listed
+  end
+
+  return false
+end
+
+func explicit?(order: Order?)
+  return order?.item?.listed.present? && !order.item.listed
+end
+
+func priced?(order: Order?)
+  return order?.item?.quantity === 0 && order.item.quantity <= 0
+end
+
+func describe(order: Order?): text
+  if order?.item?.quantity === nil || order.item.name.nil?
+    return "incomplete"
+  end
+
+  const next = { || order.item.quantity + 2 }
+
+  return order.item.name + ":" + text(next())
+end
+
+test "a checked optional chain also proves the enclosing records" do
+  const absent = Order(item: nil, code: "B")
+  const blank = Item(name: nil, quantity: nil, listed: true)
+  const named = Item(name: "tea", quantity: nil, listed: true)
+  const priced = Item(name: nil, quantity: 0, listed: false)
+  const all = Item(name: "milk", quantity: 7, listed: true)
+
+  expect(price(nil)).toEqual(-1)
+  expect(price(absent)).toEqual(-1)
+  expect(price(absent.with(item: named))).toEqual(-1)
+  expect(price(absent.with(item: priced))).toEqual(1)
+  expect(price(absent.with(item: all))).toEqual(8)
+
+  expect(title(nil)).toEqual("missing")
+  expect(title(absent)).toEqual("missing")
+  expect(title(absent.with(item: priced))).toEqual("missing")
+  expect(title(absent.with(item: named))).toEqual("B/tea/tea")
+
+  expect(listed?(nil)).toEqual(false)
+  expect(listed?(absent)).toEqual(false)
+  expect(listed?(absent.with(item: blank))).toEqual(false)
+  expect(listed?(absent.with(item: named))).toEqual(true)
+  expect(listed?(absent.with(item: priced))).toEqual(false)
+  expect(listed?(absent.with(item: priced.with(listed: true)))).toEqual(true)
+
+  expect(explicit?(absent)).toEqual(false)
+  expect(explicit?(absent.with(item: priced))).toEqual(true)
+  expect(explicit?(absent.with(item: named))).toEqual(false)
+  expect(priced?(nil)).toEqual(false)
+  expect(priced?(absent.with(item: blank))).toEqual(false)
+  expect(priced?(absent.with(item: priced))).toEqual(true)
+  expect(priced?(absent.with(item: all))).toEqual(false)
+
+  expect(describe(nil)).toEqual("incomplete")
+  expect(describe(absent.with(item: priced))).toEqual("incomplete")
+  expect(describe(absent.with(item: all))).toEqual("milk:9")
+end

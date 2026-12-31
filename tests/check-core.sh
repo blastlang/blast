@@ -260,6 +260,12 @@ done
 for value in true false; do
   grep -Fq '"name":"canUse?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/chain-presence.blast > "$work/report"
+for name in 'listed?' 'explicit?' 'priced?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
 ./blast test --mutate --json tests/compiler/optional-paths.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"timed?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

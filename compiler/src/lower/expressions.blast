@@ -38,7 +38,16 @@ import "../check/parameters" {
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
 import "../check/patterns" { Coverage, patterns, checkCoverage }
-import "../check/presence" { Presence, Subject, common, given, inverted, combined, written }
+import "../check/presence" {
+  Presence,
+  Subject,
+  common,
+  given,
+  proofOf,
+  inverted,
+  combined,
+  written
+}
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
@@ -3027,9 +3036,7 @@ func jsonMethod(mut s: State, base: Value, t: Token)
 
     // A successful kind check proves that a lookup found a value.
     // Failure can mean either a different kind or a missing entry.
-    if const tested = base.origin
-      s.result.proof = Presence(yes: [tested], no: [])
-    end
+    s.result.proof = proofOf(base.origin)
 
     return
   end
@@ -3978,7 +3985,7 @@ func lazyMember(mut s: State, base: Value)
   drop(mut s, base)
 end
 
-func member(mut s: State, hint: text)
+func member(mut s: State, hint: text, chained: bool)
   const base = s.result
   const t = token(s.src.cursor)
 
@@ -4326,8 +4333,8 @@ func member(mut s: State, hint: text)
     if base.place !== ""
       s.result.place = base.place + "." + text(slot)
     else if const root = base.origin
-      if !base.owned && (optional(s.result.kind) || peek(s.src.cursor) === ".")
-        const tested = Subject(binding: root.binding, path: root.path + "." + text(slot))
+      if !base.owned && (chained || optional(s.result.kind) || peek(s.src.cursor) === ".")
+        const tested = root.child(slot)
 
         if optional(s.result.kind) && s.known.contains?(tested) && !needsOptional?(s, hint)
           unwrap(mut s, s.result)
@@ -4369,7 +4376,14 @@ func safeMember(mut s: State, hint: text)
   branchTo(mut s, base.code, "access" + tag, "accessed" + tag)
   mark(mut s, "access" + tag)
   unwrap(mut s, base)
-  member(mut s, hint)
+
+  if const root = base.origin
+    if !s.locals[root.binding].editable
+      s.result.origin = root
+    end
+  end
+
+  member(mut s, hint, true)
 
   if token(s.src.cursor).offset === t.offset || s.result.kind === "void"
     complain(t, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
@@ -4378,6 +4392,8 @@ func safeMember(mut s: State, hint: text)
   // Required fields, indexes and calls share the receiver's presence
   // check. Keep their inputs on the present path as well.
   postfix(mut s, hint, chained: true)
+
+  const origin = s.result.origin
 
   present(mut s, s.result)
 
@@ -4390,6 +4406,8 @@ func safeMember(mut s: State, hint: text)
   drop(mut s, base)
   instruction(mut s, "load", [result])
   take(mut s, kind, s.reg)
+
+  s.result.origin = origin
 end
 
 func postfix(mut s: State, hint: text, chained: bool = false)
@@ -4481,7 +4499,7 @@ func postfix(mut s: State, hint: text, chained: bool = false)
     else if op.raw === "(" || trailingBlock(s, start)
       indirect(mut s, s.src.cursor.tokens[start - 1])
     else
-      member(mut s, hint)
+      member(mut s, hint, chained)
     end
 
     if start === s.src.cursor.pos

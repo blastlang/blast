@@ -67,6 +67,34 @@ This prints `tea: 1` and `missing`. A check on `order.item.units` leaves [a sibl
 
 Use `const saved = row.units` or `if const units = row.units` for a [mutable record](../tests/ui/presence/field-edited.blast), a [call result](../tests/ui/presence/field-call.blast) or a [list lookup](../tests/ui/presence/field-dynamic.blast). Either form reads the value once.
 
+### Check a whole path
+
+A [successful read through `?.`](../tests/compiler/chain-presence.blast) tells you which records were present along the way.
+
+```blast
+type Product
+  units: int?
+end
+
+type Order
+  item: Product?
+end
+
+func quantity(order: Order?): int
+  if order?.item?.units.nil?
+    return -1
+  end
+
+  return order.item.units + 1
+end
+
+print(quantity(Order(item: Product(units: 0))))
+print(quantity(Order(item: nil)))
+print(quantity(nil))
+```
+
+The results are `1`, `-1` and `-1`. Either a missing order, a missing item or a missing quantity takes the early return. On the remaining path, all three are present. If [either of two fields](../tests/ui/presence/chain-either.blast) can satisfy the guard, only their shared parents are guaranteed. Comparing an optional quantity with [`!== 0`](../tests/ui/presence/chain-comparison.blast) also admits `nil`.
+
 ## Changing optionals
 
 A closure created inside a successful guard captures the checked value. Zero, empty text and `false` are present values.

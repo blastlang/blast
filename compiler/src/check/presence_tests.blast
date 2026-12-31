@@ -1,5 +1,5 @@
 import "../syntax/lexer" { scan }
-import "./presence" { Presence, Subject, common, given, replaces?, written }
+import "./presence" { Presence, Subject, combined, common, proofOf, given, replaces?, written }
 
 func changes(source: text): int
   const tokens = scan(source, "writes.blast")
@@ -55,11 +55,27 @@ test "a replacement changes only the target fact and branches keep separate hist
 end
 
 test "the binding and the complete sequence of fields identify a checked value" do
-  const first = Subject(binding: 1, path: ".0.1")
-  const other = Subject(binding: 1, path: ".1.1")
-  const same = Subject(binding: 1, path: ".0.1")
-  const shadow = Subject(binding: 2, path: ".0.1")
+  const row = Subject(binding: 1)
+  const first = row.child(0).child(1)
+  const other = row.child(1).child(1)
+  const same = Subject(binding: 1).child(0).child(1)
+  const shadow = Subject(binding: 2).child(0).child(1)
 
   expect(common([first, other], [shadow, same])).toEqual([first])
   expect(written([first, other], same, false)).toEqual([other])
+end
+
+test "either successful field proves the common parent and no sibling" do
+  const row = Subject(binding: 0)
+  const item = row.child(3)
+  const first = item.child(1)
+  const last = item.child(11)
+  const guard = combined(proofOf(first), proofOf(last), false)
+
+  expect(given([], guard, true)).toEqual([item, row])
+  expect(given([], guard, false)).toEqual([])
+  expect(given([], proofOf(first, false), false)).toEqual([first, item, row])
+  expect(given([], proofOf(first, false), true)).toEqual([])
+  expect(written([], last, true)).toEqual([last, item, row])
+  expect(proofOf(nil)).toEqual(nil)
 end
