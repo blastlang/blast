@@ -60,6 +60,24 @@ for fault in ties reverse sign; do
   fi
 done
 
+# Ask the private size check for the byte count without requesting any
+# actual storage. A rejected count must be a runtime allocation failure.
+printf '%s\n' 'import "std:perf" { heapAllocs }' 'print(heapAllocs())' > "$work/count.blast"
+for length in 1152921504606846971 1152921504606846972 -1 -9223372036854775808; do
+  sed "s/return acquireWord(wordAddress(runtimeState(), allocations))/return bl_byte_count(0, $length)/" library/heap.blast > "$work/faults/library/heap.blast"
+  BLASTC="$compiler" "$work/faults/blast" build "$work/count.blast" -o "$work/count-$length" >/dev/null
+
+  result=0
+  "$work/count-$length" > "$work/output" 2> "$work/error" || result=$?
+  if [ "$length" = 1152921504606846971 ]; then
+    test "$result" = 0 && test ! -s "$work/error" || { cat "$work/error" >&2; exit 1; }
+    printf '%s\n' 9223372036854775768 | cmp - "$work/output"
+  else
+    test "$result" = 70 && test ! -s "$work/output" || { cat "$work/output" "$work/error" >&2; exit 1; }
+    printf '%s\n' 'BLAST_MEMORY allocation' | cmp - "$work/error"
+  fi
+done
+
 ./blast test tests/compiler/constants.blast
 ./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
 for value in true false; do

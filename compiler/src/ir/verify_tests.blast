@@ -214,8 +214,10 @@ end
 test "storage operations accept raw words without a frame or source site" do
   expect(callIssue("bl_no_memory", [])).toEqual("")
   expect(callIssue("bl_reserve_spare", ["0", "1", "-1"])).toEqual("")
+  expect(callIssue("malloc", ["33"])).toEqual("")
+  expect(callIssue("malloc", ["0", "33"])).toEqual("BLAST_IR Invalid instruction stream in example. Argument count mismatch for malloc.")
 
-  for name of ["bl_new", "bl_grow", "bl_new_copy", "bl_reserve"]
+  for name of ["bl_new", "bl_grow", "bl_new_copy", "bl_reserve", "calloc", "realloc"]
     const mismatch = "BLAST_IR Invalid instruction stream in example. Argument count mismatch for " + name + "."
 
     expect(callIssue(name, ["0", "1"])).toEqual("")
@@ -621,9 +623,17 @@ test "shared counters require an address and a delta outside bounded code" do
   expect(rawOperands("fetchAdd", ["x", "-1"])).toEqual("")
   expect(rawOperands("fetchAdd", ["x"])).toEqual(bad + "fetchAdd.")
   expect(rawOperands("fetchAdd", ["x", "1", "2"])).toEqual(bad + "fetchAdd.")
+  expect(rawOperands("compareExchange", ["x", "1", "2"])).toEqual("")
+  expect(rawOperands("compareExchange", ["x", "1"])).toEqual(bad + "compareExchange.")
+  expect(rawOperands("compareExchange", ["x", "1", "2", "3"])).toEqual(bad + "compareExchange.")
 
-  for op of ["runtimeState", "fetchAdd"]
-    const args: text[] = op === "runtimeState" ? [] : ["x", "1"]
+  for op of ["runtimeState", "fetchAdd", "compareExchange"]
+    const args: text[] = match op
+      "runtimeState" => []
+      "fetchAdd" => ["x", "1"]
+      _ => ["x", "1", "2"]
+    end
+
     const operation = Instruction(op, args, result: "partial")
 
     expect(problem(calculation(operation, "partial"))).toEqual(bounded + op + ".")

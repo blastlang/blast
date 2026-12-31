@@ -34,6 +34,10 @@ _Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
 #define PTR(w) ((Word *)(intptr_t)(w))
 #define TEXT(w) ((char *)(intptr_t)bl_data(w))
 
+// Implemented in library/heap.blast.
+extern Word bl_new(Word, Word);
+extern Word bl_unreleased(void);
+
 // Implemented in library/slots.blast.
 extern Word bl_data(Word);
 extern Word bl_len(Word);
@@ -80,7 +84,7 @@ _Noreturn Word bl_error(SITE, Word kind, Word message);
 static void stop_workers(void);
 static bool send_all(int fd, Word data);
 extern Word bl_runtime_state[8];
-static bool audit, testing;
+static bool testing;
 static Word source_id;
 static _Thread_local Word item_index = -1;
 

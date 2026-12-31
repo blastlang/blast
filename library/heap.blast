@@ -1,0 +1,151 @@
+import "std:internal" {
+  runtimeState, readWord, writeWord, wordAddress, writeOctet,
+  wordBelow, wordSum, wordDifference, wordProduct, wordFlag,
+  acquireWord, fetchAddWord, compareExchangeWord,
+  allocateBytes, allocateCleared, resizeBytes, freeBytes, closeResource, allocationFailure
+}
+
+// The first two words are startup flags. All workers share the counters.
+const audit = 1
+const allocations = 2
+const copies = 3
+const live = 4
+const heldBytes = 5
+const peak = 6
+
+export func rt_heapAllocs(): int
+  return acquireWord(wordAddress(runtimeState(), allocations))
+end
+
+export func rt_bufferCopies(): int
+  return acquireWord(wordAddress(runtimeState(), copies))
+end
+
+export func rt_liveObjects(): int
+  return acquireWord(wordAddress(runtimeState(), live))
+end
+
+export func rt_managedBytes(): int
+  return acquireWord(wordAddress(runtimeState(), heldBytes))
+end
+
+export func rt_peakManagedBytes(): int
+  return acquireWord(wordAddress(runtimeState(), peak))
+end
+
+export func bl_unreleased(): int
+  const state = runtimeState()
+
+  return wordFlag(acquireWord(wordAddress(state, live)) !== 0 || acquireWord(wordAddress(state, heldBytes)) !== 0)
+end
+
+// Reserve four header words and a trailing zero. An unsigned comparison
+// rejects negative counts before either multiplication or addition.
+export func bl_byte_count(layout: int, length: int): int
+  if wordBelow(1152921504606846971, length)
+    return allocationFailure()
+  end
+
+  return layout < 0 ? length : wordProduct(length, 8)
+end
+
+// The atomic addition captures the exact high point even if a worker
+// releases its buffer before this worker can publish the peak.
+export func bl_account_growth(state: int, size: int): int
+  fetchAddWord(wordAddress(state, allocations), 1)
+
+  const current = wordSum(fetchAddWord(wordAddress(state, heldBytes), size), size)
+  const highest = wordAddress(state, peak)
+
+  let seen = acquireWord(highest)
+
+  while current > seen
+    const prior = compareExchangeWord(highest, seen, current)
+
+    if prior === seen
+      break
+    end
+
+    seen = prior
+  end
+
+  return 0
+end
+
+export func bl_new(layout: int, length: int): int
+  const n = bl_byte_count(layout, length)
+  const size = wordSum(33, n)
+  const value = layout > 0 ? allocateCleared(1, size) : allocateBytes(size)
+
+  if value === 0
+    return allocationFailure()
+  end
+
+  const state = runtimeState()
+
+  if readWord(state, audit) !== 0
+    fetchAddWord(wordAddress(state, live), 1)
+    bl_account_growth(state, size)
+  end
+
+  writeWord(value, 0, 1)
+  writeWord(value, 1, length)
+  writeWord(value, 2, length)
+  writeWord(value, 3, layout)
+  writeOctet(value, wordSum(32, n), 0)
+
+  return value
+end
+
+export func bl_new_copy(layout: int, capacity: int): int
+  const copy = bl_new(layout, capacity)
+  const state = runtimeState()
+
+  if readWord(state, audit) !== 0
+    fetchAddWord(wordAddress(state, copies), 1)
+  end
+
+  return copy
+end
+
+export func bl_grow(value: int, capacity: int): int
+  const layout = readWord(value, 3)
+  const growth = bl_byte_count(layout, wordDifference(capacity, readWord(value, 2)))
+  const size = wordSum(33, bl_byte_count(layout, capacity))
+  const grown = resizeBytes(value, size)
+
+  if grown === 0
+    return allocationFailure()
+  end
+
+  const state = runtimeState()
+
+  if readWord(state, audit) !== 0
+    bl_account_growth(state, growth)
+  end
+
+  writeWord(grown, 2, capacity)
+
+  return grown
+end
+
+export func bl_dispose(value: int): int
+  const layout = readWord(value, 3)
+
+  if layout <= -3
+    closeResource(value)
+  end
+
+  const state = runtimeState()
+
+  if readWord(state, audit) !== 0
+    const size = wordSum(33, bl_byte_count(layout, readWord(value, 2)))
+
+    fetchAddWord(wordAddress(state, heldBytes), wordDifference(0, size))
+    fetchAddWord(wordAddress(state, live), -1)
+  end
+
+  freeBytes(value)
+
+  return 0
+end

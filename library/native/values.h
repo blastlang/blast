@@ -13,32 +13,8 @@ typedef struct {
   Word owners, length, capacity, layout;
 } Buffer;
 
-static _Atomic Word allocations, copies, live;
-static _Atomic Word held_bytes, peak_bytes;
-
 static inline Buffer *buffer(Word value) {
   return (Buffer *)(intptr_t)value;
-}
-
-static inline void count(_Atomic Word *counter, Word change) {
-  if (audit) atomic_fetch_add_explicit(counter, change, memory_order_relaxed);
-}
-
-Word rt_heapAllocs(SITE) { return atomic_load_explicit(&allocations, memory_order_relaxed); }
-Word rt_bufferCopies(SITE) { return atomic_load_explicit(&copies, memory_order_relaxed); }
-Word rt_liveObjects(SITE) { return atomic_load_explicit(&live, memory_order_relaxed); }
-Word rt_managedBytes(SITE) { return atomic_load_explicit(&held_bytes, memory_order_relaxed); }
-Word rt_peakManagedBytes(SITE) { return atomic_load_explicit(&peak_bytes, memory_order_relaxed); }
-
-// Count requested storage including spare capacity, header and terminator.
-// Reallocations change the current size by the difference in capacity.
-static void added_bytes(Word bytes) {
-  Word current = atomic_fetch_add_explicit(&held_bytes, bytes, memory_order_relaxed) + bytes;
-  Word peak = atomic_load_explicit(&peak_bytes, memory_order_relaxed);
-
-  while (current > peak &&
-         !atomic_compare_exchange_weak_explicit(&peak_bytes, &peak, current,
-                                                memory_order_relaxed, memory_order_relaxed)) {}
 }
 
 Word rt_blackBox(SITE, Word input) {
@@ -56,7 +32,7 @@ _Noreturn Word bl_no_memory(void) {
 Word bl_finish(void) {
   stop_workers();
 
-  if (audit && (atomic_load(&live) != 0 || atomic_load(&held_bytes) != 0)) {
+  if (bl_unreleased()) {
     static const char error[] = "BLAST_MEMORY live objects\n";
 
     (void)write(2, error, sizeof(error) - 1);
@@ -66,26 +42,7 @@ Word bl_finish(void) {
   return 0;
 }
 
-static size_t byte_count(Word layout, Word length) {
-  if ((UWord)length > (INT64_MAX - sizeof(Buffer) - 1) / sizeof(Word)) bl_no_memory();
-  return (size_t)length * (layout < 0 ? 1 : sizeof(Word));
-}
-
-Word bl_new(Word layout, Word length) {
-  size_t n = byte_count(layout, length);
-  Buffer *b = layout > 0 ? calloc(1, sizeof(*b) + n + 1) : malloc(sizeof(*b) + n + 1);
-
-  if (!b) bl_no_memory();
-
-  count(&live, 1);
-  count(&allocations, 1);
-  if (audit) added_bytes((Word)(sizeof(*b) + n + 1));
-  *b = (Buffer){1, length, length, layout};
-  ((Byte *)(b + 1))[n] = 0;
-  return WORD(b);
-}
-
-Word bl_dispose(Word value) {
+Word bl_close_resource(Word value) {
   Buffer *b = buffer(value);
 
   if (b->layout == STREAM_LAYOUT) {
@@ -100,36 +57,7 @@ Word bl_dispose(Word value) {
 #endif
   }
 
-  if (audit) {
-    Word size = (Word)(sizeof(*b) + byte_count(b->layout, b->capacity) + 1);
-
-    atomic_fetch_sub_explicit(&held_bytes, size, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&live, 1, memory_order_relaxed);
-  }
-
-  free(b);
   return 0;
-}
-
-Word bl_grow(Word value, Word next) {
-  Buffer *b = buffer(value);
-  Word growth = (Word)byte_count(b->layout, next - b->capacity);
-  size_t size = sizeof(*b) + byte_count(b->layout, next) + 1;
-
-  b = realloc(b, size);
-  if (!b) bl_no_memory();
-
-  count(&allocations, 1);
-  if (audit) added_bytes(growth);
-  b->capacity = next;
-  return WORD(b);
-}
-
-Word bl_new_copy(Word layout, Word capacity) {
-  Word result = bl_new(layout, capacity);
-
-  count(&copies, 1);
-  return result;
 }
 
 // Every closure entry has the same calling convention. The managed

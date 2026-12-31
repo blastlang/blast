@@ -1625,6 +1625,32 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else if op === "runtimeState"
     address(mut m, dst, "bl_runtime_state")
+  else if op === "compareExchange"
+    // Return the observed word on both paths. A failed comparison
+    // clears the exclusive monitor without writing to the address.
+    loadInto(mut m, args[0], 0)
+    loadInto(mut m, args[1], 1)
+    loadInto(mut m, args[2], 2)
+    emit(mut m, 0xc85ffc10)
+    emit(mut m, 0xeb01021f)
+    emit(mut m, 0x54000081)
+    emit(mut m, 0xc811fc02)
+    emit(mut m, 0x35ffff91)
+    emit(mut m, 0x14000002)
+    emit(mut m, 0xd5033f5f)
+
+    if m.listing
+      line(mut m, "1: ldaxr x16, [x0]")
+      line(mut m, "cmp x16, x1")
+      line(mut m, "b.ne 2f")
+      line(mut m, "stlxr w17, x2, [x0]")
+      line(mut m, "cbnz w17, 1b")
+      line(mut m, "b 3f")
+      line(mut m, "2: clrex")
+      line(mut m, "3:")
+    end
+
+    move(mut m, dst, 16)
   else if op === "fetchAdd"
     // Baseline Arm64 supports exclusive access even without LSE.
     // Keep the old value in x2 until the release store succeeds.

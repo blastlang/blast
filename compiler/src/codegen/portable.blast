@@ -77,7 +77,9 @@ end
 
 func memoryFunction?(name: text)
   return match name
-    "memcpy", "memset", "memmove", "memcmp", "memchr", "memmem" => true
+    "memcpy", "memset", "memmove", "memcmp", "memchr", "memmem",
+      "malloc", "calloc", "realloc", "free" => true
+
     _ => false
   end
 end
@@ -100,7 +102,7 @@ func declarations(unit: Unit): text
     end
   end
 
-  let out = "#include <stdint.h>\n#include <string.h>\ntypedef int64_t W;\n"
+  let out = "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\ntypedef int64_t W;\n"
 
   if state
     out += "_Alignas(64) W bl_runtime_state[8];\n"
@@ -192,7 +194,15 @@ func statement(step: Instruction): text
       const data = "(void *)(intptr_t)" + inputs[0]
       const source = "(const void *)(intptr_t)"
 
-      if target === "memmem"
+      if target === "malloc"
+        return `${lhs}(W)(intptr_t)malloc((size_t)${inputs[0]});`
+      else if target === "calloc"
+        return `${lhs}(W)(intptr_t)calloc((size_t)${inputs[0]}, (size_t)${inputs[1]});`
+      else if target === "realloc"
+        return `${lhs}(W)(intptr_t)realloc(${data}, (size_t)${inputs[1]});`
+      else if target === "free"
+        return `free(${data});`
+      else if target === "memmem"
         const suffix = `${source}${inputs[2]}, (size_t)${inputs[3]}`
 
         return `${lhs}(W)(intptr_t)memmem(${data}, (size_t)${inputs[1]}, ${suffix});`
@@ -232,6 +242,10 @@ func statement(step: Instruction): text
 
   if op === "fetchAdd"
     return `${lhs}__atomic_fetch_add((W *)(intptr_t)${a}, (W)${b}, __ATOMIC_ACQ_REL);`
+  else if op === "compareExchange"
+    const value = operand(args[2])
+
+    return `{ W old_ = ${b}; __atomic_compare_exchange_n((W *)(intptr_t)${a}, &old_, ${value}, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); ${lhs}old_; }`
   else if op === "load8"
     return `${lhs}((const uint8_t *)(intptr_t)${a})[${b}];`
   else if op === "load32"

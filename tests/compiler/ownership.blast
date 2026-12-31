@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes, peakManagedBytes }
 
 type Snapshot
   path: text[]
@@ -148,4 +148,52 @@ test "parallel rows share a closure while editing separate nested lists" do
 
   expect(liveObjects()).toEqual(live)
   expect(managedBytes()).toEqual(bytes)
+end
+
+test "concurrent growth counts each snapshot, header and spare slot once" do
+  const before = managedBytes()
+  const live = liveObjects()
+
+  let high = peakManagedBytes()
+
+  for i of 0..2
+    const count = [1, 1025, 15][i]
+    const width = [0, 31, 3][i]
+    const initial = managedBytes()
+    const objects = liveObjects()
+    const allocations = heapAllocs()
+
+    let rows = (0..<count).map { |a| (0..<width).map { |b| a + b } }
+
+    const saved = rows
+    const outer = 33 + 8 * count
+    const original = outer + count * (33 + 8 * width)
+
+    expect(heapAllocs() - allocations).toEqual(count + 1)
+    expect(managedBytes() - initial).toEqual(original)
+
+    const copies = bufferCopies()
+
+    parallel for mut row, index of rows
+      mut row.push(index + width)
+    end
+
+    // Each row doubled its original capacity and reserved eight more
+    // slots. Both copies of the outer list are still live here.
+    const capacity = 2 * width + 8
+    const grown = outer + count * (33 + 8 * capacity)
+
+    expect(bufferCopies() - copies).toEqual(count + 1)
+    expect(liveObjects() - objects).toEqual(2 * (count + 1))
+    expect(managedBytes() - initial).toEqual(original + grown)
+    expect(peakManagedBytes() >= managedBytes()).toEqual(true)
+    expect(saved[0].length).toEqual(width)
+    expect(rows[count - 1][width]).toEqual(count - 1 + width)
+    expect(peakManagedBytes() >= high).toEqual(true)
+
+    high = peakManagedBytes()
+  end
+
+  expect(managedBytes()).toEqual(before)
+  expect(liveObjects()).toEqual(live)
 end
