@@ -1,8 +1,20 @@
 import "std:text" { byteAt }
 
+import "../check/constraints" { numberParameter }
 import "../check/numbers" { exact, resultType, scale, literalRatio, literalFloat, checkQuotient }
 import "../syntax/diagnostics" { Token, complain }
-import "./builder" { take, State, Value, value, produced, invoke, op as instruction, site, drop }
+import "./builder" {
+  take,
+  State,
+  Value,
+  value,
+  produced,
+  requireType,
+  invoke,
+  op as instruction,
+  site,
+  drop
+}
 
 export func literalNumber(mut s: State, t: Token, negative: bool)
   if t.kind === "floatLiteral"
@@ -54,7 +66,7 @@ export func numericQuestion(mut s: State, input: Value, name: text)
     // positive denominator, so only the numerator determines their sign.
     let sign = word
 
-    if exact(input.kind)
+    if exact(input.kind) || numberParameter(input.kind)
       invoke(mut s, "bl_get", [word, "0"])
 
       sign = s.reg
@@ -102,12 +114,16 @@ export func convertFloat(mut s: State, t: Token, x: Value)
 
   if x.kind === "int"
     operation = "bl_int_float"
-  else if x.kind === "decimal"
+  else if x.kind === "float"
+    s.result = value("float", x.code)
+
+    return
+  else if x.kind === "decimal" || numberParameter(x.kind)
     operation = "bl_decimal_float"
   else if x.kind === "text"
     operation = "bl_text_float"
   else
-    complain(t, "BLAST_FLOAT Convert an int, decimal or text with float(value).")
+    complain(t, "BLAST_FLOAT Convert an int, decimal, float or text with float(value).")
   end
 
   site(mut s, t)
@@ -151,17 +167,28 @@ export func numeric(
   left: Value,
   right: Value
 )
-  if left.kind === "float" || right.kind === "float"
+  // A generic body uses the managed path for type checking only.
+  // Every specialization lowers the actual pair of operands afresh.
+  const parameter = numberParameter(left.kind) || numberParameter(right.kind)
+
+  if parameter
+    requireType(t, right.kind, left.kind)
+
+    if op === "/"
+      complain(
+        t,
+        "BLAST_GENERIC Integer division returns decimal. Use float(a) / float(b) for a floating result or divide concrete numbers."
+      )
+    end
+  else if left.kind === "float" || right.kind === "float"
     floating(mut s, t, op, comparison, left, right)
 
     return
-  end
-
-  if (!exact(left.kind) && left.kind !== "int") || (!exact(right.kind) && right.kind !== "int")
+  else if (!exact(left.kind) && left.kind !== "int") || (!exact(right.kind) && right.kind !== "int")
     complain(t, "This operation needs numeric operands.")
   end
 
-  const kind = resultType(t, op, left.kind, right.kind)
+  const kind = parameter ? left.kind : resultType(t, op, left.kind, right.kind)
 
   if op === "/" && kind === "decimal"
     checkQuotient(t, left.numerator, left.denominator, right.numerator, right.denominator)

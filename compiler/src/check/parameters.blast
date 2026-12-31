@@ -3,8 +3,16 @@ import "std:text" { byteAt, byteLength, findText, join, sliceBytes, startsWith, 
 import "../project/modules" { Binding, Source }
 import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType, tableType }
-import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter, validKey }
-import "./numbers" { exact }
+import "./constraints" {
+  jsonParameter,
+  keyParameter,
+  numberParameter,
+  opaque,
+  orderedParameter,
+  validKey,
+  validNumber
+}
+import "./numbers" { numericKind }
 import "./optional" { maybe, optional, payload }
 
 export type TypeDefault
@@ -48,7 +56,7 @@ export func requireKey(at: Token, kind: text)
     return
   end
 
-  if opaque(kind) && !jsonParameter(kind) && !orderedParameter(kind)
+  if opaque(kind) && !jsonParameter(kind) && !orderedParameter(kind) && !numberParameter(kind)
     complain(at, "BLAST_GENERIC Declare " + label(kind) + ": Key to use it as a table key.")
   end
 
@@ -63,8 +71,27 @@ export func checkKey(at: Token, kind: text)
   end
 end
 
+export func arithmeticKind(kind: text): bool
+  return numericKind(kind) || numberParameter(kind)
+end
+
 export func ordered(kind: text): bool
-  return validKey(kind) || kind === "float" || exact(kind) || orderedParameter(kind)
+  return validKey(kind) || arithmeticKind(kind) || orderedParameter(kind)
+end
+
+export func requireNumber(at: Token, kind: text)
+  if validNumber(kind)
+    return
+  end
+
+  if opaque(kind)
+    complain(at, "BLAST_GENERIC Declare " + label(kind) + ": Number to do arithmetic.")
+  end
+
+  complain(
+    at,
+    "BLAST_GENERIC " + label(kind) + " does not satisfy Number. Use int, decimal or float."
+  )
 end
 
 export func requireOrdered(at: Token, kind: text)
@@ -80,6 +107,10 @@ export func requireOrdered(at: Token, kind: text)
 end
 
 func constrained(kind: text): text
+  if numberParameter(kind)
+    return label(kind) + ": Number"
+  end
+
   if keyParameter(kind)
     return label(kind) + ": Key"
   end

@@ -759,6 +759,28 @@ This prints `9`. The compiler matches `RangeReader.next(): int?` to `Source<T>.n
 
 The [stream and sink example](../tests/compiler/bound.blast) connects a reader and writer that must agree on their item type. Its [tests](../tests/compiler/method-types.blast) also cover a filter, a table with a generic key, and a method that takes a block.
 
+### Generic arithmetic
+
+Use `T: Number` when one calculation works on integers, decimals or floats. This dot product keeps the type of its inputs. For two empty lists, `sum` produces zero of that type.
+
+```blast
+func dot<T: Number>(left: T[], right: T[]): T
+  if left.length !== right.length
+    throw "Lengths differ"
+  end
+
+  return left.sum { |value, i| value * right[i] }
+end
+
+print(dot([1, 2, 3], [4, 5, 6]))
+print(dot([1.5, 2.0], [0.5, 0.25]))
+print(dot([3f, -1f], [0.25f, 1f]))
+```
+
+This prints `32`, `1.25` and `-0.25`. Both lists must have the same element type. Within the generic function, `+`, `-`, `*` and `%` on two values of type `T` produce another `T`. You can compare the values, ask `value.zero?`, `value.positive?` and `value.negative?`, and pass them to `Ordered` and `JSONData` parameters.
+
+Dividing two integers produces a decimal. Use `float(a) / float(b)` if the result should always be a float. Converting an existing float keeps its value. Units have their own arithmetic because multiplying two lengths produces an area. See the [numeric tests](../tests/compiler/number-parameters.blast) and the [rejected examples](../tests/ui/numbers/bound-units.blast).
+
 ### Ordered values
 
 Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.

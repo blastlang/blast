@@ -96,7 +96,7 @@ for sanitizer in address thread; do
     tests/compiler/iteration.blast tests/compiler/cursors.blast tests/compiler/blocks.blast tests/compiler/block-fields.blast \
     tests/compiler/query-blocks.blast tests/compiler/cursor-queries.blast tests/compiler/type-defaults.blast \
     tests/compiler/interfaces.blast tests/compiler/method-types.blast \
-    tests/compiler/concat.blast \
+    tests/compiler/concat.blast tests/compiler/number-parameters.blast \
     tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/fraction-order.blast \
     tests/compiler/wide-numbers.blast tests/compiler/float-errors.blast \
     tests/compiler/roots.blast tests/compiler/frames.blast tests/compiler/buffer-views.blast \
@@ -111,7 +111,7 @@ for sanitizer in address thread; do
     examples/history.blast bench/replay.blast; do
     library=core
     case "$program" in
-      tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
+      tests/compiler/number-parameters.blast|tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
       tests/compiler/grouping.blast|tests/compiler/optional-paths.blast) library=json ;;
       tests/compiler/compressed-json.blast) library=json_codecs ;;
       tests/compiler/compression.blast) library=codecs ;;
