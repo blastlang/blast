@@ -1,0 +1,238 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight, leadingZeros }
+import "std:internal" {
+  callerFailure, wordSum, wordDifference, wordProduct, unsignedQuotient, previousWord
+}
+
+import "./wide" { bl_magnitude }
+
+const sign = -9223372036854775808
+const fraction = 0x000fffffffffffff
+const hiddenBit = 0x0010000000000000
+const finiteLimit = 0x7ff0000000000000
+const magnitudeMask = 0x7fffffffffffffff
+
+export func rt_floatBits(value: int): int
+  return value
+end
+
+export func rt_floatFromBits(bits: int): int
+  const magnitude = bitAnd(bits, magnitudeMask)
+
+  if magnitude >= finiteLimit
+    return callerFailure(31)
+  end
+
+  return magnitude === 0 ? 0 : bits
+end
+
+// Every finite binary32 value is exact in binary64. Subnormals have
+// no hidden leading bit. Their integer significand is scaled by 2^-149.
+export func bl_float32(input: int): int
+  const magnitude = bitAnd(input, 0x7fffffff)
+
+  if magnitude >= 0x7f800000
+    return callerFailure(31)
+  end
+
+  if magnitude === 0
+    return 0
+  end
+
+  const negative = bitAnd(shiftLeft(input, 32), sign)
+
+  if magnitude >= 0x00800000
+    const rebased = wordSum(shiftLeft(magnitude, 29), shiftLeft(896, 52))
+
+    return bitOr(negative, rebased)
+  end
+
+  const top = wordDifference(63, leadingZeros(magnitude))
+  const digits = shiftLeft(magnitude, wordDifference(52, top))
+  const exponent = shiftLeft(wordSum(874, top), 52)
+
+  return bitOr(negative, bitOr(exponent, bitAnd(digits, fraction)))
+end
+
+// Both signs of zero have already become zero. Magnitude order is
+// reversed only when both operands are negative.
+export func bl_float_compare(left: int, right: int): int
+  if left === right
+    return 0
+  end
+
+  if left < 0 && right < 0
+    return left < right ? 1 : -1
+  end
+
+  return left < right ? -1 : 1
+end
+
+export func bl_float_int(bits: int): int
+  if bits === 0
+    return 0
+  end
+
+  const magnitude = bitAnd(bits, magnitudeMask)
+  const exponent = wordDifference(shiftRight(magnitude, 52), 1023)
+
+  if exponent < 0
+    return callerFailure(32)
+  end
+
+  if exponent >= 63
+    if bits < 0 && magnitude === 0x43e0000000000000
+      return sign
+    end
+
+    return callerFailure(2)
+  end
+
+  const digits = bitOr(hiddenBit, bitAnd(magnitude, fraction))
+
+  let integer = digits
+
+  if exponent < 52
+    const shift = wordDifference(52, exponent)
+
+    integer = shiftRight(digits, shift)
+
+    if shiftLeft(integer, shift) !== digits
+      return callerFailure(32)
+    end
+  else
+    integer = shiftLeft(digits, wordDifference(exponent, 52))
+  end
+
+  return bits < 0 ? wordDifference(0, integer) : integer
+end
+
+export func bl_int_float(integer: int): int
+  if integer === 0
+    return 0
+  end
+
+  const magnitude = bl_magnitude(integer)
+  const exponent = wordDifference(63, leadingZeros(magnitude))
+
+  let digits = magnitude
+
+  if exponent > 52
+    const shift = wordDifference(exponent, 52)
+
+    digits = shiftRight(magnitude, shift)
+
+    if shiftLeft(digits, shift) !== magnitude
+      return callerFailure(32)
+    end
+  else
+    digits = shiftLeft(magnitude, wordDifference(52, exponent))
+  end
+
+  const biased = shiftLeft(wordSum(exponent, 1023), 52)
+
+  return bitOr(bitAnd(integer, sign), bitOr(biased, bitAnd(digits, fraction)))
+end
+
+const towardZero = 0
+const downward = 1
+const upward = 2
+const nearest = 3
+
+// Mask the fractional bits and increment the magnitude when needed.
+// The carry can advance the exponent, even at a power of two.
+export func bl_whole_float(bits: int, mode: int): int
+  const magnitude = bitAnd(bits, magnitudeMask)
+  const biased = shiftRight(magnitude, 52)
+
+  if biased >= 1075 || bits === 0
+    return bits
+  end
+
+  const away = (bits < 0 && mode === downward) || (bits > 0 && mode === upward)
+
+  if biased < 1023
+    if away || (mode === nearest && biased === 1022)
+      return bitOr(bitAnd(bits, sign), 0x3ff0000000000000)
+    end
+
+    return 0
+  end
+
+  const unit = shiftLeft(1, wordDifference(1075, biased))
+  const tail = bitAnd(bits, previousWord(unit))
+  const whole = wordDifference(bits, tail)
+
+  if tail !== 0 && (away || (mode === nearest && tail >= shiftRight(unit, 1)))
+    return wordSum(whole, unit)
+  end
+
+  return whole
+end
+
+export func rt_floor(value: int): int
+  return bl_whole_float(value, downward)
+end
+
+export func rt_ceil(value: int): int
+  return bl_whole_float(value, upward)
+end
+
+export func rt_round(value: int): int
+  return bl_whole_float(value, nearest)
+end
+
+export func rt_trunc(value: int): int
+  return bl_whole_float(value, towardZero)
+end
+
+// Divide the integer significands, advancing up to eleven powers of
+// two at a time. The remainder fits in 53 bits before every shift.
+export func bl_float_remainder(left: int, right: int): int
+  const a = bitAnd(left, magnitudeMask)
+  const b = bitAnd(right, magnitudeMask)
+
+  if b === 0
+    return callerFailure(3)
+  end
+
+  if a < b
+    return left
+  end
+
+  const x = shiftRight(a, 52)
+  const y = shiftRight(b, 52)
+  const divisor = y === 0 ? b : bitOr(bitAnd(b, fraction), hiddenBit)
+  const base = y === 0 ? 1 : y
+
+  let remainder = x === 0 ? a : bitOr(bitAnd(a, fraction), hiddenBit)
+  let gap = wordDifference(x === 0 ? 1 : x, base)
+
+  while true
+    const quotient = unsignedQuotient(remainder, divisor)
+
+    remainder = wordDifference(remainder, wordProduct(quotient, divisor))
+
+    if remainder === 0
+      return 0
+    end
+
+    if gap === 0
+      break
+    end
+
+    const step = gap > 11 ? 11 : gap
+
+    remainder = shiftLeft(remainder, step)
+    gap = wordDifference(gap, step)
+  end
+
+  // Stop at the smallest exponent for a subnormal. For normal results
+  // the leading bit adds one to the stored exponent.
+  const needed = wordDifference(leadingZeros(remainder), 11)
+  const room = previousWord(base)
+  const shift = needed < room ? needed : room
+  const exponent = shiftLeft(wordDifference(room, shift), 52)
+  const magnitude = wordSum(exponent, shiftLeft(remainder, shift))
+
+  return bitOr(bitAnd(left, sign), magnitude)
+end

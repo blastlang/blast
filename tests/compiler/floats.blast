@@ -1,4 +1,5 @@
-import "std:bits" { floatBits }
+import "std:bits" { floatBits, floatFromBits }
+import "std:bytes" { pack }
 import "std:math" {
   atan2, ceil, cos, exp, floor, hypot, log, log2, log10, parseFloat, pow,
   round, sin, sqrt, tan, trunc
@@ -171,4 +172,52 @@ test "common math functions keep the result in the float domain" do
   expect(trunc(-3.9f)).toEqual(-3f)
   expect(round(-3.5f)).toEqual(-4f)
   expect(round(3.5f)).toEqual(4f)
+end
+
+test "the smallest binary32 fraction has an exact binary64 representation" do
+  expect(floatBits(pack([1, 0, 0, 0]).f32LE(0))).toEqual(0x36a0000000000000)
+  expect(floatBits(pack([128, 0, 0, 1]).f32BE(0))).toEqual(-5287225962532962304)
+  expect(floatBits(pack([0, 127, 255, 255]).f32BE(0))).toEqual(0x380fffffc0000000)
+  expect(floatBits(pack([0, 128, 0, 0]).f32BE(0))).toEqual(0x3810000000000000)
+  expect(floatBits(pack([127, 127, 255, 255]).f32BE(0))).toEqual(0x47efffffe0000000)
+  expect(floatBits(pack([128, 0, 0, 0]).f32BE(0))).toEqual(0)
+end
+
+test "rounding preserves exact integers and returns canonical zero on either side" do
+  const below = floatFromBits(0x3fdfffffffffffff)
+  const above = floatFromBits(0x3fe0000000000001)
+  const lastHalf = 4_503_599_627_370_495.5f
+  const next = 4_503_599_627_370_496f
+
+  expect(floatBits(round(-below))).toEqual(0)
+  expect(round(above)).toEqual(1f)
+  expect(round(-0.5f)).toEqual(-1f)
+  expect(round(lastHalf)).toEqual(next)
+  expect(round(-lastHalf)).toEqual(-next)
+  expect(ceil(lastHalf)).toEqual(next)
+  expect(floor(-lastHalf)).toEqual(-next)
+  expect(trunc(-lastHalf)).toEqual(1f - next)
+  expect(trunc(next)).toEqual(next)
+  expect(floatBits(ceil(-5e-324f))).toEqual(0)
+  expect(floatBits(trunc(-5e-324f))).toEqual(0)
+  expect(floor(-5e-324f)).toEqual(-1f)
+  expect(ceil(5e-324f)).toEqual(1f)
+  expect(floor(1.7976931348623157e308f)).toEqual(1.7976931348623157e308f)
+end
+
+test "remainders span every exponent without rounding the quotient" do
+  const huge = floatFromBits(0x7fefffffffffffff)
+  const small = floatFromBits(0x0010000000000000)
+  const before = floatFromBits(0x000fffffffffffff)
+  const after = floatFromBits(0x0010000000000001)
+
+  // In units of the smallest subnormal, huge is (2^53 - 1) * 2^2045.
+  // Modulo three the product is two. Modulo 2^52 + 1 it is 393216.
+  expect(floatBits(huge % floatFromBits(3))).toEqual(2)
+  expect(floatBits(huge % after)).toEqual(393216)
+  expect(floatBits(small % before)).toEqual(1)
+  expect(floatBits(-small % small)).toEqual(0)
+  expect(floatBits(before % huge)).toEqual(0x000fffffffffffff)
+  expect(-5.75f % 2.5f).toEqual(-0.75f)
+  expect(5.75f % -2.5f).toEqual(0.75f)
 end

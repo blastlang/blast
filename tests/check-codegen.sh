@@ -457,7 +457,7 @@ case "$(uname -m)" in
     grep -Eq 'movq %r[a-z0-9]+, (0)?\(%r[a-z0-9]+, ?%r[a-z0-9]+, ?8\)' "$work/asm"
     grep -Fq 'imulq $-2147483648,' "$work/asm" ;;
 esac
-if grep -Eq 'callq? _?bl_float_(op|compare)|bl _?bl_float_(op|compare)' "$work/asm"; then
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?bl_float_(op|compare)([[:space:]]|$)' "$work/asm"; then
   printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
   exit 1
 fi

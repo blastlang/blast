@@ -29,32 +29,6 @@ static inline Word finite_float(SITE, double value) {
   return pack_float(value);
 }
 
-Word rt_floatBits(SITE, Word x) { return x; }
-
-Word rt_floatFromBits(SITE, Word bits) {
-  double value = unpack_float(bits);
-
-  if (!isfinite(value)) FAIL(31);
-  return pack_float(value);
-}
-
-Word bl_float32(SITE, Word input) {
-  _Static_assert(sizeof(float) == 4 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128,
-                 "Blast f32 reads require binary32");
-  uint32_t bits = (uint32_t)input;
-  float value;
-
-  memcpy(&value, &bits, sizeof(value));
-  if (!isfinite(value)) FAIL(31);
-  return pack_float(value);
-}
-
-Word bl_float_compare(Word x, Word y) {
-  double a = unpack_float(x), b = unpack_float(y);
-
-  return (a > b) - (a < b);
-}
-
 Word bl_float_op(SITE, Word op, Word x, Word y) {
   double a = unpack_float(x), b = unpack_float(y);
 
@@ -65,27 +39,8 @@ Word bl_float_op(SITE, Word op, Word x, Word y) {
     case '/':
       if (!y) FAIL(3);
       return finite_float(HERE, a / b);
-    case '%':
-      if (!y) FAIL(3);
-      return finite_float(HERE, fmod(a, b));
     default: FAIL(33);
   }
-}
-
-Word bl_float_int(SITE, Word x) {
-  double value = unpack_float(x);
-
-  // Check before casting. INT64_MAX rounds up to 2^63 in binary64.
-  if (value < -0x1p63 || value >= 0x1p63) FAIL(2);
-  if (trunc(value) != value) FAIL(32);
-  return (Word)value;
-}
-
-Word bl_int_float(SITE, Word x) {
-  double value = (double)x;
-
-  if (value >= 0x1p63 || (Word)value != x) FAIL(32);
-  return pack_float(value);
 }
 
 static inline bool decimal_digit(char c) { return c >= '0' && c <= '9'; }
@@ -177,10 +132,6 @@ Word rt_sin(SITE, Word x) { return finite_float(HERE, sin(unpack_float(x))); }
 Word rt_cos(SITE, Word x) { return finite_float(HERE, cos(unpack_float(x))); }
 Word rt_tan(SITE, Word x) { return finite_float(HERE, tan(unpack_float(x))); }
 Word rt_exp(SITE, Word x) { return finite_float(HERE, exp(unpack_float(x))); }
-Word rt_floor(SITE, Word x) { return pack_float(floor(unpack_float(x))); }
-Word rt_ceil(SITE, Word x) { return pack_float(ceil(unpack_float(x))); }
-Word rt_trunc(SITE, Word x) { return pack_float(trunc(unpack_float(x))); }
-Word rt_round(SITE, Word x) { return pack_float(round(unpack_float(x))); }
 
 Word rt_log(SITE, Word x) {
   if (unpack_float(x) <= 0.0) FAIL(33);
