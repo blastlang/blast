@@ -9,6 +9,8 @@ export func systemSymbol(name: text, darwin: bool, arm: bool): text
     return darwin ? "CC_SHA256" : "SHA256"
   else if darwin && name === "realpath"
     return "realpath$DARWIN_EXTSN"
+  else if darwin && !arm && name === "pselect"
+    return "pselect$1050"
   else if darwin && !arm &&
     (name === "lstat" || name === "fstat" || name === "opendir" || name === "readdir")
     return name + "$INODE64"
@@ -21,6 +23,8 @@ end
 // Sign extend once at the call, before testing a result against zero.
 export func returnsInt?(name: text)
   return match name
+    "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
+
     "memcmp", "open", "close", "fstat", "lstat", "mkdir", "closedir",
       "mkstemp", "fchmod", "flock", "fsync", "link", "rename", "unlink" => true
 
@@ -30,6 +34,8 @@ end
 
 export func systemCall?(name: text)
   return match name
+    "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
+
     "bl_errno_address", "strlen", "getenv", "read", "pread", "write", "writev", "lseek", "close",
       "bl_target_word", "bl_system_sha256", "open", "fstat", "lstat", "realpath", "mkdir",
       "opendir", "readdir", "closedir", "mkstemp", "fchmod", "flock", "fsync", "link", "rename",
@@ -44,6 +50,8 @@ end
 export func portableSystemCall(name: text, inputs: text[]): text
   if name === "bl_errno_address"
     return "(W)(intptr_t)&errno"
+  else if name === "getpgrp"
+    return "getpgrp()"
   end
 
   const first = inputs[0]
@@ -56,8 +64,21 @@ export func portableSystemCall(name: text, inputs: text[]): text
     return `BLAST_TARGET_WORD(${first}, ${inputs[1]}, ${inputs[2]})`
   else if name === "bl_system_sha256"
     return `(W)(intptr_t)BLAST_SHA256((const unsigned char *)(intptr_t)${first}, ${inputs[1]}, (unsigned char *)(intptr_t)${inputs[2]})`
-  else if name === "close" || name === "fsync"
+  else if name === "close" || name === "fsync" || name === "isatty" || name === "tcgetpgrp"
     return `${name}((int)${first})`
+  else if name === "ioctl"
+    return `ioctl((int)${first}, (unsigned long)${inputs[1]}, (void *)(intptr_t)${inputs[2]})`
+  else if name === "tcgetattr"
+    return `tcgetattr((int)${first}, (struct termios *)(intptr_t)${inputs[1]})`
+  else if name === "tcsetattr"
+    return `tcsetattr((int)${first}, (int)${inputs[1]}, (const struct termios *)(intptr_t)${inputs[2]})`
+  else if name === "pthread_sigmask"
+    return `pthread_sigmask((int)${first}, (const sigset_t *)(intptr_t)${inputs[1]}, (sigset_t *)(intptr_t)${inputs[2]})`
+  else if name === "pselect"
+    const sets = `(fd_set *)(intptr_t)${inputs[1]}, (fd_set *)(intptr_t)${inputs[2]}, (fd_set *)(intptr_t)${inputs[3]}`
+    const timeout = `(const struct timespec *)(intptr_t)${inputs[4]}, (const sigset_t *)(intptr_t)${inputs[5]}`
+
+    return `pselect((int)${first}, ${sets}, ${timeout})`
   else if name === "open"
     return `open((const char *)(intptr_t)${first}, (int)${inputs[1]}, (int)${inputs[2]})`
   else if name === "fstat"

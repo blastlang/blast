@@ -1,6 +1,7 @@
 import "../ir/program" { Instruction, Slot, routine }
 import "../ir/verify_tests" { problem }
 import "./allocation" {
+  variadicSystem?,
   allocate,
   fuses,
   indexedWrite,
@@ -48,6 +49,40 @@ test "the Darwin Arm64 open mode cannot overwrite a local slot" do
   expect(allocate(fn, true, false).slots["path"]).toEqual(0)
   expect(allocate(fn, false, true).slots["path"]).toEqual(0)
   expect(allocate(fn, false, false).slots["path"]).toEqual(0)
+end
+
+test "only variadic system calls need a stack argument on Darwin Arm64" do
+  expect(variadicSystem?("open")).toEqual(true)
+  expect(variadicSystem?("ioctl")).toEqual(true)
+  expect(variadicSystem?("tcsetattr")).toEqual(false)
+  expect(variadicSystem?("bl_terminal_read")).toEqual(false)
+
+  let fn = routine("configure", [])
+
+  fn.slots = [Slot(name: "mode", words: 9)]
+
+  fn.steps = [
+    Instruction(op: "call", target: "tcsetattr", args: ["0", "0", "mode"], result: "result"),
+    Instruction(op: "return", args: ["result"])
+  ]
+
+  expect(allocate(fn, true, true).slots["mode"]).toEqual(0)
+end
+
+test "a Darwin Arm64 terminal request also needs a variadic slot" do
+  let fn = routine("size", [])
+
+  fn.slots = [Slot(name: "size", words: 1)]
+
+  fn.steps = [
+    Instruction(op: "call", target: "ioctl", args: ["1", "1074295912", "size"], result: "result"),
+    Instruction(op: "return", args: ["result"])
+  ]
+
+  expect(allocate(fn, true, true).slots["size"]).toEqual(8)
+  expect(allocate(fn, true, false).slots["size"]).toEqual(0)
+  expect(allocate(fn, false, true).slots["size"]).toEqual(0)
+  expect(allocate(fn, false, false).slots["size"]).toEqual(0)
 end
 
 test "nonreturning errors do not keep registers alive into other failure blocks" do

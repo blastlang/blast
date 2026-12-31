@@ -1,0 +1,168 @@
+import "std:bits" { bitAnd, shiftRight }
+import "std:internal" {
+  targetWord, readWord, writeWord, wordFlag, scratchWords, clearBytes, copyBytes, newBuffer,
+  writeOctet, readOctet, wordSum, workerIndex, callerFailure, readDescriptor,
+  terminalControl, terminalGroup, processGroup, terminalOptions, applyTerminalOptions,
+  isTerminal, threadSignalMask, waitDescriptors
+}
+
+import "./slots" { bl_data, bl_put }
+import "./descriptors" { bl_errno }
+
+const interrupted = 4
+const input = 0
+const output = 1
+
+export func bl_terminal_ready(): int
+  return wordFlag(workerIndex() < 0 && isTerminal(input) === 1 && isTerminal(output) === 1 &&
+    terminalGroup(input) === processGroup())
+end
+
+export func bl_terminal_size(): int
+  const screen = scratchWords(1)
+  const dimensions = targetWord(0x40087468, 0x5413, 0x5413)
+
+  writeWord(screen, 0, 0)
+
+  if terminalControl(output, dimensions, screen) !== 0
+    return 0
+  end
+
+  // winsize starts with row and column counts as unsigned shorts.
+  const pair = readWord(screen, 0)
+  const rows = bitAnd(pair, 65535)
+  const columns = bitAnd(shiftRight(pair, 16), 65535)
+
+  if rows === 0 || columns === 0
+    return 0
+  end
+
+  const result = newBuffer(0, 2)
+
+  bl_put(result, 0, columns)
+  bl_put(result, 1, rows)
+
+  return result
+end
+
+// Workers block terminal signals for their lifetime. The main thread
+// saves its previous mask only during a read. The low word covers HUP,
+// INT, QUIT, TERM, TSTP, TTIN and TTOU on both supported systems.
+export func bl_block_terminal(saved: int): int
+  const mask = scratchWords(16)
+
+  clearBytes(mask, 128)
+  writeWord(mask, 0, targetWord(0x324007, 0x384007, 0x384007))
+
+  return threadSignalMask(targetWord(1, 0, 0), mask, saved)
+end
+
+export func bl_set_terminal(mode: int): int
+  while true
+    const result = applyTerminalOptions(input, 0, mode)
+
+    if result >= 0 || bl_errno() !== interrupted
+      return result
+    end
+  end
+end
+
+export func bl_poll_terminal(nanos: int, bytes: int): int
+  const descriptors = scratchWords(16)
+  const timeout = scratchWords(2)
+
+  clearBytes(descriptors, 128)
+  writeWord(descriptors, 0, 1)
+  writeWord(timeout, 0, 0)
+  writeWord(timeout, 1, nanos)
+
+  const result = waitDescriptors(1, descriptors, 0, 0, timeout, 0)
+
+  if result === 0 || (result < 0 && bl_errno() === interrupted)
+    return 0
+  end
+
+  if result < 0
+    return -1
+  end
+
+  const n = readDescriptor(input, bytes, 256)
+
+  if n < 0
+    const reason = bl_errno()
+
+    if reason === interrupted || reason === targetWord(35, 11, 11)
+      return 0
+    end
+  end
+
+  return n === 0 ? -1 : n
+end
+
+// This path has no allocation, failure transfer or user callback.
+// Restore the entire original mode even if the descriptor read fails.
+export func bl_timed_terminal(nanos: int, bytes: int): int
+  const original = scratchWords(9)
+  const mode = scratchWords(9)
+
+  clearBytes(original, 72)
+
+  if terminalOptions(input, original) !== 0 || terminalGroup(input) !== processGroup()
+    return -1
+  end
+
+  copyBytes(mode, original, 72)
+
+  // Clear ICANON, ECHO, ECHONL and IEXTEN, leaving ISIG intact.
+  // Darwin and Linux have different offsets and flag widths.
+  const flags = targetWord(24, 12, 12)
+  const next = wordSum(flags, 1)
+  const low = targetWord(0xe7, 0xb5, 0xb5)
+  const high = targetWord(0xfa, 0x7f, 0x7f)
+
+  writeOctet(mode, flags, bitAnd(readOctet(mode, flags), low))
+  writeOctet(mode, next, bitAnd(readOctet(mode, next), high))
+
+  // VMIN and VTIME are both zero. A signal may flush the line between
+  // readiness and read, so a read must never wait for another key.
+  writeOctet(mode, targetWord(48, 23, 23), 0)
+  writeOctet(mode, targetWord(49, 22, 22), 0)
+
+  if bl_set_terminal(mode) !== 0
+    return -1
+  end
+
+  const n = bl_poll_terminal(nanos, bytes)
+
+  return bl_set_terminal(original) === 0 ? n : -1
+end
+
+export func bl_terminal_read(nanos: int): int
+  if nanos < 0 || nanos > 50000000 || bl_terminal_ready() === 0
+    return callerFailure(53)
+  end
+
+  const saved = scratchWords(16)
+  const chunk = scratchWords(32)
+
+  if bl_block_terminal(saved) !== 0
+    return callerFailure(53)
+  end
+
+  const n = bl_timed_terminal(nanos, chunk)
+
+  if threadSignalMask(targetWord(3, 2, 2), saved, 0) !== 0 || n < 0
+    return callerFailure(53)
+  end
+
+  if n === 0
+    return 0
+  end
+
+  const bytes = newBuffer(-2, n)
+
+  copyBytes(bl_data(bytes), chunk, n)
+  writeOctet(bl_data(bytes), n, 0)
+
+  return bytes
+end

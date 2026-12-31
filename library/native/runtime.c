@@ -43,7 +43,6 @@ extern Word bl_source(void);
 // Implemented in library/slots.blast.
 extern Word bl_data(Word);
 extern Word bl_len(Word);
-extern Word bl_put(Word, Word, Word);
 
 // Implemented in library/owners.blast.
 extern Word bl_keep(Word);
@@ -69,6 +68,9 @@ extern Word bl_worker_count(SITE, Word, Word);
 // Implemented in library/groups.blast.
 extern Word bl_run_lane(Word, Word);
 
+// Implemented in library/console.blast.
+extern Word bl_block_terminal(Word);
+
 _Noreturn Word bl_error(SITE, Word kind, Word message);
 static _Thread_local Word item_index = -1;
 
@@ -84,7 +86,6 @@ static inline Buffer *buffer(Word value) {
 }
 
 #include "control.h"
-#include "terminal.h"
 #include "threads.h"
 
 #ifdef BLAST_TLS

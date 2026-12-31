@@ -89,9 +89,8 @@ Word bl_wake_readers(void) {
 
 static void *serve(void *arg) {
   Worker *worker = arg;
-  sigset_t signals = terminal_signals();
 
-  check_sync(pthread_sigmask(SIG_BLOCK, &signals, NULL));
+  check_sync((int)bl_block_terminal(0));
   check_sync(pthread_mutex_lock(&worker->lock));
   for (;;) {
     while (!worker->group && !worker->stopping)

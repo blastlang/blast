@@ -73,7 +73,7 @@ end
 
 `size()` reads the output terminal's columns and rows, or returns `nil` if they are unavailable. `interactive?()` checks that the foreground program has a terminal on both input and output and is outside a parallel task. A keyboard read that cannot use the terminal raises `BLAST_TERMINAL`. For a pipe, use `readChunk` from `std:io`.
 
-Each character event holds one Unicode scalar. The other cases are `up`, `down`, `left`, `right`, `enter`, `tab`, `backspace`, `escape` and `unknown`. Arrow keys use the usual CSI and SS3 sequences. A lone Escape waits up to 35 ms for a continuation. Incomplete or unsupported sequences yield `unknown`. The [terminal driver](native/terminal.h) restores the input settings between reads and leaves signal keys such as Ctrl-C active.
+Each character event holds one Unicode scalar. The other cases are `up`, `down`, `left`, `right`, `enter`, `tab`, `backspace`, `escape` and `unknown`. Arrow keys use the usual CSI and SS3 sequences. A lone Escape waits up to 35 ms for a continuation. Incomplete or unsupported sequences yield `unknown`. The [terminal driver](console.blast) restores the input settings between reads and leaves signal keys such as Ctrl-C active.
 
 To [test a sequence](../tests/compiler/terminal.blast) without a terminal, feed bytes directly to a decoder. Call `finish()` at the end of the stream to flush a final Escape or incomplete key.
 
