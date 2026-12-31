@@ -3,7 +3,7 @@ import "std:text" { split, sliceBytes }
 import "../check/collections" { element, keyType }
 import "../check/numbers" { exact }
 import "../check/optional" { optional }
-import "../check/presence" { Presence, common, either, given, replaces?, written }
+import "../check/presence" { Presence, Subject, common, either, given, replaces?, written }
 import "../check/defaults" { resolved }
 import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
@@ -408,14 +408,15 @@ func assign(mut s: State, start: Token)
   // Only a whole variable has a stable destination across a call.
   // Updates and conditional fills also depend on the previous read.
   const direct = op === "=" && !target.place.contains?(".")
+  const destination = target.origin
 
-  if replace && target.optionalLocal >= 0
+  if replace && destination !== nil
     const present = optionalInput(mut s, target.kind, direct)
 
     // A fallback can only run on the absent path. Ordinary assignment
     // replaces the previous value even if it was present.
     if present || op === "="
-      replaceLocal(mut s, t, target.optionalLocal, present)
+      replaceLocal(mut s, t, destination, present)
     end
   else if direct
     directValue(mut s, target.kind)
@@ -611,6 +612,10 @@ func guard(mut s: State, yes: text, no: text): Presence?
     if !optional(s.result.kind)
       complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
     end
+
+    if const tested = s.result.origin
+      s.result.proof = Presence(yes: [tested], no: [])
+    end
   else
     directValue(mut s, "bool")
     requireType(t, s.result.kind, "bool")
@@ -664,7 +669,7 @@ func branch(mut s: State)
 
   s.serial += 1
 
-  let joined: int[] = []
+  let joined: Subject[] = []
   let reaches = false
   let complete = false
 
@@ -728,16 +733,16 @@ end
 
 // A previous iteration or an interrupted handler can leave a binding
 // empty. Inspect the complete region before allowing a read at its start.
-func stable(s: State, skip: int = 0): int[]
+func stable(s: State, skip: int = 0): Subject[]
   if s.known.empty?
     return s.known
   end
 
-  let names: int[by text] = []
+  let names: Subject[by text] = []
 
-  for id of s.known
-    if s.locals[id].editable
-      mut names.setAt(s.locals[id].name, id)
+  for item of s.known
+    if s.locals[item.binding].editable
+      mut names.setAt(s.locals[item.binding].name, item)
     end
   end
 
@@ -772,7 +777,7 @@ end
 
 // A loop can execute zero times. Its condition can establish new facts
 // on every entry. No fact established by the body survives the loop.
-func iteration(mut s: State, known: int[]? = nil)
+func iteration(mut s: State, known: Subject[]? = nil)
   const outer = s.preserved
 
   if known.nil?

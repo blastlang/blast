@@ -1,0 +1,112 @@
+type Product
+  name: text?
+  units: int?
+  enabled: bool?
+end
+
+type Order
+  item: Product
+  replacement: Product?
+end
+
+func canUse?(order: Order)
+  return order.item.enabled === true && order.item.enabled &&
+    order.item.units.present? && order.item.units >= 0
+end
+
+func label(order: Order): text
+  if nil === order.item.name || order.replacement.nil? || order.replacement.units.nil?
+    return "missing"
+  end
+
+  if order.item.name === nil || nil === order.replacement.units
+    throw "A checked field changed."
+  end
+
+  const format = { || `${order.item.name}: ${order.replacement.units + 1}` }
+
+  return format()
+end
+
+test "field guards distinguish missing values, zero and false" do
+  const first = Product(name: "", units: 0, enabled: true)
+  const sold = Product(name: "tea", units: 7, enabled: false)
+  const unknown = Product(name: nil, units: nil, enabled: nil)
+
+  expect(canUse?(Order(item: first, replacement: nil))).toEqual(true)
+  expect(canUse?(Order(item: sold, replacement: first))).toEqual(false)
+  expect(canUse?(Order(item: unknown, replacement: first))).toEqual(false)
+  expect(canUse?(Order(item: first.with(units: -1), replacement: nil))).toEqual(false)
+
+  expect(label(Order(item: sold, replacement: first))).toEqual("tea: 1")
+  expect(label(Order(item: first, replacement: sold))).toEqual(": 8")
+  expect(label(Order(item: sold, replacement: nil))).toEqual("missing")
+  expect(label(Order(item: sold, replacement: unknown))).toEqual("missing")
+  expect(label(Order(item: unknown, replacement: sold))).toEqual("missing")
+end
+
+func total(items: Product[]): int
+  let sum = 0
+
+  for item of items
+    if item.units.nil?
+      continue
+    end
+
+    sum += item.units
+  end
+
+  return sum
+end
+
+func doubled(item: Product): int
+  if const units = item.units
+    return units + item.units
+  end
+
+  return -1
+end
+
+test "each iteration checks its own item and a binding also checks its source" do
+  const fruit = Product(name: "plum", units: 4, enabled: nil)
+  const empty = fruit.with(units: nil)
+
+  expect(total([empty, fruit, empty, fruit])).toEqual(8)
+  expect(doubled(fruit)).toEqual(8)
+  expect(doubled(empty)).toEqual(-1)
+end
+
+func latest(input: Product): int
+  let edit = input
+
+  const before = edit
+
+  if before.units.nil?
+    return 0
+  end
+
+  edit.units = nil
+
+  let result = 0
+
+  3.times do
+    result += before.units
+  end
+
+  try
+    if edit.units.nil?
+      throw "cleared"
+    end
+  catch
+    return result + before.units
+  end
+
+  return -1
+end
+
+test "a checked snapshot survives a write to its alias and an error path" do
+  const fruit = Product(name: "pear", units: 3, enabled: false)
+
+  expect(latest(fruit)).toEqual(12)
+  expect(latest(fruit.with(units: nil))).toEqual(0)
+end

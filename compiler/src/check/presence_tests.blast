@@ -1,5 +1,5 @@
 import "../syntax/lexer" { scan }
-import "./presence" { Presence, common, given, replaces?, written }
+import "./presence" { Presence, Subject, common, given, replaces?, written }
 
 func changes(source: text): int
   const tokens = scan(source, "writes.blast")
@@ -33,19 +33,33 @@ test "direct writes and mutable arguments can change whether a slot is present" 
 end
 
 test "a replacement changes only the target fact and branches keep separate histories" do
-  const before = [1, 4]
-  const guard = Presence(yes: [2, 4], no: [3])
+  const a = Subject(binding: 1)
+  const b = Subject(binding: 2)
+  const c = Subject(binding: 3)
+  const d = Subject(binding: 4)
+  const before = [a, d]
+  const guard = Presence(yes: [b, d], no: [c])
   const yes = given(before, guard, true)
   const no = given(before, guard, false)
-  const edited = written(yes, 1, false)
+  const edited = written(yes, a, false)
 
-  expect(before).toEqual([1, 4])
-  expect(yes).toEqual([1, 4, 2])
-  expect(no).toEqual([1, 4, 3])
-  expect(edited).toEqual([4, 2])
-  expect(written(edited, 2, true)).toEqual(edited)
-  expect(written(edited, -1, true)).toEqual(edited)
-  expect(written(edited, 7, false)).toEqual(edited)
-  expect(written(edited, 3, true)).toEqual([4, 2, 3])
-  expect(common(edited, no)).toEqual([4])
+  expect(before).toEqual([a, d])
+  expect(yes).toEqual([a, d, b])
+  expect(no).toEqual([a, d, c])
+  expect(edited).toEqual([d, b])
+  expect(written(edited, b, true)).toEqual(edited)
+  expect(written(edited, nil, true)).toEqual(edited)
+  expect(written(edited, c, false)).toEqual(edited)
+  expect(written(edited, c, true)).toEqual([d, b, c])
+  expect(common(edited, no)).toEqual([d])
+end
+
+test "the binding and the complete sequence of fields identify a checked value" do
+  const first = Subject(binding: 1, path: ".0.1")
+  const other = Subject(binding: 1, path: ".1.1")
+  const same = Subject(binding: 1, path: ".0.1")
+  const shadow = Subject(binding: 2, path: ".0.1")
+
+  expect(common([first, other], [shadow, same])).toEqual([first])
+  expect(written([first, other], same, false)).toEqual([other])
 end

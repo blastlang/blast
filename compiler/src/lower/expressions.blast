@@ -38,7 +38,7 @@ import "../check/parameters" {
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
 import "../check/patterns" { Coverage, patterns, checkCoverage }
-import "../check/presence" { Presence, common, given, inverted, combined, written }
+import "../check/presence" { Presence, Subject, common, given, inverted, combined, written }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
@@ -721,8 +721,8 @@ func sendCall(
       writable(mut s, values[i].place)
       mut inputs.push(s.reg)
 
-      if values[i].optionalLocal >= 0
-        replaceLocal(mut s, t, values[i].optionalLocal, false)
+      if const destination = values[i].origin
+        replaceLocal(mut s, t, destination, false)
       end
     else
       mut inputs.push(values[i].code)
@@ -2581,17 +2581,28 @@ func needsOptional?(s: State, hint: text)
     return true
   end
 
-  if at >= 3 && tokens[at - 3].raw === "nil" &&
-    (tokens[at - 2].raw === "===" || tokens[at - 2].raw === "!==")
-    return true
-  end
-
-  if next === "." || next === "[" || next === "(" || blockOpening(next) || next === "?" ||
-    precedence(next) > 0
+  // In nil === order.item.name only the final field is being tested.
+  // A checked optional receiver must still expose the following member.
+  if next === "." || next === "[" || next === "(" || blockOpening(next)
     return false
   end
 
-  return optional(hint) || s.bindingInput === at - 1 ||
+  let first = at - 1
+
+  while first >= 2 && tokens[first - 1].raw === "."
+    first -= 2
+  end
+
+  if first >= 2 && tokens[first - 2].raw === "nil" &&
+    (tokens[first - 1].raw === "===" || tokens[first - 1].raw === "!==")
+    return true
+  end
+
+  if next === "?" || precedence(next) > 0
+    return false
+  end
+
+  return optional(hint) || s.bindingInput === first ||
     (at >= 2 && tokens[at - 2].raw === "mut" && hint === "")
 end
 
@@ -2860,7 +2871,9 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
     end
 
     if optional(symbol.kind)
-      if s.known.contains?(i) && !needsOptional?(s, hint)
+      const tested = Subject(binding: i)
+
+      if s.known.contains?(tested) && !needsOptional?(s, hint)
         unwrap(mut s, s.result)
 
         if symbol.editable
@@ -2869,8 +2882,12 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
           s.result.place = managed(s.result.kind) ? symbol.slot : symbol.slot + ".0"
         end
       else
-        s.result.optionalLocal = i
+        s.result.origin = tested
       end
+    end
+
+    if !symbol.editable && peek(s.src.cursor) === "." && !optional(s.result.kind)
+      s.result.origin = Subject(binding: i)
     end
 
     if s.options.indexed
@@ -3010,8 +3027,8 @@ func jsonMethod(mut s: State, base: Value, t: Token)
 
     // A successful kind check proves that a lookup found a value.
     // Failure can mean either a different kind or a missing entry.
-    if base.optionalLocal >= 0
-      s.result.proof = Presence(yes: [base.optionalLocal], no: [])
+    if const tested = base.origin
+      s.result.proof = Presence(yes: [tested], no: [])
     end
 
     return
@@ -4308,6 +4325,16 @@ func member(mut s: State, hint: text)
 
     if base.place !== ""
       s.result.place = base.place + "." + text(slot)
+    else if const root = base.origin
+      if !base.owned && (optional(s.result.kind) || peek(s.src.cursor) === ".")
+        const tested = Subject(binding: root.binding, path: root.path + "." + text(slot))
+
+        if optional(s.result.kind) && s.known.contains?(tested) && !needsOptional?(s, hint)
+          unwrap(mut s, s.result)
+        end
+
+        s.result.origin = tested
+      end
     end
   end
 
@@ -4690,7 +4717,7 @@ func enumCase(
   end
 
   if !group.contains?("nil")
-    s.known = written(s.known, subject.optionalLocal, true)
+    s.known = written(s.known, subject.origin, true)
   end
 
   return next
@@ -4787,7 +4814,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   let covered = Coverage()
   let arms: Arm[] = []
   let kind = ""
-  let joined: int[] = []
+  let joined: Subject[] = []
   let reaches = false
 
   const tag = text(s.serial) + "_"
@@ -5249,8 +5276,8 @@ end
 export func optionalInput(mut s: State, hint: text, direct: bool): bool
   parseExpression(mut s, 1, hint, direct: direct)
 
-  const certain = s.result.kind === payload(hint) ||
-    (s.result.optionalLocal >= 0 && s.known.contains?(s.result.optionalLocal))
+  const tested = s.result.origin
+  const certain = s.result.kind === payload(hint) || (tested !== nil && s.known.contains?(tested))
 
   promote(mut s, hint)
 

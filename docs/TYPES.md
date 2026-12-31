@@ -41,9 +41,35 @@ print(usable?(0, nil))
 
 The first call prints `true`. The second prints `false`. Reaching the last line proves both values are present. In `a && b` the right operand can rely on `a` being true. In `a || b` it can rely on `a` being false. An early `return`, `throw` or `continue` removes that path from the following statements. A loop may execute zero times.
 
+## Check an optional field
+
+A check on an immutable record applies to the [same field on the same binding](../tests/compiler/field-presence.blast). After an early return, the remaining code can use each checked field directly.
+
+```blast
+type Product
+  name: text?
+  units: int?
+end
+
+func label(row: Product): text
+  if row.name.nil? || row.units.nil?
+    return "missing"
+  end
+
+  return `${row.name}: ${row.units + 1}`
+end
+
+print(label(Product(name: "tea", units: 0)))
+print(label(Product(name: nil, units: 0)))
+```
+
+This prints `tea: 1` and `missing`. A check on `order.item.units` leaves [a sibling field](../tests/ui/presence/field-sibling.blast) and [a different record](../tests/ui/presence/field-other-binding.blast) unchanged. A conditional binding such as `if const units = row.units` also proves that `row.units` is present inside that branch.
+
+Use `const saved = row.units` or `if const units = row.units` for a [mutable record](../tests/ui/presence/field-edited.blast), a [call result](../tests/ui/presence/field-call.blast) or a [list lookup](../tests/ui/presence/field-dynamic.blast). Either form reads the value once.
+
 ## Changing optionals
 
-A check applies to the particular local. Use `const saved = row.value` to check a snapshot of a mutable field. A closure created inside a successful guard captures the checked value. Zero, empty text and `false` are present values.
+A closure created inside a successful guard captures the checked value. Zero, empty text and `false` are present values.
 
 ```blast
 let count: int? = nil

@@ -1,13 +1,19 @@
 import "../syntax/diagnostics" { Token }
 
-// Each list names locals known to have a value on one exit from a
-// Boolean expression. A write can invalidate a mutable local's proof.
-export type Presence
-  yes: int[]
-  no: int[]
+// A local's index distinguishes shadowed bindings. Only stable record
+// reads extend a subject with the field index at each step of the path.
+export type Subject
+  binding: int
+  path: text = ""
 end
 
-export func either(left: int[], right: int[]): int[]
+// Each exit names the subjects known to have a value on that path.
+export type Presence
+  yes: Subject[]
+  no: Subject[]
+end
+
+export func either(left: Subject[], right: Subject[]): Subject[]
   let result = left
 
   for id of right
@@ -19,12 +25,12 @@ export func either(left: int[], right: int[]): int[]
   return result
 end
 
-export func common(left: int[], right: int[]): int[]
+export func common(left: Subject[], right: Subject[]): Subject[]
   return left.select { |id| right.contains?(id) }
 end
 
-export func written(known: int[], local: int, present: bool): int[]
-  if local < 0 || known.contains?(local) === present
+export func written(known: Subject[], local: Subject?, present: bool): Subject[]
+  if local === nil || known.contains?(local) === present
     return known
   end
 
@@ -67,7 +73,7 @@ export func replaces?(tokens: Token[], at: int): bool
   return (left >= 0 && tokens[left].raw === "mut") || tokens[right].raw === "="
 end
 
-export func given(known: int[], proof: Presence?, outcome: bool): int[]
+export func given(known: Subject[], proof: Presence?, outcome: bool): Subject[]
   if proof === nil
     return known
   end
@@ -91,10 +97,10 @@ export func combined(left: Presence?, right: Presence?, both: bool): Presence?
     return nil
   end
 
-  const yes: int[] = left?.yes ?? []
-  const no: int[] = left?.no ?? []
-  const also: int[] = right?.yes ?? []
-  const otherwise: int[] = right?.no ?? []
+  const yes: Subject[] = left?.yes ?? []
+  const no: Subject[] = left?.no ?? []
+  const also: Subject[] = right?.yes ?? []
+  const otherwise: Subject[] = right?.no ?? []
 
   if both
     return Presence(yes: either(yes, also), no: common(no, otherwise))
