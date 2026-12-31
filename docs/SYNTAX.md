@@ -94,6 +94,38 @@ Only `nil` ends the loop. Zero, `false` and empty text are items. A `break` or `
 
 You can also write `numbers.each do |n, i|`. As with lists, a bare `return` skips the rest of that block invocation. An explicit `each` member takes precedence. The loop needs a visible, synchronous `next()` without parameters, even defaulted ones. Type arguments come from the receiver. See the [cursor tests](../tests/compiler/cursors.blast) for generic records and field bindings.
 
+### Optional items
+
+What if a sensor misses a reading? Return `Step<int?>?` from `next()`. A step carries one reading, including a missing one. Returning `nil` in place of a step ends the loop.
+
+```blast
+import "std:sequence" { Step }
+
+type Samples
+  values: int?[]
+  index: int = 0
+
+  mut func next(): Step<int?>?
+    if this.index >= this.values.length
+      return nil
+    end
+
+    const value = this.values[this.index]
+
+    this.index += 1
+
+    return Step(value)
+  end
+end
+
+const samples = Samples(values: [10, nil, 12])
+
+printJSON(samples.take(3))
+printJSON(samples.compact)
+```
+
+This prints `[10,null,12]` and `[10,12]`. The missing reading has position 1 and counts toward the batch size. Use `findIndex { |n| n.nil? }` to locate it. Loops and [queries](../tests/compiler/steps.blast) unwrap one `std:sequence` step. Calling `next()` yourself gives you the step.
+
 ### Query a cursor
 
 The same [queries](#collections-and-missing-values) work on a cursor as it produces items. The [sensor example](../examples/stream.blast) can stop after one matching row.

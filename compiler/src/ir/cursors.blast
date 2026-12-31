@@ -1,10 +1,11 @@
 import "../check/instances" { specialize, template }
-import "../check/members" { cursorMethod? }
+import "../check/members" { cursorItem, cursorMethod? }
+import "../check/optional" { payload }
 import "../check/parameters" { applied, typeInputs }
-import "../check/symbols" { findDecl }
+import "../check/symbols" { findDecl, managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
-  State, Value, bind, invoke, keep, op, site, slot, store, take, target
+  State, Value, bind, branchTo, drop, invoke, keep, mark, op, site, slot, store, take, target, value
 }
 
 export func resolveCursor(mut s: State, at: Token, source: Value, index: int): int
@@ -46,7 +47,12 @@ export func openCursor(mut s: State, at: Token, source: Value, tag: text): text
   return cursor
 end
 
-export func nextItem(mut s: State, at: Token, cursor: text, method: int)
+// Test the outer optional before extracting a value. An ordinary T?
+// transfers its managed payload or releases a scalar box. A Step<T>?
+// owns a separate record whose only field can itself be nil.
+export func nextItem(
+  mut s: State, at: Token, cursor: text, method: int, ready: text, done: text
+)
   const decl = s.decls[method]
 
   let receiver = cursor
@@ -60,6 +66,50 @@ export func nextItem(mut s: State, at: Token, cursor: text, method: int)
   site(mut s, at)
   invoke(mut s, target(s, method), ["frame", s.location, receiver])
   take(mut s, decl.result, s.reg)
+
+  const item = s.result
+  const kind = cursorItem(item.kind)
+  const outer = payload(item.kind)
+
+  branchTo(mut s, item.code, ready, done)
+  mark(mut s, ready)
+
+  if kind === outer && managed(kind)
+    s.result.kind = kind
+
+    return
+  end
+
+  if kind !== outer
+    const record = findDecl(s.decls, outer)
+
+    if record < 0 || s.decls[record].role !== "type" ||
+      s.decls[record].names !== ["value"] || s.decls[record].types !== [kind]
+      complain(at, "BLAST_PROVIDER The sequence library does not match this compiler.")
+    end
+  end
+
+  invoke(mut s, "bl_get", [item.code, "0"])
+
+  const word = s.reg
+
+  keep(mut s, value(kind, word))
+  drop(mut s, item)
+  take(mut s, kind, word)
+end
+
+export func bindItem(mut s: State, at: Token, name: text, editable: bool): text
+  const item = s.result
+
+  keep(mut s, item)
+  slot(mut s)
+
+  const address = s.reg
+
+  bind(mut s, at, name, item.kind, editable, true, address)
+  store(mut s, address, item.code)
+
+  return address
 end
 
 // Increment only after receiving another item. Exhaustion immediately

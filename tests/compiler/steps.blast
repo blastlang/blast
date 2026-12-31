@@ -1,0 +1,185 @@
+import "std:sequence" { Step as Yield }
+import "std:perf" { liveObjects, managedBytes }
+
+type Series<T>
+  values: T[]
+  index: int = 0
+  stop: int = -1
+
+  mut func next(): Yield<T>?
+    if this.index === this.stop
+      throw "Later item"
+    end
+
+    if this.index >= this.values.length
+      return nil
+    end
+
+    const value = this.values[this.index]
+
+    this.index += 1
+
+    return Yield<T>(value)
+  end
+end
+
+type Step<T>
+  other: T
+end
+
+type Local
+  done: bool = false
+
+  mut func next(): Step<int>?
+    if this.done
+      return nil
+    end
+
+    this.done = true
+
+    return Step(other: 19)
+  end
+end
+
+type Row
+  id: int
+  data: text[]
+end
+
+interface Source<T>
+  mut func next(): Yield<T>?
+end
+
+func values<T, S: Source<T>>(source: S): T[]
+  return source.map { |item| item }
+end
+
+test "the end of the cursor and an absent value are separate states" do
+  const list: int?[] = [1, nil, 3, nil, 0, nil]
+  const input = Series(values: list)
+  const flags: bool?[] = [nil, false, true, nil]
+
+  expect(values(input)).toEqual(list)
+  expect(input.take(6)).toEqual(list)
+  expect(input.drop(1)).toEqual(list[1..<6])
+  expect(input.compact).toEqual([1, 3, 0])
+  expect(input.filterMap { |n| n }).toEqual([1, 3, 0])
+  expect(input.findIndex { |n| n.nil? }).toEqual(1)
+  expect(input.indexOf(3)).toEqual(2)
+  expect(input.count { |n| n.nil? }).toEqual(3)
+  expect(input.map { |n, i| n ?? -i }).toEqual([1, -1, 3, -3, 0, -5])
+  expect(Series(values: flags).compact).toEqual([false, true])
+  expect(Local().map { |s| s.other }).toEqual([19])
+  expect(input.index).toEqual(0)
+end
+
+test "each, indexed loops and batches keep missing and final items" do
+  const list: text?[] = [nil, "", "a", nil, "end"]
+  const input = Series(values: list)
+
+  let got: text?[] = []
+  let positions: int[] = []
+
+  for item, i of input
+    mut got.push(item)
+    mut positions.push(i)
+  end
+
+  expect(got).toEqual(list)
+  expect(positions).toEqual([0, 1, 2, 3, 4])
+  expect(input.batches(2)).toEqual([list[0..<2], list[2..<4], list[4..<5]])
+
+  let kept: text?[] = []
+
+  input.eachBatch(3) do |chunk|
+    kept += chunk
+  end
+
+  expect(kept).toEqual(list)
+
+  input.each do |item, i|
+    expect(item).toEqual(list[i])
+  end
+
+  let count = 0
+
+  for i in input
+    count += i
+  end
+
+  expect(count).toEqual(10)
+end
+
+test "managed values survive extraction and stay independent of editable copies" do
+  const first = Row(id: 1, data: ["a"])
+  const last = Row(id: 2, data: ["b"])
+  const rows: Row?[] = [first, nil, last]
+  const input = Series(values: rows)
+
+  let batch = input.batches(2)
+  let saved = input.compact
+
+  batch[0][0] = nil
+
+  mut saved[1].data.push("changed")
+
+  expect(batch[1][0]).toEqual(last)
+  expect(saved[1].data).toEqual(["b", "changed"])
+  expect(input.take(3)).toEqual(rows)
+  expect(values(input)).toEqual(rows)
+  expect(last.data).toEqual(["b"])
+
+  let names: text[] = []
+
+  for { id, data } of Series(values: [first, last])
+    mut names.push(text(id) + data[0])
+  end
+
+  expect(names).toEqual(["1a", "2b"])
+end
+
+func observe(source: Series<text?>, mode: int): text
+  try
+    if mode === 0
+      return text(source.take(4).length)
+    else if mode === 1
+      return text(source.batches(2).length)
+    else if mode === 2
+      return text(source.map { |item| item }.length)
+    end
+
+    for item of source
+      if const value = item
+        return value
+      end
+    end
+  catch error
+    return error.message
+  end
+
+  return "empty"
+end
+
+test "a failed read and an early return release the right owners" do
+  const list: text?[] = [nil, text(12), nil, text(15)]
+  const input = Series(values: list, stop: 3)
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  for mode of 0..2
+    expect(observe(input, mode)).toEqual("Later item")
+  end
+
+  expect(observe(input, 3)).toEqual("12")
+  expect(input.take(3)).toEqual(list[0..<3])
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+const items: int?[] = [1, nil, 3]
+const input = Series(values: items)
+
+printJSON(input.take(3))
+printJSON(input.batches(2))
+printJSON(input.map { |n| n ?? -1 })
+printJSON(input.compact)

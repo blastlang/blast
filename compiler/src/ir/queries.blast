@@ -9,8 +9,8 @@ import "./builder" {
   take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
   op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore
 }
-import "./cursors" { advancePosition, nextItem, openCursor }
-import "./optional" { bindPayload, present, unwrap }
+import "./cursors" { advancePosition, bindItem, nextItem, openCursor }
+import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
 import "./ranges" { Walk, prepareRange, rangeHead, rangePosition, rangeStep }
 import "./tables" { column, replaceValues }
@@ -127,11 +127,9 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
       mark(mut s, "read" + q.tag)
     end
 
-    nextItem(mut s, q.at, cursor, q.method)
-    branchTo(mut s, s.result.code, "inspect" + q.tag, "doneQuery" + q.tag)
-    mark(mut s, "inspect" + q.tag)
+    nextItem(mut s, q.at, cursor, q.method, "inspect" + q.tag, "doneQuery" + q.tag)
 
-    const item = bindPayload(mut s, q.at, "#queryItem" + q.tag, false)
+    const item = bindItem(mut s, q.at, "#queryItem" + q.tag, false)
 
     q.item = item
 
@@ -252,6 +250,10 @@ end
 func appendPresent(mut s: State, q: Query, item: Value): text
   if !optional(item.kind)
     if q.name === "compact"
+      if q.method >= 0
+        complain(q.at, "BLAST_QUERY A cursor needs optional items to use compact.")
+      end
+
       complain(q.at, "BLAST_QUERY Use compact on a list or table of optional values.")
     end
 

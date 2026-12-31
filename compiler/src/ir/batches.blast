@@ -6,7 +6,6 @@ import "./builder" {
   mark, jump, branchTo, watchSlot, forget, take, appendReserved, drop
 }
 import "./cursors" { advancePosition, nextItem, openCursor }
-import "./optional" { unwrap }
 import "./ranges" { Walk, rangeBounds }
 
 export type Batches
@@ -142,12 +141,10 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   jump(mut s, "batchHead" + tag)
   mark(mut s, "batchHead" + tag)
   checkpoint(mut s, b)
-  nextItem(mut s, b.at, cursor, b.method)
+  nextItem(mut s, b.at, cursor, b.method, "received" + tag, "batchTail" + tag)
 
   const item = s.result
 
-  branchTo(mut s, item.code, "received" + tag, "batchTail" + tag)
-  mark(mut s, "received" + tag)
   op(mut s, "load", [b.chunk])
   branchTo(mut s, s.reg, "appendBatch" + tag, "newBatch" + tag)
   mark(mut s, "newBatch" + tag)
@@ -159,22 +156,14 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   store(mut s, b.chunk, s.reg)
   jump(mut s, "appendBatch" + tag)
   mark(mut s, "appendBatch" + tag)
-  unwrap(mut s, item)
   op(mut s, "load", [b.chunk])
   invoke(mut s, "bl_len", [s.reg])
   invoke(mut s, "bl_map_reserve", [b.chunk, s.reg, b.size, "0"])
 
   const list = s.reg
 
-  // The batch takes the owner of a managed item. A scalar leaves its
-  // box behind and needs only the unwrapped word in the list.
-  if managed(s.result.kind)
-    keep(mut s, item)
-  else
-    drop(mut s, item)
-  end
-
-  appendReserved(mut s, list, s.result.code)
+  keep(mut s, item)
+  appendReserved(mut s, list, item.code)
   invoke(mut s, "bl_len", [list])
   op(mut s, "ult", [s.reg, b.size])
   branchTo(mut s, s.reg, "batchHead" + tag, "yieldBatch" + tag)
