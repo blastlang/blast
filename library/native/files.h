@@ -514,7 +514,7 @@ static Word snapshot(SITE, Word names, Word layout) {
 
     if (error) {
       bl_drop(table);
-      propagate(frame, error);
+      bl_propagate(frame, error);
     }
   } else {
     read_snapshot(HERE, names, table, layout);

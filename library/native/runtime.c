@@ -86,6 +86,9 @@ extern Word bl_diagnostic(SITE, Word, Word, Word);
 extern Word bl_worker_count(SITE, Word, Word);
 extern Word bl_kind(SITE, Word);
 
+// Implemented in library/groups.blast.
+extern Word bl_run_lane(Word, Word);
+
 _Noreturn Word bl_error(SITE, Word kind, Word message);
 static _Thread_local Word item_index = -1;
 

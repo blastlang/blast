@@ -16,38 +16,31 @@ Word rt_threadId(SITE) {
 #endif
 }
 
-typedef struct {
-  Word parent, site, captures, data, first, end;
-  Callback run;
-  Word error;
-  bool guarded;
-} Job;
-
-static void run_job(Job *slot) {
-  // Keep immutable inputs local across callbacks. Publish only the first error.
-  const Job job = *slot;
+// The callback borrows the caller until the last item has returned.
+// Keep the current index and the nonlocal return guard thread-local.
+Word bl_run_items(SITE, Word body, Word captures, Word data, Word first, Word end, Word guarded) {
+  Callback run = (Callback)(intptr_t)body;
   Word first_error = 0;
   Word previous = item_index;
-  // A range needs only the index. Other jobs advance one word per item.
-  const Word stride = job.data ? sizeof(Word) : 0;
+  const Word stride = data ? sizeof(Word) : 0;
 
-  for (Word i = job.first; i < job.end; ++i) {
+  for (Word i = first; i < end; ++i) {
     item_index = i;
-    Word out = job.data + i * stride;
+    Word out = data + i * stride;
 
-    if (job.guarded) {
+    if (guarded) {
       Word status;
-      Word error = protect(job.run, job.parent, job.site, job.captures, out, i, &status);
+      Word error = protect(run, HERE, captures, out, i, &status);
 
       if (!first_error) first_error = error;
       else if (error) bl_drop(error);
     } else {
-      job.run(job.parent, job.site, job.captures, out, i);
+      run(HERE, captures, out, i);
     }
   }
 
   item_index = previous;
-  slot->error = first_error;
+  return first_error;
 }
 
 // The caller runs the first range. Nested groups stay on their current
@@ -56,7 +49,7 @@ typedef struct {
   pthread_t thread;
   pthread_mutex_t lock;
   pthread_cond_t changed;
-  Job *job;
+  Word group;
   bool stopping;
 } Worker;
 
@@ -101,15 +94,15 @@ static void *serve(void *arg) {
   check_sync(pthread_sigmask(SIG_BLOCK, &signals, NULL));
   check_sync(pthread_mutex_lock(&worker->lock));
   for (;;) {
-    while (!worker->job && !worker->stopping)
+    while (!worker->group && !worker->stopping)
       check_sync(pthread_cond_wait(&worker->changed, &worker->lock));
     if (worker->stopping) break;
 
-    Job *job = worker->job;
+    Word group = worker->group;
     check_sync(pthread_mutex_unlock(&worker->lock));
-    run_job(job);
+    bl_run_lane(group, (Word)(worker - workers) + 1);
     check_sync(pthread_mutex_lock(&worker->lock));
-    worker->job = NULL;
+    worker->group = 0;
     check_sync(pthread_cond_signal(&worker->changed));
   }
   check_sync(pthread_mutex_unlock(&worker->lock));
@@ -159,95 +152,34 @@ Word bl_stop_workers(void) {
   return 0;
 }
 
-static bool run_together(Job *jobs, Word count) {
+Word bl_worker_limit(SITE) {
+  if (!worker_limit)
+    worker_limit = bl_worker_count(HERE, sysconf(_SC_NPROCESSORS_ONLN), MAX_PARTICIPANTS);
+  return worker_limit;
+}
+
+Word bl_run_together(Word group, Word count) {
   // Start the whole group before any callback can observe a partial launch.
-  if (!start_workers(count - 1)) return false;
+  if (count < 2 || count > MAX_PARTICIPANTS || !start_workers(count - 1)) return 0;
 
   for (Word i = 0; i < count - 1; ++i) {
     Worker *worker = &workers[i];
 
     check_sync(pthread_mutex_lock(&worker->lock));
-    worker->job = &jobs[i + 1];
+    worker->group = group;
     check_sync(pthread_cond_signal(&worker->changed));
     check_sync(pthread_mutex_unlock(&worker->lock));
   }
 
-  run_job(&jobs[0]);
+  bl_run_lane(group, 0);
 
   for (Word i = 0; i < count - 1; ++i) {
     Worker *worker = &workers[i];
 
     check_sync(pthread_mutex_lock(&worker->lock));
-    while (worker->job)
+    while (worker->group)
       check_sync(pthread_cond_wait(&worker->changed, &worker->lock));
     check_sync(pthread_mutex_unlock(&worker->lock));
   }
   return true;
-}
-
-Word bl_dispatch_limited(SITE, Word body, Word captures, Word data, Word size, Word mask,
-                         Word limit) {
-  if (limit <= 0) FAIL(37);
-  if (size == 0) return 0;
-  if (size < 0) FAIL(26);
-
-  Word count = 1;
-  if (item_index < 0) {
-    if (!worker_limit)
-      worker_limit = bl_worker_count(HERE, sysconf(_SC_NPROCESSORS_ONLN), MAX_PARTICIPANTS);
-    if (worker_limit < 1 || worker_limit > MAX_PARTICIPANTS) FAIL(26);
-    count = size < worker_limit ? size : worker_limit;
-    if (limit < count) count = limit;
-  }
-
-  bool guarded = active_guard != NULL;
-  if (guarded && mask) memset(PTR(data), 0, sizeof(Word) * size);
-
-  Job job = {frame, site, captures, data, 0, size, (Callback)(intptr_t)body, 0, guarded};
-  Word error = 0;
-  bool failed = false;
-
-  if (count == 1) {
-    run_job(&job);
-    error = job.error;
-  } else {
-    Job jobs[MAX_PARTICIPANTS];
-    Word start = 0;
-
-    for (Word i = 0; i < count; ++i) {
-      jobs[i] = job;
-      jobs[i].first = start;
-      start += size / count + (i < size % count);
-      jobs[i].end = start;
-    }
-
-    failed = !run_together(jobs, count);
-
-    // Pick errors in input order after every worker has finished.
-    for (Word i = 0; i < count; ++i) {
-      if (!error) error = jobs[i].error;
-      else if (jobs[i].error) bl_drop(jobs[i].error);
-    }
-  }
-
-  if (error || failed) {
-    if (guarded && mask) {
-      for (Word i = 0; i < size; ++i) {
-        if (TEXT(mask)[i] == '1') bl_drop(PTR(data)[i]);
-      }
-    }
-
-    if (error) propagate(frame, error);
-    FAIL(25);
-  }
-
-  return 0;
-}
-
-Word bl_dispatch(SITE, Word body, Word captures, Word data, Word size, Word mask) {
-  return bl_dispatch_limited(HERE, body, captures, data, size, mask, MAX_PARTICIPANTS);
-}
-
-Word bl_parallel(SITE, Word body, Word captures, Word data) {
-  return bl_dispatch(HERE, body, captures, bl_data(data), bl_len(data), 0);
 }

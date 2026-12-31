@@ -1,6 +1,7 @@
 import "./operations" { current }
 
 import "std:io" { fail }
+import "std:perf" { liveObjects, managedBytes }
 import "std:thread" { threadId }
 
 type Row
@@ -143,6 +144,75 @@ test "splitting a range checks its width before dispatch" do
   expect(tooWide?.code).toEqual("BLAST_OVERFLOW")
   expect(tooWide?.task).toEqual(nil)
   expect(inspect(5..5, 5)?.task).toEqual(0)
+end
+
+async func nestedIndex(i: int): int
+  const owner = threadId()
+  const [left, right] = await parallel(current(), current())
+
+  if left !== owner || right !== owner
+    throw "Unexpected nested worker"
+  end
+
+  if i % 7 === 3
+    throw "outer " + text(i)
+  end
+
+  return 5 * i + 2
+end
+
+test "nested jobs restore the outer item on uneven group boundaries" do
+  for limit of [1, 2, 3, 8, 63, 64, 65]
+    for size of [0, 1, 2, 7, 8, 9, 63, 64, 65, 129]
+      const rows = await parallel.settled(0..<size, limit: limit) { |i| nestedIndex(i) }
+
+      expect(rows.length).toEqual(size)
+
+      for i in rows
+        if i % 7 === 3
+          expect(rows[i].error()?.task).toEqual(i)
+          expect(rows[i].error()?.message).toEqual("outer " + text(i))
+        else
+          expect(rows[i].value()).toEqual(5 * i + 2)
+        end
+      end
+    end
+  end
+end
+
+async func part(index: int, first: int): text[]
+  if index >= first
+    throw "failed " + text(index)
+  end
+
+  return [text(index), text(index + 1)]
+end
+
+test "fixed groups release only managed results and keep the earliest failure" do
+  const live = liveObjects()
+  const size = managedBytes()
+
+  for limit of [1, 2, 3, 4, 5, 8]
+    for first of 1..4
+      try
+        const [a, b, c, d, e] = await parallel(
+          nestedIndex(0), part(1, first), part(2, first), part(3, first), nestedIndex(4),
+          limit: limit
+        )
+
+        expect(first).toEqual(4)
+        expect(a + e).toEqual(24)
+        expect([b, c, d]).toEqual([["1", "2"], ["2", "3"], ["3", "4"]])
+      catch error
+        expect(first < 4).toEqual(true)
+        expect(error.task).toEqual(first)
+        expect(error.message).toEqual("failed " + text(first))
+      end
+    end
+  end
+
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
 end
 
 const count = int(args[0])

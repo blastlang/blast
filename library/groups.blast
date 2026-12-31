@@ -1,0 +1,148 @@
+import "std:internal" {
+  readWord, writeWord, readOctet, nextWord, scratchWords, wordSum, wordDifference,
+  wordProduct, clearBytes, releaseWord, guardActive, workerIndex,
+  workerLimit, runItems, runTogether, callerFailure, groupFrame, groupSite, transferFailure
+}
+import "std:math" { quotient }
+
+import "./slots" { bl_data, bl_len }
+
+const capacity = 64
+const errors = 8
+
+// The caller and helpers read the same eight words. Each participant
+// owns just one error slot and a contiguous interval of the input.
+export func bl_run_lane(group: int, lane: int): int
+  const width = readWord(group, 5)
+  const extra = readWord(group, 6)
+  const offset = lane < extra ? lane : extra
+  const first = wordSum(wordProduct(lane, width), offset)
+  const stop = wordSum(first, lane < extra ? nextWord(width) : width)
+
+  const error = runItems(
+    readWord(group, 0), readWord(group, 1), readWord(group, 2), readWord(group, 3),
+    readWord(group, 4), first, stop, readWord(group, 7)
+  )
+
+  writeWord(group, wordSum(errors, lane), error)
+
+  return 0
+end
+
+// Keep the stack area for a full group out of single-threaded calls
+// and nested groups. No callback runs unless every helper starts.
+export func bl_split_group(
+  body: int, captures: int, data: int, size: int, count: int, guarded: int
+): int
+  const group = scratchWords(72)
+  const width = quotient(size, count)
+
+  writeWord(group, 0, groupFrame())
+  writeWord(group, 1, groupSite())
+  writeWord(group, 2, body)
+  writeWord(group, 3, captures)
+  writeWord(group, 4, data)
+  writeWord(group, 5, width)
+  writeWord(group, 6, wordDifference(size, wordProduct(width, count)))
+  writeWord(group, 7, guarded)
+
+  if runTogether(group, count) === 0
+    return callerFailure(25)
+  end
+
+  // All workers have finished. Keep the first error in input order.
+  let first = 0
+  let i = 0
+
+  while i < count
+    const failure = readWord(group, wordSum(errors, i))
+
+    if first === 0
+      first = failure
+    else if failure !== 0
+      releaseWord(failure)
+    end
+
+    i = nextWord(i)
+  end
+
+  return first
+end
+
+export func bl_dispatch_limited(
+  body: int, captures: int, data: int, size: int, mask: int, limit: int
+): int
+  if limit <= 0
+    return callerFailure(37)
+  end
+
+  if size === 0
+    return 0
+  end
+
+  if size < 0
+    return callerFailure(26)
+  end
+
+  let count = 1
+
+  if workerIndex() < 0
+    const maximum = workerLimit(groupFrame(), groupSite())
+
+    if maximum < 1 || maximum > capacity
+      return callerFailure(26)
+    end
+
+    count = size < maximum ? size : maximum
+
+    if limit < count
+      count = limit
+    end
+  end
+
+  const guarded = guardActive()
+
+  if guarded !== 0 && mask !== 0
+    clearBytes(data, wordProduct(size, 8))
+  end
+
+  let error = 0
+
+  if count === 1
+    error = runItems(groupFrame(), groupSite(), body, captures, data, 0, size, guarded)
+  else
+    error = bl_split_group(body, captures, data, size, count, guarded)
+  end
+
+  if error === 0
+    return 0
+  end
+
+  // Fixed calls can return different types. Only the managed slots
+  // transfer owners, and a failed or skipped call leaves a zero.
+  if mask !== 0
+    const fields = bl_data(mask)
+
+    let i = 0
+
+    while i < size
+      if readOctet(fields, i) === 49
+        releaseWord(readWord(data, i))
+      end
+
+      i = nextWord(i)
+    end
+  end
+
+  return transferFailure(groupFrame(), error)
+end
+
+export func bl_dispatch(
+  body: int, captures: int, data: int, size: int, mask: int
+): int
+  return bl_dispatch_limited(body, captures, data, size, mask, capacity)
+end
+
+export func bl_parallel(body: int, captures: int, list: int): int
+  return bl_dispatch(body, captures, bl_data(list), bl_len(list), 0)
+end

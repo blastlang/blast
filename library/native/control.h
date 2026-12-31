@@ -54,7 +54,9 @@ static _Noreturn void fatal(Word error) {
   _Exit(1);
 }
 
-static _Noreturn void propagate(Word frame, Word error) {
+Word bl_guard_active(void) { return active_guard != NULL; }
+
+_Noreturn Word bl_propagate(Word frame, Word error) {
   Guard *guard = active_guard;
 
   if (!guard) fatal(error);
@@ -65,7 +67,7 @@ static _Noreturn void propagate(Word frame, Word error) {
 }
 
 _Noreturn Word bl_rethrow(SITE, Word error) {
-  propagate(frame, bl_keep(error));
+  bl_propagate(frame, bl_keep(error));
 }
 
 _Noreturn Word bl_error(SITE, Word kind, Word message) {
@@ -83,7 +85,7 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
   if (!active_guard || kind == 13 || kind == 14 || kind == 24) fatal(error);
 
   rendering = false;
-  propagate(frame, error);
+  bl_propagate(frame, error);
 }
 
 Word rt_fail(SITE, Word message) {
