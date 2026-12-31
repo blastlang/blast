@@ -58,12 +58,6 @@ extern Word bl_from_memory(Word, Word);
 // Implemented in library/output.blast.
 extern Word bl_send(Word, Word, Word);
 
-// Implemented in library/validation.blast.
-extern Word bl_valid_utf8(Word, Word);
-
-// Implemented in library/descriptors.blast.
-extern Word bl_checked_open(SITE, Word, Word);
-
 // Implemented in library/cancellation.blast.
 extern Word rt_monotonicNanos(SITE);
 
@@ -82,7 +76,7 @@ _Noreturn Word bl_error(SITE, Word kind, Word message);
 static _Thread_local Word item_index = -1;
 
 // Operating system resources use byte storage with a dedicated finalizer.
-enum { STREAM_LAYOUT = -3, TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
+enum { TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
 
 typedef struct {
   Word owners, length, capacity, layout;
@@ -95,7 +89,6 @@ static inline Buffer *buffer(Word value) {
 #include "control.h"
 #include "terminal.h"
 #include "threads.h"
-#include "streams.h"
 
 #ifdef BLAST_TLS
 #include "tls.h"
@@ -114,19 +107,12 @@ static inline Buffer *buffer(Word value) {
 #endif
 
 Word bl_close_resource(Word value) {
-  Word layout = buffer(value)->layout;
-
-  if (layout == STREAM_LAYOUT) {
-    destroy_stream(value);
 #ifdef BLAST_TLS
-  } else if (layout == TLS_LAYOUT) {
-    destroy_tls(value);
+  if (buffer(value)->layout == TLS_LAYOUT) destroy_tls(value);
 #endif
 #ifdef BLAST_HTTP
-  } else if (layout == HTTP_LAYOUT) {
-    destroy_http(value);
+  if (buffer(value)->layout == HTTP_LAYOUT) destroy_http(value);
 #endif
-  }
 
   return 0;
 }

@@ -1,0 +1,34 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["short", "long", "chunks"]
+const results = observations(summary, names.length)
+
+if summary.bytes.int() !== 2_097_152
+  fail("Unexpected stream input size.")
+end
+
+// Each scan opens one Reader and one cursor. Each line owns its text.
+// Whole blocks also require one last probe to discover EOF.
+const allocations = [2 + 65_536, 2 + 512, 2 + 32 + 1]
+
+for i in results
+  const row = results[i]
+
+  if row.name.text() !== names[i]
+    fail("Unexpected stream operation.")
+  end
+
+  if row.allocations.int() !== allocations[i] * 51
+    fail("Unexpected stream allocation count.")
+  end
+
+  if row.bufferCopies.int() !== 0 || row.resultBytes.int() !== 0
+    fail("A stream copied or retained managed storage.")
+  end
+end
+
+print("Verified 153 measurements of lines and binary chunks.")

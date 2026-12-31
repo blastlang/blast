@@ -59,6 +59,51 @@ true
 true' binary raw
 reject BLAST_UNICODE lines raw 16
 test ! -s actual
+check 'BLAST_CHUNK
+false
+BLAST_UNICODE
+true
+BLAST_CLOSED' status raw 4
+printf 'too long' > over
+check 'BLAST_CHUNK
+false
+BLAST_LINE_LIMIT
+true
+BLAST_CLOSED' status over 7
+
+# The writer withholds LF until the first line is delivered. Switch to
+# a byte read for the next operation and leave a bare CR before '!'.
+mkfifo packets replies
+"$program" pipe packets >replies 2>error &
+child=$!
+exec 4<replies
+exec 3>packets
+printf 'first\r' >&3
+read -r message <&4
+test "$message" = first
+printf '\nBtail\r!done\r\n' >&3
+exec 3>&-
+cat <&4 >actual
+exec 4<&-
+wait "$child" || { cat error >&2; exit 1; }
+test ! -s error
+printf 'B\ntail\n!done\ntrue\n' | cmp - actual
+
+# Keep the allocation check within one read. A row that crosses a
+# buffer boundary can grow once and that growth also counts.
+awk 'BEGIN {for(i=1;i<=8192;i++)print i}' > short
+check '8192
+8192
+0' storage short
+
+# Every row must survive shared reads exactly once, in any task order.
+awk 'BEGIN {for(i=1;i<=16384;i++)print i}' > ids
+awk '{printf "%s%s",$1,(NR%3==0 ? "\r\n" : (NR%3==1 ? "\r" : "\n"))}' ids > numbered
+for jobs in 1 2 8; do
+  BLAST_THREADS=$jobs "$program" rows numbered >actual 2>error || { cat error >&2; exit 1; }
+  test ! -s error
+  LC_ALL=C sort -n actual | cmp - ids
+done
 
 # Split CRLF at exactly 64 KiB and cut through each byte of a four-byte scalar.
 for prefix in 65532 65533 65534 65535 65536 131073; do
@@ -72,6 +117,21 @@ printf '%65535s\r\nend\n' '' > boundary
 "$program" lines boundary 65535 > actual
 printf '"%65535s"\n"end"\ntrue\n' '' | cmp - actual
 BLAST_THREADS=3 check 65541 shared boundary
+check '65535
+true
+true' switch boundary
+
+# Keep both complete results alive while reading a short binary tail.
+# The three bytes need only their header and trailing zero.
+printf '%65536s' '' | tr ' ' a > blocks
+printf '%65536s' '' | tr ' ' b >> blocks
+printf '\000\377\001' >> blocks
+check 'true
+true
+true
+true
+true
+36' blocks blocks
 
 printf '\357\273\277{"sensor":"💡","value":0}\r\n{"sensor":"ok","value":-1}' > readings
 check '{"sensor":"💡","value":0}

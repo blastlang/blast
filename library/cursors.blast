@@ -1,0 +1,346 @@
+import "std:bits" { bitAnd, bitOr, bitXor }
+import "std:internal" {
+  callerFailure, closeDescriptor, newBuffer, releaseWord, clearBytes, copyBytes,
+  wordSum, wordDifference, wordAddress, wordFlag, invertWord, nextWord, readWord,
+  writeWord, readOctet, writeOctet, reserveSpare, literalData, scratchWords
+}
+
+import "./coordination" { bl_claim, bl_publish }
+import "./descriptors" { bl_checked_open, bl_read_chunk }
+import "./slots" { bl_data, bl_len, bl_put }
+import "./validation" { bl_valid_utf8 }
+
+// The first word serializes a complete operation, including any
+// refills. A copy of the Reader shares all seven words and the bytes.
+export const streamLayout = -3
+
+const descriptor = 1
+const first = 2
+const stop = 3
+const eof = 4
+const skipLF = 5
+const lineNumber = 6
+const header = 7
+const capacity = 65536
+
+export func bl_stream_open(path: int): int
+  const fd = bl_checked_open(path, 0)
+  const size = wordAddress(0, header)
+  const input = newBuffer(streamLayout, wordSum(size, capacity))
+  const cursor = bl_data(input)
+
+  clearBytes(cursor, size)
+  writeWord(cursor, descriptor, fd)
+
+  return input
+end
+
+// Called with exclusive access or after the last owner releases it.
+export func bl_close_cursor(cursor: int): int
+  const fd = readWord(cursor, descriptor)
+
+  if fd < 0
+    return 0
+  end
+
+  writeWord(cursor, descriptor, -1)
+
+  return closeDescriptor(fd)
+end
+
+export func bl_stream_closed(input: int): int
+  const cursor = bl_data(input)
+
+  bl_claim(cursor)
+
+  const closed = readWord(cursor, descriptor) < 0
+
+  bl_publish(cursor, 0)
+
+  return wordFlag(closed)
+end
+
+export func bl_stream_close(input: int): int
+  const cursor = bl_data(input)
+
+  bl_claim(cursor)
+
+  const status = bl_close_cursor(cursor)
+
+  bl_publish(cursor, 0)
+
+  return status === 0 ? 0 : callerFailure(7)
+end
+
+// Defer checking for LF until the next operation. A CR at the end
+// of a short read can finish a line while the writer waits for a reply.
+export func bl_fill_cursor(cursor: int): int
+  const fd = readWord(cursor, descriptor)
+
+  if fd < 0
+    return -46
+  end
+
+  const data = wordAddress(cursor, header)
+
+  while true
+    if readWord(cursor, first) === readWord(cursor, stop)
+      if readWord(cursor, eof) !== 0
+        return 0
+      end
+
+      const got = bl_read_chunk(fd, data, capacity, -1)
+
+      if got < 0
+        return -7
+      end
+
+      if got === 0
+        writeWord(cursor, eof, 1)
+
+        return 0
+      end
+
+      writeWord(cursor, first, 0)
+      writeWord(cursor, stop, got)
+    end
+
+    if readWord(cursor, skipLF) === 0
+      return 1
+    end
+
+    writeWord(cursor, skipLF, 0)
+
+    const pos = readWord(cursor, first)
+
+    if readOctet(data, pos) !== 10
+      return 1
+    end
+
+    writeWord(cursor, first, nextWord(pos))
+  end
+end
+
+export func bl_stream_chunk(input: int, limit: int): int
+  if limit < 1
+    return callerFailure(42)
+  end
+
+  const cursor = bl_data(input)
+
+  bl_claim(cursor)
+
+  // After a full read, stream the next whole block directly into the
+  // result. Copy a short tail into exact storage before resuming
+  // buffered reads. Never bypass a pending CRLF.
+  const fd = readWord(cursor, descriptor)
+
+  let status = 0
+  let result = 0
+
+  if limit >= capacity && fd >= 0 && readWord(cursor, first) === capacity &&
+    readWord(cursor, skipLF) === 0 && readWord(cursor, eof) === 0
+    const block = newBuffer(-2, capacity)
+    const got = bl_read_chunk(fd, bl_data(block), capacity, -1)
+
+    if got === capacity
+      bl_publish(cursor, 0)
+
+      return block
+    end
+
+    if got > 0
+      result = newBuffer(-2, got)
+
+      copyBytes(bl_data(result), bl_data(block), got)
+      writeWord(cursor, first, 0)
+      writeWord(cursor, stop, 0)
+    else if got === 0
+      writeWord(cursor, eof, 1)
+    else
+      status = -7
+    end
+
+    releaseWord(block)
+    bl_publish(cursor, 0)
+
+    return status < 0 ? callerFailure(7) : result
+  end
+
+  status = bl_fill_cursor(cursor)
+
+  if status > 0
+    const pos = readWord(cursor, first)
+    const left = wordDifference(readWord(cursor, stop), pos)
+    const count = left < limit ? left : limit
+    const start = wordSum(wordAddress(cursor, header), pos)
+
+    result = newBuffer(-2, count)
+
+    copyBytes(bl_data(result), start, count)
+    writeWord(cursor, first, wordSum(pos, count))
+  end
+
+  bl_publish(cursor, 0)
+
+  return status < 0 ? callerFailure(wordDifference(0, status)) : result
+end
+
+// A zero octet in either difference marks a potential line ending.
+// A borrow can mark subsequent bytes too, so scan the candidate word
+// in input order and never read beyond the filled part of the buffer.
+export func bl_break_mask(word: int): int
+  const lf = bitXor(word, 0x0a0a0a0a0a0a0a0a)
+  const cr = bitXor(word, 0x0d0d0d0d0d0d0d0d)
+  const ones = 0x0101010101010101
+  const high = invertWord(0x7f7f7f7f7f7f7f7f)
+  const a = bitAnd(wordDifference(lf, ones), invertWord(lf))
+  const b = bitAnd(wordDifference(cr, ones), invertWord(cr))
+
+  return bitAnd(bitOr(a, b), high)
+end
+
+export func bl_line_width(data: int, length: int): int
+  let pos = 0
+
+  while wordDifference(length, pos) >= 8
+    if bl_break_mask(readWord(wordSum(data, pos), 0)) !== 0
+      break
+    end
+
+    pos = wordSum(pos, 8)
+  end
+
+  while pos < length
+    const byte = readOctet(data, pos)
+
+    if byte === 10 || byte === 13
+      break
+    end
+
+    pos = nextWord(pos)
+  end
+
+  return pos
+end
+
+// Positive values own a complete line, zero means EOF and a negative
+// result carries the error until the caller has released the cursor.
+export func bl_read_line(cursor: int, limit: int): int
+  const slot = scratchWords(1)
+
+  let value = 0
+  let used = 0
+
+  while true
+    const status = bl_fill_cursor(cursor)
+
+    if status < 0
+      releaseWord(value)
+
+      return status
+    end
+
+    if status === 0
+      break
+    end
+
+    const pos = readWord(cursor, first)
+    const data = wordSum(wordAddress(cursor, header), pos)
+    const left = wordDifference(readWord(cursor, stop), pos)
+    const n = bl_line_width(data, left)
+
+    if n > wordDifference(limit, used)
+      releaseWord(value)
+
+      return -47
+    end
+
+    const next = wordSum(used, n)
+
+    if value === 0
+      value = newBuffer(-1, n)
+
+      writeWord(slot, 0, value)
+    else if next > readWord(value, 2)
+      value = reserveSpare(slot, n, wordDifference(limit, next))
+    end
+
+    copyBytes(wordSum(bl_data(value), used), data, n)
+    writeWord(value, 1, next)
+
+    used = next
+
+    if n < left
+      writeWord(cursor, first, nextWord(wordSum(pos, n)))
+      writeWord(cursor, skipLF, wordFlag(readOctet(data, n) === 13))
+
+      break
+    end
+
+    writeWord(cursor, first, readWord(cursor, stop))
+  end
+
+  if value === 0
+    return 0
+  end
+
+  writeOctet(bl_data(value), used, 0)
+
+  if !bl_valid_utf8(bl_data(value), used)
+    releaseWord(value)
+
+    return -5
+  end
+
+  return value
+end
+
+export func bl_next_line(input: int, limit: int, numbered: int): int
+  if limit < 1
+    return callerFailure(42)
+  end
+
+  const cursor = bl_data(input)
+
+  bl_claim(cursor)
+
+  const value = bl_read_line(cursor, limit)
+
+  let number = 0
+
+  if value < 0
+    bl_close_cursor(cursor)
+  else if value !== 0
+    number = nextWord(readWord(cursor, lineNumber))
+
+    writeWord(cursor, lineNumber, number)
+  end
+
+  bl_publish(cursor, 0)
+
+  if value < 0
+    return callerFailure(wordDifference(0, value))
+  end
+
+  // Plain text can transfer ownership directly. Only the JSON Lines
+  // decoder needs a row number for an error after the lock is released.
+  if value === 0 || numbered === 0
+    return value
+  end
+
+  const line = newBuffer(literalData("\u0000\u0001"), 2)
+
+  bl_put(line, 0, number)
+  bl_put(line, 1, value)
+
+  return line
+end
+
+export func bl_stream_text(input: int, limit: int): int
+  return bl_next_line(input, limit, 0)
+end
+
+export func bl_stream_line(input: int, limit: int): int
+  return bl_next_line(input, limit, 1)
+end

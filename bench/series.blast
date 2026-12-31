@@ -61,20 +61,31 @@ func result(series: Series): JSON
   })
 end
 
-export func reportSeries(args: text[], rows: int, results: Series[])
+export func reportSeries(args: text[], rows: int, results: Series[], byteInput: bool = false)
   const host = args[1]
   const compiler = args[2]
   const flags = "Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing, managed accounting on"
   const resolution = clockResolutionNanos()
 
   if args[0] === "json"
+    if byteInput
+      printJSON({
+        schema: 1, host, compiler, flags, bytes: rows, warmups: 4, samples: 51,
+        clockResolutionNs: resolution, results: results.map { |series| result(series) }
+      })
+
+      return
+    end
+
     printJSON({
       schema: 1, host, compiler, flags, rows, warmups: 4, samples: 51,
       clockResolutionNs: resolution, results: results.map { |series| result(series) }
     })
   else
+    const unit = byteInput ? "bytes" : "rows"
+
     print(`Blast · ${host} · ${compiler} · ${flags}`)
-    print(`${rows} rows · 51 samples after 4 warmups · clock resolution ${resolution} ns`)
+    print(`${rows} ${unit} · 51 samples after 4 warmups · clock resolution ${resolution} ns`)
 
     for series of results
       const stats = describe(series.observations, 4, 1)

@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -250,6 +250,17 @@ reject_series 's/"allocations":0/"allocations":1/' 'Unexpected float allocation 
 reject_series 's/"allocations":417741/"allocations":0/' 'Unexpected float allocation count'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'float conversion copied'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'float conversion copied'
+
+native bench streams --json > "$work/series"
+native build tests/oracles/streams.blast -o "$work/verify-streams" > /dev/null
+verify="$work/verify-streams"
+"$verify" < "$work/series"
+reject_series 's/"bytes":2097152/"bytes":4096/' 'Unexpected stream input size'
+reject_series 's/"name":"chunks"/"name":"long"/' 'Unexpected stream operation'
+reject_series 's/"allocations":3342438/"allocations":0/' 'Unexpected stream allocation count'
+reject_series 's/"allocations":1785/"allocations":1734/' 'Unexpected stream allocation count'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'stream copied'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'stream copied'
 
 native bench storage --json > "$work/series"
 native build tests/oracles/storage.blast -o "$work/verify-storage" > /dev/null

@@ -737,6 +737,25 @@ print(files[1])
 
 A path lookup hashes the full key and may visit multiple occupied slots. A known integer index has constant-time addressing. Reading a whole file scales with its byte count. Scanning can return early with `fileContains`. Use `readRange(path, offset, count)` for an exact byte window.
 
+### Streaming reads
+
+```sh
+./blast bench streams
+./blast bench streams --json | ./blast tests/oracles/streams.blast
+```
+
+Each [workload](../bench/streams.blast) opens a fresh reader and consumes 2 MiB from the filesystem cache. Short records have 31 ASCII bytes and LF. Long records have 1,023 four-byte scalars, two ASCII bytes and CRLF. A third scan reads the long input in 64 KiB blocks. Fixture creation and report generation run outside the timed region. The [checker](../tests/oracles/streams.blast) verifies the samples, summaries and storage counts.
+
+We compared the C reader in `985d7fb` with the [Blast cursor](../library/cursors.blast) on an Apple M4 Max, macOS 27.2.1, Darwin 27.2.0 arm64, with Blast native code, Apple Clang 21.0.0, `-std=c11 -O2 -fno-strict-aliasing` for the platform runtime and managed accounting enabled. Clock resolution was 42 ns. Ten pairs alternated execution order. Each process discarded four warmups and measured 51 scans per input, for 510 samples per input and build. Times below are nanoseconds per scan.
+
+| Input | Earlier mean | Earlier slowest | Blast mean | Blast slowest | Managed allocations per scan, earlier → Blast |
+|---|---:|---:|---:|---:|---:|
+| 65,536 short lines | 5,676,245 | 6,634,084 | 4,264,256 | 5,417,167 | 131,074 → 65,538 |
+| 512 long lines | 994,886 | 1,739,209 | 755,847 | 1,009,500 | 1,026 → 514 |
+| 32 binary blocks | 103,445 | 190,042 | 84,941 | 133,125 | 34 → 35 |
+
+Plain lines no longer allocate a row wrapper. A line straddling two refills may still need to grow. After a full buffer, a whole block can go directly into the result. The extra allocation probes for EOF. In an earlier ten-pair comparison under the same conditions, copying each block out of the buffer averaged 105,800 ns with a slowest scan of 149,000 ns. The corresponding C runs averaged 102,955 ns with a slowest scan of 310,958 ns. These counts describe the fixed fixtures. Short device reads can change how many allocations occur.
+
 ### Native file measurements
 
 Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produced 204 samples per input per build. Each pair alternated the two executables. The [reader](../library/input.blast) checks all the bytes with a [UTF-8 validator](../library/validation.blast) that skips complete ASCII blocks and uses 16-byte comparisons where available. Both paths have tests for [truncated and invalid input](../tests/compiler/utf8.blast).

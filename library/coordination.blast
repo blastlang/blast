@@ -1,0 +1,31 @@
+import "std:internal" { compareExchangeWord, waitWhileEqual, wakeReaders }
+
+export const held = 1
+export const waiting = 2
+
+// A cursor can be claimed again immediately after publication.
+// Recheck the state after every wake, including an unrelated wake.
+export func bl_claim(state: int): int
+  while true
+    const seen = compareExchangeWord(state, 0, held)
+
+    if seen === 0
+      return 0
+    end
+
+    if seen === waiting || compareExchangeWord(state, held, waiting) !== 0
+      waitWhileEqual(state, waiting)
+    end
+  end
+end
+
+// A reader can register between finishing the work and publishing it.
+// Only the current owner can move the state out of held or waiting.
+export func bl_publish(state: int, outcome: int): int
+  if compareExchangeWord(state, held, outcome) === waiting
+    compareExchangeWord(state, waiting, outcome)
+    wakeReaders()
+  end
+
+  return outcome
+end

@@ -1,0 +1,59 @@
+import "std:io" { fail, writeText }
+import "std:streams" { reader }
+
+import "./series" { Series, reportSeries, sample }
+
+func lines(path: text, width: int): int
+  const input = reader(path)
+
+  let count = 0
+
+  while const line = input.line()
+    if line.byteLength !== width
+      return -1
+    end
+
+    count += 1
+  end
+
+  return count
+end
+
+func chunks(path: text): int
+  const input = reader(path)
+
+  let total = 0
+
+  while const part = input.chunk(65_536)
+    total += part.length
+  end
+
+  return total
+end
+
+func measure(): Series[]
+  const a = { || lines("short", 31) }
+  const b = { || lines("long", 4094) }
+  const c = { || chunks("long") }
+
+  let short = Series(name: "short")
+  let long = Series(name: "long")
+  let binary = Series(name: "chunks")
+
+  55.times do
+    sample(mut short, a, 65_536)
+    sample(mut long, b, 512)
+    sample(mut binary, c, 2_097_152)
+  end
+
+  return [short, long, binary]
+end
+
+if args.length !== 4 || args[3] !== "--private-fixtures"
+  fail("Use blast bench streams to measure private stream fixtures.")
+end
+
+writeText("short", ("x".repeat(31) + "\n").repeat(65_536))
+writeText("long", ("📖".repeat(1023) + "ok\r\n").repeat(512))
+
+reportSeries(args, 2_097_152, measure(), byteInput: true)

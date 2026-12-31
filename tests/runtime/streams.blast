@@ -1,6 +1,6 @@
 import "std:bytes" { pack }
 import "std:fs" { replaceTextFile }
-import "std:perf" { liveObjects }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 import "std:streams" { Reader, jsonLines, reader }
 
 type Reading
@@ -42,6 +42,24 @@ async func consume(source: Reader): int
   end
 
   return count
+end
+
+async func collect(source: Reader): int[]
+  let rows: int[] = []
+
+  while const row = source.line()
+    mut rows.push(int(row))
+  end
+
+  return rows
+end
+
+func outcome(source: Reader, limit: int): text
+  try
+    return source.lineWithin(limit) ?? "end"
+  catch error
+    return error.code
+  end
 end
 
 const mode = args[0]
@@ -100,6 +118,75 @@ else if mode === "shared"
   const counts = await parallel(consume(source), consume(source), consume(source))
 
   print(counts[0] + counts[1] + counts[2])
+else if mode === "rows"
+  const source = reader(path)
+
+  const batches = await parallel(
+    collect(source), collect(source), collect(source), collect(source),
+    collect(source), collect(source), collect(source), collect(source)
+  )
+
+  for batch of batches
+    for id of batch
+      print(id)
+    end
+  end
+else if mode === "blocks"
+  const source = reader(path)
+  const first = source.chunk(65_536) ?? pack([])
+  const second = source.chunk(9223372036854775807) ?? pack([])
+  const before = managedBytes()
+  const tail = source.chunk(65_536) ?? pack([])
+  const retained = managedBytes() - before
+
+  print(source.chunk(65_536).nil?)
+  print(source.line().nil?)
+  source.close()
+  print(first.text() === "a".repeat(65_536))
+  print(second.text() === "b".repeat(65_536))
+  print(tail === pack([0, 255, 1]))
+  print(retained)
+else if mode === "switch"
+  const source = reader(path)
+
+  print((source.line() ?? "").byteLength)
+  print((source.chunk(65_536) ?? pack([])).text() === "end\n")
+  print(source.line().nil?)
+else if mode === "storage"
+  const source = reader(path)
+  const owners = liveObjects()
+  const before = heapAllocs()
+
+  let count = 0
+
+  while const row = source.line()
+    count += 1
+  end
+
+  const allocations = heapAllocs() - before
+  const extra = liveObjects() - owners
+
+  print(count)
+  print(allocations)
+  print(extra)
+else if mode === "status"
+  const source = reader(path)
+  const copy = source
+
+  print(outcome(source, 0))
+  print(copy.closed?)
+  print(outcome(copy, int(args[2])))
+  print(source.closed?)
+  print(outcome(source, 1))
+  copy.close()
+else if mode === "pipe"
+  const source = reader(path)
+
+  print(source.line() ?? "missing")
+  print((source.chunk(1) ?? pack([])).text())
+  print(source.line() ?? "missing")
+  print(source.line() ?? "missing")
+  print(source.chunk(1).nil?)
 else if mode === "replace"
   const source = reader(path)
 

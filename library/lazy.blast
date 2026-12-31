@@ -1,14 +1,13 @@
 import "std:internal" {
   readWord, wordFlag, scratchWords, acquireWord, compareExchangeWord, waitWhileEqual,
-  wakeReaders, runLoader, tryLoader, raiseCached
+  runLoader, tryLoader, raiseCached
 }
 
+import "./coordination" { held, waiting, bl_publish }
 import "./owners" { bl_drop }
 import "./slots" { bl_get, bl_put, bl_slot }
 
 const pending = 0
-const loading = 1
-const waiting = 2
 const loaded = 3
 const failed = 4
 
@@ -24,24 +23,13 @@ export func bl_load_value(loader: int, out: int, input: int): int
   return runLoader(loader)
 end
 
-export func bl_publish(state: int, outcome: int): int
-  // A reader can register between finishing the work and publishing it.
-  // Only this worker can move the state out of loading or waiting.
-  if compareExchangeWord(state, loading, outcome) === waiting
-    compareExchangeWord(state, waiting, outcome)
-    wakeReaders()
-  end
-
-  return outcome
-end
-
 export func bl_force(handle: int): int
   const state = bl_slot(handle, 3)
 
   let status = acquireWord(state)
 
   if status === pending
-    status = compareExchangeWord(state, pending, loading)
+    status = compareExchangeWord(state, pending, held)
 
     if status === pending
       const loader = bl_get(handle, 0)
@@ -57,10 +45,10 @@ export func bl_force(handle: int): int
     end
   end
 
-  if status === loading
-    const seen = compareExchangeWord(state, loading, waiting)
+  if status === held
+    const seen = compareExchangeWord(state, held, waiting)
 
-    status = seen === loading ? waiting : seen
+    status = seen === held ? waiting : seen
   end
 
   if status === waiting
