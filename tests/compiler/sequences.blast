@@ -1,0 +1,242 @@
+import "std:bytes" { fromText }
+import "std:perf" { bufferCopies, liveObjects, managedBytes }
+import "std:sequence" { Entry, Source, Step }
+
+type Counter
+  first: int
+  stop: int
+
+  mut func next(): int?
+    if this.first === this.stop
+      throw "Read too far"
+    end
+
+    const value = this.first
+
+    this.first += 1
+
+    return value
+  end
+end
+
+type Series<T>
+  items: T[]
+  index: int = 0
+
+  mut func next(): Step<T>?
+    if this.index === this.items.length
+      throw "Read too far"
+    end
+
+    const value = this.items[this.index]
+
+    this.index += 1
+
+    return Step(value)
+  end
+end
+
+type Repeated
+  func next(): Step<bool?>?
+    return Step<bool?>(value: nil)
+  end
+end
+
+type Constant
+  lazy: text
+
+  func next(): int?
+    return 1
+  end
+end
+
+type Row
+  id: int
+  fields: text[]
+end
+
+func divisible?(n: int): bool
+  return n % 3 === 0
+end
+
+func label(n: int): text
+  return "item" + text(n)
+end
+
+func firstThree<T, S: Source<T>>(source: S): T[]
+  return source.lazy.take(3)
+end
+
+func repeat<T>(items: T[]): T[]
+  return items.lazy.flatMap { |value| [value, value] }.toList()
+end
+
+func pairs<K: Key, V>(items: V[by K]): Entry<K, V>[]
+  return items.lazy.toList()
+end
+
+test "selection checks each input before producing a result" do
+  expect((1..7).lazy.select(divisible?).toList()).toEqual([3, 6])
+end
+
+test "only a terminal operation starts reading" do
+  const empty = Counter(first: 0, stop: 0).lazy
+  const source = Counter(first: 1, stop: 10)
+  const selected = source.lazy.select(divisible?).map(label)
+
+  expect(empty.take(0)).toEqual([])
+  expect(empty.limit(0).toList()).toEqual([])
+  expect(empty.drop(17).limit(0).toList()).toEqual([])
+  expect(selected.take(3)).toEqual(["item3", "item6", "item9"])
+  expect(selected.drop(1).take(2)).toEqual(["item6", "item9"])
+  expect(selected.limit(2).batches(3)).toEqual([["item3", "item6"]])
+  expect(selected.find { |s| s === "item6" }).toEqual("item6")
+  expect(selected.any? { |s| s === "item3" }).toEqual(true)
+  expect(source.first).toEqual(1)
+  expect(Constant(lazy: "field").lazy).toEqual("field")
+end
+
+test "a missing item survives transformations and counts as an item" do
+  const values: int?[] = [nil, 0, 0, 1, nil, 2]
+  const source = Series(items: values)
+  const input = source.lazy.map { |n| n }
+
+  expect(input.take(6)).toEqual(values)
+  expect(firstThree(source)).toEqual([nil, 0, 0])
+  expect(input.compact.take(3)).toEqual([0, 0, 1])
+  expect(input.compact.unique.take(3)).toEqual([0, 1, 2])
+  expect(input.filterMap { |n| n }.take(4)).toEqual([0, 0, 1, 2])
+  expect(input.map { |n| n ?? -1 }.take(6)).toEqual([-1, 0, 0, 1, -1, 2])
+  expect(input.drop(2).limit(3).batches(2)).toEqual([[0, 1], [nil]])
+  expect(Repeated().lazy.limit(3).count { |n| n.nil? }).toEqual(3)
+  expect(repeat(values)).toEqual([nil, nil, 0, 0, 0, 0, 1, 1, nil, nil, 2, 2])
+end
+
+test "ranges and encoded text stop at exact boundaries" do
+  const high = 9223372036854775807
+  const low = -9223372036854775808
+  const word = "a💡界é"
+
+  expect((low..high).lazy.take(2)).toEqual([low, low + 1])
+  expect(((high - 1)..high).lazy.toList()).toEqual([high - 1, high])
+  expect((high..<high).lazy.toList()).toEqual([])
+  expect((0..-1).lazy.take(1)).toEqual([])
+  expect(word.lazy.toList()).toEqual(["a", "💡", "界", "é"])
+  expect(word.lazy.drop(1).take(2)).toEqual(["💡", "界"])
+  expect("".lazy.toList()).toEqual([])
+  expect(fromText("é!").lazy.toList()).toEqual([195, 169, 33])
+  expect(fromText("").lazy.take(1)).toEqual([])
+end
+
+test "taking table entries shares a snapshot of both columns" do
+  let table = ["z": [2, 3], "b": [4, 5], "a": [6, 7]]
+
+  const copies = bufferCopies()
+  const snapshot = table.lazy
+  const changes = bufferCopies() - copies
+
+  mut table["z"].push(17)
+  mut table.remove("b")
+  mut table.setAt("c", [77])
+
+  expect(changes).toEqual(0)
+  expect(snapshot.map { |{ key, value }| key + text(value[0]) }.toList()).toEqual(["z2", "b4", "a6"])
+  expect(snapshot.take(1)[0].value).toEqual([2, 3])
+  expect(pairs(table).map { |e| e.key }).toEqual(["z", "a", "c"])
+  expect(pairs(table)[0].value).toEqual([2, 3, 17])
+end
+
+func expand(n: int): int[]
+  return n % 3 === 1 ? [] : [n, n + 1]
+end
+
+test "nested transforms keep only the requested prefix" do
+  const page = (0..100).lazy
+    .drop(4)
+    .select { |n| n.even? }
+    .map { |n| n + 1 }
+    .flatMap(expand)
+    .dropWhile { |n| n < 9 }
+    .takeWhile { |n| n < 19 }
+    .limit(4)
+
+  expect(page.toList()).toEqual([9, 10, 11, 12])
+  expect(page.batches(3)).toEqual([[9, 10, 11], [12]])
+  expect(page.sum { |n| n }).toEqual(42)
+  expect([2, 3, 4, 5].lazy.dropWhile { |n| n.even? }.toList()).toEqual([3, 4, 5])
+  expect([2, 3, 4, 5].lazy.takeWhile { |n| n.even? }.toList()).toEqual([2])
+  expect([3, 4, 1, 2].lazy.uniqueBy { |n| n % 2 }.toList()).toEqual([3, 4])
+end
+
+test "copied adapters advance independently, including pending lists and seen keys" do
+  let page = [1, 2, 2, 4].lazy.unique.flatMap { |n| [n, n + 10] }
+
+  const first = mut page.next()
+  const copy = page
+  const second = mut page.next()
+
+  expect(first?.value).toEqual(1)
+  expect(second?.value).toEqual(11)
+  expect(page.toList()).toEqual([2, 12, 4, 14])
+  expect(copy.toList()).toEqual([11, 2, 12, 4, 14])
+
+  let prefix = Counter(first: 0, stop: 4).lazy.takeWhile { |n| n < 3 }
+  let collected: int[] = []
+
+  while const step = mut prefix.next()
+    mut collected.push(step.value)
+  end
+
+  const exhausted = mut prefix.next()
+
+  expect(exhausted).toEqual(nil)
+  expect(collected).toEqual([0, 1, 2])
+end
+
+func build(n: int): Row
+  if n === 10
+    throw "Invalid value"
+  end
+
+  return Row(id: n, fields: [text(n), text(n * 2)])
+end
+
+func attempt(size: int): text
+  const items = (1..100).lazy.map(build).select { |row| row.id > 4 }
+  const extra = text(size)
+
+  try
+    const rows = items.map { |row| row.fields[1] + extra }.take(size)
+
+    return rows.join(" ")
+  catch error
+    return error.message
+  end
+end
+
+func invalid(mode: int): text
+  const input = Counter(first: 0, stop: 0).lazy
+
+  try
+    if mode === 0
+      return text(input.limit(-1).take(0).length)
+    end
+
+    return text(input.drop(-1).take(0).length)
+  catch error
+    return error.code
+  end
+end
+
+test "failure releases captures and cannot start a negative window" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  expect(attempt(0)).toEqual("")
+  expect(attempt(2)).toEqual("102 122")
+  expect(attempt(6)).toEqual("Invalid value")
+  expect(invalid(0)).toEqual("BLAST_RANGE")
+  expect(invalid(1)).toEqual("BLAST_RANGE")
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

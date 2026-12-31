@@ -1,0 +1,117 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType }
+import "./constraints" { validKey }
+import "./instances" { specialize }
+import "./members" { cursorItem }
+import "./optional" { optional, payload }
+import "./parameters" { applied, baseName, typeInputs }
+import "./symbols" { Decl, findDecl }
+
+// Keep the ordinary query diagnostics when an item cannot be
+// compacted or used as a key.
+export func sequenceProperty?(source: text, name: text): bool
+  if name === "lazy"
+    return true
+  end
+
+  if (name !== "compact" && name !== "unique") || baseName(source) !== "std:sequence::Sequence"
+    return false
+  end
+
+  const item = typeInputs(source)[0]
+
+  return name === "compact" ? optional(item) : validKey(item)
+end
+
+// The source remains a concrete value. A shared next returns a new
+// observation without writing the receiver. A cursor owns its position.
+export func sequenceTarget(mut decls: Decl[], at: Token, source: text, cursor: int): int
+  const module = "std:sequence::"
+  const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
+
+  let name = ""
+  let item = "int"
+  let adapter = ""
+  let args: text[] = []
+
+  if at.raw === "compact" || at.raw === "unique"
+    const parts = typeInputs(source)
+    const original = parts[0]
+    const inner = parts[1]
+
+    if at.raw === "compact"
+      name = "compactItems"
+      item = payload(original)
+      adapter = applied(module + "Collected", [original, item, inner])
+    else
+      name = "uniqueItems"
+      item = original
+      adapter = applied(module + "Distinct", [original, original, inner])
+    end
+
+    args = [item, inner]
+  else if source === "Range"
+    name = "fromRange"
+    adapter = module + "Span"
+  else if source === "bytes"
+    name = "fromBytes"
+    adapter = module + "Octets"
+  else if source === "text"
+    name = "fromText"
+    adapter = module + "Characters"
+    item = "text"
+  else if keyType(source) !== ""
+    name = "fromTable"
+    args = [keyType(source), element(source)]
+    item = applied(module + "Entry", args)
+    adapter = applied(module + "Entries", args)
+  else if cursor < 0
+    name = "fromList"
+    item = element(source)
+    args = [item]
+    adapter = applied(module + "Items", args)
+  else
+    const method = decls[cursor]
+
+    if method.hidden
+      complain(at, "BLAST_PRIVATE A lazy sequence needs a public next() method.")
+    end
+
+    item = cursorItem(method.result)
+    args = [item, source]
+
+    if item === payload(method.result)
+      name = method.modes[0] ? "fromCursor" : "fromReader"
+      adapter = applied(module + (method.modes[0] ? "Values" : "Shared"), args)
+    else if method.modes[0]
+      name = "fromSource"
+      adapter = source
+    else
+      name = "fromSteps"
+      adapter = applied(module + "SharedSteps", args)
+    end
+  end
+
+  const base = module + name
+
+  let index = findDecl(decls, base)
+
+  if index < 0 || decls[index].role !== "func"
+    complain(at, problem)
+  end
+
+  if !args.empty?
+    specialize(mut decls, index, args, at)
+
+    index = findDecl(decls, applied(base, args))
+  end
+
+  const result = applied(module + "Sequence", [item, adapter])
+
+  if index < 0 || decls[index].types !== [source] || decls[index].result !== result ||
+    decls[index].modes !== [false] || decls[index].asynchronous
+    complain(at, problem)
+  end
+
+  return index
+end

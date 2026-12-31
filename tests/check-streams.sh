@@ -177,6 +177,10 @@ printf '%s\n' '{"sensor":"💡","value":0}' '{"sensor":"ok","value":-1}' | cmp -
 reject 'JSON Lines row 3. Expected int at $.value.' grouped readings
 printf '[0,-1]\n' | cmp - actual
 printf '%s\n' '{"sensor":"last","value":7}' >> readings
+check '[]
+[-1]
+JSON Lines row 3. Expected int at $.value.
+[7]' lazy readings
 check '{"sensor":"ok","value":-1}
 JSON Lines row 3. Expected int at $.value.
 {"sensor":"last","value":7}' search readings

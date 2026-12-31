@@ -30,6 +30,7 @@ export type Source
   callOffset: int = -1
   settled: bool = false
   sorting: bool = false
+  sequence: bool = false
 end
 
 // A file name can itself contain punctuation used in a type argument.
@@ -108,6 +109,16 @@ func sortingQuery(tokens: Token[]): bool
   for i in tokens
     if (tokens[i].raw === "." || tokens[i].raw === "?.") &&
       (tokens[i + 1].raw === "sort" || tokens[i + 1].raw === "sortBy")
+      return true
+    end
+  end
+
+  return false
+end
+
+func sequenceQuery(tokens: Token[]): bool
+  for i in tokens
+    if (tokens[i].raw === "." || tokens[i].raw === "?.") && tokens[i + 1].raw === "lazy"
       return true
     end
   end
@@ -318,6 +329,7 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   const settled = settledGroup(c.tokens)
   const sorting = sortingQuery(c.tokens)
+  const sequence = sequenceQuery(c.tokens)
 
   if settled
     load(mut modules, mut pending, project, "std:async")
@@ -325,6 +337,10 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   if sorting
     load(mut modules, mut pending, project, "std:collections/sort")
+  end
+
+  if sequence
+    load(mut modules, mut pending, project, "std:sequence")
   end
 
   mut pending.dropLast()
@@ -338,7 +354,8 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     bindings: bindings,
     annotations: [],
     settled,
-    sorting
+    sorting,
+    sequence
   ))
 end
 
@@ -372,4 +389,9 @@ test "implicit dependencies require a query token sequence" do
   expect(sortingQuery(names)).toEqual(false)
   expect(sortingQuery(literals)).toEqual(false)
   expect(sortingQuery(settled)).toEqual(false)
+  expect(sequenceQuery(scan("samples.lazy", file))).toEqual(true)
+  expect(sequenceQuery(scan("items?.lazy", file))).toEqual(true)
+  expect(sequenceQuery(scan("lazy { once() }", file))).toEqual(false)
+  expect(sequenceQuery(scan("print(\".lazy\")", file))).toEqual(false)
+  expect(sequenceQuery(sorted)).toEqual(false)
 end

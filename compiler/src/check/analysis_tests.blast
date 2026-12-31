@@ -14,10 +14,12 @@ import "./constraints" {
   validNumber
 }
 import "./hints" { Calculation, eligible, note, suggestions }
+import "./instances" { specialize, template }
 import "./interfaces" { bindInterfaces, methodIssue }
 import "./members" { cursorItem, cursorMethod?, implicitLoop?, members }
 import "./parameters" { arithmeticKind, callable, ordered, signature }
 import "./queries" { checkQuery, cursorQuery? }
+import "./sequences" { sequenceProperty? }
 import "./signatures" { requested }
 import "./symbols" { Decl, collect, tagged }
 
@@ -145,6 +147,8 @@ end`)
   const writing = members(generic, false, "other.blast", decls, true, false)
 
   expect(queries.any? { |entry| entry.name === "each" }).toEqual(true)
+  expect(queries.any? { |entry| entry.name === "lazy" && !entry.method }).toEqual(true)
+  expect(writing.any? { |entry| entry.name === "lazy" }).toEqual(false)
   expect(queries.any? { |entry| entry.name === "next" }).toEqual(false)
   expect(writing.map { |entry| entry.name }).toEqual(["next"])
 end
@@ -240,4 +244,33 @@ test "a larger repeated expression suppresses a suggestion only when it covers e
   expect(suggestions([inner, outer, second, other], false).length).toEqual(1)
   expect(suggestions([inner, outer, second, other.with(limit: 13)], false).length).toEqual(2)
   expect(suggestions([inner, outer, second, other.with(key: "price")], false).length).toEqual(1)
+end
+
+test "a generic definition remains a template after specialization" do
+  let decls = declarations("type Box<T>\n  item: T\nend\ntype Count\n  n: int\nend\n")
+
+  const at = decls[0].token
+
+  expect(template(decls[0])).toEqual(true)
+  expect(template(decls[1])).toEqual(false)
+
+  specialize(mut decls, 0, ["int"], at)
+
+  expect(decls.length).toEqual(3)
+  expect(decls[2].types).toEqual(["int"])
+  expect(template(decls[2])).toEqual(false)
+  expect(template(decls[0])).toEqual(true)
+end
+
+test "only the standard sequence retains lazy transforms on a cursor" do
+  const numbers = "std:sequence::Sequence<int,Count>"
+  const unknown = "std:sequence::Sequence<int?,Count>"
+
+  expect(sequenceProperty?("int[]", "lazy")).toEqual(true)
+  expect(sequenceProperty?(numbers, "unique")).toEqual(true)
+  expect(sequenceProperty?(numbers, "compact")).toEqual(false)
+  expect(sequenceProperty?(unknown, "unique")).toEqual(false)
+  expect(sequenceProperty?(unknown, "compact")).toEqual(true)
+  expect(sequenceProperty?(unknown, "sum")).toEqual(false)
+  expect(sequenceProperty?("user::Sequence<int,Count>", "unique")).toEqual(false)
 end

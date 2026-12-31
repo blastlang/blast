@@ -154,6 +154,38 @@ For north with value 4 followed by west with value 7, the first result is the no
 
 An explicit method or field on the receiver takes precedence. See the [cursor query tests](../tests/compiler/cursor-queries.blast) for typed callbacks, ownership and empty inputs.
 
+### Lazy sequences
+
+If you only need a few matches, put `.lazy` before the first query. Here the range has a billion items. The program checks six numbers, doubles three and stops.
+
+```blast
+const readings = (1..1000000000).lazy
+  .select { |n| n.even? }
+  .map { |n| n * 2 }
+
+printJSON(readings.take(3))
+```
+
+The output is `[4,8,12]`. No input is read until something asks for an item. This works on a list, a range, text (Unicode scalars), bytes (integers), a table or a cursor with a public `next()`. A table yields `Entry` records in insertion order. The [sensor example](../examples/sequence.blast) keeps the first hot reading from each sensor.
+
+```blast
+const prices = ["book": 12, "mug": 7, "pen": 3]
+
+const page = prices.lazy
+  .select { |row| row.value < 10 }
+  .map { |{ key, value }| `${key} costs ${value}` }
+  .take(1)
+
+printJSON(page)
+```
+
+- `map`, `select`, `filterMap`, `flatMap` and `compact` process items on demand. `flatMap` finishes the current list before it asks for another.
+- `unique` and `uniqueBy` remember one key per distinct value seen. Their memory use grows with the number of keys.
+- `drop(n)` skips a prefix. `limit(n)` bounds the sequence without reading it. A negative count raises `BLAST_RANGE` immediately. `dropWhile` starts at the first item that fails its test. `takeWhile` reads and discards the first failing item, then stops.
+- `take(n)` returns up to `n` items as a list. `toList()` reads to the end. Loops, batches, searches and reductions work directly on a sequence. For an unbounded source, put a limit **before** a filter if you need to bound the number of input reads.
+
+Each pass starts from a copy of the sequence. Editing the original list or table leaves the sequence unchanged. Readers share their position, so `rows.lazy.select { |row| row.ready? }.take(1)` leaves the following row for the next read. A block that throws stops the traversal at that item. See the [sequence tests](../tests/compiler/sequences.blast).
+
 ### Changing a value in a condition
 
 A call that returns `bool` can change a value and choose a branch in one step. Here `add` returns `true` the first time each ID appears.

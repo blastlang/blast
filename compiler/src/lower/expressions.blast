@@ -52,6 +52,7 @@ import "../check/presence" {
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, cursorQuery?, queryExample, queryName }
+import "../check/sequences" { sequenceProperty?, sequenceTarget }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
@@ -1017,6 +1018,12 @@ func functionInputs(
   end
 end
 
+func checkCount(mut s: State, name: Token, count: text)
+  site(mut s, name)
+  instruction(mut s, "sge", [count, "0"])
+  requireNonzero(mut s, s.reg, "56")
+end
+
 func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
   let actual = index
   let values: Value[] = []
@@ -1024,6 +1031,14 @@ func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Valu
   functionInputs(mut s, t, hint, receiver, mut actual, mut values)
 
   const decl = s.decls[actual]
+
+  if (t.raw === "limit" || t.raw === "drop") && baseName(receiver.kind) === "std:sequence::Sequence"
+    if decl.types.length !== 2 || decl.types[1] !== "int" || decl.modes[1]
+      complain(t, "BLAST_PROVIDER The sequence library does not match this compiler.")
+    end
+
+    checkCount(mut s, t, values[1].code)
+  end
 
   if s.options.indexed
     mut s.references.push(declaration(t, decl))
@@ -4107,9 +4122,7 @@ func countedPart(mut s: State, base: Value, name: Token, shape: text, cursor: in
 
   const count = s.result.code
 
-  site(mut s, name)
-  instruction(mut s, "sge", [count, "0"])
-  requireNonzero(mut s, s.reg, "56")
+  checkCount(mut s, name, count)
 
   if cursor < 0
     portion(mut s, base, count, name.raw === "drop")
@@ -4169,7 +4182,7 @@ func member(mut s: State, hint: text, chained: bool)
   if t.raw !== "[" && !collection && base.kind !== "text" && base.kind !== "bytes"
     const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
-    if cursorQuery?(name.raw)
+    if cursorQuery?(name.raw) || name.raw === "lazy"
       const index = implicitCursor(s, base.kind, name.raw)
 
       if index >= 0
@@ -4194,6 +4207,32 @@ func member(mut s: State, hint: text, chained: bool)
 
     if name.raw === "take" || name.raw === "drop"
       countedPart(mut s, base, name, shape, cursor)
+
+      return
+    end
+
+    if sequenceProperty?(base.kind, name.raw)
+      if s.src.cursor.pos + 2 < s.src.cursor.tokens.length
+        const next = s.src.cursor.tokens[s.src.cursor.pos + 2].raw
+
+        if next === "(" || blockOpening(next)
+          complain(name, "BLAST_QUERY Use ." + name.raw + " by itself.")
+        end
+      end
+
+      advance(mut s.src.cursor)
+      advance(mut s.src.cursor)
+
+      if name.raw === "lazy" && baseName(base.kind) === "std:sequence::Sequence"
+        return
+      end
+
+      const index = sequenceTarget(mut s.decls, name, base.kind, cursor)
+      const decl = s.decls[index]
+
+      let inputs = [base]
+
+      sendCall(mut s, name, target(s, index), decl.modes, decl.result, mut inputs)
 
       return
     end

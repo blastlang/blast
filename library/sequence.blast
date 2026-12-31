@@ -1,5 +1,423 @@
+import "std:text" { byteAt, sliceBytes }
+
 // A missing step ends traversal. A present step can hold any value,
 // including a missing element in a sequence of optional values.
 export type Step<T>
   value: T
+end
+
+export interface Source<T>
+  mut func next(): Step<T>?
+end
+
+type Items<T>
+  values: T[]
+  index: int = 0
+
+  mut func next(): Step<T>?
+    if this.index >= this.values.length
+      return nil
+    end
+
+    const value = this.values[this.index]
+
+    this.index += 1
+
+    return Step(value)
+  end
+end
+
+type Mapped<T, U, S: Source<T>>
+  source: S
+  change: (T) => U
+
+  mut func next(): Step<U>?
+    if const item = mut this.source.next()
+      return Step(value: this.change(item.value))
+    end
+
+    return nil
+  end
+end
+
+type Selected<T, S: Source<T>>
+  source: S
+  keep: (T) => bool
+
+  mut func next(): Step<T>?
+    while const item = mut this.source.next()
+      if this.keep(item.value)
+        return item
+      end
+    end
+
+    return nil
+  end
+end
+
+type Collected<T, U, S: Source<T>>
+  source: S
+  change: (T) => U?
+
+  mut func next(): Step<U>?
+    while const item = mut this.source.next()
+      if const value = this.change(item.value)
+        return Step(value)
+      end
+    end
+
+    return nil
+  end
+end
+
+type Flattened<T, U, S: Source<T>>
+  source: S
+  change: (T) => U[]
+  pending: U[] = []
+  index: int = 0
+
+  mut func next(): Step<U>?
+    while this.index >= this.pending.length
+      if const item = mut this.source.next()
+        this.pending = this.change(item.value)
+        this.index = 0
+      else
+        return nil
+      end
+    end
+
+    const value = this.pending[this.index]
+
+    this.index += 1
+
+    if this.index === this.pending.length
+      this.pending = []
+    end
+
+    return Step(value)
+  end
+end
+
+type Window<T, S: Source<T>>
+  source: S
+  skip: int = 0
+  remaining: int = -1
+
+  mut func next(): Step<T>?
+    if this.remaining === 0
+      return nil
+    end
+
+    while this.skip > 0
+      const item = mut this.source.next()
+
+      if item === nil
+        this.remaining = 0
+
+        return nil
+      end
+
+      this.skip -= 1
+    end
+
+    if this.remaining > 0
+      this.remaining -= 1
+    end
+
+    return mut this.source.next()
+  end
+end
+
+type Prefix<T, S: Source<T>>
+  source: S
+  keep: (T) => bool
+  finished: bool = false
+
+  mut func next(): Step<T>?
+    if this.finished
+      return nil
+    end
+
+    if const item = mut this.source.next()
+      if this.keep(item.value)
+        return item
+      end
+    end
+
+    this.finished = true
+
+    return nil
+  end
+end
+
+type Remainder<T, S: Source<T>>
+  source: S
+  skip: (T) => bool
+  started: bool = false
+
+  mut func next(): Step<T>?
+    if this.started
+      return mut this.source.next()
+    end
+
+    while const item = mut this.source.next()
+      if !this.skip(item.value)
+        this.started = true
+
+        return item
+      end
+    end
+
+    return nil
+  end
+end
+
+type Distinct<T, K: Key, S: Source<T>>
+  source: S
+  key: (T) => K
+  seen: bool[by K] = []
+
+  mut func next(): Step<T>?
+    while const item = mut this.source.next()
+      const key = this.key(item.value)
+
+      if !this.seen.has?(key)
+        mut this.seen.setAt(key, true)
+
+        return item
+      end
+    end
+
+    return nil
+  end
+end
+
+func uniqueItems<T: Key, S: Source<T>>(sequence: Sequence<T, S>): Sequence<T, Distinct<T, T, S>>
+  return sequence.uniqueBy { |item| item }
+end
+
+func compactItems<T, S: Source<T?>>(sequence: Sequence<T?, S>): Sequence<T, Collected<T?, T, S>>
+  return sequence.filterMap { |item| item }
+end
+
+export type Sequence<T, S: Source<T>>
+  private source: S
+
+  mut func next(): Step<T>?
+    return mut this.source.next()
+  end
+
+  func map<U>(change: (T) => U): Sequence<U, Mapped<T, U, S>>
+    return Sequence(source: Mapped(source: this.source, change))
+  end
+
+  func select(keep: (T) => bool): Sequence<T, Selected<T, S>>
+    return Sequence(source: Selected(source: this.source, keep))
+  end
+
+  func filterMap<U>(change: (T) => U?): Sequence<U, Collected<T, U, S>>
+    return Sequence(source: Collected(source: this.source, change))
+  end
+
+  func flatMap<U>(change: (T) => U[]): Sequence<U, Flattened<T, U, S>>
+    return Sequence(source: Flattened(source: this.source, change))
+  end
+
+  func drop(count: int): Sequence<T, Window<T, S>>
+    return Sequence(source: Window(source: this.source, skip: count))
+  end
+
+  func limit(count: int): Sequence<T, Window<T, S>>
+    return Sequence(source: Window(source: this.source, remaining: count))
+  end
+
+  func takeWhile(keep: (T) => bool): Sequence<T, Prefix<T, S>>
+    return Sequence(source: Prefix(source: this.source, keep))
+  end
+
+  func dropWhile(skip: (T) => bool): Sequence<T, Remainder<T, S>>
+    return Sequence(source: Remainder(source: this.source, skip))
+  end
+
+  func uniqueBy<K: Key>(key: (T) => K): Sequence<T, Distinct<T, K, S>>
+    return Sequence(source: Distinct(source: this.source, key))
+  end
+
+  func toList(): T[]
+    let result: T[] = []
+
+    for item of this.source
+      mut result.push(item)
+    end
+
+    return result
+  end
+end
+
+func fromList<T>(values: T[]): Sequence<T, Items<T>>
+  return Sequence(source: Items(values))
+end
+
+func fromSource<T, S: Source<T>>(source: S): Sequence<T, S>
+  return Sequence(source)
+end
+
+type Span
+  range: Range
+  current: int
+  finished: bool = false
+
+  mut func next(): Step<int>?
+    if this.finished || !this.range.contains?(this.current)
+      return nil
+    end
+
+    const value = this.current
+
+    if value === this.range.stop
+      this.finished = true
+    else
+      this.current += 1
+    end
+
+    return Step(value)
+  end
+end
+
+type Octets
+  data: bytes
+  index: int = 0
+
+  mut func next(): Step<int>?
+    if this.index >= this.data.length
+      return nil
+    end
+
+    const value = this.data[this.index]
+
+    this.index += 1
+
+    return Step(value)
+  end
+end
+
+type Characters
+  data: text
+  offset: int = 0
+
+  mut func next(): Step<text>?
+    if this.offset >= this.data.byteLength
+      return nil
+    end
+
+    const start = this.offset
+
+    this.offset += 1
+
+    while this.offset < this.data.byteLength
+      const byte = byteAt(this.data, this.offset)
+
+      if byte < 0x80 || byte >= 0xc0
+        break
+      end
+
+      this.offset += 1
+    end
+
+    return Step(value: sliceBytes(this.data, start, this.offset))
+  end
+end
+
+interface Cursor<T>
+  mut func next(): T?
+end
+
+type Values<T, C: Cursor<T>>
+  source: C
+
+  mut func next(): Step<T>?
+    if const value = mut this.source.next()
+      return Step(value)
+    end
+
+    return nil
+  end
+end
+
+interface Reader<T>
+  func next(): T?
+end
+
+type Shared<T, R: Reader<T>>
+  source: R
+
+  mut func next(): Step<T>?
+    if const value = this.source.next()
+      return Step(value)
+    end
+
+    return nil
+  end
+end
+
+type SharedSteps<T, R: Reader<Step<T>>>
+  source: R
+
+  mut func next(): Step<T>?
+    return this.source.next()
+  end
+end
+
+func fromRange(range: Range): Sequence<int, Span>
+  return Sequence(source: Span(range, current: range.start))
+end
+
+func fromBytes(data: bytes): Sequence<int, Octets>
+  return Sequence(source: Octets(data))
+end
+
+func fromText(data: text): Sequence<text, Characters>
+  return Sequence(source: Characters(data))
+end
+
+func fromCursor<T, C: Cursor<T>>(source: C): Sequence<T, Values<T, C>>
+  return Sequence(source: Values<T, C>(source))
+end
+
+func fromReader<T, R: Reader<T>>(source: R): Sequence<T, Shared<T, R>>
+  return Sequence(source: Shared<T, R>(source))
+end
+
+func fromSteps<T, R: Reader<Step<T>>>(source: R): Sequence<T, SharedSteps<T, R>>
+  return Sequence(source: SharedSteps<T, R>(source))
+end
+
+// A table exposes its two columns as snapshots. Reading one entry
+// keeps the insertion order without constructing a list of pairs.
+export type Entry<K: Key, V>
+  key: K
+  value: V
+end
+
+type Entries<K: Key, V>
+  keys: K[]
+  values: V[]
+  index: int = 0
+
+  mut func next(): Step<Entry<K, V>>?
+    if this.index >= this.keys.length
+      return nil
+    end
+
+    const key = this.keys[this.index]
+    const value = this.values[this.index]
+
+    this.index += 1
+
+    return Step(value: Entry(key, value))
+  end
+end
+
+func fromTable<K: Key, V>(table: V[by K]): Sequence<Entry<K, V>, Entries<K, V>>
+  return Sequence(source: Entries(keys: table.keys(), values: table.values()))
 end
