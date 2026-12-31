@@ -1,4 +1,7 @@
-import "std:internal" { readWord, writeWord, nextWord, invertWord, depthLimit }
+import "std:bits" { bitAnd }
+import "std:internal" {
+  readWord, writeWord, nextWord, previousWord, invertWord, releaseWord, depthLimit
+}
 
 // A negative depth is the bitwise complement of the logical depth. Its
 // two extra words describe the owners to release during error recovery.
@@ -43,6 +46,36 @@ export func bl_enter_protected(
 
   // A failure during entry must never follow an uninitialized root.
   writeWord(frame, 3, invertWord(readWord(frame, 3)))
+
+  return 0
+end
+
+// Only frames above the handler are leaving. Odd entries point at a
+// mutable slot whose owner may have changed since the call began.
+export func bl_release_frames(frame: int, boundary: int): int
+  let current = frame
+
+  while current !== 0 && current !== boundary
+    if readWord(current, 3) < 0
+      const roots = readWord(current, 4)
+
+      let count = readWord(current, 5)
+
+      while count > 0
+        count = previousWord(count)
+
+        const root = readWord(roots, count)
+
+        if bitAnd(root, 1) !== 0
+          releaseWord(readWord(previousWord(root), 0))
+        else if root !== 0
+          releaseWord(root)
+        end
+      end
+    end
+
+    current = readWord(current, 0)
+  end
 
   return 0
 end

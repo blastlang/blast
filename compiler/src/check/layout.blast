@@ -1,7 +1,36 @@
 import "../syntax/diagnostics" { complain }
 import "./collections" { element }
 import "./optional" { optional, payload }
-import "./symbols" { Decl, tagged }
+import "./symbols" { Decl, errorNames, errorTypes, findDecl, tagged }
+
+// Code compiled against Error reads fixed slots. Reordering two text
+// fields would type-check inside the provider but change every caller.
+export func validateErrorLayout(decls: Decl[], capture: Decl)
+  const index = findDecl(decls, capture.result)
+
+  if index < 0 || decls[index].role !== "type"
+    complain(capture.token, "BLAST_PROVIDER Error capture must return a record.")
+  end
+
+  const record = decls[index]
+  const fields = errorNames()
+  const types = errorTypes()
+  const count = fields.length
+
+  if record.names.length !== count + 1 ||
+    record.names[0..<count] !== fields || record.types[0..<count] !== types
+    complain(record.token, "BLAST_PROVIDER Keep the public Error fields in their declared order.")
+  end
+
+  const trace = findDecl(decls, element(record.types[count]))
+
+  if record.names[count] !== "frames" || !record.types[count].endsWith?("[]") ||
+    trace < 0 || decls[trace].role !== "type" ||
+    decls[trace].names !== ["function", "file", "line", "column"] ||
+    decls[trace].types !== ["text", "text", "int", "int"]
+    complain(record.token, "BLAST_PROVIDER End Error with an array of stack frames.")
+  end
+end
 
 type Field
   child: int

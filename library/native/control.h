@@ -40,25 +40,6 @@ Word bl_attempt(SITE, Word body, Word captures, Word escape, Word error) {
   return protect((Callback)(intptr_t)body, frame, site, captures, escape + 8, error, PTR(escape));
 }
 
-static void release_frames(Word frame, Word boundary) {
-  while (frame && frame != boundary) {
-    Word *words = PTR(frame);
-
-    if (words[3] < 0) {
-      Word *roots = PTR(words[4]);
-
-      for (Word i = words[5]; i > 0; --i) {
-        Word root = roots[i - 1];
-
-        if (root & 1) root = *PTR(root - 1);
-        if (root) bl_drop(root);
-      }
-    }
-
-    frame = words[0];
-  }
-}
-
 static _Noreturn void fatal(Word error) {
   if (atomic_flag_test_and_set(&reporting)) {
     for (;;) sched_yield();
@@ -67,7 +48,7 @@ static _Noreturn void fatal(Word error) {
   rendering = true;
   const char *mode = getenv("BLAST_DIAGNOSTICS");
   bool json = mode && !strcmp(mode, "json");
-  Word text = bl_diagnostic(0, 0, json, bl_source(), error, bl_get(error, 7));
+  Word text = bl_diagnostic(0, 0, json, bl_source(), error);
 
   bl_send(2, text, 0);
   _Exit(1);
@@ -79,7 +60,7 @@ static _Noreturn void propagate(Word frame, Word error) {
   if (!guard) fatal(error);
 
   guard->error = error;
-  release_frames(frame, guard->boundary);
+  bl_release_frames(frame, guard->boundary);
   siglongjmp(guard->resume, 1);
 }
 
@@ -96,38 +77,8 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
 
   rendering = true;
   static const Word empty[] = {-1, 0, 0, -1, 0};
-  Word file = site ? PTR(site)[0] : WORD(empty);
-  Word frames = bl_new(1, 0);
+  Word error = bl_capture_error(0, 0, frame, site, kind, message ? message : WORD(empty), item_index);
 
-  for (Word current = frame, location = site; current && location;) {
-    Word *row = PTR(current);
-    Word *at = PTR(location);
-    Word entry = bl_trace_frame(0, 0, row[2], at[0], at[1], at[2]);
-
-    bl_push(0, 0, WORD(&frames), entry);
-    bl_drop(entry);
-    current = row[0];
-    location = row[1];
-  }
-
-  static const Byte fields[] = {1, 1, 1, 1, 0, 0, 1, 1};
-  Word detail = bl_issue(0, 0, kind, message ? message : WORD(empty));
-  Word error = bl_new(WORD(fields), 8);
-
-  for (Word i = 0; i < 3; ++i) bl_put(error, i, bl_keep(bl_get(detail, i)));
-  bl_drop(detail);
-  bl_put(error, 3, bl_keep(file));
-  bl_put(error, 4, site ? PTR(site)[1] : 0);
-  bl_put(error, 5, site ? PTR(site)[2] : 0);
-
-  if (item_index >= 0) {
-    Word index = bl_new(0, 1);
-
-    bl_put(index, 0, item_index);
-    bl_put(error, 6, index);
-  }
-
-  bl_put(error, 7, frames);
   // A failed assertion, missing test or attempted test exit cannot be caught.
   if (!active_guard || kind == 13 || kind == 14 || kind == 24) fatal(error);
 

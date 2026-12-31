@@ -36,12 +36,34 @@ for name in rt_rangeEmpty rt_rangeContains validOffset; do
 done
 ./blast test tests/compiler/sorting.blast
 
-# Change only the private sorting module. Each variant must compile, run
-# and fail the independent rank check through the public query syntax.
 mkdir -p "$work/faults/bootstrap"
 cp blast "$work/faults"
 cp bootstrap/*.sh "$work/faults/bootstrap"
 cp -R library "$work/faults"
+
+# Each swap preserves the field types. Reject the incompatible provider
+# before running any program compiled against the public Error fields.
+for record in CapturedError TraceFrame; do
+  case "$record" in
+    CapturedError) first=code; second=hint; reason='Keep the public Error fields in their declared order.' ;;
+    TraceFrame) first=line; second=column; reason='End Error with an array of stack frames.' ;;
+  esac
+  awk -v record="$record" -v first="$first:" -v second="$second:" '
+    $1=="type" { selected=$2==record }
+    selected && $1==first { print "  " second " " $2; next }
+    selected && $1==second { print "  " first " " $2; next }
+    { print }
+  ' library/errors.blast > "$work/faults/library/errors.blast"
+  result=0
+  BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/errors.blast > "$work/report" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+  grep -Fq '"stage":"types","diagnostics":[{"code":"BLAST_PROVIDER"' "$work/error"
+  grep -Fq "$reason" "$work/error"
+done
+cp library/errors.blast "$work/faults/library/"
+
+# Change only the private sorting module. Each variant must compile, run
+# and fail the independent rank check through the public query syntax.
 for fault in ties reverse sign; do
   case "$fault" in
     ties) edit='s/b > a : b < a/b >= a : b <= a/' ;;

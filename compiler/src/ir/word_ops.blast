@@ -8,9 +8,23 @@ import "./platform" { checkedEntry?, rawEntry?, scratchSize }
 export func wordOperation(mut s: State, at: Token, name: text, args: text[])
   const owner = s.body.name
   const checked = checkedEntry?(owner)
+  const trace = owner === "bl_capture_error"
 
-  if !s.options.core || (!rawEntry?(owner) && !checked)
+  if !s.options.core || (!rawEntry?(owner) && !checked && !trace)
     complain(at, "BLAST_PROVIDER Only the runtime can access machine words.")
+  end
+
+  if trace && name !== "#wordRead"
+    if name !== "#wordFrameName" && name !== "#wordSiteFile"
+      complain(at, "BLAST_PROVIDER Error capture can only read stack metadata.")
+    end
+
+    op(mut s, "offset", [args[0], name === "#wordFrameName" ? "2" : "0"])
+    op(mut s, "load", [s.reg])
+    invoke(mut s, "bl_keep", [s.reg])
+    take(mut s, "text", s.reg)
+
+    return
   end
 
   if name === "#wordRead" || name === "#wordWrite" || name === "#wordAddress"

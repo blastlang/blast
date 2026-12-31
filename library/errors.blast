@@ -1,0 +1,411 @@
+import "std:internal" { readWord, frameName, siteFile }
+import "std:math" { min }
+import "std:text" { byteLength, sliceBytes }
+
+type Issue
+  code: text
+  message: text
+  hint: text
+end
+
+type TraceFrame
+  function: text
+  file: text
+  line: int
+  column: int
+end
+
+// The first seven fields are the public Error fields. Stack locations
+// are captured while the failing call is still on the stack.
+type CapturedError
+  code: text
+  message: text
+  hint: text
+  file: text
+  line: int
+  column: int
+  task: int?
+  frames: TraceFrame[]
+end
+
+export func bl_capture_error(
+  frame: int, site: int, kind: int, message: text, index: int
+): CapturedError
+  let current = frame
+  let location = site
+  let frames: TraceFrame[] = []
+
+  while current !== 0 && location !== 0
+    mut frames.push(TraceFrame(
+      function: frameName(current),
+      file: siteFile(location),
+      line: readWord(location, 1),
+      column: readWord(location, 2)
+    ))
+
+    location = readWord(current, 1)
+    current = readWord(current, 0)
+  end
+
+  const detail = describe(kind, message)
+  const task: int? = index < 0 ? nil : index
+
+  return CapturedError(
+    code: detail.code,
+    message: detail.message,
+    hint: detail.hint,
+    file: site === 0 ? "" : siteFile(site),
+    line: site === 0 ? 0 : readWord(site, 1),
+    column: site === 0 ? 0 : readWord(site, 2),
+    task,
+    frames
+  )
+end
+
+// A recovered error never needs to format its stack. Keep the original
+// frames through rethrows and choose the display only on an uncaught exit.
+export func bl_diagnostic(structured: bool, source: text, error: CapturedError): text
+  const code = error.code
+  const message = error.message
+  const hint = error.hint
+  const file = error.file
+  const itemIndex = error.task
+  const frames = error.frames
+
+  if structured
+    if itemIndex !== nil
+      return toJSON({
+        schema: 1, stage: "runtime", code, message, hint, file, itemIndex, source, frames
+      }) + "\n"
+    end
+
+    return toJSON({schema: 1, stage: "runtime", code, message, hint, file, source, frames}) + "\n"
+  end
+
+  let output = `${code} · ${message}\n${hint}\n`
+
+  if itemIndex !== nil
+    output += `  Parallel item at index ${itemIndex}\n`
+  end
+
+  for i in frames
+    const frame = frames[i]
+    const prefix = i === 0 ? "In" : "Called by"
+
+    output += `  ${prefix} ${frame.function} at ${frame.file}:${frame.line}:${frame.column}\n`
+  end
+
+  return output + "  Source " + sliceBytes(source, 0, min(12, byteLength(source))) + "\n"
+end
+
+func issue(code: text, message: text, hint: text): Issue
+  return Issue(code, message, hint)
+end
+
+func describe(kind: int, message: text): Issue
+  if kind === 1
+    return issue(
+      "BLAST_INDEX",
+      "The selected item is outside the list.",
+      "Use an index from zero through length minus one."
+    )
+  else if kind === 2
+    return issue(
+      "BLAST_OVERFLOW",
+      "The result is outside the supported numeric range.",
+      "Check both operands, the scale and the intermediate values."
+    )
+  else if kind === 3
+    return issue(
+      "BLAST_ZERO",
+      "Division or remainder by zero has no result.",
+      "Check the divisor before dividing."
+    )
+  else if kind === 4
+    return issue(
+      "BLAST_INPUT",
+      "The input is not a signed 64-bit whole number.",
+      "Use digits and an optional leading minus sign."
+    )
+  else if kind === 5
+    return issue(
+      "BLAST_UNICODE",
+      "The input contains invalid Unicode.",
+      "Supply valid UTF-8 or a Unicode scalar outside the surrogate range."
+    )
+  else if kind === 6
+    return issue(
+      "BLAST_SLICE",
+      "Invalid byte range or split UTF-8 character.",
+      "Use an ordered, half-open range on character boundaries."
+    )
+  else if kind === 7
+    return issue(
+      "BLAST_IO",
+      "Could not read the input.",
+      "Check the path, permissions and available memory."
+    )
+  else if kind === 8
+    return issue(
+      "BLAST_IO",
+      "Could not write the output.",
+      "Use a fresh path and check permissions and available space."
+    )
+  else if kind === 9
+    return issue("BLAST_FAILURE", message, "Review the failing operation.")
+  else if kind === 10
+    return issue(
+      "BLAST_COUNT",
+      "A repetition count cannot be negative.",
+      "Check the value before calling times."
+    )
+  else if kind === 11
+    return issue(
+      "BLAST_DEPTH",
+      "More than 256 nested calls.",
+      "Check the stopping condition for recursive calls."
+    )
+  else if kind === 12
+    return issue(
+      "BLAST_BOUNDS",
+      "The lower bound exceeds the upper bound.",
+      "Check the clamp limits."
+    )
+  else if kind === 13
+    return issue("BLAST_ASSERT", message, "Check the input and the independently expected result.")
+  else if kind === 14
+    return issue(
+      "BLAST_EMPTY_TEST",
+      "No assertion ran in this test.",
+      "Add an expectation or check the condition that skipped it."
+    )
+  else if kind === 15
+    return issue("BLAST_SEPARATOR", "The separator is empty.", "Specify a nonempty separator.")
+  else if kind === 16
+    return issue(
+      "BLAST_INEXACT",
+      "The result has no exact decimal within 18 fractional places.",
+      "Choose a rounding policy with decimal.divide(a, b, places: 2, rounding: \"halfEven\")."
+    )
+  else if kind === 17
+    return issue(
+      "BLAST_CLOCK",
+      "The monotonic clock was unavailable.",
+      "Check platform clock support before measuring time."
+    )
+  else if kind === 18
+    return issue(
+      "BLAST_FILE_KEY",
+      "This file was not preloaded.",
+      "Load the exact path before accessing the immutable snapshot."
+    )
+  else if kind === 19
+    return issue(
+      "BLAST_FILE_KEY",
+      "A path appears twice in the same snapshot.",
+      "Provide one entry per path."
+    )
+  else if kind === 20
+    return issue(
+      "BLAST_RANGE",
+      "This file range is invalid.",
+      "Use a nonnegative byte offset and count within the file."
+    )
+  else if kind === 21
+    return issue(
+      "BLAST_DIGEST",
+      "The system digest provider rejected this input.",
+      "Check the provider and its supported input length."
+    )
+  else if kind === 22
+    return issue(
+      "BLAST_ENV",
+      "Invalid environment variable name.",
+      "Use a nonempty name without NUL or =."
+    )
+  else if kind === 23
+    return issue("BLAST_EXIT", "Invalid process exit status.", "Use a status between 0 and 255.")
+  else if kind === 24
+    return issue(
+      "BLAST_TEST_EXIT",
+      "A test tried to end the process.",
+      "Return to the test runner so it can check every assertion."
+    )
+  else if kind === 25
+    return issue(
+      "BLAST_THREAD",
+      "A native thread operation failed.",
+      "Check process limits and try a smaller BLAST_THREADS value."
+    )
+  else if kind === 26
+    return issue(
+      "BLAST_WORKERS",
+      "Invalid worker count.",
+      "Set BLAST_THREADS to a whole number from 1 to 64."
+    )
+  else if kind === 27
+    return issue(
+      "BLAST_CRYPTO_PROVIDER",
+      "The provider could not perform this cryptographic operation.",
+      "Run blast crypto check and verify the OpenSSL installation and provider policy."
+    )
+  else if kind === 28
+    return issue(
+      "BLAST_WORKER_EXIT",
+      "A parallel operation tried to end the process.",
+      "Return a status and call exit after the workers join."
+    )
+  else if kind === 29
+    return issue(
+      "BLAST_KEY",
+      "This key is missing from the table.",
+      "Check table.has(key) or choose a fallback with table.getOr(key, fallback)."
+    )
+  else if kind === 30
+    return issue(
+      "BLAST_DUPLICATE_KEY",
+      "A key appears twice in the table literal.",
+      "Give each entry a distinct key. Use mut table.setAt(key, value) to replace a value."
+    )
+  else if kind === 31
+    return issue(
+      "BLAST_FLOAT",
+      "Expected a finite floating-point number.",
+      "Use decimal digits with an optional sign, fractional part and exponent."
+    )
+  else if kind === 32
+    return issue(
+      "BLAST_INEXACT",
+      "This conversion would change the number.",
+      "Use an exactly representable integer or choose an explicit rounding operation."
+    )
+  else if kind === 33
+    return issue(
+      "BLAST_DOMAIN",
+      "This operation has no finite real result for these inputs.",
+      "Check the inputs to the math function."
+    )
+  else if kind === 34
+    return issue(
+      "BLAST_DOCUMENT",
+      "The compressed document part is invalid.",
+      "Check the file contents, the compression method and the declared sizes."
+    )
+  else if kind === 35
+    return issue(
+      "BLAST_DOCUMENT",
+      "Expected a regular document file of at most 128 MiB.",
+      "Use a smaller file or read a specific range of bytes."
+    )
+  else if kind === 36
+    return issue(
+      "BLAST_PDF",
+      "Could not extract text from this PDF.",
+      "Use a valid, unlocked document with a text layer."
+    )
+  else if kind === 37
+    return issue(
+      "BLAST_LIMIT",
+      "The concurrency limit must be positive.",
+      "Use limit: 1 for sequential work or a higher limit for concurrent jobs."
+    )
+  else if kind === 38
+    return issue(
+      "BLAST_BATCH_SIZE",
+      "A batch needs room for at least one item.",
+      "Use a positive integer for the batch size."
+    )
+  else if kind === 39
+    return issue(
+      "BLAST_SLEEP",
+      "Invalid or unsupported sleep duration.",
+      "Choose a nonnegative duration supported by the system clock."
+    )
+  else if kind === 40
+    return issue(
+      "BLAST_CONNECTION",
+      "The local connection failed.",
+      "Check whether the port is available and the client is still connected."
+    )
+  else if kind === 41
+    return issue(
+      "BLAST_TIMEOUT",
+      "The local connection timed out.",
+      "Try the request again or adjust the server timeout."
+    )
+  else if kind === 42
+    return issue(
+      "BLAST_CHUNK",
+      "A read chunk needs a positive byte limit.",
+      "Choose a limit of at least one byte."
+    )
+  else if kind === 43
+    return issue(
+      "BLAST_CANCELLED",
+      "The operation was cancelled.",
+      "Start a new operation with a fresh cancellation handle."
+    )
+  else if kind === 44
+    return issue(
+      "BLAST_DEADLINE",
+      "The operation reached its deadline.",
+      "Allow more time or reduce the amount of work."
+    )
+  else if kind === 45
+    return issue(
+      "BLAST_DURATION",
+      "The deadline is outside the supported range.",
+      "Use a nonnegative duration that fits the monotonic clock."
+    )
+  else if kind === 46
+    return issue(
+      "BLAST_CLOSED",
+      "This reader has been closed.",
+      "Open a new reader to start again."
+    )
+  else if kind === 47
+    return issue(
+      "BLAST_LINE_LIMIT",
+      "A line exceeds the reader's byte limit.",
+      "Choose a larger line limit or process the input in binary chunks."
+    )
+  else if kind === 48
+    return issue(
+      "BLAST_COMMIT_UNCERTAIN",
+      "The database was published but the directory could not be synchronized.",
+      "Reopen the database and check its revision before retrying."
+    )
+  else if kind === 49
+    return issue(
+      "BLAST_TLS",
+      "The TLS configuration could not be loaded.",
+      "Check the certificate chain, private key and trusted client issuers."
+    )
+  else if kind === 50
+    return issue(
+      "BLAST_RANGE",
+      "The bit shift count is out of range.",
+      "Use a shift count from 0 through 63."
+    )
+  else if kind === 51
+    return issue(
+      "BLAST_RANGE",
+      "The byte value is out of range.",
+      "Use an integer from 0 through 255 for each byte."
+    )
+  else if kind === 52
+    return issue(
+      "BLAST_RANGE",
+      "The byte range is outside the input.",
+      "Use offsets from zero through the byte count, with the start at or before the end."
+    )
+  else if kind === 53
+    return issue(
+      "BLAST_TERMINAL",
+      "Could not read from the foreground terminal.",
+      "Read keys on the main thread with the terminal connected to standard input and output."
+    )
+  end
+
+  return issue("BLAST_RUNTIME", "The runtime stopped.", "Check the failing operation.")
+end

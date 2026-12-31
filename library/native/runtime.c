@@ -77,10 +77,12 @@ extern Word bl_table_has(Word, Word);
 // Implemented in library/handles.blast.
 extern Word bl_cancel_signal(SITE);
 
+// Implemented in library/frames.blast and library/errors.blast.
+extern Word bl_release_frames(Word, Word);
+extern Word bl_capture_error(SITE, Word, Word, Word, Word, Word);
+extern Word bl_diagnostic(SITE, Word, Word, Word);
+
 // Implemented in library/core.blast.
-extern Word bl_issue(SITE, Word, Word);
-extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
-extern Word bl_diagnostic(SITE, Word, Word, Word, Word);
 extern Word bl_worker_count(SITE, Word, Word);
 extern Word bl_kind(SITE, Word);
 

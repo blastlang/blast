@@ -1,6 +1,6 @@
 import "std:bytes" { pack }
 import "std:fs" { loadFiles }
-import "std:perf" { liveObjects }
+import "std:perf" { liveObjects, managedBytes }
 
 type Pair
   label: text
@@ -260,4 +260,42 @@ test "unrepresentable range lengths and invalid indexes are recoverable" do
   expect(length).toEqual("BLAST_OVERFLOW")
   expect(missing).toEqual("BLAST_INDEX")
   expect(liveObjects() - before).toEqual(0)
+end
+
+async func savedError(index: int): Error
+  return recover("row " + text(index))
+end
+
+func rethrowSaved(failure: Error): Error
+  try
+    throw failure
+  catch original
+    return original
+  end
+end
+
+test "a rethrow after joining workers retains the original message, task and location" do
+  const count = liveObjects()
+  const size = managedBytes()
+
+  4.times do
+    const results = await parallel(0..<129) { |i| savedError(i) }
+
+    expect(results.length).toEqual(129)
+
+    for index in results
+      const original = rethrowSaved(results[index])
+
+      expect(original.code).toEqual("BLAST_FAILURE")
+      expect(original.hint).toEqual("Review the failing operation.")
+      expect(original.message).toEqual("row " + text(index))
+      expect(original.task).toEqual(index)
+      expect(original.file).toEqual("errors.blast")
+      expect(original.line).toEqual(90)
+      expect(original.column).toEqual(5)
+    end
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
 end
