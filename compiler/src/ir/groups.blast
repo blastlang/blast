@@ -42,7 +42,7 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, positio
   const source = group.batches.source
   const range = source.kind === "Range"
   const keys = keyType(source.kind)
-  const cursor = group.batches.method >= 0
+  const cursor = group.batches.streamed?
   const fn = group.settled ? group.name + "_call" : group.name
 
   worker.depth = s.depth
@@ -93,6 +93,10 @@ export func openGroup(mut s: State, mut worker: State, mut group: Group, positio
 
   if range
     op(mut worker, "add", [sharedInput, "index"])
+    wordSlot(mut worker, worker.reg)
+  else if source.kind === "bytes"
+    site(mut worker, group.at)
+    invoke(mut worker, "rt_byteAt", ["frame", worker.location, sharedInput, "index"])
     wordSlot(mut worker, worker.reg)
   else
     let items = sharedInput
@@ -186,7 +190,7 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
   let first = ""
   let target = ""
 
-  if batches.method >= 0
+  if batches.streamed?
     if group.settled || kind !== "void"
       invoke(mut s, "bl_new", [group.settled || managed(kind) ? "1" : "0", "0"])
 
@@ -201,7 +205,7 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
     end
 
     batches.signal = group.controls.signal
-    batches.settleRead = controlled && group.settled
+    batches.settleRead = controlled && group.settled && batches.method >= 0
 
     first = startParallelBatch(mut s, mut batches)
 
@@ -249,7 +253,7 @@ export func closeGroup(mut s: State, mut worker: State, group: Group)
     output = s.reg
   end
 
-  if batches.method >= 0
+  if batches.streamed?
     // The traversal holds the signal until the last group has joined.
     const controls = Controls(limit: group.controls.limit)
 

@@ -47,6 +47,26 @@ export func openCursor(mut s: State, at: Token, source: Value, tag: text): text
   return cursor
 end
 
+// The cursor counts bytes even when the user asks for scalar positions.
+// Keep the original buffer alive and decode each character just once.
+export func nextCharacter(
+  mut s: State, at: Token, source: text, offset: text, length: text, ready: text, done: text
+)
+  op(mut s, "load", [offset])
+
+  const first = s.reg
+
+  op(mut s, "ult", [first, length])
+  branchTo(mut s, s.reg, ready, done)
+  mark(mut s, ready)
+  site(mut s, at)
+  invoke(mut s, "rt_charAtByte", ["frame", s.location, source, first])
+  take(mut s, "text", s.reg)
+  invoke(mut s, "bl_len", [s.result.code])
+  op(mut s, "add", [first, s.reg])
+  store(mut s, offset, s.reg)
+end
+
 // Test the outer optional before extracting a value. An ordinary T?
 // transfers its managed payload or releases a scalar box. A Step<T>?
 // owns a separate record whose only field can itself be nil.

@@ -5,7 +5,7 @@ import "./builder" {
   State, Value, value, slot, bind, restore, requirePositive, op, invoke, effect, store, keep,
   mark, jump, branchTo, watchSlot, forget, take, appendReserved, drop, site
 }
-import "./cursors" { advancePosition, nextItem, openCursor }
+import "./cursors" { advancePosition, nextCharacter, nextItem, openCursor }
 import "./ranges" { Walk, rangeBounds }
 
 export type Batches
@@ -22,10 +22,37 @@ export type Batches
   boundary: int = 0
   chunk: text = ""
   number: text = ""
+
+  func streamed?
+    return this.method >= 0 || this.source.kind === "text"
+  end
 end
 
 export func batchable(kind: text): bool
   return kind === "Range" || kind === "bytes" || element(kind) !== ""
+end
+
+test "parallel text and cursors fill a buffer while bytes and lists use their known length" do
+  const at = Token(
+    kind: "word",
+    raw: "parallel",
+    leading: "",
+    file: "main.blast",
+    line: 1,
+    column: 1
+  )
+
+  const chars = Batches(at, source: value("text", "input"), size: "64", tag: "1")
+  const reader = Batches(at, source: value("Reader", "input"), size: "64", tag: "2", method: 0)
+  const octets = Batches(at, source: value("bytes", "input"), size: "64", tag: "3")
+  const list = Batches(at, source: value("int[]", "input"), size: "64", tag: "4")
+
+  expect(chars.streamed?).toEqual(true)
+  expect(reader.streamed?).toEqual(true)
+  expect(octets.streamed?).toEqual(false)
+  expect(list.streamed?).toEqual(false)
+  expect(batchable("bytes")).toEqual(true)
+  expect(batchable("Reader")).toEqual(false)
 end
 
 // Lists and bytes can use the same storage as a subscript slice.
@@ -101,7 +128,7 @@ func fill(
 end
 
 func checkpoint(mut s: State, b: Batches)
-  if b.signal !== "" && !b.settleRead
+  if b.signal !== "" && !b.settleRead && b.source.kind !== "text"
     effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
   end
 end
@@ -112,6 +139,20 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   const tag = b.tag
   const cursor = openCursor(mut s, b.at, b.source, tag)
   const layout = managed(element(b.chunkType)) ? "1" : "0"
+
+  let offset = ""
+  let length = ""
+
+  if b.source.kind === "text"
+    slot(mut s)
+
+    offset = s.reg
+
+    store(mut s, offset, "0")
+    invoke(mut s, "bl_len", [b.source.code])
+
+    length = s.reg
+  end
 
   // The traversal owns the buffer. The block borrows it, so even a
   // return from inside a handler reaches the same cleanup step.
@@ -153,7 +194,11 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
     checkpoint(mut s, b)
   end
 
-  nextItem(mut s, b.at, cursor, b.method, "received" + tag, "batchTail" + tag)
+  if offset !== ""
+    nextCharacter(mut s, b.at, b.source.code, offset, length, "received" + tag, "batchTail" + tag)
+  else
+    nextItem(mut s, b.at, cursor, b.method, "received" + tag, "batchTail" + tag)
+  end
 
   const item = s.result
 
@@ -213,7 +258,7 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
     bind(mut s, b.at, "#signal" + tag, "std:internal::CancelSignal", false, true, s.reg)
   end
 
-  if b.method >= 0
+  if b.streamed?
     cursorBatches(mut s, mut b, name, number)
 
     return
@@ -318,7 +363,7 @@ export func endBatches(mut s: State, b: Batches)
   mark(mut s, "batchStep" + b.tag)
   checkpoint(mut s, b)
 
-  if b.method >= 0
+  if b.streamed?
     // A short final batch has already observed nil. Never poll again.
     op(mut s, "load", [b.exhausted])
     branchTo(mut s, s.reg, "batchDone" + b.tag, "reuseBatch" + b.tag)

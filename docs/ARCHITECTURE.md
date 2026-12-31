@@ -268,6 +268,8 @@ A program allocates its worker slots on the first group that needs a helper. A f
 
 The [callback loop](../library/lanes.blast) looks up the current thread’s state once per interval. A nested group saves the outer item index, runs its own items and restores the index before returning. A guarded interval keeps the first error and releases later errors.
 
+For [parallel buffer reads](../tests/compiler/parallel-buffers.blast), a worker can index a byte directly. Text uses a [byte cursor](../compiler/src/ir/cursors.blast) on the caller to read up to 64 complete Unicode scalars in a single forward pass. Each worker receives a scalar position. Settled groups cover the full input even after cancellation.
+
 A [parallel cursor loop](../tests/compiler/parallel-cursors.blast) fills one [batch](../compiler/src/ir/batches.blast) of up to 64 values on the caller. Each worker adds the batch's starting position to its local index before running the body. The caller checks the multiplication by 64 once per batch. Since 64 divides the number of nonnegative `int` values, the final offset of 63 still fits. A worker error unwinds the batch before the next call to `next()`.
 
 For an integer range, the compiler reads the [bounds](../compiler/src/ir/ranges.blast) once and checks the [count](../library/range.blast) before dispatch. It passes the lower bound along with the other captures. Each callback adds its zero-based position to that bound. The [range tests](../tests/compiler/ranges.blast) check that this needs no list of values.

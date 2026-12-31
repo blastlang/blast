@@ -1398,6 +1398,7 @@ func parallelLoop(mut s: State)
 
   const sequence = s.result
   const range = sequence.kind === "Range"
+  const octets = sequence.kind === "bytes"
   const key = keyType(sequence.kind)
   const tag = text(s.serial)
 
@@ -1407,8 +1408,8 @@ func parallelLoop(mut s: State)
 
   const kind = range ? "int" : element(batches.chunkType)
 
-  if range && names.fields.present?
-    complain(item, "BLAST_FIELD A field pattern needs a list or table of records.")
+  if (range || octets || sequence.kind === "text") && names.fields.present?
+    complain(item, "BLAST_FIELD A field pattern needs a list, table or cursor of records.")
   end
 
   let data = sequence.code
@@ -1434,7 +1435,12 @@ func parallelLoop(mut s: State)
 
     count = s.reg
     shared = walk.first
-  else if batches.method >= 0
+  else if octets
+    invoke(mut s, "bl_len", [sequence.code])
+
+    count = s.reg
+    shared = sequence.code
+  else if batches.streamed?
     const first = startParallelBatch(mut s, mut batches)
 
     shared = first
@@ -1468,16 +1474,21 @@ func parallelLoop(mut s: State)
 
   let position = "index"
 
-  if batches.method >= 0
+  if batches.streamed?
     invoke(mut worker, "bl_batch_position", [sharedInput, "index"])
 
     position = worker.reg
   end
 
-  if range
-    // The count was checked before dispatch. Adding an in-bounds index
-    // to the first value cannot pass the written endpoint.
-    instruction(mut worker, "add", [sharedInput, "index"])
+  if range || octets
+    if range
+      // The count was checked before dispatch. Adding an in-bounds index
+      // to the first value cannot pass the written endpoint.
+      instruction(mut worker, "add", [sharedInput, "index"])
+    else
+      site(mut worker, item)
+      invoke(mut worker, "rt_byteAt", ["frame", worker.location, sharedInput, "index"])
+    end
 
     const current = worker.reg
 
@@ -1521,16 +1532,16 @@ func parallelLoop(mut s: State)
   need(mut s.src.cursor, "end")
   site(mut s, siteToken)
 
-  if range
+  if range || octets
     perform(mut s, "bl_dispatch", ["frame", s.location, "&" + fn, captures, "0", count, "0"])
   else
     perform(mut s, "bl_parallel", ["frame", s.location, "&" + fn, captures, data])
+  end
 
-    if batches.method >= 0
-      endBatches(mut s, batches)
-    else
-      drop(mut s, sequence)
-    end
+  if batches.streamed?
+    endBatches(mut s, batches)
+  else if !range
+    drop(mut s, sequence)
   end
 
   s.threaded = true

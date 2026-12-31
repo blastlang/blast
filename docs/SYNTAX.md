@@ -1795,6 +1795,24 @@ end
 
 This prints one zero, two ones and two fours. The loop needs the count to split the work. If the count exceeds the largest `int`, it raises `BLAST_OVERFLOW` before dispatch. A sequential loop can still stop early on a wider range. A [caught error](../tests/compiler/workers.blast) reports the zero-based position in `error.task`. For example, the value `-1` above is at position 1.
 
+The same loop and both `await parallel` forms accept [text and bytes](../tests/compiler/parallel-buffers.blast). Text yields one Unicode scalar at a time, including a separate position for a combining mark. Bytes yield unsigned integers from 0 to 255. Both inputs are read-only.
+
+```blast
+import "std:bytes" { fromText }
+
+const letters = await parallel("café") do |letter, i|
+  return text(i) + letter
+end
+
+const octets = await parallel(fromText("é")) do |n|
+  return n
+end
+
+printJSON({letters, octets})
+```
+
+This prints `{"letters":["0c","1a","2f","3é"],"octets":[195,169]}`. A cancelled `parallel.settled` call still produces one outcome for each scalar or byte.
+
 For a cursor, the caller reads up to 64 items and waits for all workers to finish that batch before it reads again. Items are read-only. The optional index and `error.task` count from the start of the loop, even after the first batch.
 
 ```blast

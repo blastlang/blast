@@ -1,0 +1,192 @@
+import "std:async" { cancellation, deadline }
+import "std:bytes" { pack, fromText }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:text" { codePoint }
+
+async func identify(value: text, index: int): text
+  return text(index) + value
+end
+
+async func shifted(value: int, index: int): int
+  return value + index
+end
+
+func message(): text
+  let data = ""
+
+  for i of 0..<29
+    data += "xñ水🪐é" + codePoint(0)
+  end
+
+  return data
+end
+
+test "text positions count Unicode scalars across buffer boundaries" do
+  const source = message()
+  const letters = ["x", "ñ", "水", "🪐", "e", "́", codePoint(0)]
+  const result = await parallel(source, limit: 3) { |char, i| identify(char, i) }
+
+  expect(result.length).toEqual(203)
+
+  for label, i of result
+    expect(label).toEqual(text(i) + letters[i % 7])
+  end
+
+  parallel for char, i of message()
+    if char !== letters[i % 7]
+      throw "Wrong character"
+    end
+  end
+
+  const empty = await parallel("") { |char, i| identify(char, i) }
+
+  expect(empty.length).toEqual(0)
+
+  parallel for char of ""
+    throw "Empty text"
+  end
+end
+
+test "every byte value stays unsigned and uses its own index" do
+  const input = pack((0..<256).map { |n| 255 - n })
+  const result = await parallel(input) { |byte, i| shifted(byte, i) }
+
+  expect(result.length).toEqual(256)
+
+  for n of result
+    expect(n).toEqual(255)
+  end
+
+  const utf = await parallel(fromText("é🪐")) do |n|
+    return n
+  end
+
+  expect(utf).toEqual([195, 169, 240, 159, 170, 144])
+
+  parallel for n, i of input
+    if n + i !== 255
+      throw "Wrong byte"
+    end
+  end
+
+  const empty = await parallel(fromText("")) { |byte, i| shifted(byte, i) }
+
+  expect(empty.length).toEqual(0)
+
+  parallel for byte of fromText("")
+    throw "Empty bytes"
+  end
+end
+
+test "position reporting follows the unit of the original input" do
+  let task: int? = nil
+
+  try
+    parallel for letter, i of message()
+      if i === 131 || i === 156
+        throw letter
+      end
+    end
+  catch error
+    expect(error.message).toEqual(codePoint(769))
+
+    task = error.task
+  end
+
+  expect(task).toEqual(131)
+
+  const jobs = await parallel.settled(fromText(message())) do |byte, i|
+    if byte === 0
+      throw text(i)
+    end
+
+    return byte
+  end
+
+  expect(jobs.length).toEqual(14 * 29)
+
+  for job, i of jobs
+    if i % 14 === 13
+      expect(job.error()?.task).toEqual(i)
+      expect(job.error()?.message).toEqual(text(i))
+    else
+      expect(job.success?).toEqual(true)
+    end
+  end
+end
+
+test "settled operations keep every position of an in-memory buffer after cancellation" do
+  const stop = cancellation()
+
+  const results = await parallel.settled(message(), limit: 1, cancel: stop) do |letter, i|
+    if i === 72
+      stop.cancel()
+    end
+
+    return [letter]
+  end
+
+  expect(results.length).toEqual(203)
+  expect(results[71].value()).toEqual(["ñ"])
+
+  for i of 72..<203
+    expect(results[i].error()?.code).toEqual("BLAST_CANCELLED")
+    expect(results[i].error()?.task).toEqual(i)
+  end
+
+  const late = await parallel.settled(fromText("🪐"), cancel: deadline(0.ms)) do |n|
+    return n
+  end
+
+  expect(late.length).toEqual(4)
+  expect(late[3].error()?.code).toEqual("BLAST_DEADLINE")
+  expect(late[3].error()?.task).toEqual(3)
+end
+
+test "parallel bytes visit the original buffer without allocating a list" do
+  const data = fromText(message())
+
+  parallel for n of data
+    if n < 0
+      throw "Unexpected byte"
+    end
+  end
+
+  const allocations = heapAllocs()
+
+  parallel for n, i of data
+    if i < 0 || n > 255
+      throw "Unexpected byte"
+    end
+  end
+
+  expect(heapAllocs()).toEqual(allocations)
+end
+
+test "returning characters and unwinding partial results release their storage" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for size of [0, 1, 63, 64, 65, 128, 129, 172]
+    const page = await parallel(message().take(size)) do |char|
+      return [char]
+    end
+
+    expect(page.length).toEqual(size)
+
+    try
+      const ignored = await parallel(message()) do |char, i|
+        if i === size
+          throw char
+        end
+
+        return [char]
+      end
+    catch error
+      expect(error.task).toEqual(size)
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

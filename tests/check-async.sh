@@ -61,6 +61,7 @@ for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/cursors.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/parallel-cursors.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cursor-groups.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/parallel-buffers.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/ownership.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast
