@@ -42,6 +42,27 @@ test "platform entry points and narrow results follow the target ABI" do
   expect(systemSymbol("realpath", false, false)).toEqual("realpath")
 end
 
+test "resuming an error handler uses the target jump symbol" do
+  for arm of [true, false]
+    expect(systemSymbol("bl_save_stack", true, arm)).toEqual("sigsetjmp")
+    expect(systemSymbol("bl_save_stack", false, arm)).toEqual("__sigsetjmp")
+    expect(systemSymbol("siglongjmp", false, arm)).toEqual("siglongjmp")
+  end
+
+  for name of ["bl_save_stack", "sched_yield"]
+    expect(systemCall?(name)).toEqual(true)
+    expect(returnsInt?(name)).toEqual(true)
+  end
+
+  expect(systemCall?("siglongjmp")).toEqual(true)
+  expect(returnsInt?("siglongjmp")).toEqual(false)
+  expect(portableSystemCall("sched_yield", [])).toEqual("sched_yield()")
+
+  expect(portableSystemCall("bl_save_stack", ["p", "0"])).toEqual(
+    "sigsetjmp(*(sigjmp_buf *)(intptr_t)p, (int)0)"
+  )
+end
+
 test "thread-local storage reads return a full address" do
   for name of ["pthread_key_create", "pthread_key_delete", "pthread_setspecific"]
     expect(returnsInt?(name)).toEqual(true)

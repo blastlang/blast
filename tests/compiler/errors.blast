@@ -299,3 +299,69 @@ test "a rethrow after joining workers retains the original message, task and loc
   expect(liveObjects() - count).toEqual(0)
   expect(managedBytes() - size).toEqual(0)
 end
+
+func climb(depth: int, failAt: int, mut events: text[]): text
+  const label = "level " + text(depth)
+
+  try
+    if depth === failAt
+      throw label
+    end
+
+    if depth === 0
+      return "done"
+    end
+
+    return climb(depth - 1, failAt, mut events)
+  catch problem
+    if depth % 2 === 0
+      const local = recover("inspect " + label)
+
+      mut events.push(local.message)
+    end
+
+    throw problem
+  finally
+    mut events.push(label)
+  end
+end
+
+func follow(depth: int, failAt: int, mut events: text[]): text
+  try
+    return climb(depth, failAt, mut events)
+  catch problem
+    return problem.message
+  end
+end
+
+test "nested handlers restore the outer error through catches and finally" do
+  const count = liveObjects()
+  const size = managedBytes()
+
+  20.times do
+    let events: text[] = []
+
+    const failed = follow(4, 1, mut events)
+
+    expect(failed).toEqual("level 1")
+
+    expect(events).toEqual([
+      "level 1",
+      "inspect level 2",
+      "level 2",
+      "level 3",
+      "inspect level 4",
+      "level 4"
+    ])
+
+    let next: text[] = []
+
+    const completed = follow(2, -1, mut next)
+
+    expect(completed).toEqual("done")
+    expect(next).toEqual(["level 0", "level 1", "level 2"])
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end

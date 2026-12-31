@@ -117,6 +117,9 @@ func declarations(unit: Unit): text
     out += "#include <errno.h>\n#include <unistd.h>\n#include <sys/uio.h>\n#include <stdio.h>\n"
     out += "#include <sys/stat.h>\n#include <sys/file.h>\n#include <fcntl.h>\n#include <dirent.h>\n"
     out += "#include <pthread.h>\n#include <signal.h>\n#include <termios.h>\n"
+    out += "#include <setjmp.h>\n#include <sched.h>\n"
+    out += "_Static_assert(sizeof(sigjmp_buf) <= 384 && _Alignof(sigjmp_buf) <= 16, "
+    out += "\"Blast requires a supported jump buffer\");\n"
     out += "#include <sys/ioctl.h>\n#include <sys/select.h>\n"
     out += "#include <time.h>\n"
     out += "#if defined(__APPLE__)\n#include <CommonCrypto/CommonDigest.h>\n#define BLAST_SHA256 CC_SHA256\n"
@@ -132,7 +135,7 @@ func declarations(unit: Unit): text
   out += "DBL_MAX_EXP == 1024 && DBL_MIN_EXP == -1021, \"Blast requires binary64\");\n"
 
   if state
-    out += "_Alignas(64) W bl_runtime_state[16];\n"
+    out += "_Alignas(64) W bl_runtime_state[24];\n"
   end
 
   for name in functions
@@ -268,7 +271,13 @@ func statement(step: Instruction): text
       mut inputs.push(operand(input))
     end
 
-    if systemCall?(target)
+    // Keep setjmp in the caller and in the controlling expression.
+    // A helper's frame would be gone by the time a handler resumed.
+    if target === "bl_save_stack"
+      const save = portableSystemCall(target, inputs)
+
+      return `if (${save} == 0) { ${lhs}0; } else { ${lhs}1; }`
+    else if systemCall?(target)
       return lhs + portableSystemCall(target, inputs) + ";"
     else if target === "_Exit"
       return `_Exit((int)${inputs[0]});`

@@ -129,22 +129,21 @@ session app -o 'breakpoint set -f frame.blast -l 9' -o 'breakpoint set -n bl_err
 grep -Fq 'stop reason = step in' "$work/log"
 grep -Fq 'exited with status = 1 ' "$work/log"
 
-# In a second, disposable runtime only, turn the final error exit into an
-# abort after the real diagnostic has been printed. LLDB intercepts the
-# signal. Never change the production runtime or attach to another process.
-cat > "$work/stop.h" <<'HEADER'
-#include <stdlib.h>
-static _Noreturn void debugStop(int status) {
-  if (status == 1) abort();
-  _Exit(status);
-}
-#define _Exit(code) debugStop(code)
-HEADER
+# In a disposable copy of the generated core, stop after printing
+# the diagnostic. Replace only the final exit of bl_fatal and require
+# a match so a moved call cannot silently disable this check.
 compiler=$(blast_require_compiler "$PWD")
 BLAST_LIBRARY="$PWD/library" "$compiler" --driver build info "$work/unit" "$source" "" no no debug "$blast_host"
-"$compiler" --core library/core.blast "$work/core" obj "$blast_host"
-cc -std=c11 -O2 -fno-omit-frame-pointer -fno-strict-aliasing -include "$work/stop.h" \
-  library/native/runtime.c "$work/unit.o" "$work/core.o" $blast_link -o "$work/fault"
+"$compiler" --core library/core.blast "$work/core" asm "$blast_host" > "$work/core.s"
+awk '
+  /^_?bl_fatal:$/ { fatal=1 }
+  /^\.globl / { fatal=0 }
+  fatal && /[[:space:]]_?_Exit(@PLT)?$/ { sub(/_Exit/, "abort"); changed++ }
+  { print }
+  END { exit changed != 1 }
+' "$work/core.s" > "$work/stop.s"
+cc -x assembler -c "$work/stop.s" -o "$work/core.o"
+cc -std=c11 -O2 -fno-strict-aliasing library/native/runtime.c "$work/unit.o" "$work/core.o" $blast_link -o "$work/fault"
 if [ "$os" != linux ]; then dsymutil --verify "$work/fault"; fi
 session fault -o 'breakpoint set -f frame.blast -l 2' -o 'run 0' -o next -o next \
   -o continue -k 'thread backtrace' -k 'process kill' \

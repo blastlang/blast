@@ -1,0 +1,133 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  runtimeState, scratchWords, wordAddress, wordSum, wordFlag, readWord, writeWord,
+  compareExchangeWord, yieldProcessor, literalValue, literalData, environmentValue,
+  stringSize, compareBytes, callItem, saveStack, resumeStack, captureError,
+  renderError, retainWord, callerMessage, terminateProcess
+}
+
+import "./frames" { bl_release_frames }
+import "./lanes" { bl_thread_state }
+import "./output" { bl_send }
+import "./start" { bl_source }
+
+const active = 1
+const rendering = 2
+const pending = 3
+const reporting = 16
+
+export func bl_guard_active(): int
+  return wordFlag(readWord(bl_thread_state(), active) !== 0)
+end
+
+// Keep the frame boundary immediately before a 16-byte aligned jump
+// buffer. Reserve 384 bytes for the host. The captured error lives in
+// the thread slot so resuming never reads a modified stack variable.
+export func bl_protect_item(
+  frame: int, site: int, captures: int, out: int, input: int, body: int, result: int
+): int
+  const local = bl_thread_state()
+  const previous = readWord(local, active)
+  const storage = scratchWords(50)
+  const resume = bitAnd(wordSum(storage, 16), -16)
+
+  writeWord(resume, -1, frame)
+  writeWord(local, active, resume)
+
+  // Restore the stack only. Each worker keeps its own signal mask.
+  if saveStack(resume, 0) === 0
+    const status = callItem(frame, site, captures, out, input, body)
+
+    writeWord(result, 0, status)
+    writeWord(local, active, previous)
+
+    return 0
+  end
+
+  const error = readWord(local, pending)
+
+  writeWord(local, pending, 0)
+  writeWord(local, active, previous)
+  writeWord(result, 0, 0)
+
+  return error
+end
+
+// An uncaught worker error can race another fatal error. Only one
+// thread may print a diagnostic before the process exits.
+export func bl_fatal(error: int): int
+  if compareExchangeWord(wordAddress(runtimeState(), reporting), 0, 1) !== 0
+    while true
+      yieldProcessor()
+    end
+  end
+
+  writeWord(bl_thread_state(), rendering, 1)
+
+  const mode = environmentValue(literalData("BLAST_DIAGNOSTICS"))
+
+  const json = mode !== 0 &&
+    stringSize(mode) === 4 &&
+    compareBytes(mode, literalData("json"), 4) === 0
+
+  const message = renderError(0, 0, wordFlag(json), bl_source(), error)
+
+  bl_send(2, message, 0)
+
+  return terminateProcess(1)
+end
+
+export func bl_propagate(frame: int, error: int): int
+  const local = bl_thread_state()
+  const resume = readWord(local, active)
+
+  if resume === 0
+    return bl_fatal(error)
+  end
+
+  bl_release_frames(frame, readWord(resume, -1))
+  writeWord(local, pending, error)
+
+  return resumeStack(resume, 1)
+end
+
+export func bl_rethrow(frame: int, site: int, error: int): int
+  retainWord(error)
+
+  return bl_propagate(frame, error)
+end
+
+export func bl_error(frame: int, site: int, kind: int, message: int): int
+  const local = bl_thread_state()
+
+  if readWord(local, rendering) !== 0
+    bl_send(2, literalValue("BLAST_RUNTIME Could not render the error.\n"), 0)
+
+    return terminateProcess(1)
+  end
+
+  writeWord(local, rendering, 1)
+
+  const detail = message === 0 ? literalValue("") : message
+  const error = captureError(0, 0, frame, site, kind, detail, readWord(local, 0))
+
+  // A failed assertion, missing test or attempted test exit cannot be caught.
+  if kind === 13 || kind === 14 || kind === 24
+    return bl_fatal(error)
+  end
+
+  writeWord(local, rendering, 0)
+
+  return bl_propagate(frame, error)
+end
+
+export func bl_sync_failure(): int
+  // A worker may still hold a lock. This failure cannot unwind.
+  writeWord(bl_thread_state(), active, 0)
+
+  return bl_error(0, 0, 25, 0)
+end
+
+export func rt_fail(message: int): int
+  return callerMessage(9, message)
+end

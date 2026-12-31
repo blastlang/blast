@@ -8,9 +8,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
-#include <sched.h>
-#include <setjmp.h>
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,42 +25,29 @@ _Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
 
 #define SITE Word frame, Word site
 #define HERE frame, site
-#define FAIL(kind) bl_error(HERE, (kind), 0)
+#define FAIL(kind) (bl_error(HERE, (kind), 0), _Exit(1))
 #define WORD(p) ((Word)(intptr_t)(p))
 #define PTR(w) ((Word *)(intptr_t)(w))
 #define TEXT(w) ((char *)(intptr_t)bl_data(w))
 
 // Implemented in library/heap.blast.
 extern Word bl_new(Word, Word);
-extern Word bl_no_memory(void);
-
-// Implemented in library/start.blast.
-extern Word bl_source(void);
 
 // Implemented in library/slots.blast.
 extern Word bl_data(Word);
 extern Word bl_len(Word);
 
 // Implemented in library/owners.blast.
-extern Word bl_keep(Word);
 extern Word bl_drop(Word);
 
 // Implemented in library/buffers.blast.
 extern Word bl_from_memory(Word, Word);
 
-// Implemented in library/output.blast.
-extern Word bl_send(Word, Word, Word);
-
 // Implemented in library/cancellation.blast.
 extern Word rt_monotonicNanos(SITE);
 
-// Implemented in library/frames.blast and library/errors.blast.
-extern Word bl_release_frames(Word, Word);
-extern Word bl_capture_error(SITE, Word, Word, Word, Word, Word);
-extern Word bl_diagnostic(SITE, Word, Word, Word);
-
-_Noreturn Word bl_error(SITE, Word kind, Word message);
-extern Word bl_worker_index(void);
+// Implemented in library/guards.blast.
+extern Word bl_error(SITE, Word kind, Word message);
 
 // Operating system resources use byte storage with a dedicated finalizer.
 enum { TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
@@ -75,8 +59,6 @@ typedef struct {
 static inline Buffer *buffer(Word value) {
   return (Buffer *)(intptr_t)value;
 }
-
-#include "control.h"
 
 #ifdef BLAST_TLS
 #include "tls.h"
