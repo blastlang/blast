@@ -46,6 +46,10 @@ extern Word bl_set_at(SITE, Word, Word, Word);
 // Implemented in library/storage.blast.
 extern Word bl_reserve(Word, Word);
 
+// Implemented in library/owners.blast.
+extern Word bl_keep(Word);
+extern Word bl_drop(Word);
+
 // Implemented in library/buffers.blast and library/digits.blast.
 extern Word bl_from_memory(Word, Word);
 extern Word bl_concat(Word, Word);
@@ -73,10 +77,10 @@ extern Word bl_worker_count(SITE, Word, Word);
 extern Word bl_kind(SITE, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
-Word bl_drop(Word value);
 static void stop_workers(void);
 static bool send_all(int fd, Word data);
-static bool audit, threaded, testing;
+extern Word bl_runtime_state[8];
+static bool audit, testing;
 static Word source_id;
 static _Thread_local Word item_index = -1;
 

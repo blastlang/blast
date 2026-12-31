@@ -4,7 +4,7 @@ static atomic_flag reporting = ATOMIC_FLAG_INIT;
 Word bl_start(Word argc, Word argv, Word source, Word flags) {
   source_id = source;
   audit = (flags & 1) != 0;
-  threaded = (flags & 2) != 0;
+  bl_runtime_state[0] = (flags & 2) != 0;
   testing = (flags & 4) != 0;
 
   if (testing) {

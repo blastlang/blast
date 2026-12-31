@@ -1,10 +1,11 @@
 import "std:internal" {
-  readWord, writeWord, readOctet, writeOctet, wordAddress, acquireWord,
+  readWord, writeWord, writeOctet, wordAddress, acquireWord,
   wordSum, wordDifference, nextWord, wordBelow, wordFlag, copyBytes,
-  newBuffer, copyBuffer, growBuffer, allocationFailure, retainWord, releaseWord
+  newBuffer, copyBuffer, growBuffer, allocationFailure, releaseWord
 }
 
-import "./slots" { bl_data, bl_len, bl_get }
+import "./owners" { bl_adjust_children }
+import "./slots" { bl_data, bl_len }
 
 // Retain each managed child before releasing the slot's old reference.
 // Records describe ownership per field. Lists own all children or none.
@@ -18,24 +19,8 @@ export func bl_detach(address: int, value: int, capacity: int): int
   copyBytes(bl_data(copy), bl_data(value), size)
   writeOctet(bl_data(copy), size, 0)
 
-  if layout === 1
-    let i = 0
-
-    while i < n
-      retainWord(bl_get(copy, i))
-
-      i = nextWord(i)
-    end
-  else if layout > 1
-    let i = 0
-
-    while i < n
-      if readOctet(layout, i) !== 0
-        retainWord(bl_get(copy, i))
-      end
-
-      i = nextWord(i)
-    end
+  if layout > 0
+    bl_adjust_children(0, bl_data(copy), n, layout, 1)
   end
 
   writeWord(address, 0, copy)

@@ -120,6 +120,7 @@ test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 ./blast test bench/optionals.blast
 ./blast test bench/records.blast
 ./blast test compiler/src/ir/simplify.blast
+./blast test compiler/src/ir/verify_tests.blast
 ./blast test compiler/src/codegen/masks.blast
 ./blast test tests/compiler/masks.blast
 ./blast test --mutate --json compiler/src/ir/folding.blast > "$work/folding.json"
@@ -387,6 +388,9 @@ if grep -Eq '(bl_(add|sub|mul|rem)|rt_(abs|byteAt|bitAnd|bitOr|bitXor|quotient|s
 fi
 grep -Fq '__builtin_add_overflow' "$work/c"
 grep -Fq '__builtin_mul_overflow' "$work/c"
+grep -Fq '__atomic_fetch_add(' "$work/c"
+grep -Fq '__ATOMIC_ACQ_REL' "$work/c"
+grep -Eq '^\.comm _?bl_runtime_state,64,(6|64)$' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
     grep -Eq 'ldrh w[0-9]+, \[x16, x[0-9]+\]' "$work/asm"
@@ -409,9 +413,12 @@ case "$(uname -m)" in
     grep -Eq 'rev x[0-9]+, x[0-9]+' "$work/asm"
     grep -Eq 'ror x[0-9]+, x[0-9]+, x[0-9]+' "$work/asm"
     grep -Fq 'ldar x17, [' "$work/asm"
+    grep -Fq 'ldaxr x2, [x0]' "$work/asm"
+    grep -Fq 'stlxr w17, x16, [x0]' "$work/asm"
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Fq 'lock xaddq %rax, (%rcx)' "$work/asm"
     grep -Fq 'pmovmskb %xmm15, %eax' "$work/asm"
     grep -Fq 'pmovmskb %xmm0, %eax' "$work/asm"
     grep -Fq 'movzwl 32(%rax), %eax' "$work/asm"

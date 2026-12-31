@@ -1,0 +1,108 @@
+import "std:internal" {
+  acquireWord, fetchAddWord, runtimeState, readWord, readOctet, writeWord,
+  nextWord, wordSum, scratchWords, disposeBuffer
+}
+
+import "./slots" { bl_data, bl_len }
+
+// Nil has no header. Negative counts belong to immortal literals or
+// caller-owned storage. Neither participates in reference counting.
+export func bl_keep(value: int): int
+  if value === 0
+    return 0
+  end
+
+  const count = acquireWord(value)
+
+  if count >= 0
+    if readWord(runtimeState(), 0) !== 0
+      fetchAddWord(value, 1)
+    else
+      writeWord(value, 0, nextWord(count))
+    end
+  end
+
+  return value
+end
+
+// A list owns every element. A record's bitmap selects the fields to
+// visit. Detachment retains all children and disposal releases them.
+export func bl_adjust_children(head: int, data: int, n: int, layout: int, change: int): int
+  const threaded = readWord(runtimeState(), 0) !== 0
+
+  let pending = head
+  let next = 0
+
+  while next < n
+    const i = next
+
+    next = nextWord(i)
+
+    if layout !== 1 && readOctet(layout, i) === 0
+      continue
+    end
+
+    const child = readWord(data, i)
+
+    if child === 0
+      continue
+    end
+
+    const count = acquireWord(child)
+
+    if count < 0
+      continue
+    end
+
+    if threaded
+      if fetchAddWord(child, change) !== 1 || change > 0
+        continue
+      end
+    else
+      const remaining = wordSum(count, change)
+
+      if remaining !== 0
+        writeWord(child, 0, remaining)
+
+        continue
+      end
+    end
+
+    // Only the last owner reuses the dead counter as a link.
+    // Keep capacity intact for the memory audit at disposal.
+    writeWord(child, 0, pending)
+
+    pending = child
+  end
+
+  return pending
+end
+
+// A one-element root lets the same loop release the entire graph
+// without recursion or a heap allocation for unfinished work.
+export func bl_drop(value: int): int
+  if value === 0
+    return 0
+  end
+
+  const root = scratchWords(1)
+
+  writeWord(root, 0, value)
+
+  let pending = bl_adjust_children(0, root, 1, 1, -1)
+
+  while pending !== 0
+    const current = pending
+    const layout = readWord(current, 3)
+
+    pending = readWord(current, 0)
+
+    if layout > 0
+      pending = bl_adjust_children(pending, bl_data(current), bl_len(current), layout, -1)
+    end
+
+    disposeBuffer(current)
+  end
+
+  return 0
+end

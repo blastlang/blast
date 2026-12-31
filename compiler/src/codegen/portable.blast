@@ -84,6 +84,7 @@ end
 
 func declarations(unit: Unit): text
   let functions: int[by text] = []
+  let state = false
 
   for fn of unit.routines
     if !fn.bounded
@@ -93,11 +94,17 @@ func declarations(unit: Unit): text
     for step of fn.steps
       if step.op === "call" && !memoryFunction?(step.target)
         mut functions.setAt(step.target, step.args.length)
+      else if step.op === "runtimeState"
+        state = true
       end
     end
   end
 
   let out = "#include <stdint.h>\n#include <string.h>\ntypedef int64_t W;\n"
+
+  if state
+    out += "_Alignas(64) W bl_runtime_state[8];\n"
+  end
 
   for name in functions
     out += `W ${name}(${parameters(functions[name])});\n`
@@ -204,6 +211,8 @@ func statement(step: Instruction): text
     return "goto L_" + target + ";"
   else if op === "stop"
     return "__builtin_trap();"
+  else if op === "runtimeState"
+    return lhs + "(W)(intptr_t)bl_runtime_state;"
   end
 
   const a = operand(args[0])
@@ -221,7 +230,9 @@ func statement(step: Instruction): text
 
   const b = operand(args[1])
 
-  if op === "load8"
+  if op === "fetchAdd"
+    return `${lhs}__atomic_fetch_add((W *)(intptr_t)${a}, (W)${b}, __ATOMIC_ACQ_REL);`
+  else if op === "load8"
     return `${lhs}((const uint8_t *)(intptr_t)${a})[${b}];`
   else if op === "load32"
     return `{ uint32_t v_; __builtin_memcpy(&v_, (const uint8_t *)(intptr_t)${a} + ${b}, 4); ${lhs}v_; }`

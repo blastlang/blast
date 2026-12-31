@@ -1623,6 +1623,26 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     if m.listing
       line(mut m, `ldar ${reg(dst)}, [${reg(src)}]`)
     end
+  else if op === "runtimeState"
+    address(mut m, dst, "bl_runtime_state")
+  else if op === "fetchAdd"
+    // Baseline Arm64 supports exclusive access even without LSE.
+    // Keep the old value in x2 until the release store succeeds.
+    loadInto(mut m, args[0], 0)
+    loadInto(mut m, args[1], 1)
+    emit(mut m, 0xc85ffc02)
+    emit(mut m, 0x8b010050)
+    emit(mut m, 0xc811fc10)
+    emit(mut m, 0x35ffffb1)
+
+    if m.listing
+      line(mut m, "1: ldaxr x2, [x0]")
+      line(mut m, "add x16, x2, x1")
+      line(mut m, "stlxr w17, x16, [x0]")
+      line(mut m, "cbnz w17, 1b")
+    end
+
+    move(mut m, dst, 2)
   else if op === "load8" || op === "store8" || op === "load32"
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)

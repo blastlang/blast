@@ -85,74 +85,29 @@ Word bl_new(Word layout, Word length) {
   return WORD(b);
 }
 
-static bool owned(Word layout, Word index) {
-  return layout == 1 || (layout > 1 && ((const Byte *)(intptr_t)layout)[index]);
-}
-
-static inline Word owners(Buffer *b) {
-  return threaded ? __atomic_load_n(&b->owners, __ATOMIC_ACQUIRE) : b->owners;
-}
-
-Word bl_keep(Word value) {
+Word bl_dispose(Word value) {
   Buffer *b = buffer(value);
 
-  if (!b || owners(b) < 0) return value;
-
-  if (threaded) __atomic_fetch_add(&b->owners, 1, __ATOMIC_RELAXED);
-  else ++b->owners;
-
-  return value;
-}
-
-// A closure can capture another closure of the very same type. Release
-// arbitrary chains without recursion or a second allocation. Only the
-// last owner can reuse a dead buffer's capacity as a link.
-static Buffer *release_to(Buffer *pending, Word value) {
-  Buffer *b = buffer(value);
-
-  if (!b || owners(b) < 0) return pending;
-
-  Word prior = threaded ? __atomic_fetch_sub(&b->owners, 1, __ATOMIC_ACQ_REL) : b->owners--;
-
-  if (prior != 1) return pending;
+  if (b->layout == STREAM_LAYOUT) {
+    destroy_stream(value);
+#ifdef BLAST_TLS
+  } else if (b->layout == TLS_LAYOUT) {
+    destroy_tls(value);
+#endif
+#ifdef BLAST_HTTP
+  } else if (b->layout == HTTP_LAYOUT) {
+    destroy_http(value);
+#endif
+  }
 
   if (audit) {
     Word size = (Word)(sizeof(*b) + byte_count(b->layout, b->capacity) + 1);
 
     atomic_fetch_sub_explicit(&held_bytes, size, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&live, 1, memory_order_relaxed);
   }
 
-  b->capacity = WORD(pending);
-  return b;
-}
-
-Word bl_drop(Word value) {
-  Buffer *pending = release_to(NULL, value);
-
-  while (pending) {
-    Buffer *b = pending;
-    pending = buffer(b->capacity);
-
-    if (b->layout == STREAM_LAYOUT) {
-      destroy_stream(WORD(b));
-#ifdef BLAST_TLS
-    } else if (b->layout == TLS_LAYOUT) {
-      destroy_tls(WORD(b));
-#endif
-#ifdef BLAST_HTTP
-    } else if (b->layout == HTTP_LAYOUT) {
-      destroy_http(WORD(b));
-#endif
-    } else if (b->layout > 0) {
-      for (Word i = 0; i < b->length; ++i) {
-        if (owned(b->layout, i)) pending = release_to(pending, bl_get(WORD(b), i));
-      }
-    }
-
-    count(&live, -1);
-    free(b);
-  }
-
+  free(b);
   return 0;
 }
 

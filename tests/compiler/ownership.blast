@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects }
+import "std:perf" { liveObjects, managedBytes }
 
 type Snapshot
   path: text[]
@@ -112,4 +112,40 @@ test "a throwing group discards completed siblings before control returns" do
   end
 
   expect(liveObjects() - before).toEqual(0)
+end
+
+func sharedRows(n: int)
+  const prefix = "batch-" + text(n)
+  const render = { |suffix: text| prefix + suffix }
+  const row = Snapshot(path: [prefix], describe: render)
+  const original = (0..<n).map { |i| row }
+
+  let rows = original
+
+  4.times do |round|
+    const before = rows
+
+    parallel for mut item, i of rows
+      mut item.path.push(item.describe("-" + text(round) + "-" + text(i)))
+    end
+
+    for item, i of rows
+      if original[i].path.length !== 1 || before[i].path.length !== round + 1 ||
+        item.path.length !== round + 2 || item.path.last !== prefix + "-" + text(round) + "-" + text(i)
+        throw "A parallel edit lost a capture or changed an earlier snapshot"
+      end
+    end
+  end
+end
+
+test "parallel rows share a closure while editing separate nested lists" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for count of [0, 1, 7, 64, 1025]
+    sharedRows(count)
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
 end
