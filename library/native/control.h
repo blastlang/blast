@@ -1,10 +1,5 @@
 static atomic_flag reporting = ATOMIC_FLAG_INIT;
 
-Word bl_begin_tests(Word argument) {
-  alarm(10);
-  return argument ? strtoll((const char *)(intptr_t)argument, NULL, 10) : 0;
-}
-
 typedef Word (*Callback)(Word, Word, Word, Word, Word);
 
 typedef struct Guard {
@@ -90,50 +85,4 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
 
 Word rt_fail(SITE, Word message) {
   bl_error(HERE, 9, message);
-}
-
-Word bl_read_monotonic(void) {
-#if defined(__APPLE__)
-  uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-
-  if (now == 0 || now > INT64_MAX) return -1;
-
-  return (Word)now;
-#else
-  struct timespec t;
-
-  if (clock_gettime(CLOCK_MONOTONIC, &t)) return -1;
-
-  return (Word)t.tv_sec * INT64_C(1000000000) + t.tv_nsec;
-#endif
-}
-
-Word rt_unixSeconds(SITE) {
-  struct timespec t;
-
-  if (clock_gettime(CLOCK_REALTIME, &t)) FAIL(17);
-  return (Word)t.tv_sec;
-}
-
-Word bl_sleep_nanos(Word ns) {
-  struct timespec delay = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
-
-  while (nanosleep(&delay, &delay)) {
-    if (errno != EINTR) return -1;
-  }
-
-  return 0;
-}
-
-Word rt_clockResolutionNanos(SITE) {
-  struct timespec t;
-#if defined(__APPLE__)
-  const clockid_t clock = CLOCK_MONOTONIC_RAW;
-#else
-  const clockid_t clock = CLOCK_MONOTONIC;
-#endif
-
-  if (clock_getres(clock, &t)) FAIL(17);
-
-  return (Word)t.tv_sec * INT64_C(1000000000) + t.tv_nsec;
 }

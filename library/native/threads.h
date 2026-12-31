@@ -1,21 +1,3 @@
-#if !defined(__APPLE__)
-#include <sys/syscall.h>
-#endif
-
-Word rt_threadId(SITE) {
-#if defined(__APPLE__)
-  uint64_t id;
-
-  if (pthread_threadid_np(NULL, &id)) FAIL(25);
-  return (Word)id;
-#else
-  long id = syscall(SYS_gettid);
-
-  if (id < 0) FAIL(25);
-  return id;
-#endif
-}
-
 // The callback borrows the caller until the last item has returned.
 // Keep the current index and the nonlocal return guard thread-local.
 Word bl_run_items(SITE, Word body, Word captures, Word data, Word first, Word end, Word guarded) {

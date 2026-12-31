@@ -7,6 +7,8 @@ export func systemSymbol(name: text, darwin: bool, arm: bool): text
     return darwin ? "__error" : "__errno_location"
   else if name === "bl_system_sha256"
     return darwin ? "CC_SHA256" : "SHA256"
+  else if name === "bl_system_thread"
+    return darwin ? "pthread_threadid_np" : "syscall"
   else if darwin && name === "realpath"
     return "realpath$DARWIN_EXTSN"
   else if darwin && !arm && name === "pselect"
@@ -23,6 +25,8 @@ end
 // Sign extend once at the call, before testing a result against zero.
 export func returnsInt?(name: text)
   return match name
+    "clock_gettime", "clock_getres", "nanosleep", "bl_system_thread" => true
+
     "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
 
     "memcmp", "open", "close", "fstat", "lstat", "mkdir", "closedir",
@@ -34,6 +38,8 @@ end
 
 export func systemCall?(name: text)
   return match name
+    "clock_gettime", "clock_getres", "nanosleep", "bl_system_thread", "alarm", "strtoll" => true
+
     "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
 
     "bl_errno_address", "strlen", "getenv", "read", "pread", "write", "writev", "lseek", "close",
@@ -62,6 +68,16 @@ export func portableSystemCall(name: text, inputs: text[]): text
     return `(W)(intptr_t)getenv((const char *)(intptr_t)${first})`
   else if name === "bl_target_word"
     return `BLAST_TARGET_WORD(${first}, ${inputs[1]}, ${inputs[2]})`
+  else if name === "clock_gettime" || name === "clock_getres"
+    return `${name}((clockid_t)${first}, (struct timespec *)(intptr_t)${inputs[1]})`
+  else if name === "nanosleep"
+    return `nanosleep((const struct timespec *)(intptr_t)${first}, (struct timespec *)(intptr_t)${inputs[1]})`
+  else if name === "bl_system_thread"
+    return `BLAST_THREAD_ID(${first}, ${inputs[1]})`
+  else if name === "alarm"
+    return `alarm((unsigned int)${first})`
+  else if name === "strtoll"
+    return `strtoll((const char *)(intptr_t)${first}, (char **)(intptr_t)${inputs[1]}, (int)${inputs[2]})`
   else if name === "bl_system_sha256"
     return `(W)(intptr_t)BLAST_SHA256((const unsigned char *)(intptr_t)${first}, ${inputs[1]}, (unsigned char *)(intptr_t)${inputs[2]})`
   else if name === "close" || name === "fsync" || name === "isatty" || name === "tcgetpgrp"

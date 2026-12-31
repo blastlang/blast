@@ -1,0 +1,88 @@
+import "std:internal" {
+  targetWord, scratchWords, readWord, writeWord, wordSum, wordProduct, wordDifference, wordQuotient,
+  clockReading, clockResolution, pauseNanoseconds, systemThread, callerFailure
+}
+
+import "./descriptors" { bl_errno }
+
+const billion = 1000000000
+const interrupted = 4
+const clockError = 17
+
+// The clock and its resolution use the same clock ID. Darwin's raw
+// monotonic clock is 4. Linux's monotonic clock is 1.
+export func bl_clock_nanos(pair: int): int
+  const seconds = readWord(pair, 0)
+  const nanos = readWord(pair, 1)
+
+  if seconds < 0 || seconds > 9223372036 || nanos < 0 || nanos >= billion ||
+    (seconds === 9223372036 && nanos > 854775807)
+    return -1
+  end
+
+  return wordSum(wordProduct(seconds, billion), nanos)
+end
+
+export func bl_read_monotonic(): int
+  const pair = scratchWords(2)
+
+  if clockReading(targetWord(4, 1, 1), pair) !== 0
+    return -1
+  end
+
+  return bl_clock_nanos(pair)
+end
+
+export func rt_clockResolutionNanos(): int
+  const pair = scratchWords(2)
+
+  if clockResolution(targetWord(4, 1, 1), pair) !== 0
+    return callerFailure(clockError)
+  end
+
+  const resolution = bl_clock_nanos(pair)
+
+  return resolution > 0 ? resolution : callerFailure(clockError)
+end
+
+export func rt_unixSeconds(): int
+  const pair = scratchWords(2)
+
+  if clockReading(0, pair) !== 0
+    return callerFailure(clockError)
+  end
+
+  return readWord(pair, 0)
+end
+
+// On interruption nanosleep replaces the requested interval with the
+// remaining seconds and nanos. A retry must use that shorter duration.
+export func bl_sleep_nanos(nanos: int): int
+  const pair = scratchWords(2)
+  const seconds = wordQuotient(nanos, billion)
+
+  writeWord(pair, 0, seconds)
+  writeWord(pair, 1, wordDifference(nanos, wordProduct(seconds, billion)))
+
+  while pauseNanoseconds(pair, pair) !== 0
+    if bl_errno() !== interrupted
+      return -1
+    end
+  end
+
+  return 0
+end
+
+export func rt_threadId(): int
+  // The Darwin call writes a 64-bit ID. Linux returns a pid_t from
+  // gettid (178 on Arm64, 186 on x86-64) and ignores the second word.
+  const number = targetWord(0, 178, 186)
+  const id = scratchWords(1)
+  const result = systemThread(number, id)
+
+  if number === 0
+    return result === 0 ? readWord(id, 0) : callerFailure(25)
+  end
+
+  return result < 0 ? callerFailure(25) : result
+end

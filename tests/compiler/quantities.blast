@@ -1,6 +1,35 @@
 import "std:math" { quotient }
 import "std:perf" { liveObjects }
-import "std:time" { sleep }
+import "std:time" { sleep, monotonicNanos, clockResolutionNanos }
+import "std:thread" { threadId }
+
+test "worker observations stay inside the calling thread's monotonic interval" do
+  const start = monotonicNanos()
+  const owner = threadId()
+  const resolution = clockResolutionNanos()
+
+  let values = [0, 0, 0, 0, 0, 0, 0, 0]
+
+  parallel for mut value of values
+    const thread = threadId()
+    const before = monotonicNanos()
+
+    sleep(1.ns)
+
+    const after = monotonicNanos()
+
+    if thread > 0 && thread === threadId() && start <= before && before <= after &&
+      resolution === clockResolutionNanos()
+      value = after
+    end
+  end
+
+  const stop = monotonicNanos()
+
+  expect(owner > 0 && owner === threadId()).toEqual(true)
+  expect(resolution > 0).toEqual(true)
+  expect(values.all? { |now| now > 0 && start <= now && now <= stop }).toEqual(true)
+end
 
 test "sleep takes a duration, rounds up sub-nanosecond values and rejects negative delays" do
   sleep(0.s)
