@@ -24,12 +24,12 @@ export type Batches
   number: text = ""
 
   func streamed?
-    return this.method >= 0 || this.source.kind === "text"
+    return this.method >= 0 || (this.source.kind === "text" && this.chunkType === "text[]")
   end
 end
 
 export func batchable(kind: text): bool
-  return kind === "Range" || kind === "bytes" || element(kind) !== ""
+  return kind === "Range" || kind === "bytes" || kind === "text" || element(kind) !== ""
 end
 
 test "parallel text and cursors fill a buffer while bytes and lists use their known length" do
@@ -42,20 +42,30 @@ test "parallel text and cursors fill a buffer while bytes and lists use their kn
     column: 1
   )
 
-  const chars = Batches(at, source: value("text", "input"), size: "64", tag: "1")
+  const chars = Batches(
+    at,
+    source: value("text", "input"),
+    size: "64",
+    tag: "1",
+    chunkType: "text[]"
+  )
+
+  const slices = chars.with(chunkType: "text")
   const reader = Batches(at, source: value("Reader", "input"), size: "64", tag: "2", method: 0)
   const octets = Batches(at, source: value("bytes", "input"), size: "64", tag: "3")
   const list = Batches(at, source: value("int[]", "input"), size: "64", tag: "4")
 
   expect(chars.streamed?).toEqual(true)
+  expect(slices.streamed?).toEqual(false)
   expect(reader.streamed?).toEqual(true)
   expect(octets.streamed?).toEqual(false)
   expect(list.streamed?).toEqual(false)
   expect(batchable("bytes")).toEqual(true)
+  expect(batchable("text")).toEqual(true)
   expect(batchable("Reader")).toEqual(false)
 end
 
-// Lists and bytes can use the same storage as a subscript slice.
+// Lists, text and bytes use the same storage as a subscript slice.
 // Tables preserve keys and ranges compute their integers on demand.
 func fill(
   mut s: State,
@@ -128,7 +138,7 @@ func fill(
 end
 
 func checkpoint(mut s: State, b: Batches)
-  if b.signal !== "" && !b.settleRead && b.source.kind !== "text"
+  if b.signal !== "" && !b.settleRead && !(b.source.kind === "text" && b.streamed?)
     effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
   end
 end
@@ -322,17 +332,24 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   mark(mut s, "batchBody" + tag)
   checkpoint(mut s, b)
 
-  // Clamp before adding so even the largest valid size can take a tail.
-  invoke(mut s, "bl_sub", ["frame", s.location, length, first])
+  let count = ""
 
-  const available = s.reg
+  if source.kind === "text"
+    // Advance from the last byte boundary, including after continue.
+    invoke(mut s, "rt_textStop", ["frame", s.location, data, first, b.size])
+  else
+    // Clamp before adding so even the largest valid size can take a tail.
+    invoke(mut s, "bl_sub", ["frame", s.location, length, first])
 
-  op(mut s, "ult", [b.size, available])
-  op(mut s, "select", [s.reg, b.size, available])
+    const available = s.reg
 
-  const count = s.reg
+    op(mut s, "ult", [b.size, available])
+    op(mut s, "select", [s.reg, b.size, available])
 
-  op(mut s, "add", [first, count])
+    count = s.reg
+
+    op(mut s, "add", [first, count])
+  end
 
   const stop = s.reg
 

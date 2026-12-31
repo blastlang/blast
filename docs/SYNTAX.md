@@ -1519,7 +1519,13 @@ printJSON(orders.batches(2))
 
 The totals are 10, 10 and 4. The final line is `[[7,3],[9,1],[4]]`. The block sees a snapshot, so edits to `orders` leave the current traversal alone. The optional second name is the zero-based batch number. A bare `return` skips the rest of this block.
 
-Lists yield lists, tables keep their keys and insertion order, ranges yield integer lists, and bytes yield byte slices. A byte boundary can split a UTF-8 character. An empty source yields no batches. A nonpositive size raises `BLAST_BATCH_SIZE`. The range count must fit an `int`. See [the batch tests](../tests/compiler/batches.blast) for boundary cases.
+Lists yield lists, tables keep their keys and insertion order, and ranges yield integer lists. Text yields substrings counted in Unicode scalars. Bytes yield byte slices. An empty source yields no batches. A nonpositive size raises `BLAST_BATCH_SIZE`. The range count must fit an `int`. See [the batch tests](../tests/compiler/batches.blast) for boundary cases.
+
+```blast
+printJSON("aé🪐水x".batches(2))
+```
+
+This prints `["aé","🪐水","x"]`. Each substring contains complete UTF-8 encodings. A combining mark can begin a batch because it occupies its own scalar position. Batching the underlying bytes can split an encoding.
 
 A [cursor](#cursors) that yields `T` gives each block a `T[]`. The first batch can run before the next row is read. A final short batch runs once. An error while reading a batch discards that unfinished group. Earlier groups may already have run. Use `batches` only when the source ends and the entire result fits in memory.
 

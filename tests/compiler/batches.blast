@@ -1,7 +1,8 @@
-import "std:async" { Outcome, Completion }
+import "std:async" { Outcome, Completion, cancellation, deadline }
 import "std:bytes" { pack, joinBytes }
 import "std:math" { min }
-import "std:perf" { liveObjects }
+import "std:perf" { liveObjects, managedBytes }
+import "std:text" { codePoint }
 
 async func echo<T>(value: T): T
   return value
@@ -361,4 +362,131 @@ test "batch boundaries and settled positions agree with a sequential walk" do
       expect(seen).toEqual(count)
     end
   end
+end
+
+test "a text batch counts Unicode scalars and keeps complete UTF-8 encodings" do
+  const zero = codePoint(0)
+  const input = "aé🪐é" + zero + "水"
+  const empty: text[] = "".batches(2)
+
+  expect(empty.length).toEqual(0)
+  expect(input.batches(1)).toEqual(["a", "é", "🪐", "e", codePoint(769), zero, "水"])
+  expect(input.batches(3)).toEqual(["aé🪐", "é" + zero, "水"])
+  expect(input.batches(4)).toEqual(["aé🪐e", codePoint(769) + zero + "水"])
+  expect(input.batches(7)).toEqual([input])
+  expect(input.batches(9223372036854775807)).toEqual([input])
+
+  let saved: text[] = []
+  let source = input
+
+  source.eachBatch(2) do |part, i|
+    source = "changed"
+
+    if i === 1
+      return
+    end
+
+    mut saved.push(part)
+  end
+
+  expect(source).toEqual("changed")
+  expect(saved).toEqual(["aé", codePoint(769) + zero, "水"])
+end
+
+test "text chunks cross the short and long scalar scan boundary" do
+  const marks = ["a", "é", "水", "🪐"]
+  const letters = (0..<513).map { |i| marks[i % 4] }
+  const phrase = letters.join("")
+
+  for width of [1, 2, 3, 7, 31, 32, 33, 34, 63, 64, 65, 127, 512, 513, 514]
+    let expected: text[] = []
+    let chunk = ""
+
+    for letter, i of letters
+      chunk += letter
+
+      if (i + 1) % width === 0 || i + 1 === letters.length
+        mut expected.push(chunk)
+
+        chunk = ""
+      end
+    end
+
+    expect(phrase.batches(width)).toEqual(expected)
+
+    let seen = 0
+
+    phrase.eachBatch(width) do |part, i|
+      expect(i).toEqual(seen)
+      expect(part).toEqual(expected[i])
+
+      seen += 1
+    end
+
+    expect(seen).toEqual(expected.length)
+  end
+end
+
+test "text checks sizes on empty input and cancellation between batches" do
+  let codes: text[] = []
+
+  for width of [0, -1]
+    try
+      const ignored = "".batches(width)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  const stop = cancellation()
+  const expired = deadline(0.ms)
+
+  expect("".batches(1, cancel: expired)).toEqual([])
+
+  try
+    const ignored = "x".batches(1, cancel: expired)
+  catch error
+    mut codes.push(error.code)
+  end
+
+  let chunks: text[] = []
+
+  try
+    "a🪐é".eachBatch(2, cancel: stop) do |part|
+      mut chunks.push(part)
+
+      stop.cancel()
+    end
+  catch error
+    mut codes.push(error.code)
+  end
+
+  expect(chunks).toEqual(["a🪐"])
+
+  expect(codes).toEqual([
+    "BLAST_BATCH_SIZE",
+    "BLAST_BATCH_SIZE",
+    "BLAST_DEADLINE",
+    "BLAST_CANCELLED"
+  ])
+end
+
+test "an interrupted text traversal releases the snapshot and the active chunk" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<32
+    try
+      ("a🪐é水" + text(i)).eachBatch(2) do |part, index|
+        if index === 1
+          throw part
+        end
+      end
+    catch error
+      expect(error.message).toEqual("é水")
+    end
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
 end
