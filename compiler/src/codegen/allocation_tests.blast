@@ -655,3 +655,35 @@ test "spare argument registers never overlap a call or a preloaded constant" do
     expect(frame.saved.length).toEqual(14 - 7 - (9 - first))
   end
 end
+
+test "only zero comparisons can discard the number of negative bytes" do
+  const count = Instruction(op: "countBelowI8x64", args: ["base", "0"], result: "n")
+  const zero = Instruction(op: "eq", args: ["n", "0"], result: "ok")
+  const result = Instruction(op: "return", args: ["ok"])
+
+  let fn = routine("scan", ["base"])
+
+  fn.steps = [count, zero, result]
+
+  expect(selectInstructions(fn).steps[0].op).toEqual("highBits64")
+  expect(selectInstructions(fn, portable: true).steps[0].op).toEqual("countBelowI8x64")
+
+  fn.steps[1].op = "ne"
+  fn.steps[1].args = ["0", "n"]
+
+  expect(selectInstructions(fn).steps[0].op).toEqual("highBits64")
+
+  fn.steps[2].args = ["n"]
+
+  expect(selectInstructions(fn).steps[0].op).toEqual("countBelowI8x64")
+
+  fn.steps = [count, zero, result]
+  fn.steps[1].args = ["n", "1"]
+
+  expect(selectInstructions(fn).steps[0].op).toEqual("countBelowI8x64")
+
+  fn.steps = [count, zero, result]
+  fn.steps[0].args = ["base", "-64"]
+
+  expect(selectInstructions(fn).steps[0].op).toEqual("countBelowI8x64")
+end

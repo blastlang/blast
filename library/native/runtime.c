@@ -49,6 +49,11 @@ extern Word bl_from_memory(Word, Word);
 extern Word bl_concat(Word, Word);
 extern Word bl_int_text(Word);
 
+// Implemented in library/validation.blast.
+extern Word bl_valid_utf8(Word, Word);
+extern Word rt_validUtf8(SITE, Word);
+extern Word bl_external_text(SITE, Word, Word);
+
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
 extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
@@ -60,14 +65,12 @@ _Noreturn Word bl_error(SITE, Word kind, Word message);
 Word bl_drop(Word value);
 static void stop_workers(void);
 static bool send_all(int fd, Word data);
-static bool valid_utf8(const Byte *p, size_t size);
 static bool audit, threaded, testing;
 static Word source_id;
 static _Thread_local Word item_index = -1;
 
 #include "values.h"
 #include "control.h"
-#include "utf8.h"
 #include "numbers.h"
 #include "floats.h"
 #include "tables.h"

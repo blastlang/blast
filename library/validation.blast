@@ -1,0 +1,160 @@
+import "std:internal" {
+  readOctet, wordDifference, wordSum, previousWord, nextWord, countBelowI8x64,
+  callerFailure, wordFlag
+}
+import "std:bits" { bitAnd, bitOr, bitXor }
+
+import "./slots" { bl_data, bl_len }
+import "./buffers" { bl_from_memory }
+
+// Validate the scalar at the start of a short span. A zero width means
+// the head or one of its continuation bytes was invalid or missing.
+export func bl_utf8_width(p: int, n: int): int
+  const lead = readOctet(p, 0)
+
+  if lead < 128
+    return 1
+  end
+
+  if lead < 0xc2 || lead > 0xf4 || n < 2
+    return 0
+  end
+
+  const second = readOctet(p, 1)
+
+  if second < 128 || second >= 192
+    return 0
+  end
+
+  if lead < 0xe0
+    return 2
+  end
+
+  if n < 3 || (lead === 0xe0 && second < 0xa0) || (lead === 0xed && second >= 0xa0)
+    return 0
+  end
+
+  const third = readOctet(p, 2)
+
+  if third < 128 || third >= 192
+    return 0
+  end
+
+  if lead < 0xf0
+    return 3
+  end
+
+  if n < 4 || (lead === 0xf0 && second < 0x90) || (lead === 0xf4 && second >= 0x90)
+    return 0
+  end
+
+  const last = readOctet(p, 3)
+
+  return last >= 128 && last < 192 ? 4 : 0
+end
+
+// The current byte requires three bytes of history. A continuation is
+// necessary exactly when a preceding lead extends to this position.
+export func bl_utf8_error(p: int): int
+  const a = readOctet(p, 0)
+  const b = readOctet(p, 1)
+  const c = readOctet(p, 2)
+  const d = readOctet(p, 3)
+  const needed = bitOr(wordFlag(a >= 240), bitOr(wordFlag(b >= 224), wordFlag(c >= 192)))
+  const continuation = bitAnd(wordFlag(d >= 128), wordFlag(d < 192))
+  const illegal = bitOr(bitAnd(wordFlag(d >= 192), wordFlag(d < 194)), wordFlag(d > 244))
+  const overlong3 = bitAnd(wordFlag(c === 224), wordFlag(d < 160))
+  const surrogate = bitAnd(wordFlag(c === 237), wordFlag(d >= 160))
+  const overlong4 = bitAnd(wordFlag(c === 240), wordFlag(d < 144))
+  const aboveMax = bitAnd(wordFlag(c === 244), wordFlag(d >= 144))
+  const range = bitOr(bitOr(overlong3, surrogate), bitOr(overlong4, aboveMax))
+
+  return bitOr(bitXor(needed, continuation), bitOr(illegal, range))
+end
+
+// The caller supplies three bytes of history before the first position.
+// Inspect complete groups of 16 and leave the rest to the scalar path.
+export func bl_utf8_block(p: int, n: int): int
+  const stop = bitAnd(n, -16)
+
+  let errors = 0
+  let i = 0
+
+  while i < stop
+    errors = bitOr(errors, bl_utf8_error(wordSum(p, i)))
+    i = nextWord(i)
+  end
+
+  return errors
+end
+
+export func bl_valid_utf8(input: int, length: int): bool
+  let data = input
+  let n = length
+
+  while n >= 64 && countBelowI8x64(data, 0) === 0
+    data = wordSum(data, 64)
+    n = wordDifference(n, 64)
+  end
+
+  let i = 0
+
+  // Start at a known scalar boundary with enough history for a window.
+  while i < n && i < 3
+    const width = bl_utf8_width(wordSum(data, i), wordDifference(n, i))
+
+    if width === 0
+      return false
+    end
+
+    i = wordSum(i, width)
+  end
+
+  const left = wordDifference(n, i)
+
+  if left >= 16
+    if bl_utf8_block(wordSum(data, wordDifference(i, 3)), left) !== 0
+      return false
+    end
+
+    i = wordSum(i, bitAnd(left, -16))
+
+    // The final lead may still require bytes beyond the last block.
+    // Recheck that scalar including any remaining bytes in the tail.
+    i = previousWord(i)
+
+    while i > 0
+      const byte = readOctet(data, i)
+
+      if byte < 128 || byte >= 192
+        break
+      end
+
+      i = previousWord(i)
+    end
+  end
+
+  while i < n
+    const width = bl_utf8_width(wordSum(data, i), wordDifference(n, i))
+
+    if width === 0
+      return false
+    end
+
+    i = wordSum(i, width)
+  end
+
+  return true
+end
+
+export func rt_validUtf8(input: int): bool
+  return bl_valid_utf8(bl_data(input), bl_len(input))
+end
+
+export func bl_external_text(input: int, length: int): int
+  if !bl_valid_utf8(input, length)
+    return callerFailure(5)
+  end
+
+  return bl_from_memory(input, length)
+end

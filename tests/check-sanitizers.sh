@@ -130,11 +130,6 @@ for name in queries collections generics stacks conditional conditions errors vi
   printf 'Checked %s through instrumented portable code.\n' "$name"
 done
 
-instrument address tests/compiler/utf8.blast test core -DBLAST_SCALAR_UTF8
-"$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
-test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
-printf '%s\n' 'Checked UTF-8 using the portable scalar fallback.'
-
 instrument address tests/runtime/store.blast
 /bin/sh tests/check-store.sh "$work/instrumented"
 

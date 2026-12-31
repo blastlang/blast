@@ -666,7 +666,7 @@ A path lookup hashes the full key and may visit multiple occupied slots. A known
 
 ### Native file measurements
 
-Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produced 204 samples per input per build. Each pair alternated the two executables. The [reader](../library/native/files.h) checks all the bytes with a [UTF-8 validator](../library/native/utf8.h) that skips complete ASCII blocks and uses 16-byte comparisons where available. Both paths have tests for [truncated and invalid input](../tests/compiler/utf8.blast).
+Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produced 204 samples per input per build. Each pair alternated the two executables. The [reader](../library/native/files.h) checks all the bytes with a [UTF-8 validator](../library/validation.blast) that skips complete ASCII blocks and uses 16-byte comparisons where available. Both paths have tests for [truncated and invalid input](../tests/compiler/utf8.blast).
 
 | Input | Earlier mean | Earlier maximum | Updated mean | Updated maximum |
 |---|---:|---:|---:|---:|

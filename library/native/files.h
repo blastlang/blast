@@ -32,7 +32,9 @@ Word bl_args(SITE, Word argc, Word argv) {
   char **v = (char **)(intptr_t)argv;
   Word result = bl_new(1, argc > 0 ? argc - 1 : 0);
 
-  for (Word i = 1; i < argc; ++i) bl_put(result, i - 1, external_text(HERE, v[i]));
+  for (Word i = 1; i < argc; ++i) {
+    bl_put(result, i - 1, bl_external_text(HERE, WORD(v[i]), (Word)strlen(v[i])));
+  }
 
   return result;
 }
@@ -44,7 +46,7 @@ Word rt_envOr(SITE, Word key, Word fallback) {
 
   const char *p = getenv(TEXT(key));
 
-  return p ? external_text(HERE, p) : bl_keep(fallback);
+  return p ? bl_external_text(HERE, WORD(p), (Word)strlen(p)) : bl_keep(fallback);
 }
 
 static const char *path_text(SITE, Word path, Word error) {
@@ -277,7 +279,7 @@ Word rt_canonicalPath(SITE, Word path) {
   if (!p) FAIL(7);
 
   size_t len = strlen(p);
-  bool valid = valid_utf8((const Byte *)p, len);
+  bool valid = bl_valid_utf8(WORD(p), (Word)len);
   Word out = valid ? bl_from_memory(WORD(p), len) : 0;
 
   free(p);
@@ -315,7 +317,7 @@ Word rt_listDir(SITE, Word path) {
 
     size_t n = strlen(name);
 
-    if (!valid_utf8((const Byte *)name, n)) {
+    if (!bl_valid_utf8(WORD(name), (Word)n)) {
       error = 5;
       break;
     }

@@ -9,12 +9,13 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 42 assertion-based mutation checks passed.'
+printf '%s\n' 'IR control flow, inlining, loop constants, register allocation and 44 assertion-based mutation checks passed.'
+./blast test compiler/src/codegen/windows_tests.blast
 
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"
@@ -343,6 +344,7 @@ x4a2
 sample
 true
 [true,true,true,true]
+[true,true,false,false,false,true,false]
 0
 RESULT
 
@@ -364,6 +366,11 @@ for format in exe obj asm c; do
   ./blast build --emit "$format" "$source" -o "$work/$format" >/dev/null
 done
 grep -q '__entryLimit' "$work/asm"
+grep -q '__bytes' "$work/asm"
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?bl_utf8_block$' "$work/asm"; then
+  printf '%s\n' 'UTF-8 validation missed the complete byte reduction.' >&2
+  exit 1
+fi
 grep -q '__entryFailure' "$work/asm"
 grep -q '__detach' "$work/asm"
 grep -q '__written' "$work/asm"
@@ -388,6 +395,8 @@ case "$(uname -m)" in
     grep -Eq 'add x16, x[0-9]+, x17, lsr #1$' "$work/asm"
     grep -Eq 'add x[0-9]+, x[0-9]+, x[0-9]+, lsl #32$' "$work/asm"
     grep -Fq 'cnt v0.8b, v0.8b' "$work/asm"
+    grep -Fq 'umaxv b31, v30.16b' "$work/asm"
+    grep -Fq 'umaxv b0, v0.16b' "$work/asm"
     grep -Fq 'addv b0, v0.8b' "$work/asm"
     grep -Eq 'rbit x[0-9]+, x[0-9]+' "$work/asm"
     grep -Eq 'clz x[0-9]+, x[0-9]+' "$work/asm"
@@ -397,6 +406,8 @@ case "$(uname -m)" in
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Fq 'pmovmskb %xmm15, %eax' "$work/asm"
+    grep -Fq 'pmovmskb %xmm0, %eax' "$work/asm"
     grep -Fq 'movzwl 32(%rax), %eax' "$work/asm"
     grep -Fq 'rolw $8, %ax' "$work/asm"
     grep -Fq 'bswapl %eax' "$work/asm"

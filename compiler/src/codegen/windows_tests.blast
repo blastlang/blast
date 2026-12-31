@@ -1,0 +1,166 @@
+import "../ir/program" { Instruction, Routine, Slot, emptyUnit, routine }
+import "../ir/verify_tests" { problem }
+import "./windows" { byteReduction, byteWindow, byteWindows, useWindows }
+
+func reduction(): Routine
+  let fn = routine("reduce", ["p", "n"])
+
+  fn.slots = [Slot(name: "seen", words: 1), Slot(name: "i", words: 1)]
+
+  fn.steps = [
+    Instruction(op: "and", result: "stop", args: ["n", "-16"]),
+    Instruction(op: "store", args: ["seen", "0"]),
+    Instruction(op: "store", args: ["i", "0"]),
+    Instruction(op: "jump", target: "head", args: []),
+    Instruction(op: "label", target: "head", args: []),
+    Instruction(op: "load", result: "index", args: ["i"]),
+    Instruction(op: "slt", result: "more", args: ["index", "stop"]),
+    Instruction(op: "branch", args: ["more"], target: "body", otherwise: "exit"),
+    Instruction(op: "label", target: "body", args: []),
+    Instruction(op: "load", result: "was", args: ["seen"]),
+    Instruction(op: "load", result: "offset", args: ["i"]),
+    Instruction(op: "add", result: "at", args: ["p", "offset"]),
+    Instruction(op: "call", result: "hit", args: ["at"], target: "pair"),
+    Instruction(op: "or", result: "now", args: ["was", "hit"]),
+    Instruction(op: "store", args: ["seen", "now"]),
+    Instruction(op: "load", result: "old", args: ["i"]),
+    Instruction(op: "add", result: "next", args: ["old", "1"]),
+    Instruction(op: "store", args: ["i", "next"]),
+    Instruction(op: "jump", target: "head", args: []),
+    Instruction(op: "label", target: "exit", args: []),
+    Instruction(op: "load", result: "answer", args: ["seen"]),
+    Instruction(op: "return", args: ["answer"])
+  ]
+
+  return fn
+end
+
+func predicate(): Routine
+  let fn = routine("pair", ["p"])
+
+  fn.steps = [
+    Instruction(op: "load8", result: "a", args: ["p", "0"]),
+    Instruction(op: "load8", result: "b", args: ["p", "1"]),
+    Instruction(op: "sgt", result: "start", args: ["a", "127"]),
+    Instruction(op: "sle", result: "endByte", args: ["b", "191"]),
+    Instruction(op: "and", result: "both", args: ["start", "endByte"]),
+    Instruction(op: "return", args: ["both"])
+  ]
+
+  return fn
+end
+
+test "a complete byte reduction can replace a call while preserving the scalar definition" do
+  const fold = reduction()
+  const check = predicate()
+
+  expect(problem(check)).toEqual("")
+  expect(byteReduction(fold)).toEqual("pair")
+
+  let unit = emptyUnit()
+
+  unit.routines = [fold, check]
+
+  const plans = byteWindows(unit)
+  const plan = plans["reduce"]
+
+  expect(plan.lanes.length).toEqual(5)
+  expect(plan.lanes[2].op).toEqual("ge")
+  expect(plan.lanes[2].b).toEqual(128)
+  expect(plan.lanes[3].op).toEqual("lt")
+  expect(plan.lanes[3].b).toEqual(192)
+  expect(plan.result).toEqual(plan.lanes[4].dst)
+
+  let caller = routine("caller", ["p", "n"])
+
+  caller.steps = [
+    Instruction(op: "call", target: "reduce", args: ["p", "n"], result: "any"),
+    Instruction(op: "return", args: ["any"])
+  ]
+
+  const lowered = useWindows(caller, plans)
+
+  expect(lowered.steps[0].op).toEqual("window16")
+  expect(lowered.steps[0].args).toEqual(["p", "n"])
+  expect(caller.steps[0].op).toEqual("call")
+  expect(useWindows(fold, plans)).toEqual(fold)
+end
+
+test "unmasked lengths, short cuts, skipped positions and replacement writes stay scalar" do
+  const original = reduction()
+
+  let fn = original
+
+  fn.steps[0].args = ["n", "-8"]
+
+  expect(byteReduction(fn)).toEqual("")
+
+  fn = original
+  fn.steps[7].target = "exit"
+
+  expect(byteReduction(fn)).toEqual("")
+
+  fn = original
+  fn.steps[11].args = ["p", "index"]
+  fn.steps[16].args = ["old", "2"]
+
+  expect(byteReduction(fn)).toEqual("")
+
+  fn = original
+  fn.steps[14].args = ["seen", "hit"]
+
+  expect(byteReduction(fn)).toEqual("")
+
+  fn = original
+  fn.steps[16].args = ["old", "2"]
+
+  expect(byteReduction(fn)).toEqual("")
+
+  fn = original
+  fn.steps[18].target = "exit"
+
+  expect(byteReduction(fn)).toEqual("")
+  expect(byteReduction(original)).toEqual("pair")
+end
+
+test "a vector predicate must read bytes and return a Boolean mask without side effects" do
+  const original = predicate()
+
+  let fn = original
+
+  fn.steps[1].args = ["p", "256"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[1].args = ["p", "-1"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[1].args = ["p", "a"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[2].args = ["a", "255"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[4].args = ["start", "b"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[4].op = "call"
+  fn.steps[4].target = "other"
+
+  expect(byteWindow(fn)).toEqual(nil)
+
+  fn = original
+  fn.steps[5].args = ["a"]
+
+  expect(byteWindow(fn)).toEqual(nil)
+  expect(byteWindow(original).present?).toEqual(true)
+end

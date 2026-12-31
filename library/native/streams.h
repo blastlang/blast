@@ -144,7 +144,7 @@ static Word read_line(FileCursor *cursor, Word limit, Word *error) {
 
   if (!value) return 0;
   TEXT(value)[bl_len(value)] = 0;
-  if (!*error && !valid_utf8((const Byte *)TEXT(value), bl_len(value))) *error = 5;
+  if (!*error && !bl_valid_utf8(bl_data(value), bl_len(value))) *error = 5;
   if (*error) {
     bl_drop(value);
     return 0;

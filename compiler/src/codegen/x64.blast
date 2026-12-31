@@ -441,6 +441,151 @@ func countBelowI8x64(mut m: Machine, address: text, limit: int)
   end
 end
 
+// SSE2 uses the REX extension bits but keeps the default operand size.
+func packed(mut m: Machine, prefix: int, opcode: int, extension: int, dst: int, src: int)
+  byte(mut m, prefix)
+
+  if dst >= 8 || src >= 8
+    byte(mut m, 0x40 + (dst >= 8 ? 4 : 0) + (src >= 8 ? 1 : 0))
+  end
+
+  bytesOf(mut m, [0x0f, opcode, extension + (dst % 8) * 8 + src % 8])
+end
+
+func vectorPair(mut m: Machine, name: text, code: int, dst: int, src: int)
+  packed(mut m, 0x66, code, 0xc0, dst, src)
+
+  if m.listing
+    line(mut m, `${name} %xmm${src}, %xmm${dst}`)
+  end
+end
+
+func vectorMove(mut m: Machine, dst: int, src: int)
+  if dst !== src
+    vectorPair(mut m, "movdqa", 0x6f, dst, src)
+  end
+end
+
+func splatByte(mut m: Machine, dst: int, value: int)
+  if value === 0
+    vectorPair(mut m, "pxor", 0xef, dst, dst)
+  else if value === 255
+    vectorPair(mut m, "pcmpeqb", 0x74, dst, dst)
+  else
+    literal(mut m, 2, value * 0x01010101)
+    packed(mut m, 0x66, 0x6e, 0xc0, dst, 2)
+    packed(mut m, 0x66, 0x70, 0xc0, dst, dst)
+    byte(mut m, 0)
+
+    if m.listing
+      line(mut m, `movd %edx, %xmm${dst}`)
+      line(mut m, `pshufd $0, %xmm${dst}, %xmm${dst}`)
+    end
+  end
+end
+
+func highBits64(mut m: Machine, address: text)
+  loadInto(mut m, address, 0)
+
+  for i of 0..<4
+    packed(mut m, 0xf3, 0x6f, 0x40, i, 0)
+    byte(mut m, i * 16)
+
+    if m.listing
+      line(mut m, `movdqu ${i * 16}(%rax), %xmm${i}`)
+    end
+  end
+
+  vectorPair(mut m, "por", 0xeb, 0, 1)
+  vectorPair(mut m, "por", 0xeb, 2, 3)
+  vectorPair(mut m, "por", 0xeb, 0, 2)
+  packed(mut m, 0x66, 0xd7, 0xc0, 0, 0)
+
+  if m.listing
+    line(mut m, "pmovmskb %xmm0, %eax")
+  end
+end
+
+// Bias unsigned input bytes into signed order before comparing. Keep
+// xmm14 for the bias, xmm15 for the accumulator and xmm13 as scratch.
+func scanWindow(mut m: Machine, step: Instruction)
+  const plan = m.windows[step.target]
+  const loop = "__bytes" + step.result
+  const done = "__sum" + step.result
+
+  loadInto(mut m, step.args[0], 0)
+  loadInto(mut m, step.args[1], 1)
+  vectorPair(mut m, "pxor", 0xef, 15, 15)
+  bytesOf(mut m, [0x48, 0x83, 0xe1, 0xf0])
+
+  if m.listing
+    line(mut m, "andq $-16, %rcx")
+  end
+
+  condition(mut m, 14, done)
+  splatByte(mut m, 14, 128)
+  mark(mut m, loop)
+
+  for lane of plan.lanes
+    const d = lane.dst
+    const a = lane.a
+    const b = lane.b
+    const op = lane.op
+
+    if op === "load8"
+      packed(mut m, 0xf3, 0x6f, 0x80, d, 0)
+      word(mut m.image.code, b)
+
+      if m.listing
+        line(mut m, `movdqu ${b}(%rax), %xmm${d}`)
+      end
+
+      vectorPair(mut m, "pxor", 0xef, d, 14)
+    else if op === "and" || op === "or" || op === "xor"
+      const code = op === "and" ? 0xdb : (op === "or" ? 0xeb : 0xef)
+
+      vectorMove(mut m, d, a)
+      vectorPair(mut m, "p" + op, code, d, b)
+    else if op === "lt"
+      const temp = a === d ? 13 : d
+
+      splatByte(mut m, temp, bitXor(b, 128))
+      vectorPair(mut m, "pcmpgtb", 0x64, temp, a)
+      vectorMove(mut m, d, temp)
+    else
+      splatByte(mut m, 13, bitXor(op === "ge" ? b - 1 : b, 128))
+      vectorMove(mut m, d, a)
+
+      if op === "ge"
+        vectorPair(mut m, "pcmpgtb", 0x64, d, 13)
+      else
+        vectorPair(mut m, "pcmpeqb", 0x74, d, 13)
+      end
+    end
+  end
+
+  vectorPair(mut m, "por", 0xeb, 15, plan.result)
+  bytesOf(mut m, [0x48, 0x83, 0xc0, 16, 0x48, 0x83, 0xe9, 16])
+
+  if m.listing
+    line(mut m, "addq $16, %rax")
+    line(mut m, "subq $16, %rcx")
+  end
+
+  condition(mut m, 5, loop)
+  mark(mut m, done)
+
+  packed(mut m, 0x66, 0xd7, 0xc0, 0, 15)
+  bytesOf(mut m, [0x85, 0xc0, 0x0f, 0x95, 0xc0, 0x0f, 0xb6, 0xc0])
+
+  if m.listing
+    line(mut m, "pmovmskb %xmm15, %eax")
+    line(mut m, "testl %eax, %eax")
+    line(mut m, "setne %al")
+    line(mut m, "movzbl %al, %eax")
+  end
+end
+
 func transform(mut m: Machine, step: Instruction)
   const name = step.target
 
@@ -1275,6 +1420,10 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else if op === "checkedMul" || op === "mul"
     multiply(mut m, step)
+  else if op === "highBits64"
+    highBits64(mut m, args[0])
+  else if op === "window16"
+    scanWindow(mut m, step)
   else if op === "countBelowI8x64"
     countBelowI8x64(mut m, args[0], int(args[1]))
   else if op === "load8" || op === "store8"

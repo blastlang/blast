@@ -1,0 +1,227 @@
+import "../ir/program" { Routine, Unit }
+import "../ir/verify" { immediate }
+
+// A lane holds either an unsigned input byte or a full comparison mask.
+// Both kinds stay in vector registers until the final reduction.
+export type Lane
+  op: text
+  dst: int
+  a: int
+  b: int
+end
+
+export type Window
+  lanes: Lane[]
+  result: int
+end
+
+// Recognize an OR reduction over complete groups of 16. Slots are local,
+// every iteration calls the same predicate on base + i and there is no
+// early exit. In particular a short-circuit loop cannot justify the load.
+export func byteReduction(fn: Routine): text
+  if fn.bounded || fn.parameters.length !== 2 || fn.slots.length !== 2 || fn.steps.length !== 22
+    return ""
+  end
+
+  const limit = fn.steps[0]
+
+  if limit.op !== "and" || limit.args !== [fn.parameters[1], "-16"]
+    return ""
+  end
+
+  const s = fn.steps[1..<fn.steps.length]
+
+  const ops = [
+    "store", "store", "jump", "label", "load", "slt", "branch", "label",
+    "load", "load", "add", "call", "or", "store", "load", "add", "store",
+    "jump", "label", "load", "return"
+  ]
+
+  for name, i of ops
+    if s[i].op !== name
+      return ""
+    end
+  end
+
+  const acc = fn.slots[0].name
+  const index = fn.slots[1].name
+
+  if s[0].args !== [acc, "0"] || s[1].args !== [index, "0"] || s[2].target !== s[3].target ||
+    s[4].args !== [index] || s[5].args !== [s[4].result, limit.result] || s[6].args !== [s[5].result] ||
+    s[6].target !== s[7].target || s[6].otherwise !== s[18].target
+    return ""
+  end
+
+  if s[8].args !== [acc] || s[9].args !== [index] ||
+    s[10].args !== [fn.parameters[0], s[9].result] || s[11].args !== [s[10].result] ||
+    s[12].args !== [s[8].result, s[11].result] || s[13].args !== [acc, s[12].result]
+    return ""
+  end
+
+  if s[14].args !== [index] || s[15].args !== [s[14].result, "1"] ||
+    s[16].args !== [index, s[15].result] || s[17].target !== s[3].target ||
+    s[19].args !== [acc] || s[20].args !== [s[19].result]
+    return ""
+  end
+
+  return s[11].target
+end
+
+func comparison(op: text): text
+  return match op
+    "sge", "sgt" => "ge"
+    "slt", "sle" => "lt"
+    "eq" => "eq"
+    _ => ""
+  end
+end
+
+// Match straight-line comparisons of bytes with constants, combined
+// with bitwise Boolean operations. The scalar result must be 0 or 1.
+// An unsupported instruction, side effect or register spill keeps the
+// original scalar loop. The verifier has already checked operand syntax.
+export func byteWindow(fn: Routine): Window?
+  const n = fn.steps.length
+
+  if fn.bounded || fn.parameters.length !== 1 || !fn.slots.empty? || n < 3 || n > 96 ||
+    fn.steps[n - 1].op !== "return"
+    return nil
+  end
+
+  let last: int[by text] = []
+  let regs: int[by text] = []
+  let bytes: bool[by text] = []
+  let used = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+  let lanes: Lane[] = []
+
+  for step, i of fn.steps
+    for name of step.args
+      mut last.setAt(name, i)
+    end
+  end
+
+  for i of 0..<(n - 1)
+    const step = fn.steps[i]
+    const name = step.result
+
+    if step.args.length !== 2 || !last.has?(name)
+      return nil
+    end
+
+    const left = step.args[0]
+    const right = step.args[1]
+
+    let op = step.op
+    let a = regs.getOr(left, -1)
+    let b = regs.getOr(right, -1)
+
+    if op === "load8"
+      if left !== fn.parameters[0] || !immediate(right) || int(right) < 0 || int(right) > 255
+        return nil
+      end
+
+      b = int(right)
+
+      mut bytes.setAt(name, true)
+    else if op === "and" || op === "or" || op === "xor"
+      if a < 0 || b < 0 || bytes.has?(left) || bytes.has?(right)
+        return nil
+      end
+    else
+      op = comparison(step.op)
+
+      if op.empty? || !bytes.has?(left) || !immediate(right)
+        return nil
+      end
+
+      b = int(right)
+
+      if b < 0 || b > 255
+        return nil
+      end
+
+      if step.op === "sgt" || step.op === "sle"
+        b += 1
+      end
+
+      if b > 255 || (b === 0 && op !== "eq")
+        return nil
+      end
+    end
+
+    let dst = 0
+
+    while dst < used.length && used[dst] > i
+      dst += 1
+    end
+
+    if dst === used.length
+      return nil
+    end
+
+    // Prefer the left register for two-operand instructions when its
+    // current value dies here. Logical operators are commutative.
+    if a >= 0 && used[a] === i
+      dst = a
+    else if (op === "and" || op === "or" || op === "xor") && used[b] === i
+      dst = b
+      b = a
+      a = dst
+    end
+
+    mut used.setAt(dst, last[name])
+    mut regs.setAt(name, dst)
+    mut lanes.push(Lane(op, dst, a, b))
+  end
+
+  const answer = fn.steps[n - 1].args[0]
+
+  if !regs.has?(answer) || bytes.has?(answer)
+    return nil
+  end
+
+  return Window(lanes, result: regs[answer])
+end
+
+export func byteWindows(unit: Unit): Window[by text]
+  let checks: text[by text] = []
+  let plans: Window[by text] = []
+
+  for fn of unit.routines
+    const check = byteReduction(fn)
+
+    if !check.empty?
+      mut checks.setAt(check, fn.name)
+    end
+  end
+
+  if !checks.empty?
+    for fn of unit.routines
+      if checks.has?(fn.name)
+        const plan = byteWindow(fn)
+
+        if plan.present?
+          mut plans.setAt(checks[fn.name], plan)
+        end
+      end
+    end
+  end
+
+  return plans
+end
+
+export func useWindows(fn: Routine, plans: Window[by text]): Routine
+  if plans.empty?
+    return fn
+  end
+
+  let out = fn
+
+  for step, i of fn.steps
+    if step.op === "call" && plans.has?(step.target) && !step.result.empty?
+      out.steps[i].op = "window16"
+    end
+  end
+
+  return out
+end

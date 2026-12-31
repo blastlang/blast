@@ -105,6 +105,18 @@ func indexedAddresses(steps: Instruction[]): int[by text]
   return addresses
 end
 
+func zeroTestsOnly?(steps: Instruction[], name: text)
+  for step of steps
+    if step.args.contains?(name)
+      if (step.op !== "eq" && step.op !== "ne") || !step.args.contains?("0")
+        return false
+      end
+    end
+  end
+
+  return true
+end
+
 // Materialize diagnostic arguments only on failure. The frame is stable
 // for the whole routine and a source location is immutable static data.
 // Instrumented builds share arithmetic and byte indexing. Keep the Blast
@@ -131,6 +143,16 @@ export func selectInstructions(fn: Routine, portable: bool = false): Routine
 
   for step of fn.steps
     if !portable
+      if step.op === "countBelowI8x64" &&
+        step.args[1] === "0" &&
+        zeroTestsOnly?(fn.steps, step.result)
+        mut out.steps.push(Instruction(
+          op: "highBits64", result: step.result, args: [step.args[0]], line: step.line
+        ))
+
+        continue
+      end
+
       const op = prove(mut limits, step)
 
       if !op.empty?
