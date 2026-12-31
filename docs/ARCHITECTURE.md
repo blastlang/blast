@@ -87,7 +87,7 @@ The [layout pass](../compiler/src/check/layout.blast) groups mutually reachable 
 
 To establish that a value can be built, the checker starts with constructors that need no other named value. An optional field can be absent and a collection can be empty. Each newly available type satisfies one requirement per use. A record needs all its required fields. An enum needs one complete case. The [layout checks](../compiler/src/check/layout_tests.blast) compare that result with all six possible first-construction orders for three types, including both forward and reverse declaration order.
 
-The [value runtime](../library/native/values.h) releases children iteratively. Equality keeps unfinished siblings on a work stack and remembers pairs of shared nodes for the duration of one comparison. A link in the last field needs no additional stack entry. The [JSON writer](../compiler/src/ir/json.blast) and [reader](../compiler/src/ir/decoding.blast) register their routines before descending into fields. Both participate in ordinary call-depth checks and cleanup on errors.
+The [value runtime](../library/native/values.h) releases children iteratively. The [equality routines](../library/equality.blast) keep unfinished siblings on a work stack and remember exact pairs of shared nodes. A link in the last field, an equal final word and a duplicate pair of managed fields need no continuation. Twelve continuations and sixteen pair slots fit on the stack. Larger comparisons use temporary managed buffers that count toward the memory audit. The [JSON writer](../compiler/src/ir/json.blast) and [reader](../compiler/src/ir/decoding.blast) register their routines before descending into fields. Both participate in ordinary call-depth checks and cleanup on errors.
 
 ### Typed JSON input
 
@@ -270,7 +270,7 @@ The last row was inserted after every other row, even when the index was rebuilt
 
 ## Closures and lazy values
 
-The [function emitter](../compiler/src/ir/functions.blast) gathers the locals a block actually reads. It places snapshots of those values in an environment owned by the closure. Nested blocks can retain an outer capture after the caller returns. The [value runtime](../library/native/values.h) releases chains of environments iteratively.
+The [function emitter](../compiler/src/ir/functions.blast) gathers the locals a block actually reads. It places snapshots of those values in an environment owned by the closure. Nested blocks can retain an outer capture after the caller returns. The [handle layouts](../library/handles.blast) keep closures, lazy values and cancellation signals distinct even if their contents match. The [value runtime](../library/native/values.h) releases chains of environments iteratively.
 
 Passing a named function to a query can use the same [direct call](../compiler/src/ir/direct_calls.blast) as a block. After promoting local bindings, the compiler checks every use of the function value. If it has no captures and its only uses are calls and cleanup, the query calls the entry point directly with the original arguments and source location. A private registration for error recovery can be cleared only when no other code can read the saved owner. This lets a query such as `values.filterMap(adjusted)` reuse one slot for each optional result. The [function tests](../tests/compiler/functions.blast) also exercise stored results, captures and failures.
 

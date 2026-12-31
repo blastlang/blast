@@ -1,0 +1,253 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  scratchWords, readWord, readOctet, writeWord, acquireWord, wordAddress,
+  wordFlag, wordDifference, wordSum, wordProduct, nextWord, previousWord,
+  newBuffer, releaseWord, clearBytes, copyBytes, compareBytes
+}
+
+import "./handles" { bl_identity_layout }
+import "./slots" { bl_data, bl_get, bl_len }
+import "./tables" { bl_mix_key }
+
+// A negative answer leaves managed fields to visit. Handles compare
+// by identity, so comparison never loads a concurrently changing field.
+export func bl_compare_leaf(a: int, b: int): int
+  if a === b
+    return 1
+  end
+
+  if a === 0 || b === 0 || bl_len(a) !== bl_len(b)
+    return 0
+  end
+
+  const layout = readWord(a, 3)
+
+  if layout <= -3
+    return 0
+  end
+
+  if layout <= 0
+    const size = layout === 0 ? wordProduct(bl_len(a), 8) : bl_len(a)
+
+    return wordFlag(compareBytes(bl_data(a), bl_data(b), size) === 0)
+  end
+
+  if layout > 1 && bl_identity_layout(layout) !== 0
+    return 0
+  end
+
+  return -1
+end
+
+// Shared subtrees form a directed acyclic graph. A match on just one
+// side cannot establish equality, even if both keys hash to the same row.
+export func bl_pair_slot(rows: int, capacity: int, a: int, b: int): int
+  const mask = previousWord(capacity)
+  const mixed = wordSum(bl_mix_key(a), wordProduct(3, bl_mix_key(b)))
+
+  let index = bitAnd(mixed, mask)
+  let slot = wordAddress(rows, wordSum(index, index))
+
+  while readWord(slot, 0) !== 0
+    const left = readWord(slot, 0)
+
+    if left === a && readWord(slot, 1) === b
+      break
+    end
+
+    index = bitAnd(nextWord(index), mask)
+    slot = wordAddress(rows, wordSum(index, index))
+  end
+
+  return slot
+end
+
+// The four words of the pair table hold its rows, capacity, number of
+// occupied slots and the buffer to release if the local rows overflow.
+export func bl_rehash_pairs(table: int): int
+  const rows = readWord(table, 0)
+  const capacity = readWord(table, 1)
+  const next = wordSum(capacity, capacity)
+  const heap = newBuffer(0, wordSum(next, next))
+  const data = bl_data(heap)
+
+  clearBytes(data, wordProduct(next, 16))
+
+  let i = 0
+
+  while i < next
+    const a = readWord(rows, i)
+
+    if a !== 0
+      const b = readWord(rows, nextWord(i))
+      const slot = bl_pair_slot(data, next, a, b)
+
+      writeWord(slot, 0, a)
+      writeWord(slot, 1, b)
+    end
+
+    i = wordSum(i, 2)
+  end
+
+  releaseWord(readWord(table, 3))
+  writeWord(table, 0, data)
+  writeWord(table, 1, next)
+  writeWord(table, 3, heap)
+
+  return 0
+end
+
+export func bl_compared(table: int, a: int, b: int, references: int): int
+  if acquireWord(a) === references && acquireWord(b) === references
+    return 0
+  end
+
+  const rows = readWord(table, 0)
+  const capacity = readWord(table, 1)
+  const used = readWord(table, 2)
+
+  if used === 0
+    clearBytes(rows, wordProduct(capacity, 16))
+  end
+
+  let slot = bl_pair_slot(rows, capacity, a, b)
+
+  if readWord(slot, 0) !== 0
+    return 1
+  end
+
+  if wordSum(used, used) >= capacity
+    bl_rehash_pairs(table)
+
+    slot = bl_pair_slot(readWord(table, 0), readWord(table, 1), a, b)
+  end
+
+  writeWord(slot, 0, a)
+  writeWord(slot, 1, b)
+  writeWord(table, 2, nextWord(used))
+
+  return 0
+end
+
+// Only unfinished siblings need a continuation. Links through the last
+// field consume no additional stack space, regardless of their depth.
+export func bl_compare_fields(first: int, second: int): int
+  const table = scratchWords(4)
+
+  writeWord(table, 0, scratchWords(32))
+  writeWord(table, 1, 16)
+  writeWord(table, 2, 0)
+  writeWord(table, 3, 0)
+
+  let stack = scratchWords(36)
+  let limit = 36
+  let heap = 0
+  let depth = 0
+  let a = first
+  let b = second
+  let i = 0
+  let equal = 0
+
+  while true
+    if i === bl_len(a)
+      if depth === 0
+        equal = 1
+
+        break
+      end
+
+      depth = wordDifference(depth, 3)
+
+      const resume = wordAddress(stack, depth)
+
+      a = readWord(resume, 0)
+      b = readWord(resume, 1)
+      i = readWord(resume, 2)
+
+      continue
+    end
+
+    const left = bl_get(a, i)
+    const right = bl_get(b, i)
+
+    i = nextWord(i)
+
+    if left === right
+      continue
+    end
+
+    const layout = readWord(a, 3)
+
+    if layout !== 1 && readOctet(layout, previousWord(i)) === 0
+      break
+    end
+
+    const leaf = bl_compare_leaf(left, right)
+
+    if leaf === 0
+      break
+    end
+
+    if leaf > 0
+      continue
+    end
+
+    // A final equal word needs no continuation. Two occurrences of
+    // the same managed pair need only one visit. Check ownership before
+    // treating the bits in a scalar field as a second reference.
+    let references = 1
+
+    if nextWord(i) === bl_len(a)
+      const x = bl_get(a, i)
+      const y = bl_get(b, i)
+
+      if x === y
+        i = nextWord(i)
+      else if x === left && y === right && (layout === 1 || readOctet(layout, i) !== 0)
+        references = 2
+        i = nextWord(i)
+      end
+    end
+
+    if bl_compared(table, left, right, references) !== 0
+      continue
+    end
+
+    if i < bl_len(a)
+      if depth === limit
+        limit = wordSum(limit, limit)
+
+        const next = newBuffer(0, limit)
+
+        copyBytes(bl_data(next), stack, wordProduct(depth, 8))
+        releaseWord(heap)
+
+        heap = next
+        stack = bl_data(next)
+      end
+
+      const pending = wordAddress(stack, depth)
+
+      writeWord(pending, 0, a)
+      writeWord(pending, 1, b)
+      writeWord(pending, 2, i)
+
+      depth = wordSum(depth, 3)
+    end
+
+    a = left
+    b = right
+    i = 0
+  end
+
+  releaseWord(heap)
+  releaseWord(readWord(table, 3))
+
+  return equal
+end
+
+export func bl_equal(a: int, b: int): int
+  const leaf = bl_compare_leaf(a, b)
+
+  return leaf < 0 ? bl_compare_fields(a, b) : leaf
+end

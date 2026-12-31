@@ -1,0 +1,108 @@
+import "std:text" { sliceBytes }
+
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" { State, effect, invoke, op, slot, store, take }
+import "./program" { Instruction }
+import "./platform" { checkedEntry?, rawEntry?, scratchSize }
+
+export func wordOperation(mut s: State, at: Token, name: text, args: text[])
+  const owner = s.body.name
+  const checked = checkedEntry?(owner)
+
+  if !s.options.core || (!rawEntry?(owner) && !checked)
+    complain(at, "BLAST_PROVIDER Only the runtime can access machine words.")
+  end
+
+  if name === "#wordRead" || name === "#wordWrite" || name === "#wordAddress"
+    op(mut s, "offset", [args[0], args[1]])
+
+    if name === "#wordRead"
+      op(mut s, "load", [s.reg])
+      take(mut s, "int", s.reg)
+    else if name === "#wordWrite"
+      store(mut s, s.reg, args[2])
+      take(mut s, "void", "0")
+    else
+      take(mut s, "int", s.reg)
+    end
+  else if name === "#wordScratch"
+    if const count = scratchSize(args[0])
+      slot(mut s, count)
+      take(mut s, "int", s.reg)
+    else
+      complain(at, "BLAST_PROVIDER Use a constant scratch size from 1 to 128 words.")
+    end
+  else if name === "#wordOctet"
+    op(mut s, "load8", args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordRead32" || name === "#wordAcquire"
+    op(mut s, name === "#wordAcquire" ? "acquire" : "load32", args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordBelowI8x64"
+    op(mut s, "countBelowI8x64", args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordStoreOctet"
+    mut s.body.steps.push(Instruction(op: "store8", args))
+    take(mut s, "void", "0")
+  else if name === "#wordCopy" || name === "#wordClear" || name === "#wordMove"
+    if name === "#wordCopy"
+      effect(mut s, "memcpy", args)
+    else if name === "#wordMove"
+      effect(mut s, "memmove", args)
+    else
+      effect(mut s, "memset", [args[0], "0", args[1]])
+    end
+
+    take(mut s, "void", "0")
+  else if name === "#wordCompare"
+    // memcmp returns a C int. The upper 32 bits are unspecified.
+    invoke(mut s, "memcmp", args)
+    op(mut s, "and", [s.reg, "4294967295"])
+    op(mut s, "xor", [s.reg, "2147483648"])
+    op(mut s, "sub", [s.reg, "2147483648"])
+    take(mut s, "int", s.reg)
+  else if name === "#wordFind" || name === "#wordFindOctet"
+    invoke(mut s, name === "#wordFind" ? "memmem" : "memchr", args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordLiteral" && args[0].startsWith?("&")
+    invoke(mut s, "bl_data", args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordSum" || name === "#wordDifference" ||
+    name === "#wordProduct" || name === "#wordQuotient"
+    const operation = match name
+      "#wordSum" => "add"
+      "#wordDifference" => "sub"
+      "#wordProduct" => "mul"
+      _ => "quotient"
+    end
+
+    op(mut s, operation, args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordNext" || name === "#wordPrevious"
+    op(mut s, "add", [args[0], name === "#wordNext" ? "1" : "-1"])
+    take(mut s, "int", s.reg)
+  else if name === "#wordFlag"
+    take(mut s, "int", args[0])
+  else if name === "#wordBelow"
+    op(mut s, "ult", args)
+    take(mut s, "bool", s.reg)
+  else if name === "#wordInvert"
+    op(mut s, "xor", [args[0], "-1"])
+    take(mut s, "int", s.reg)
+  else if name === "#wordLimit" && owner === "bl_enter"
+    effect(mut s, "bl_error", [args[0], args[1], "11", "0"])
+    take(mut s, "void", "0")
+  else if name === "#wordFailure" && checked
+    effect(mut s, "bl_error", ["frame", "from", args[0], "0"])
+    take(mut s, "int", "0")
+  else if name.startsWith?("#word/")
+    // Only compiler-provided signatures name these unframed operations.
+    invoke(mut s, sliceBytes(name, 6, name.byteLength), args)
+    take(mut s, "int", s.reg)
+  else if name === "#wordKeep" || name === "#wordDrop"
+    effect(mut s, name === "#wordKeep" ? "bl_keep" : "bl_drop", args)
+    take(mut s, "void", "0")
+  else
+    complain(at, "BLAST_PROVIDER Unsupported machine word operation in " + owner + ".")
+  end
+end

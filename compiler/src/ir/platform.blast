@@ -1,9 +1,3 @@
-import "std:text" { sliceBytes }
-
-import "../syntax/diagnostics" { Token, complain }
-import "./builder" { State, effect, invoke, op, store, take }
-import "./program" { Instruction }
-
 // These entries receive exactly the words declared in the runtime ABI.
 // They have no implicit caller or site, so an accidental hosted operation
 // that needs a frame fails verification.
@@ -18,7 +12,9 @@ export func rawEntry?(name: text)
       "bl_table_new", "bl_key_index", "bl_table_has", "bl_table_find", "bl_index_fits",
       "bl_reindex", "bl_insert_row", "bl_mark_key", "bl_group_slot", "bl_erase_row",
       "bl_table_remove", "bl_reserve", "bl_reserve_spare", "bl_detach",
-      "bl_map_range", "bl_map_reserve" => true
+      "bl_map_range", "bl_map_reserve", "bl_equal", "bl_compare_leaf", "bl_compare_fields",
+      "bl_pair_slot", "bl_compared", "bl_rehash_pairs", "bl_function",
+      "bl_lazy", "bl_lazy_managed_layout", "bl_identity_layout" => true
 
     _ => false
   end
@@ -29,7 +25,8 @@ export func checkedEntry?(name: text)
     "bl_at", "bl_count", "bl_writable_at", "bl_push", "bl_set_at", "bl_drop_last",
       "bl_zero_words", "rt_joinBytes", "rt_pack", "rt_sliceBytes", "bl_append_slice",
       "rt_countScalars", "rt_codePoint", "rt_findByte", "rt_findText", "rt_validUtf8",
-      "bl_external_text", "bl_table_row", "bl_table_read", "bl_table_set" => true
+      "bl_external_text", "bl_table_row", "bl_table_read", "bl_table_set",
+      "bl_cancel_signal" => true
 
     _ => false
   end
@@ -46,97 +43,12 @@ export func borrowsFrame?(name: text)
   end
 end
 
-export func wordOperation(mut s: State, at: Token, name: text, args: text[])
-  const owner = s.body.name
-  const checked = checkedEntry?(owner)
-
-  if !s.options.core || (!rawEntry?(owner) && !checked)
-    complain(at, "BLAST_PROVIDER Only the runtime can access machine words.")
+export func scratchSize(word: text): int?
+  if const count = int.parse(word)
+    if count >= 1 && count <= 128
+      return count
+    end
   end
 
-  if name === "#wordRead" || name === "#wordWrite" || name === "#wordAddress"
-    op(mut s, "offset", [args[0], args[1]])
-
-    if name === "#wordRead"
-      op(mut s, "load", [s.reg])
-      take(mut s, "int", s.reg)
-    else if name === "#wordWrite"
-      store(mut s, s.reg, args[2])
-      take(mut s, "void", "0")
-    else
-      take(mut s, "int", s.reg)
-    end
-  else if name === "#wordOctet"
-    op(mut s, "load8", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordRead32" || name === "#wordAcquire"
-    op(mut s, name === "#wordAcquire" ? "acquire" : "load32", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordBelowI8x64"
-    op(mut s, "countBelowI8x64", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordStoreOctet"
-    mut s.body.steps.push(Instruction(op: "store8", args))
-    take(mut s, "void", "0")
-  else if name === "#wordCopy" || name === "#wordClear" || name === "#wordMove"
-    if name === "#wordCopy"
-      effect(mut s, "memcpy", args)
-    else if name === "#wordMove"
-      effect(mut s, "memmove", args)
-    else
-      effect(mut s, "memset", [args[0], "0", args[1]])
-    end
-
-    take(mut s, "void", "0")
-  else if name === "#wordCompare"
-    // memcmp returns a C int. The upper 32 bits are unspecified.
-    invoke(mut s, "memcmp", args)
-    op(mut s, "and", [s.reg, "4294967295"])
-    op(mut s, "xor", [s.reg, "2147483648"])
-    op(mut s, "sub", [s.reg, "2147483648"])
-    take(mut s, "int", s.reg)
-  else if name === "#wordFind" || name === "#wordFindOctet"
-    invoke(mut s, name === "#wordFind" ? "memmem" : "memchr", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordLiteral" && args[0].startsWith?("&")
-    invoke(mut s, "bl_data", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordSum" || name === "#wordDifference" ||
-    name === "#wordProduct" || name === "#wordQuotient"
-    const operation = match name
-      "#wordSum" => "add"
-      "#wordDifference" => "sub"
-      "#wordProduct" => "mul"
-      _ => "quotient"
-    end
-
-    op(mut s, operation, args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordNext" || name === "#wordPrevious"
-    op(mut s, "add", [args[0], name === "#wordNext" ? "1" : "-1"])
-    take(mut s, "int", s.reg)
-  else if name === "#wordFlag"
-    take(mut s, "int", args[0])
-  else if name === "#wordBelow"
-    op(mut s, "ult", args)
-    take(mut s, "bool", s.reg)
-  else if name === "#wordInvert"
-    op(mut s, "xor", [args[0], "-1"])
-    take(mut s, "int", s.reg)
-  else if name === "#wordLimit" && owner === "bl_enter"
-    effect(mut s, "bl_error", [args[0], args[1], "11", "0"])
-    take(mut s, "void", "0")
-  else if name === "#wordFailure" && checked
-    effect(mut s, "bl_error", ["frame", "from", args[0], "0"])
-    take(mut s, "int", "0")
-  else if name.startsWith?("#word/")
-    // Only compiler-provided signatures name these unframed operations.
-    invoke(mut s, sliceBytes(name, 6, name.byteLength), args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordKeep" || name === "#wordDrop"
-    effect(mut s, name === "#wordKeep" ? "bl_keep" : "bl_drop", args)
-    take(mut s, "void", "0")
-  else
-    complain(at, "BLAST_PROVIDER Unsupported machine word operation in " + owner + ".")
-  end
+  return nil
 end

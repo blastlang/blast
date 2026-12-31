@@ -497,6 +497,21 @@ A sequential range map reserves up to 1 MiB before running the first transformat
 
 In a separate alternating comparison of the same six seeds, capping only the final resize left process peak RSS at 10,600,448 / 10,616,832 bytes. Earlier allocations can contribute to the peak. With the deferred reservation, mean / largest peak RSS was 8,366,763 / 8,372,224 bytes against 10,608,640 / 10,616,832 bytes for the original growth policy. Both builds used the new allocator and the same build options as above.
 
+### Nested equality
+
+The [recursive tests](../tests/compiler/recursive.blast) build equal values separately. The comparison can finish a link without saving a continuation when one identical word or one repeated pair of managed children remains. A wider tree still needs both a stack and a table of pairs. Temporary heap storage for very deep or highly shared comparisons now contributes to the managed memory counters.
+
+On an Apple M4 Max running macOS 27.2.1 Arm64, six alternating pairs of native builds with memory auditing used Apple Clang 21.0.0 and `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Clock resolution was 42 ns. Each process warmed up four times then timed 51 comparisons per input, giving 306 samples per build and input. Each measurement compared previously constructed left and right values and checked the result.
+
+| Equal values | Earlier mean | Earlier slowest | Revised mean | Revised slowest |
+| --- | ---: | ---: | ---: | ---: |
+| 20,000 links above a terminal node | 205,172 ns | 249,583 ns | 138,868 ns | 205,833 ns |
+| 4,096 levels with two references to the same child at each level | 198,425 ns | 299,709 ns | 31,335 ns | 40,917 ns |
+| Text forms of the integers 0 through 19,999 | 189,664 ns | 237,208 ns | 107,871 ns | 140,083 ns |
+| Integers 0 through 19,999 | 3,336 ns | 9,750 ns | 3,235 ns | 4,000 ns |
+
+The revised comparisons made zero managed allocations on these four inputs. The earlier implementation counted zero managed allocations but used uncounted native storage for pending work. An intermediate version that saved every unfinished continuation allocated 11 managed buffers for the chain and 18 for the repeated tree. These counts describe comparison alone. Building the inputs requires separate storage.
+
 ### List growth and range maps
 
 Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.

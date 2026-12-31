@@ -1,17 +1,10 @@
 // A loader is an immutable closure. It can capture earlier lazy handles,
 // never its own future result. Only contended loads use a condition variable.
-enum { LAZY_LOADER, LAZY_VALUE, LAZY_ERROR, LAZY_STATE, LAZY_WORDS };
+enum { LAZY_LOADER, LAZY_VALUE, LAZY_ERROR, LAZY_STATE };
 enum { PENDING, LOADING, WAITING, LOADED, FAILED };
 
 static pthread_mutex_t lazy_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t lazy_changed = PTHREAD_COND_INITIALIZER;
-
-Word bl_lazy(Word loader, Word managed) {
-  Word layout = managed ? WORD(lazy_managed_layout) : WORD(lazy_scalar_layout);
-  Word handle = bl_new(layout, LAZY_WORDS);
-  bl_put(handle, LAZY_LOADER, loader);
-  return handle;
-}
 
 Word bl_lazy_status(Word handle, Word failed) {
   Word *state = PTR(bl_slot(handle, LAZY_STATE));
@@ -71,5 +64,5 @@ Word bl_force(SITE, Word handle) {
   if (status == FAILED) propagate(frame, bl_keep(bl_get(handle, LAZY_ERROR)));
 
   Word result = bl_get(handle, LAZY_VALUE);
-  return buffer(handle)->layout == WORD(lazy_managed_layout) ? bl_keep(result) : result;
+  return buffer(handle)->layout == bl_lazy_managed_layout() ? bl_keep(result) : result;
 }

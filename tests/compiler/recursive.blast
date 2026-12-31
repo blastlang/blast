@@ -1,5 +1,5 @@
 import "std:json" { parseJSON }
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 type Tree<T>
   data: T
@@ -125,6 +125,21 @@ test "a recursive match inspects only the active case" do
   expect(evaluate(decode<Expression>(raw))).toEqual(42)
 end
 
+enum Branch
+  leaf(value: int)
+  group(first: Branch, middle: Branch, last: Branch)
+end
+
+func triple(count: int, seed: int): Branch
+  let node = Branch.leaf(value: seed)
+
+  count.times do
+    node = Branch.group(first: node, middle: node, last: node)
+  end
+
+  return node
+end
+
 func compareDeep()
   const a = chain(20000, 19)
   const b = chain(20000, 19)
@@ -153,6 +168,38 @@ test "deep and shared values compare and release without recursive stack use" do
 
   expect(liveObjects() - before).toEqual(0)
   expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "an equal final word or repeated child needs no heap continuation" do
+  const a = chain(20_000, 3)
+  const b = chain(20_000, 3)
+  const first = shared(4096, -1)
+  const second = shared(4096, -1)
+  const before = heapAllocs()
+  const links = a === b
+  const branches = first === second
+  const allocated = heapAllocs() - before
+
+  expect(links).toEqual(true)
+  expect(branches).toEqual(true)
+  expect(allocated).toEqual(0)
+end
+
+test "shared pairs and unfinished siblings survive both scratch limits" do
+  for depth of [7, 8, 9, 11, 12, 13, 24, 25, 128, 1024]
+    const first = triple(depth, 7)
+    const second = triple(depth, 7)
+    const other = triple(depth, 8)
+    const mixed = Branch.group(first, middle: first, last: other)
+    const same = Branch.group(first: second, middle: second, last: second)
+    const before = managedBytes()
+
+    expect(first === second).toEqual(true)
+    expect(first === other).toEqual(false)
+    expect(mixed === same).toEqual(false)
+    expect(same === mixed).toEqual(false)
+    expect(managedBytes()).toEqual(before)
+  end
 end
 
 test "an edit that reads its own ancestor inserts the previous value" do

@@ -20,10 +20,6 @@ Word rt_threadId(SITE) {
 // after publication. Ordinary cancellation handles never read the clock.
 enum { CANCEL_REQUESTED = 43, CANCEL_EXPIRED = 44 };
 
-Word bl_cancel_signal(SITE) {
-  return bl_new(WORD(cancellation_layout), 2);
-}
-
 Word bl_cancel_deadline(SITE, Word duration) {
   Word n = bl_get(duration, 0), d = bl_get(duration, 1);
   if (n < 0 || d <= 0) FAIL(45);

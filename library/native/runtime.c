@@ -57,10 +57,13 @@ extern Word rt_validUtf8(SITE, Word);
 extern Word bl_external_text(SITE, Word, Word);
 
 // Implemented in library/tables.blast.
-extern Word bl_mix_key(Word);
 extern Word bl_table_index(Word);
 extern Word bl_probe(Word, Word);
 extern Word bl_table_has(Word, Word);
+
+// Implemented in library/handles.blast.
+extern Word bl_cancel_signal(SITE);
+extern Word bl_lazy_managed_layout(void);
 
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
