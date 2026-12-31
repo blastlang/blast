@@ -472,6 +472,17 @@ for build in exe combined listing portable; do
   done
 done
 
+# The optimizer must see a barrier, but the native output needs no call.
+./blast emit tests/compiler/exit.blast > "$work/exit.ir"
+grep -Fq 'call rt_blackBox(' "$work/exit.ir"
+./blast build --emit asm tests/compiler/exit.blast -o "$work/exit.s" >/dev/null
+./blast build --emit c tests/compiler/exit.blast -o "$work/exit.c" >/dev/null
+grep -Fq '__asm__ volatile ("" : "+r"(opaque_) :: "memory")' "$work/exit.c"
+if grep -q 'rt_blackBox' "$work/exit.s" "$work/exit.c"; then
+  printf '%s\n' 'The benchmark barrier still calls the platform runtime.' >&2
+  exit 1
+fi
+
 # A series of comparisons that only decides which block runs next.
 ./blast emit --profile bounded bench/sensor.blast > "$work/sensor.ir"
 if grep -Eq '^  (slot|store|call) ' "$work/sensor.ir"; then

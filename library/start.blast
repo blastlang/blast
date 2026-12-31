@@ -1,0 +1,58 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  readWord, writeWord, runtimeState, wordBelow, beginTests, callerFailure, workerIndex,
+  terminateProcess
+}
+
+// The launcher passes the flags as one word. Workers only read these
+// settings. Shared memory counters occupy words two through six.
+export const auditFlag = 1
+export const workerFlag = 2
+
+const testFlag = 4
+const mutationFlag = 8
+const variant = 1
+const sourceId = 7
+
+export func bl_start(argc: int, argv: int, source: int, flags: int): int
+  const state = runtimeState()
+
+  writeWord(state, 0, flags)
+  writeWord(state, sourceId, source)
+
+  if bitAnd(flags, testFlag) !== 0
+    let argument = 0
+
+    if bitAnd(flags, mutationFlag) !== 0 && argc === 2
+      argument = readWord(argv, 1)
+    end
+
+    writeWord(state, variant, beginTests(argument))
+  end
+
+  return 0
+end
+
+export func bl_variant(): int
+  return readWord(runtimeState(), variant)
+end
+
+export func bl_source(): int
+  return readWord(runtimeState(), sourceId)
+end
+
+export func rt_exit(code: int): int
+  if bitAnd(readWord(runtimeState(), 0), testFlag) !== 0
+    return callerFailure(24)
+  end
+
+  if workerIndex() >= 0
+    return callerFailure(28)
+  end
+
+  if wordBelow(255, code)
+    return callerFailure(23)
+  end
+
+  return terminateProcess(code)
+end

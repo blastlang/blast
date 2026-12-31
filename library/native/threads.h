@@ -203,7 +203,9 @@ static bool start_workers(Word needed) {
   return true;
 }
 
-static void stop_workers(void) {
+Word bl_worker_index(void) { return item_index; }
+
+Word bl_stop_workers(void) {
   worker_limit = 0;
   for (Word i = 0; i < started; ++i) {
     Worker *worker = &workers[i];
@@ -221,6 +223,7 @@ static void stop_workers(void) {
     check_sync(pthread_mutex_destroy(&worker->lock));
   }
   started = 0;
+  return 0;
 }
 
 static bool run_together(Job *jobs, Word count) {

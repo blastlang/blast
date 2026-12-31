@@ -78,6 +78,31 @@ for length in 1152921504606846971 1152921504606846972 -1 -9223372036854775808; d
   fi
 done
 
+# Inject one outstanding counter at a time after all workers have joined.
+# Either a leaked object or an incorrect byte balance must fail the audit.
+for index in 4 5; do
+  awk -v word="$index" '{print} /^  stopWorkers\(\)$/ {print "  writeWord(runtimeState(), " word ", 1)"}' \
+    library/heap.blast > "$work/faults/library/heap.blast"
+  BLASTC="$compiler" "$work/faults/blast" build "$work/count.blast" -o "$work/held-$index" >/dev/null
+  result=0
+  "$work/held-$index" > "$work/output" 2> "$work/error" || result=$?
+  test "$result" = 70 || { cat "$work/output" "$work/error" >&2; exit 1; }
+  printf '%s\n' 'BLAST_MEMORY live objects' | cmp - "$work/error"
+done
+
+program="$work/finish"
+./blast build tests/compiler/exit.blast -o "$program" >/dev/null
+for n in 0 1 23 70 126 128 254 255; do
+  result=0
+  "$program" "$n" > "$work/output" 2> "$work/error" || result=$?
+  test "$result" = "$n" && test ! -s "$work/output" && test ! -s "$work/error" || { printf 'Exit failed for %s, got %s\n' "$n" "$result" >&2;exit 1; }
+done
+for n in -9223372036854775808 -1 256 9223372036854775807; do
+  "$program" "$n" > "$work/output" 2> "$work/error"
+  test ! -s "$work/error"
+  printf 'BLAST_EXIT\n5\n' | cmp - "$work/output"
+done
+
 # A short write can stop in the middle of a scalar or leave just the
 # newline. Limit each write to three bytes in the private runtime.
 cp library/heap.blast library/sort.blast "$work/faults/library/"

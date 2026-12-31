@@ -36,7 +36,10 @@ _Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
 
 // Implemented in library/heap.blast.
 extern Word bl_new(Word, Word);
-extern Word bl_unreleased(void);
+extern Word bl_no_memory(void);
+
+// Implemented in library/start.blast.
+extern Word bl_source(void);
 
 // Implemented in library/slots.blast.
 extern Word bl_data(Word);
@@ -82,13 +85,19 @@ extern Word bl_worker_count(SITE, Word, Word);
 extern Word bl_kind(SITE, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
-static void stop_workers(void);
-extern Word bl_runtime_state[8];
-static bool testing;
-static Word source_id;
 static _Thread_local Word item_index = -1;
 
-#include "values.h"
+// Operating system resources use byte storage with a dedicated finalizer.
+enum { STREAM_LAYOUT = -3, TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
+
+typedef struct {
+  Word owners, length, capacity, layout;
+} Buffer;
+
+static inline Buffer *buffer(Word value) {
+  return (Buffer *)(intptr_t)value;
+}
+
 #include "control.h"
 #include "numbers.h"
 #include "floats.h"
@@ -112,6 +121,24 @@ static _Thread_local Word item_index = -1;
 #ifdef BLAST_DOCUMENTS
 #include "documents.h"
 #endif
+
+Word bl_close_resource(Word value) {
+  Word layout = buffer(value)->layout;
+
+  if (layout == STREAM_LAYOUT) {
+    destroy_stream(value);
+#ifdef BLAST_TLS
+  } else if (layout == TLS_LAYOUT) {
+    destroy_tls(value);
+#endif
+#ifdef BLAST_HTTP
+  } else if (layout == HTTP_LAYOUT) {
+    destroy_http(value);
+#endif
+  }
+
+  return 0;
+}
 
 extern Word blast_main(Word argc, Word argv);
 

@@ -1,21 +1,9 @@
-static Word variant;
 static atomic_flag reporting = ATOMIC_FLAG_INIT;
 
-Word bl_start(Word argc, Word argv, Word source, Word flags) {
-  source_id = source;
-  bl_runtime_state[1] = (flags & 1) != 0;
-  bl_runtime_state[0] = (flags & 2) != 0;
-  testing = (flags & 4) != 0;
-
-  if (testing) {
-    alarm(10);
-    if ((flags & 8) && argc == 2) variant = strtoll(((char **)(intptr_t)argv)[1], NULL, 10);
-  }
-
-  return 0;
+Word bl_begin_tests(Word argument) {
+  alarm(10);
+  return argument ? strtoll((const char *)(intptr_t)argument, NULL, 10) : 0;
 }
-
-Word bl_variant(void) { return variant; }
 
 typedef Word (*Callback)(Word, Word, Word, Word, Word);
 
@@ -79,7 +67,7 @@ static _Noreturn void fatal(Word error) {
   rendering = true;
   const char *mode = getenv("BLAST_DIAGNOSTICS");
   bool json = mode && !strcmp(mode, "json");
-  Word text = bl_diagnostic(0, 0, json, source_id, error, bl_get(error, 7));
+  Word text = bl_diagnostic(0, 0, json, bl_source(), error, bl_get(error, 7));
 
   bl_send(2, text, 0);
   _Exit(1);
@@ -149,14 +137,6 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
 
 Word rt_fail(SITE, Word message) {
   bl_error(HERE, 9, message);
-}
-
-Word rt_exit(SITE, Word code) {
-  if (testing) FAIL(24);
-  if (item_index >= 0) FAIL(28);
-  if ((UWord)code > 255) FAIL(23);
-
-  _Exit((int)code);
 }
 
 static Word monotonic_nanos(void) {

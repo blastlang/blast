@@ -94,7 +94,8 @@ func declarations(unit: Unit): text
     end
 
     for step of fn.steps
-      if step.op === "call" && !memoryFunction?(step.target) && step.target !== "bl_invoke"
+      if step.op === "call" && !memoryFunction?(step.target) &&
+        step.target !== "bl_invoke" && step.target !== "rt_blackBox" && step.target !== "_Exit"
         mut functions.setAt(step.target, step.args.length)
       else if step.op === "runtimeState"
         state = true
@@ -190,7 +191,13 @@ func statement(step: Instruction): text
       mut inputs.push(operand(input))
     end
 
-    if target === "bl_invoke"
+    if target === "_Exit"
+      return `_Exit((int)${inputs[0]});`
+    else if target === "rt_blackBox"
+      const write = lhs.empty? ? "" : " " + lhs + "opaque_;"
+
+      return `{ W opaque_ = ${inputs[2]}; __asm__ volatile ("" : "+r"(opaque_) :: "memory");${write} }`
+    else if target === "bl_invoke"
       const entry = "((W (*)(W,W,W,W))(intptr_t)fn_[4])"
 
       return `{ const W *fn_ = (const W *)(intptr_t)${inputs[2]}; ${lhs}${entry}(${inputs[0]}, ${inputs[1]}, fn_[5], ${inputs[3]}); }`

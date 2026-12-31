@@ -1,12 +1,15 @@
+import "std:bits" { bitAnd }
 import "std:internal" {
   runtimeState, readWord, writeWord, wordAddress, writeOctet,
   wordBelow, wordSum, wordDifference, wordProduct, wordFlag,
   acquireWord, fetchAddWord, compareExchangeWord,
-  allocateBytes, allocateCleared, resizeBytes, freeBytes, closeResource, allocationFailure
+  allocateBytes, allocateCleared, resizeBytes, freeBytes, closeResource, allocationFailure,
+  stopWorkers, literalValue, terminateProcess
 }
 
-// The first two words are startup flags. All workers share the counters.
-const audit = 1
+import "./start" { auditFlag }
+import "./output" { bl_send }
+
 const allocations = 2
 const copies = 3
 const live = 4
@@ -37,6 +40,25 @@ export func bl_unreleased(): int
   const state = runtimeState()
 
   return wordFlag(acquireWord(wordAddress(state, live)) !== 0 || acquireWord(wordAddress(state, heldBytes)) !== 0)
+end
+
+// These paths must work without allocating a diagnostic or stack trace.
+export func bl_no_memory(): int
+  bl_send(2, literalValue("BLAST_MEMORY allocation\n"), 0)
+
+  return terminateProcess(70)
+end
+
+export func bl_finish(): int
+  stopWorkers()
+
+  if bl_unreleased() !== 0
+    bl_send(2, literalValue("BLAST_MEMORY live objects\n"), 0)
+
+    return 70
+  end
+
+  return 0
 end
 
 // Reserve four header words and a trailing zero. An unsigned comparison
@@ -83,7 +105,7 @@ export func bl_new(layout: int, length: int): int
 
   const state = runtimeState()
 
-  if readWord(state, audit) !== 0
+  if bitAnd(readWord(state, 0), auditFlag) !== 0
     fetchAddWord(wordAddress(state, live), 1)
     bl_account_growth(state, size)
   end
@@ -101,7 +123,7 @@ export func bl_new_copy(layout: int, capacity: int): int
   const copy = bl_new(layout, capacity)
   const state = runtimeState()
 
-  if readWord(state, audit) !== 0
+  if bitAnd(readWord(state, 0), auditFlag) !== 0
     fetchAddWord(wordAddress(state, copies), 1)
   end
 
@@ -120,7 +142,7 @@ export func bl_grow(value: int, capacity: int): int
 
   const state = runtimeState()
 
-  if readWord(state, audit) !== 0
+  if bitAnd(readWord(state, 0), auditFlag) !== 0
     bl_account_growth(state, growth)
   end
 
@@ -138,7 +160,7 @@ export func bl_dispose(value: int): int
 
   const state = runtimeState()
 
-  if readWord(state, audit) !== 0
+  if bitAnd(readWord(state, 0), auditFlag) !== 0
     const size = wordSum(33, bl_byte_count(layout, readWord(value, 2)))
 
     fetchAddWord(wordAddress(state, heldBytes), wordDifference(0, size))
