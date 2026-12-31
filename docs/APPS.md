@@ -142,7 +142,7 @@ server.serveTLS(identity) { |request| json(Route(path: request.path)) }
 
 The server prints a URL such as `https://127.0.0.1:54321/`. The client must verify the server's issuer and IP address. Put `127.0.0.1` in the server certificate's IP subject alternative names. Configure the client with its own certificate and private key. Send the exact HTTPS origin for POST requests.
 
-The [TLS provider](../library/native/tls.h) requires OpenSSL 3 or later and a minimum of TLS 1.3. It uses [peer verification](https://docs.openssl.org/3.0/man3/SSL_CTX_set_verify/) and an [explicit trust store](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/) for client certificates. A missing key, mismatched pair or unreadable trust store raises `BLAST_TLS` before the server listens. A failed handshake never reaches the handler. Missing provider support stops the build.
+The [TLS provider](../library/identities.blast) requires OpenSSL 3 or later and a minimum of TLS 1.3. It uses [peer verification](https://docs.openssl.org/3.0/man3/SSL_CTX_set_verify/) and an [explicit trust store](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/) for client certificates. A missing key, mismatched pair or unreadable trust store raises `BLAST_TLS` before the server listens. A failed [handshake](../library/sessions.blast) never reaches the handler. Missing provider support stops the build.
 
 Choose a dedicated client issuer. Every accepted client has the same access. This interface has no per-user permissions, revocation service or certificate reload. Restart with a fresh context to change identities or trust. Both entry points bind only to IPv4 loopback and handle one connection at a time. Keep public service traffic off these listeners.
 

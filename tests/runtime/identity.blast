@@ -1,0 +1,43 @@
+import "std:perf" { liveObjects, managedBytes }
+import "std:tls" { mutualTLS }
+
+func loaded(chain: text, key: text, issuers: text): bool
+  try
+    const identity = mutualTLS(chain, key, issuers)
+
+    return true
+  catch error when error.code === "BLAST_TLS"
+    return false
+  end
+end
+
+const count = liveObjects()
+const size = managedBytes()
+
+3.times do
+  for name of ["", "missing.pem", "service.pem\u0000ignored"]
+    if loaded(name, "service.key", "clients.pem")
+      throw "Unexpected certificate."
+    end
+  end
+
+  if loaded("service.pem", "locked.key", "clients.pem")
+    throw "Unexpected password input."
+  end
+
+  if loaded("service.pem", "reader.key", "clients.pem")
+    throw "Unexpected key."
+  end
+
+  if loaded("service.pem", "service.key", "clients.pem\u0000ignored")
+    throw "Unexpected trust store."
+  end
+
+  if !loaded("service.pem", "service.key", "clients.pem")
+    throw "A valid identity failed after a rejected configuration."
+  end
+end
+
+if liveObjects() !== count || managedBytes() !== size
+  throw "A managed identity is still live."
+end

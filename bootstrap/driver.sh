@@ -238,7 +238,6 @@ module() {
     c)
       {
         if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
-        if [ "$tls" = yes ]; then printf '%s\n' '#define BLAST_TLS 1'; fi
         printf '%s\n' '#include "runtime.c"'
         cat "$runtime.c" "$dir/body"
       } > "$dir/export" ;;
@@ -246,7 +245,6 @@ module() {
 }
 compile_runtime() {
   if [ "$crypto" = yes ]; then set -- -DBLAST_CRYPTO "$@"; fi
-  if [ "$tls" = yes ]; then set -- -DBLAST_TLS "$@"; fi
   if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
     if [ -n "$crypto_folder" ]; then set -- -I"$crypto_folder/include" "$@"; fi
   fi

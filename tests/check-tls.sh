@@ -26,6 +26,7 @@ case "${1:-}" in
       > "$work/out" 2> "$work/error" || status=$?
     test "$status" = 2 && test ! -e "$work/missing" || exit 1
     grep -qF 'BLAST_TLS_PROVIDER' "$work/error"
+    ./blast build tests/runtime/identity.blast -o "$work/identity" > /dev/null
     BLAST_OPENSSL_PREFIX="$work/absent" ./blast build tests/runtime/http.blast -o "$work/plain" > /dev/null
     ./blast build tests/runtime/tls.blast -o "$program" > /dev/null ;;
   --sanitize|--portable)
@@ -83,6 +84,13 @@ authority clients 2
 leaf service servers serverAuth 3
 leaf reader clients clientAuth 4
 leaf untrusted servers clientAuth 5
+"$crypto_tool" rand -hex 16 > phrase
+"$crypto_tool" pkey -in service.key -aes-256-cbc -passout file:phrase -out locked.key 2> setup.err
+
+if [ -x ./identity ]; then
+  ./identity < phrase > out 2> error
+  test ! -s out && test ! -s error || exit 1
+fi
 
 configuration_error() {
   status=0
@@ -92,6 +100,7 @@ configuration_error() {
   if grep -Eq '(\.key|\.pem|BEGIN |END |Enter pass)' error; then exit 1; fi
 }
 configuration_error service.pem reader.key clients.pem
+configuration_error service.pem locked.key clients.pem
 configuration_error service.pem service.key missing.pem
 configuration_error missing.pem service.key clients.pem
 

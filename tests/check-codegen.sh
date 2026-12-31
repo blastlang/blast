@@ -422,9 +422,15 @@ if grep -Eq 'bl_(open|close)_session|SSL_(accept|read|write)' "$work/server.s"; 
   exit 1
 fi
 ./blast build --emit asm tests/runtime/tls.blast -o "$work/secure.s" > /dev/null
-for symbol in bl_open_session bl_close_session bl_session_io bl_close_peer; do
+for symbol in bl_open_session bl_close_session bl_session_io bl_close_peer bl_tls_context bl_no_prompt; do
   grep -Eq "^_?${symbol}:" "$work/secure.s"
 done
+./blast build --emit asm tests/runtime/identity.blast -o "$work/identity.s" > /dev/null
+grep -Eq '^_?bl_close_identity:' "$work/identity.s"
+if grep -Eq 'bl_http_listen|bl_open_session|SSL_accept' "$work/identity.s"; then
+  printf '%s\n' 'Loading an identity pulled in the HTTP server.' >&2
+  exit 1
+fi
 grep -Eq '^\.comm _?bl_runtime_state,192,(6|64)$' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)

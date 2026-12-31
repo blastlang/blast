@@ -1,0 +1,96 @@
+import "std:internal" {
+  callerFailure, newBuffer, readWord, wordFlag, clearTLSErrors, newIdentity, freeIdentity,
+  serverMethod, setPrompt, noPrompt, verifyClient, tlsOption, ticketCount, useChain, usePrivateKey,
+  checkPrivateKey, trustIssuers, getCertificate, validFrom, validUntil, compareCertificateTime,
+  certificateTime
+}
+
+import "./descriptors" { bl_filename }
+import "./slots" { bl_len, bl_get, bl_put }
+
+const identityLayout = -4
+const tlsFailure = 49
+const requireClient = 3
+const cacheMode = 44
+const minimumProtocol = 123
+const tls13 = 772
+const pem = 1
+
+export func bl_close_identity(value: int): int
+  if readWord(value, 3) === identityLayout
+    freeIdentity(bl_get(value, 0))
+  end
+
+  return 0
+end
+
+// A server must never read a passphrase from the terminal.
+export func bl_no_prompt(out: int, size: int, writing: int, user: int): int
+  return 0
+end
+
+export func bl_identity_path(value: int): int
+  return bl_len(value) === 0 ? 0 : bl_filename(value)
+end
+
+export func bl_current_identity(context: int): int
+  const certificate = getCertificate(context)
+  const now = certificateTime(0)
+
+  if certificate === 0 || now === -1
+    return 0
+  end
+
+  // A malformed timestamp also has a negative comparison result.
+  // Accept only the explicit before and equal results for the start.
+  const starts = compareCertificateTime(validFrom(certificate), now)
+
+  return wordFlag((starts === -1 || starts === 0) &&
+    compareCertificateTime(validUntil(certificate), now) === 1)
+end
+
+export func bl_configure_identity(context: int, chain: int, key: int, issuers: int): int
+  verifyClient(context, requireClient, 0)
+  tlsOption(context, cacheMode, 0, 0)
+
+  return wordFlag(tlsOption(context, minimumProtocol, tls13, 0) === 1 &&
+    ticketCount(context, 0) === 1 &&
+    useChain(context, chain) === 1 &&
+    usePrivateKey(context, key, pem) === 1 &&
+    checkPrivateKey(context) === 1 &&
+    trustIssuers(context, issuers, 0) === 1 &&
+    bl_current_identity(context) === 1)
+end
+
+export func bl_tls_context(certificate: int, privateKey: int, authorities: int): int
+  const chain = bl_identity_path(certificate)
+  const key = bl_identity_path(privateKey)
+  const issuers = bl_identity_path(authorities)
+
+  if chain === 0 || key === 0 || issuers === 0
+    return callerFailure(tlsFailure)
+  end
+
+  clearTLSErrors()
+
+  const context = newIdentity(serverMethod())
+
+  if context !== 0
+    setPrompt(context, noPrompt())
+
+    if bl_configure_identity(context, chain, key, issuers) !== 0
+      const identity = newBuffer(identityLayout, 8)
+
+      bl_put(identity, 0, context)
+      clearTLSErrors()
+
+      return identity
+    end
+
+    freeIdentity(context)
+  end
+
+  clearTLSErrors()
+
+  return callerFailure(tlsFailure)
+end
