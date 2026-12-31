@@ -5,7 +5,6 @@ import "../check/constraints" { opaque, validKey }
 import "../check/defaults" { resolveArguments, resolved }
 import "../check/inference" {
   blockHint,
-  complete,
   dataHint,
   explicit as explicitArguments,
   expected as expectedType,
@@ -13,6 +12,7 @@ import "../check/inference" {
   unsolved,
   withDefaults
 }
+import "../check/interfaces" { finishInference, inferInterfaces }
 import "../check/instances" {
   requireData,
   specialize,
@@ -586,6 +586,7 @@ func callInputs(
 
       inputValue(mut s, trailing, context, direct, exclusive ? "" : dataHint(types[i]))
       infer(types[i], s.result.kind, params, mut solved)
+      inferInterfaces(s.decls, params, mut solved)
 
       const wanted = expectedType(types[i], params, solved)
 
@@ -987,7 +988,7 @@ func functionInputs(
     infer(decl.result, context, params, mut solved)
   end
 
-  complete(t, params, mut solved)
+  finishInference(s.decls, t, params, mut solved)
   specialize(mut s.decls, index, solved, t)
 
   index = findDecl(s.decls, applied(decl.key, solved))
@@ -1145,6 +1146,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
       expression(mut s, 1, hint, dataHint(pattern))
       infer(pattern, s.result.kind, params, mut solved)
+      inferInterfaces(s.decls, params, mut solved)
     end
 
     mut fields.push(pos)
@@ -1160,7 +1162,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   let index = base
 
   if params !== nil
-    complete(t, params, mut solved)
+    finishInference(s.decls, t, params, mut solved)
     specialize(mut s.decls, base, solved, t)
 
     index = findDecl(s.decls, applied(patternDecl.key, solved))
@@ -1351,7 +1353,7 @@ func defaultIndex(mut s: State, t: Token, index: int, hint: text = ""): int
     infer(signature(decl.types, decl.result), payload(hint), params, mut args)
   end
 
-  complete(t, params, mut args)
+  finishInference(s.decls, t, params, mut args)
   specialize(mut s.decls, index, args, t)
 
   return findDecl(s.decls, applied(decl.key, args))

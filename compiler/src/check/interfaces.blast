@@ -1,23 +1,67 @@
 import "../syntax/diagnostics" { Token, complain }
+import "./defaults" { resolveArguments }
+import "./inference" { complete, explicit, infer }
 import "./members" { boundMethod }
-import "./parameters" { Parameters, label, baseName, typeInputs }
+import "./parameters" {
+  Bound,
+  Parameters,
+  arity,
+  baseName,
+  boundLabel,
+  label,
+  substitute,
+  typeInputs
+}
 import "./references" { describe }
 import "./symbols" { Decl, findDecl }
 
-// The body of an unused generic is checked with opaque arguments. Give
-// each argument the declared methods of its bound, even when that bound
-// is defined later in the module. These signatures have no executable body.
+func argumentsFor(decls: Decl[], owner: Decl, bound: Bound): text[]
+  let args = bound.args
+
+  if const params = owner.params
+    explicit(bound.at, bound.at.raw, params, mut args)
+    resolveArguments(decls, bound.at, mut args)
+  else
+    arity(bound.at, bound.at.raw, 0, args.length)
+  end
+
+  return args
+end
+
+// Each copy takes the type of the receiver being checked. Keep the
+// declaration token so a reference inside a generic still navigates to
+// the interface, even when it was imported under a different name.
+func signatureFor(method: Decl, receiver: text, vars: text[], args: text[], name: text): Decl
+  let types = [receiver]
+
+  for i of 1..<method.types.length
+    mut types.push(substitute(method.types[i], vars, args))
+  end
+
+  return method.with(
+    name: name + "." + method.token.raw,
+    key: receiver + "." + method.token.raw,
+    types,
+    result: substitute(method.result, vars, args),
+    params: nil
+  )
+end
+
+// Resolve every interface first, including forward references. The
+// generic body may use exactly these signatures on its opaque parameter.
 export func bindInterfaces(mut decls: Decl[])
   const original = decls.length
 
   for i of 0..<original
     const params = decls[i].params
 
-    if params === nil
+    if params === nil || params.bounds.empty?
       continue
     end
 
-    for bound of params.bounds
+    let normalized = params
+
+    for bound, slot of params.bounds
       const index = findDecl(decls, bound.key)
 
       if index < 0 || index >= original || decls[index].role !== "interface"
@@ -27,28 +71,33 @@ export func bindInterfaces(mut decls: Decl[])
         )
       end
 
+      const owner = decls[index]
       const kind = params.kinds[bound.slot]
+      const args = argumentsFor(decls, owner, bound)
+
+      normalized.bounds[slot].args = args
 
       // Methods inherit the enclosing type's parameters.
       if findDecl(decls, kind) >= 0
         continue
       end
 
-      const owner = decls[index]
+      const name = boundLabel(bound, params.kinds, params.kinds)
 
-      mut decls.push(owner.with(key: kind, primary: false, exposed: false))
+      mut decls.push(owner.with(key: kind, primary: false, exposed: false, params: nil))
 
       for j of 0..<original
         const method = decls[j]
 
-        if method.role === "signature" && method.types[0] === owner.key
-          let inputs = method.types
+        if method.role === "signature" && baseName(method.types[0]) === owner.key
+          const vars = typeInputs(method.types[0])
 
-          mut inputs.setAt(0, kind)
-          mut decls.push(method.with(key: kind + "." + method.token.raw, types: inputs))
+          mut decls.push(signatureFor(method, kind, vars, args, name))
         end
       end
     end
+
+    decls[i].params = normalized
   end
 end
 
@@ -87,26 +136,104 @@ export func methodIssue(decls: Decl[], kind: text, required: Decl): text
   return matches?(actual, required, kind) ? "" : "Found " + describe(actual) + "."
 end
 
-export func requireInterfaces(decls: Decl[], params: Parameters, slot: int, kind: text, at: Token)
+func inferReceiver(decls: Decl[], params: Parameters, slot: int, mut args: text[])
+  const receiver = args[slot]
+
+  for required of decls
+    if required.role !== "signature" || required.types[0] !== params.kinds[slot]
+      continue
+    end
+
+    const index = findDecl(decls, baseName(receiver) + "." + required.token.raw)
+
+    if index < 0
+      continue
+    end
+
+    const method = decls[index]
+
+    if !method.callable? || method.hidden || method.names !== required.names ||
+      method.modes !== required.modes || (method.params?.names.length ?? 0) !== typeInputs(receiver).length
+      continue
+    end
+
+    const actual = boundMethod(method, receiver)
+
+    for j of 1..<required.types.length
+      infer(required.types[j], actual.types[j], params, mut args)
+    end
+
+    infer(required.result, actual.result, params, mut args)
+  end
+end
+
+// Each known receiver can reveal another receiver through either inputs
+// or results. Visit each bound at most once, regardless of declaration
+// order. A cycle with no concrete input leaves its variables unsolved.
+export func inferInterfaces(decls: Decl[], params: Parameters, mut args: text[])
+  if params.bounds.empty? || !args.contains?("")
+    return
+  end
+
+  let seen = params.bounds.map { |bound| false }
+  let changed = true
+
+  while changed && args.contains?("")
+    changed = false
+
+    for bound, i of params.bounds
+      if !seen[i] && args[bound.slot] !== ""
+        inferReceiver(decls, params, bound.slot, mut args)
+
+        seen[i] = true
+        changed = true
+      end
+    end
+  end
+end
+
+export func requireInterfaces(decls: Decl[], params: Parameters, slot: int, args: text[], at: Token)
   for bound of params.bounds
     if bound.slot !== slot
       continue
     end
 
+    const kind = args[slot]
+    const name = boundLabel(bound, params.kinds, args)
+
     for method of decls
-      if method.role !== "signature" || method.types[0] !== bound.key
+      if method.role !== "signature" || method.types[0] !== params.kinds[slot]
         continue
       end
 
-      const reason = methodIssue(decls, kind, method)
+      const required = signatureFor(method, kind, params.kinds, args, name)
+      const reason = methodIssue(decls, kind, required)
 
       if !reason.empty?
         complain(
           at,
-          "BLAST_INTERFACE " + label(kind) + " does not satisfy " + bound.at.raw +
-          ". Expected " + describe(method) + ". " + reason
+          "BLAST_INTERFACE " + label(kind) + " does not satisfy " + name +
+          ". Expected " + describe(required) + ". " + reason
         )
       end
     end
   end
+end
+
+// A misspelled or private method can leave its result parameter open.
+// Report the incompatible receiver before asking for type arguments.
+export func finishInference(decls: Decl[], at: Token, params: Parameters, mut args: text[])
+  if !params.bounds.empty? && args.contains?("")
+    inferInterfaces(decls, params, mut args)
+
+    if args.contains?("")
+      for bound of params.bounds
+        if args[bound.slot] !== ""
+          requireInterfaces(decls, params, bound.slot, args, at)
+        end
+      end
+    end
+  end
+
+  complete(at, params, mut args)
 end

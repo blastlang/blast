@@ -663,11 +663,40 @@ func enumCases(
   end
 end
 
+// Remember the extent of a constraint now and parse its arguments after
+// all parameter names are bound. Defaults still see only earlier names.
+func boundArguments(mut cursor: Cursor): int
+  if peek(cursor) !== "<"
+    return -1
+  end
+
+  const start = cursor.pos
+
+  advance(mut cursor)
+
+  let depth = 1
+
+  while depth > 0
+    if peek(cursor) === "<"
+      depth += 1
+    else if peek(cursor) === ">"
+      depth -= 1
+    end
+
+    advance(mut cursor)
+  end
+
+  return start
+end
+
 func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
   need(mut src.cursor, "<")
 
+  const boundBase = output.bounds.length
+
   let optionalSeen = false
   let mentioned: Token[by text] = []
+  let positions: int[] = []
 
   if peek(src.cursor) === ">"
     complain(token(src.cursor), "BLAST_GENERIC Give each type parameter a name.")
@@ -692,20 +721,25 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
 
       constraint = identifier(src.cursor)
 
-      if !constraintName(constraint)
+      if constraintName(constraint)
+        advance(mut src.cursor)
+      else
         const site = token(src.cursor)
         const key = qualify(src, constraint)
 
-        mut output.bounds.push(Bound(slot: output.names.length, key, at: site))
+        advance(mut src.cursor)
 
         if src.indexed
           mut src.annotations.push(Binding(module: src.file, name: constraint, key, token: site))
         end
 
         constraint = "Interface"
-      end
 
-      advance(mut src.cursor)
+        const position = boundArguments(mut src.cursor)
+
+        mut positions.push(position)
+        mut output.bounds.push(Bound(slot: output.names.length, key, at: site))
+      end
     end
 
     // A default sees the receiver and earlier parameters. Bind this
@@ -760,6 +794,22 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
   end
 
   need(mut src.cursor, ">")
+
+  const finish = src.cursor.pos
+
+  for position, i of positions
+    if position >= 0
+      src.cursor.pos = position
+
+      let args: text[] = []
+
+      readTypeArguments(mut src, mut args)
+
+      output.bounds[boundBase + i].args = args
+    end
+  end
+
+  src.cursor.pos = finish
 end
 
 func reserved(name: text): bool
@@ -883,10 +933,10 @@ func collectOne(
   let params = inherited
 
   if peek(src.cursor) === "<"
-    if required || role === "interface"
+    if required
       complain(
         token(src.cursor),
-        "BLAST_INTERFACE Use a concrete method signature in an interface."
+        "BLAST_INTERFACE Declare type parameters on the interface."
       )
     end
 

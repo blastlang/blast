@@ -58,8 +58,9 @@ export func requireData(decls: Decl[], kind: text, at: Token)
   checkData(decls, kind, at, mut seen)
 end
 
-func constraint(decls: Decl[], params: Parameters, slot: int, kind: text, at: Token)
+func constraint(decls: Decl[], params: Parameters, slot: int, args: text[], at: Token)
   const parameter = params.kinds[slot]
+  const kind = args[slot]
 
   if jsonParameter(parameter)
     requireData(decls, kind, at)
@@ -68,7 +69,7 @@ func constraint(decls: Decl[], params: Parameters, slot: int, kind: text, at: To
   else if keyParameter(parameter)
     requireKey(at, kind)
   else if !params.bounds.empty?
-    requireInterfaces(decls, params, slot, kind, at)
+    requireInterfaces(decls, params, slot, args, at)
   end
 end
 
@@ -107,7 +108,7 @@ func instantiate(
 
   for i in args
     ensure(mut decls, args[i], at, depth + 1)
-    constraint(decls, params, i, args[i], at)
+    constraint(decls, params, i, args, at)
   end
 
   if findDecl(decls, key) >= 0
@@ -215,6 +216,10 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
   if endsWith(base, ">")
     const generic = findDecl(decls, baseName(base))
 
+    if generic >= 0 && decls[generic].role === "interface"
+      complain(at, "BLAST_INTERFACE Use " + label(base) + " as a type constraint.")
+    end
+
     if generic >= 0 && (decls[generic].role === "type" || decls[generic].role === "enum")
       instantiate(mut decls, generic, typeInputs(base), base, at, depth + 1)
 
@@ -288,19 +293,33 @@ end
 export func validateDecls(
   mut decls: Decl[], entry: text = "", memberOffset: int = -1
 )
-  const original = decls.length
-
   resolveDeclarations(mut decls)
   bindInterfaces(mut decls)
+
+  const original = decls.length
 
   for index of 0..<original
     const decl = decls[index]
 
     if const params = decl.params
+      for bound of params.bounds
+        const owner = decls[findDecl(decls, bound.key)]
+
+        if const required = owner.params
+          for i in bound.args
+            validateType(mut decls, bound.args[i], bound.at)
+            constraint(decls, required, i, bound.args, bound.at)
+          end
+        end
+      end
+
       for i in params.defaults
         if const initial = params.defaults[i]
+          let args = params.kinds
+
+          mut args.setAt(i, initial.kind)
           validateType(mut decls, initial.kind, initial.at)
-          constraint(decls, params, i, initial.kind, initial.at)
+          constraint(decls, params, i, args, initial.at)
         end
       end
     end

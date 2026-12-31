@@ -717,6 +717,48 @@ Match the argument names, argument types, result and `mut` markers exactly. Name
 
 See the [interface declarations](../tests/compiler/contract.blast) and [their callers](../tests/compiler/interfaces.blast) for predicate methods, a writable receiver, generic records and a cursor. Compare a [missing method](../tests/ui/interfaces/missing.blast) with a [different return type](../tests/ui/interfaces/result.blast).
 
+### Infer an item type from a method
+
+An interface can relate two types. Here `S` supplies a reader and `T` is the item that its `next()` method can return.
+
+```blast
+interface Source<T>
+  mut func next(): T?
+end
+
+type RangeReader
+  value: int
+
+  mut func next(): int?
+    if this.value === 0
+      return nil
+    end
+
+    this.value -= 1
+
+    return this.value
+  end
+end
+
+func first<T, S: Source<T>>(items: S): T?
+  for item of items
+    return item
+  end
+
+  return nil
+end
+
+const count = first(RangeReader(value: 10))
+
+print(count ?? -1)
+```
+
+This prints `9`. The compiler matches `RangeReader.next(): int?` to `Source<T>.next(): T?`, so `count` has type `int?`. Calling `first` with a text reader gives a `text?`. The same inference works for a method's input, such as `mut func write(item: T)` in a sink.
+
+`<T, S: Source<T>>` and `<S: Source<T>, T>` both let Blast infer `T` from the reader. Explicit type arguments follow the written order. Defaults can only use earlier parameters. A constraint can also mention the parameter it describes. For example, `T: Merge<T>` can require a method that takes and returns the same concrete type. Put type parameters on the interface itself. They can have constraints and defaults, just like record parameters.
+
+The [stream and sink example](../tests/compiler/bound.blast) connects a reader and writer that must agree on their item type. Its [tests](../tests/compiler/method-types.blast) also cover a filter, a table with a generic key, and a method that takes a block.
+
 ### Ordered values
 
 Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.

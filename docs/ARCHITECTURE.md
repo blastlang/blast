@@ -81,6 +81,8 @@ The compiler [specializes a declaration](../compiler/src/check/instances.blast) 
 
 A [method constraint](SYNTAX.md#require-a-method) gives the opaque parameter a copy of each required signature. The [interface checker](../compiler/src/check/interfaces.blast) resolves the complete declaration list first, including forward references. At each specialization it compares the public methods after substituting the receiver's arguments. Both the original signatures and the opaque copies stay out of code generation. The resulting program calls the concrete methods directly.
 
+For a [parameterized interface](SYNTAX.md#infer-an-item-type-from-a-method), the checker substitutes its type arguments into the signature before checking the generic body. As each call argument becomes known, its methods can determine other type parameters. Each known receiver contributes at most once. A wrapper can reveal a cursor and the cursor can reveal its element type, in either declaration order. The final signature check still compares every method, including ones that supplied no type information.
+
 The [constraints](../compiler/src/check/constraints.blast) identify which operations the body may use before specialization. A table pattern such as `V[by K]` infers and substitutes its key and value separately. The key has to satisfy `Key`, which admits `int` and `text`. The [same table sorter](../library/sort.blast) handles both cases. Each concrete instance selects the correct storage and lookup operations.
 
 ### Recursive layouts

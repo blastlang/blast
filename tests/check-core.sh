@@ -251,6 +251,12 @@ done
 for value in true false; do
   grep -Fq '"name":"Part.available?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/method-types.blast > "$work/report"
+for name in 'anyMatching?' 'Minimum.accepts?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
 ./blast test --mutate --json tests/compiler/type-defaults.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"populated?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

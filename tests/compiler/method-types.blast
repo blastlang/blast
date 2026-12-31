@@ -1,0 +1,203 @@
+import "std:perf" { liveObjects, managedBytes }
+
+import "./bound" {
+  Source as Reader, Sink, View, anyMatching?, combine, first, flattened, lookup, route, unwrap, writeLine
+}
+
+type Stream<T>
+  items: T[]
+  index: int = 0
+
+  mut func next(): T?
+    const item = this.items.get(this.index)
+
+    this.index += 1
+
+    return item
+  end
+end
+
+type Bin<T>
+  items: T[]
+
+  mut func write(item: T)
+    mut this.items.push(item)
+  end
+end
+
+type Wrapped<T>
+  value: T
+
+  func get(): T
+    return this.value
+  end
+end
+
+type Minimum
+  threshold: int
+
+  func accepts?(item: int)
+    return item >= this.threshold
+  end
+end
+
+type Note
+  title: text
+  marks: int[]
+
+  func merge(other: Note): Note
+    let marks = this.marks
+
+    for mark of other.marks
+      mut marks.push(mark)
+    end
+
+    return Note(title: this.title + other.title, marks)
+  end
+end
+
+type Index<V, K: Key>
+  items: V[by K]
+
+  func all(): V[by K]
+    return this.items
+  end
+end
+
+type Task<T, D: Sink<T>>
+  target: D
+
+  mut func save(item: T)
+    mut this.target.write(item)
+  end
+end
+
+type Label
+  prefix: text
+
+  func describe<T, S: Reader<T>>(source: S, show: (T) => text): text
+    if const item = first(source)
+      return this.prefix + show(item)
+    end
+
+    return "empty"
+  end
+end
+
+func row<T, S: Reader<T>>(data: S): T?
+  return first(data)
+end
+
+func result<T, R: View<T[]>>(value: R): T[]
+  return value.get()
+end
+
+test "next determines the type of the first item without a result hint" do
+  const empty = first(Stream<int>(items: []))
+  const word = row(Stream(items: ["tea", "coffee"]))
+  const flag = first(Stream(items: [false]))
+  const record = first(Stream(items: [Note(title: "kept", marks: [3, 4])]))
+
+  expect(empty).toEqual(nil)
+  expect(word?.length).toEqual(3)
+  expect(flag).toEqual(false)
+  expect(record?.marks.sum).toEqual(7)
+end
+
+test "a generic method infers its block input from the source" do
+  const name = Label(prefix: "city ")
+
+  expect(name.describe(Stream(items: ["Oslo"])) { |s| s.lowerASCII() }).toEqual("city oslo")
+  expect(name.describe(Stream<int>(items: [])) { |n| text(n) }).toEqual("empty")
+end
+
+test "a generic filter and source agree on their item type" do
+  const rule = Minimum(threshold: 5)
+
+  expect(anyMatching?(Stream(items: [1, 4, 5]), rule)).toEqual(true)
+  expect(anyMatching?(Stream(items: [-1, 0, 4]), rule)).toEqual(false)
+  expect(anyMatching?(Stream<int>(items: []), rule)).toEqual(false)
+end
+
+test "inference follows return values through two method constraints" do
+  const text = unwrap(Wrapped(value: "ok"))
+  const numbers = flattened(Wrapped(value: Stream(items: [5, 6, 7])))
+  const marks = result(Wrapped(value: [3, 1, 2]))
+  const words = Index(items: ["red": 1, "blue": 2])
+  const labels = Index(items: [1: "first", 2: "second"])
+
+  expect(text).toEqual("ok")
+  expect(numbers.sum).toEqual(18)
+  expect(marks.sort).toEqual([1, 2, 3])
+  expect(lookup(words, "red")).toEqual(1)
+  expect(lookup(words, "unknown")).toEqual(nil)
+  expect(lookup(labels, 2)).toEqual("second")
+end
+
+test "self bounds keep both sides and the result the same type" do
+  const a = Note(title: "A", marks: [1])
+  const b = Note(title: "B", marks: [2])
+  const joined = combine(a, b)
+
+  expect(joined.title).toEqual("AB")
+  expect(joined.marks).toEqual([1, 2])
+end
+
+test "a writable destination determines its item type from an input method" do
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<32
+    let target = Bin<text>(items: [])
+    let task = Task(target: Bin<int>(items: []))
+
+    writeLine(mut target, "start")
+    mut task.save(i)
+
+    const count = route(Stream(items: ["here", "now"]), mut target)
+    const old = task
+
+    mut task.save(9)
+    expect(count).toEqual(2)
+    expect(target.items).toEqual(["start", "here", "now"])
+    expect(old.target.items).toEqual([i])
+    expect(task.target.items).toEqual([i, 9])
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+interface Pairing<T>
+  func partner(): T
+end
+
+type North
+  func partner(): South
+    return South()
+  end
+end
+
+type South
+  func partner(): North
+    return North()
+  end
+end
+
+func opposite<L: Pairing<R>, R: Pairing<L>>(value: L): R
+  return value.partner()
+end
+
+func names<R: View<T[]>, T>(reader: R): T[]
+  return reader.get()
+end
+
+test "a concrete argument resolves a cycle and names can appear in either order" do
+  const south = opposite(North())
+  const north = opposite(south)
+  const values = names(Wrapped(value: ["one", "two"]))
+
+  expect(south).toEqual(South())
+  expect(north).toEqual(North())
+  expect(values).toEqual(["one", "two"])
+end
