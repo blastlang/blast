@@ -1,0 +1,138 @@
+import "std:bytes" { fromText, pack }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Note
+  label: text
+  marks: int[]
+end
+
+func join<T>(left: T[], right: T[]): T[]
+  return left + right
+end
+
+func extend<T>(mut items: T[], more: T[])
+  items += more
+end
+
+test "the element type crosses an empty operand in either direction" do
+  const empty: int[] = [] + []
+  const first = [] + [] + [1, 2]
+  const next = first + [] + [3]
+
+  expect(empty.length).toEqual(0)
+  expect(first).toEqual([1, 2])
+  expect(next).toEqual([1, 2, 3])
+  expect(([] + next).sum).toEqual(6)
+  expect((next + []).sum).toEqual(6)
+  expect([1 + 2 * 3] + [8] === [7, 8]).toEqual(true)
+
+  const names: text?[] = [] + [nil] + ["A", nil]
+  const joined = names + [nil, "B"]
+
+  expect(joined).toEqual([nil, "A", nil, nil, "B"])
+end
+
+test "adding a list creates a snapshot even when one side is empty" do
+  let left = [1]
+  let right = [2]
+
+  const empty: int[] = []
+  const before = heapAllocs()
+  const a = left + empty
+  const b = empty + right
+  const c = [] + right
+
+  expect(heapAllocs() - before).toEqual(0)
+
+  const both = join(left, right)
+
+  left[0] = 10
+  right[0] = 20
+
+  expect(a).toEqual([1])
+  expect(b).toEqual([2])
+  expect(c).toEqual([2])
+  expect(both).toEqual([1, 2])
+end
+
+test "self append survives growth and leaves every earlier value intact" do
+  let words = ["a" + text(0), "b" + text(1)]
+
+  words += words
+
+  const first = words
+
+  extend(mut words, words)
+
+  words[0] += "!"
+
+  expect(first).toEqual(["a0", "b1", "a0", "b1"])
+  expect(words).toEqual(["a0!", "b1", "a0", "b1", "a0", "b1", "a0", "b1"])
+end
+
+test "nested writes isolate both the destination and the appended elements" do
+  const owners = liveObjects()
+  const storage = managedBytes()
+
+  32.times do |i|
+    const a = Note(label: "a" + text(i), marks: [1])
+    const b = Note(label: "b" + text(i), marks: [2])
+
+    let books = [[a], [b]]
+
+    const saved = books
+
+    books[0] += books[1]
+    books[0][1].marks += books[0][0].marks
+    books[1] += books[1]
+    books[1][1].label += "!"
+
+    const notes = join(books[0], books[1])
+
+    expect(notes[1].marks).toEqual([2, 1])
+    expect(notes[2].marks).toEqual([2])
+    expect(notes[3].label).toEqual("b" + text(i) + "!")
+    expect(saved).toEqual([[a], [b]])
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(storage)
+end
+
+test "bytes keep zeros, invalid UTF8 and full byte values" do
+  let data = pack([0, 255]) + fromText("é")
+
+  const prefix = data
+
+  data += data
+  data += pack([128, 0])
+
+  expect(prefix).toEqual(pack([0, 255, 195, 169]))
+  expect(data).toEqual(pack([0, 255, 195, 169, 0, 255, 195, 169, 128, 0]))
+end
+
+func missing(): text[]
+  throw "failed read"
+end
+
+test "an error in the right operand leaves a shared destination unchanged" do
+  const owners = liveObjects()
+  const storage = managedBytes()
+
+  32.times do |i|
+    let names = ["Ada" + text(i)]
+
+    const saved = names
+
+    try
+      names += ["temporary" + text(i)] + missing()
+    catch error
+      expect(error.message).toEqual("failed read")
+    end
+
+    expect(names).toEqual(saved)
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(storage)
+end

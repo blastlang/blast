@@ -1,6 +1,6 @@
 import "std:text" { startsWith, endsWith }
 
-import "../check/collections" { checkContainer, element, keyType, tableType }
+import "../check/collections" { checkContainer, concatenate?, element, keyType, tableType }
 import "../check/constraints" { opaque, validKey }
 import "../check/defaults" { resolveArguments, resolved }
 import "../check/inference" {
@@ -324,9 +324,9 @@ func binary(mut s: State, t: Token, left: Value, right: Value)
     end
 
     s.result = value("bool", s.reg)
-  else if op === "+" && left.kind === "text"
+  else if op === "+" && concatenate?(t, left.kind)
     invoke(mut s, "bl_concat", [left.code, right.code])
-    take(mut s, "text", s.reg)
+    take(mut s, left.kind, s.reg)
   else
     requireType(t, left.kind, "int")
     integerOp(mut s, t, left.code, right.code)
@@ -921,6 +921,11 @@ func hintAfter(s: State, hint: text, open: text, stop: int): text
   end
 
   const next = tokens[i].raw
+
+  // A list sum preserves the element type, even for empty operands.
+  if next === "+" && endsWith(payload(hint), "[]")
+    return payload(hint)
+  end
 
   if next === "??"
     return maybe(hint)
@@ -2655,8 +2660,41 @@ end
 
 // Grouping, negation and a read-only function's inputs preserve the
 // opportunity for a single leading write. Later operands are reads.
-func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool)
+func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, level: int = 1)
   const t = token(s.src.cursor)
+
+  if t.raw === "[" && level <= precedence("+") && !s.options.bounded
+    const tokens = s.src.cursor.tokens
+    const start = s.src.cursor.pos
+
+    let i = start
+
+    // Let the first nonempty operand type any leading empty lists.
+    // Reading it once also avoids allocating and dropping empty buffers.
+    while tokens[i].raw === "[" && tokens[i + 1].raw === "]" && tokens[i + 2].raw === "+"
+      i += 3
+    end
+
+    if i > start
+      s.src.cursor.pos = i
+
+      const context = endsWith(payload(hint), "[]") ? payload(hint) : ""
+
+      expression(mut s, precedence("+") + 1, context)
+
+      const right = s.result
+
+      if !endsWith(right.kind, "[]")
+        complain(tokens[i - 1], "BLAST_TYPE Add a list to an empty list.")
+      end
+
+      const copy = snapshot(mut s, right)
+
+      s.result = copy
+
+      return
+    end
+  end
 
   if t.raw === "mut"
     if !direct
@@ -5323,7 +5361,7 @@ func parseExpression(
       need(mut s.src.cursor, ")")
     end
   else
-    prefix(mut s, hint, data, direct, actions)
+    prefix(mut s, hint, data, direct, actions, level)
   end
 
   expressionTail(mut s, start, level, hint, data, calls)
@@ -5354,7 +5392,8 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
       shortCircuit(mut s, op, left)
     else
       const equality = op.raw === "===" || op.raw === "!=="
-      const context = equality ? caseHint(s, "", left.kind) : ""
+      const list = op.raw === "+" && endsWith(left.kind, "[]")
+      const context = list ? left.kind : (equality ? caseHint(s, "", left.kind) : "")
 
       expression(mut s, precedence(op.raw) + 1, context)
       binary(mut s, op, left, s.result)

@@ -3,6 +3,7 @@ import "std:internal" {
   readOctet, writeOctet, copyBytes, clearBytes, newBuffer, reserveWords, retainWord, releaseWord, callerFailure
 }
 
+import "./owners" { bl_adjust_children }
 import "./slots" { bl_data, bl_len, bl_get }
 
 export func bl_zero_words(length: int): int
@@ -41,13 +42,7 @@ export func bl_slice(input: int, first: int, stop: int): int
     copyBytes(bl_data(result), wordAddress(data, first), wordAddress(0, count))
 
     if layout === 1
-      let i = 0
-
-      while i < count
-        retainWord(bl_get(result, i))
-
-        i = nextWord(i)
-      end
+      bl_adjust_children(0, bl_data(result), count, layout, 1)
     end
   end
 
@@ -67,11 +62,31 @@ end
 export func bl_concat(left: int, right: int): int
   const size = bl_len(left)
   const tail = bl_len(right)
-  const result = newBuffer(-1, wordSum(size, tail))
+
+  if size === 0 || tail === 0
+    const whole = size === 0 ? right : left
+
+    retainWord(whole)
+
+    return whole
+  end
+
+  const layout = readWord(left, 3)
+  const length = wordSum(size, tail)
+  const result = newBuffer(layout, length)
   const data = bl_data(result)
 
-  copyBytes(data, bl_data(left), size)
-  copyBytes(wordSum(data, size), bl_data(right), tail)
+  if layout < 0
+    copyBytes(data, bl_data(left), size)
+    copyBytes(wordSum(data, size), bl_data(right), tail)
+  else
+    copyBytes(data, bl_data(left), wordAddress(0, size))
+    copyBytes(wordAddress(data, size), bl_data(right), wordAddress(0, tail))
+
+    if layout === 1
+      bl_adjust_children(0, data, length, layout, 1)
+    end
+  end
 
   return result
 end
@@ -89,9 +104,21 @@ export func bl_append_span(address: int, tail: int, first: int, length: int): in
   const size = bl_len(result)
   const source = same ? data : bl_data(tail)
   const stop = wordSum(size, length)
+  const layout = readWord(result, 3)
 
-  copyBytes(wordSum(data, size), wordSum(source, first), length)
-  writeOctet(data, stop, 0)
+  if layout < 0
+    copyBytes(wordSum(data, size), wordSum(source, first), length)
+    writeOctet(data, stop, 0)
+  else
+    const added = wordAddress(data, size)
+
+    copyBytes(added, wordAddress(source, first), wordAddress(0, length))
+
+    if layout === 1
+      bl_adjust_children(0, added, length, layout, 1)
+    end
+  end
+
   writeWord(result, 1, stop)
 
   return 0

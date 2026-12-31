@@ -236,15 +236,15 @@ For spreadsheets use `readData("book.xlsx")["Sales"][2][1]` to read cell B3. Mis
 ## Binary data
 
 ```blast
-import "std:bytes" { pack }
+import "std:bytes" { fromText, pack }
 
-const packet = pack([0x05, 0x00, 0x42, 0x6c, 0x61, 0x73, 0x74])
+const packet = pack([0x05, 0x00]) + fromText("Blast")
 const count = packet.u16LE(0)
 
 print(packet.slice(2, 2 + count).text())
 ```
 
-Use `readBytes(path)` for any binary format. `packet[i]` returns a byte. `slice(start, stop)` excludes the end. `validUtf8?` checks whether `text()` can decode the bytes. `findByte(value, start)` searches from a byte offset.
+Use `readBytes(path)` for any binary format. Combine two byte sequences with `+` or append a chunk with `+=`. Both preserve every byte, including zeros. `packet[i]` returns a byte. `slice(start, stop)` excludes the end. `validUtf8?` checks whether `text()` can decode the bytes. `findByte(value, start)` searches from a byte offset.
 
 | Width | Little-endian | Big-endian |
 |---|---|---|

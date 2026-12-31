@@ -51,6 +51,8 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 |---|---|
 | `const twice = (n: number) => n * 2` | `const twice = { \|n: int\| n * 2 }` |
 | `values.map(twice)` | `values.map(twice)` |
+| `[...first, ...second]` | `first + second` |
+| `items.push(...more)` | `items += more` |
 | `{ ...task, done: true }` | `task.with(done: true)` |
 | `JSON.parse(raw) as Task` | `parseJSON<Task>(raw)` |
 | `name !== undefined` | `name.present?` |

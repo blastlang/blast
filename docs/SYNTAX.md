@@ -1040,6 +1040,23 @@ Recursive functions and generated JSON writers share the 256-call limit. Use a l
 
 ## Collections and missing values
 
+Use `+` to combine two lists in order. Use `+=` to extend a mutable list. The element types must match. Earlier values keep their contents even when you append a list to itself.
+
+```blast
+const morning = ["Ana", "Lee"]
+const evening = ["Sam"]
+
+let team = morning + evening
+
+const saved = team
+
+team += ["Jo"]
+
+printJSON({saved, team})
+```
+
+This prints `{"saved":["Ana","Lee","Sam"],"team":["Ana","Lee","Sam","Jo"]}`. An empty `[]` takes its type from the other list. Give two empty lists a result type, as in `const ids: int[] = [] + []`. Use `mut team.push(name)` for one item. A table needs an explicit choice about duplicate keys. Use `setAt` to replace a value.
+
 ```blast
 let stock: int[by text] = ["tea": 4, "coffee": 0]
 
