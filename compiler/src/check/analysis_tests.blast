@@ -1,0 +1,146 @@
+import "../project/modules" { Source }
+import "../project/standard" { builtinImport }
+import "../syntax/cursor" { Cursor }
+import "../syntax/lexer" { scan }
+import "./constraints" {
+  constraintName,
+  parameter,
+  jsonParameter,
+  keyParameter,
+  opaque,
+  orderedParameter,
+  validKey
+}
+import "./hints" { Calculation, eligible, note, suggestions }
+import "./parameters" { callable, ordered, signature }
+import "./symbols" { Decl, collect, tagged }
+
+func declarations(source: text): Decl[]
+  const file = "example.blast"
+  const tokens = scan(source, file)
+
+  let src = Source(
+    file,
+    owner: 0,
+    text: source,
+    cursor: Cursor(tokens, pos: 0),
+    bindings: [],
+    annotations: []
+  )
+
+  let decls: Decl[] = []
+
+  collect(mut src, mut decls, true, false)
+
+  return decls
+end
+
+test "a callable signature cannot acquire its parameter's constraint" do
+  for name of ["Key", "Ordered", "JSONData"]
+    const bound = parameter(0, "T", name)
+    const callback = signature([bound], bound)
+
+    expect(constraintName(name)).toEqual(true)
+    expect(constraintName(bound)).toEqual(false)
+    expect(callable(callback)).toEqual(true)
+    expect(callable(bound)).toEqual(false)
+    expect(opaque(callback)).toEqual(false)
+    expect(opaque(bound)).toEqual(true)
+    expect(validKey(callback)).toEqual(false)
+    expect(ordered(callback)).toEqual(false)
+    expect(validKey(bound)).toEqual(name === "Key")
+    expect(ordered(bound)).toEqual(name !== "JSONData")
+    expect(keyParameter(bound)).toEqual(name === "Key")
+    expect(orderedParameter(bound)).toEqual(name === "Ordered")
+    expect(jsonParameter(bound)).toEqual(name === "JSONData")
+  end
+
+  expect(ordered("decimal")).toEqual(true)
+  expect(ordered("bool")).toEqual(false)
+  expect(callable("Lazy<int>")).toEqual(false)
+  expect(builtinImport("std:math", "abs")).toEqual(true)
+  expect(builtinImport("./math", "abs")).toEqual(false)
+end
+
+test "only enum cases carrying fields require a tag and payload" do
+  const rows = declarations("enum Event\n  empty\n  item(id: int)\nend\n")
+  const flags = declarations("enum State\n  idle\n  started\nend\n")
+  const records = declarations("type Ticket\n  id: int\nend\n")
+
+  expect(tagged(rows[0])).toEqual(true)
+  expect(tagged(flags[0])).toEqual(false)
+  expect(tagged(records[0])).toEqual(false)
+end
+
+test "reuse a helper only when its full calculation has no side effects" do
+  const file = "example.blast"
+  const source = "func total(a: int, b: int): int\n  return ((a + b))\nend\n"
+  const tokens = scan(source, file)
+  const fn = declarations(source)[0]
+  const start = fn.start + 3
+
+  expect(fn.simpleReturn).toEqual(true)
+  expect(eligible(fn, tokens)).toEqual(true)
+  expect(eligible(fn.with(name: "Order.total"), tokens)).toEqual(false)
+  expect(eligible(fn.with(finish: fn.start + 201), tokens)).toEqual(false)
+
+  for body of ["return size(a)", "let b = a\n  return b"]
+    const code = "func run(a: int): int\n  " + body + "\nend\n"
+    const decl = declarations(code)[0]
+
+    expect(decl.simpleReturn).toEqual(false)
+    expect(eligible(decl, scan(code, file))).toEqual(false)
+  end
+
+  let found: Calculation[] = []
+
+  note(mut found, fn, tokens, start, start + 3, tokens[start + 1])
+
+  expect(found.length).toEqual(1)
+  expect(found[0].helper).toEqual(true)
+
+  const apart = "func sum(a: int, b: int): int\n  return (a + b) * (a + b)\nend\n"
+  const parts = scan(apart, file)
+  const sum = declarations(apart)[0]
+  const first = sum.start + 2
+
+  note(mut found, sum, parts, first, first + 3, parts[first + 1])
+
+  expect(found[1].helper).toEqual(false)
+
+  const extra = "func rate(a: int, b: int): int\n  return 4 + a * b + 2\nend\n"
+  const factors = scan(extra, file)
+  const rate = declarations(extra)[0]
+  const product = rate.start + 3
+
+  note(mut found, rate, factors, product, product + 3, factors[product + 1])
+
+  expect(found[2].helper).toEqual(false)
+end
+
+func calculation(key: text, first: int, limit: int): Calculation
+  const at = scan("x + y", "pair.blast")[1]
+
+  return Calculation(
+    key,
+    function: "pair",
+    names: ["x", "y"],
+    parameters: ["x", "y"],
+    helper: false,
+    first,
+    limit,
+    where: at
+  )
+end
+
+test "a larger repeated expression suppresses a suggestion only when it covers every occurrence" do
+  const inner = calculation("addition", 1, 4)
+  const second = calculation("addition", 11, 14)
+  const outer = calculation("total", 0, 6)
+  const other = calculation("total", 10, 16)
+
+  expect(suggestions([inner, second], false).length).toEqual(1)
+  expect(suggestions([inner, outer, second, other], false).length).toEqual(1)
+  expect(suggestions([inner, outer, second, other.with(limit: 13)], false).length).toEqual(2)
+  expect(suggestions([inner, outer, second, other.with(key: "price")], false).length).toEqual(1)
+end

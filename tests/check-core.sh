@@ -74,6 +74,12 @@ result=0
 test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
+./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
+for name in builtinImport settledGroup sortingQuery eligible enclosed covers redundant ordered callable tagged nativeType managed simpleReturn reserved; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
+  done
+done
 ./blast test --mutate --json compiler/src/check/constraint_tests.blast > "$work/report"
 for name in constraintName opaque jsonParameter orderedParameter keyParameter validKey; do
   for value in true false; do
