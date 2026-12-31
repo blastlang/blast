@@ -1,0 +1,113 @@
+import "std:internal" {
+  callerFailure, readWord, scratchWords, unsignedQuotient, wordProduct, wordDifference
+}
+
+import "./fractions" { bl_make_fraction }
+import "./wide" { bl_divide_wide }
+
+const scale = 1_000_000_000_000_000_000
+const minimum = -9223372036854775808
+
+// Only the negative range can hold the magnitude 2^63.
+export func bl_narrow(low: int, high: int, negative: int): int
+  if high !== 0 || (low < 0 && (low !== minimum || negative === 0))
+    return callerFailure(2)
+  end
+
+  return negative !== 0 ? wordDifference(0, low) : low
+end
+
+export func bl_save_ratio(
+  n: int, high: int, d: int, top: int, negative: int, decimal: int, destination: int
+): int
+  // The decimal contract is checked on the reduced denominator, even
+  // if the numerator would also be outside the supported range.
+  if decimal !== 0 && (top !== 0 || wordProduct(unsignedQuotient(scale, d), d) !== scale)
+    return callerFailure(16)
+  end
+
+  if top !== 0 || d <= 0
+    return callerFailure(2)
+  end
+
+  return bl_make_fraction(bl_narrow(n, high, negative), d, destination)
+end
+
+export func bl_reduce_wide(
+  n: int, high: int, d: int, top: int, negative: int, decimal: int, destination: int
+): int
+  const work = scratchWords(4)
+
+  let a = n
+  let b = high
+  let c = d
+  let e = top
+
+  while b !== 0 || e !== 0
+    if c === 0 && e === 0
+      break
+    end
+
+    bl_divide_wide(a, b, c, e, work)
+
+    a = c
+    b = e
+    c = readWord(work, 2)
+    e = readWord(work, 3)
+  end
+
+  // Finish in one word as soon as both operands fit.
+  while c !== 0
+    const rest = wordDifference(a, wordProduct(unsignedQuotient(a, c), c))
+
+    a = c
+    c = rest
+  end
+
+  const numerator = bl_divide_wide(n, high, a, b, work)
+  const numeratorHigh = readWord(work, 1)
+  const denominator = bl_divide_wide(d, top, a, b, work)
+  const denominatorHigh = readWord(work, 1)
+
+  return bl_save_ratio(
+    numerator, numeratorHigh, denominator, denominatorHigh, negative, decimal, destination
+  )
+end
+
+export func bl_normalize(
+  n: int, high: int, d: int, top: int, negative: int, decimal: int, destination: int
+): int
+  if d === 0 && top === 0
+    return callerFailure(3)
+  end
+
+  if n === 0 && high === 0
+    return bl_make_fraction(0, 1, destination)
+  end
+
+  if d === 1 && top === 0
+    return bl_make_fraction(bl_narrow(n, high, negative), 1, destination)
+  end
+
+  if high !== 0 || top !== 0
+    return bl_reduce_wide(n, high, d, top, negative, decimal, destination)
+  end
+
+  let a = n
+  let b = d
+
+  while b !== 0
+    const rest = wordDifference(a, wordProduct(unsignedQuotient(a, b), b))
+
+    a = b
+    b = rest
+  end
+
+  if a === 1
+    return bl_save_ratio(n, 0, d, 0, negative, decimal, destination)
+  end
+
+  return bl_save_ratio(
+    unsignedQuotient(n, a), 0, unsignedQuotient(d, a), 0, negative, decimal, destination
+  )
+end

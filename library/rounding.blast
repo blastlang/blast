@@ -1,0 +1,91 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  callerFailure, scratchWords, readWord, wordFlag, wordBelow, nextWord, wordProduct,
+  highProduct, wordSum, previousWord
+}
+
+import "./slots" { bl_get }
+import "./wide" { bl_magnitude, bl_divide_wide, bl_next_digit }
+import "./normalization" { bl_narrow, bl_normalize }
+
+const halfEven = 0
+const halfAway = 1
+const floorMode = 3
+const ceilMode = 4
+
+export func bl_compute_round(
+  left: int, right: int, places: int, mode: int, destination: int
+): int
+  const a = bl_get(left, 0)
+  const b = bl_get(left, 1)
+  const c = bl_get(right, 0)
+  const d = bl_get(right, 1)
+
+  if c === 0
+    return callerFailure(3)
+  end
+
+  if wordBelow(18, places)
+    return callerFailure(2)
+  end
+
+  const negative = wordFlag((a < 0) !== (c < 0))
+  const x = bl_magnitude(a)
+  const y = bl_magnitude(c)
+  const divisor = wordProduct(b, y)
+  const top = highProduct(b, y)
+  const work = scratchWords(4)
+
+  let whole = bl_divide_wide(wordProduct(x, d), highProduct(x, d), divisor, top, work)
+
+  bl_narrow(whole, readWord(work, 1), negative)
+
+  // A signed integer and at most 18 further digits fit in two words.
+  // Stop once the quotient is exact. Further zeros would reduce away.
+  let high = 0
+  let scale = 1
+  let remaining = places
+
+  while remaining > 0 && (readWord(work, 2) !== 0 || readWord(work, 3) !== 0)
+    const digit = bl_next_digit(work, divisor, top)
+
+    high = wordSum(wordProduct(high, 10), highProduct(whole, 10))
+    whole = wordSum(wordProduct(whole, 10), digit)
+    high = wordSum(high, wordFlag(wordBelow(whole, digit)))
+    scale = wordProduct(scale, 10)
+    remaining = previousWord(remaining)
+  end
+
+  const low = readWord(work, 2)
+  const upper = readWord(work, 3)
+
+  if low !== 0 || upper !== 0
+    const twice = wordSum(low, low)
+    const twiceHigh = wordSum(wordSum(upper, upper), wordFlag(wordBelow(twice, low)))
+    const above = wordBelow(top, twiceHigh) || (top === twiceHigh && wordBelow(divisor, twice))
+    const tie = twiceHigh === top && twice === divisor
+
+    if (mode === halfEven && (above || (tie && bitAnd(whole, 1) !== 0))) ||
+      (mode === halfAway && (above || tie)) ||
+      (mode === floorMode && negative !== 0) ||
+      (mode === ceilMode && negative === 0)
+      whole = nextWord(whole)
+
+      if whole === 0
+        high = nextWord(high)
+      end
+    end
+  end
+
+  return bl_normalize(whole, high, scale, 0, negative, 1, destination)
+end
+
+export func bl_round(left: int, right: int, places: int, mode: int): int
+  return bl_compute_round(left, right, places, mode, 0)
+end
+
+export func bl_round_into(
+  left: int, right: int, places: int, mode: int, destination: int
+): int
+  return bl_compute_round(left, right, places, mode, destination)
+end

@@ -1,0 +1,108 @@
+import "std:bits" { bitOr, shiftLeft, shiftRight }
+import "std:internal" {
+  readWord, writeWord, wordBelow, wordFlag, wordProduct, unsignedQuotient,
+  wordSum, wordDifference, nextWord, previousWord
+}
+
+export func bl_magnitude(value: int): int
+  return value < 0 ? wordDifference(0, value) : value
+end
+
+// Divide two unsigned pairs. The output stores the quotient followed
+// by the remainder, low word first in each pair. A zero divisor leaves
+// the input as the remainder. Public operations reject it at the caller.
+export func bl_divide_wide(n: int, high: int, d: int, top: int, output: int): int
+  let low = n
+  let upper = high
+  let whole = 0
+  let extra = 0
+
+  if top === 0 && upper !== 0
+    extra = unsignedQuotient(upper, d)
+    upper = wordDifference(upper, wordProduct(extra, d))
+  end
+
+  if upper === 0 && top === 0
+    whole = unsignedQuotient(low, d)
+    low = wordDifference(low, wordProduct(whole, d))
+  else if d !== 0 || top !== 0
+    // The remaining quotient fits in one word. Line the divisor up
+    // with the dividend, then consume one quotient bit per step.
+    let left = top
+    let right = d
+    let shift = 0
+
+    while left >= 0 && (wordBelow(left, upper) || (left === upper && wordBelow(right, low)))
+      left = bitOr(shiftLeft(left, 1), shiftRight(right, 63))
+      right = shiftLeft(right, 1)
+      shift = nextWord(shift)
+    end
+
+    while true
+      whole = shiftLeft(whole, 1)
+
+      if wordBelow(left, upper) || (upper === left && !wordBelow(low, right))
+        const borrow = wordFlag(wordBelow(low, right))
+
+        upper = wordDifference(wordDifference(upper, left), borrow)
+        low = wordDifference(low, right)
+        whole = nextWord(whole)
+      end
+
+      if shift === 0
+        break
+      end
+
+      right = bitOr(shiftRight(right, 1), shiftLeft(left, 63))
+      left = shiftRight(left, 1)
+      shift = previousWord(shift)
+    end
+  end
+
+  writeWord(output, 0, whole)
+  writeWord(output, 1, extra)
+  writeWord(output, 2, low)
+  writeWord(output, 3, upper)
+
+  return whole
+end
+
+// Advance the remainder from bl_divide_wide by one decimal digit.
+// Each cross product has at most 126 bits. Reducing after each
+// addition keeps even the largest pair of remainders in two words.
+export func bl_next_digit(output: int, divisor: int, high: int): int
+  const low = readWord(output, 2)
+  const top = readWord(output, 3)
+
+  if high === 0 && top === 0 && wordBelow(low, 1844674407370955162)
+    const product = wordProduct(low, 10)
+    const digit = unsignedQuotient(product, divisor)
+
+    writeWord(output, 2, wordDifference(product, wordProduct(digit, divisor)))
+
+    return digit
+  end
+
+  let digit = 0
+  let i = 0
+  let a = 0
+  let b = 0
+
+  while i < 10
+    a = wordSum(a, low)
+    b = wordSum(wordSum(b, top), wordFlag(wordBelow(a, low)))
+
+    if wordBelow(high, b) || (b === high && !wordBelow(a, divisor))
+      b = wordDifference(wordDifference(b, high), wordFlag(wordBelow(a, divisor)))
+      a = wordDifference(a, divisor)
+      digit = nextWord(digit)
+    end
+
+    i = nextWord(i)
+  end
+
+  writeWord(output, 2, a)
+  writeWord(output, 3, b)
+
+  return digit
+end

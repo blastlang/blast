@@ -14,7 +14,7 @@ Start with [motion.blast](../examples/motion.blast). The expression `108.kmh / 1
 | Parse and check | Group operands by precedence and derive `Length` from `Speed / Frequency` | [Expressions](../compiler/src/lower/expressions.blast), [statements](../compiler/src/lower/statements.blast) and [numeric rules](../compiler/src/check/numbers.blast) |
 | Generate | Emit Blast instructions, checked arithmetic and source information for failures | [Emitter](../compiler/src/lower/hosted.blast), [arithmetic](../compiler/src/ir/arithmetic.blast) and [IR helpers](../compiler/src/ir/builder.blast) |
 | Compile and link | Encode the target instructions, write an object and link it with the runtime | [Driver](../bootstrap/driver.sh) |
-| Execute | Calculate the distance, print `0.25 m` and preserve Blast frames on failure | [Runtime](../library/core.blast) and [exact arithmetic](../library/native/numbers.h) |
+| Execute | Calculate the distance, print `0.25 m` and preserve Blast frames on failure | [Runtime](../library/core.blast) and [exact arithmetic](../library/exact.blast) |
 
 The [native compiler](BOOTSTRAP.md) checks the same source language for `check`, `test`, `run` and `build`. Parsing, type checks and lowering share a pass over each function body.
 
@@ -140,6 +140,8 @@ An identity such as `value * 0` can replace the result once the operands have ru
 ### Temporary numbers
 
 A duration, price or other exact number can be a short-lived operand. The [compiler](../compiler/src/ir/temporaries.blast) can place it in the current stack frame if every reader is in the same basic block and no reader can retain it. Returning it, saving it in a collection or passing it to an unknown consumer preserves ordinary ownership.
+
+The [arithmetic runtime](../library/exact.blast) keeps the sign separate from the magnitude, including the magnitude of the minimum integer. Operands with the same denominator can add, subtract or take a remainder directly. Other operations may need [two words](../library/wide.blast) per cross product. [Reduction](../library/normalization.blast) precedes the range check. [Decimal division](../library/rounding.blast) carries the remainder through the requested digits and rounds once. The [boundary tests](../tests/compiler/wide-numbers.blast) distinguish zero divisors, precision loss and overflow.
 
 [Comparing two fractions](../library/fractions.blast) uses both halves of each cross product. Compare the signed upper halves first, then compare the lower halves as unsigned words if the upper halves agree. The [ordering tests](../tests/compiler/fraction-order.blast) cover adjacent ratios near the limits of a signed word. Printing uses integer digits throughout. A denominator that divides 10^18 gives a finite decimal. Other ratios keep both integers.
 

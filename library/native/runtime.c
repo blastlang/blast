@@ -23,7 +23,6 @@
 typedef int64_t Word;
 typedef uint64_t UWord;
 typedef unsigned char Byte;
-typedef __int128 Wide;
 
 _Static_assert(sizeof(void *) == sizeof(Word), "Blast requires a 64-bit host");
 
@@ -65,7 +64,6 @@ extern Word bl_int_text(Word);
 extern Word bl_send(Word, Word, Word);
 
 // Implemented in library/fractions.blast.
-extern Word bl_fraction_into(Word, Word, Word);
 extern Word bl_decimal_text(Word);
 
 // Implemented in library/validation.blast.
@@ -108,7 +106,6 @@ static inline Buffer *buffer(Word value) {
 }
 
 #include "control.h"
-#include "numbers.h"
 #include "floats.h"
 #include "files.h"
 #include "terminal.h"

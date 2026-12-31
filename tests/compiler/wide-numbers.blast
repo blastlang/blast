@@ -1,0 +1,98 @@
+import "std:math" { quotient }
+import "std:perf" { blackBox, heapAllocs, liveObjects, managedBytes }
+
+func failure(run: () => text): text
+  try
+    return run()
+  catch error
+    return error.code
+  end
+end
+
+test "cross products reduce before the magnitude check" do
+  const max = blackBox(9223372036854775807)
+  const min = blackBox(-9223372036854775808)
+  const a = 1.s / 3
+  const b = 1.s / (max - 1)
+
+  expect(text(a + b)).toEqual("1024819115206086201/3074457345618258602 s")
+  expect(text(a - b)).toEqual("3074457345618258601/9223372036854775806 s")
+  expect(a % b).toEqual(0.s)
+  expect(quotient(a, b)).toEqual(3074457345618258602)
+  expect(text(min.s / max % a)).toEqual("-1/9223372036854775807 s")
+  expect(quotient(min.s / max, a)).toEqual(-3)
+  expect(max.s / 2 + max.s / 2).toEqual(max.s)
+  expect(min.s / 2 + min.s / 2).toEqual(min.s)
+  expect(min.s / max - (max - 1).s / max).toEqual(-2.s)
+  expect(text(max.s / 3 - max.s / 2)).toEqual("-9223372036854775807/6 s")
+end
+
+test "adjacent fractions with large denominators distinguish overflow from precision loss" do
+  const max = blackBox(9223372036854775807)
+  const min = blackBox(-9223372036854775808)
+  const a = (max - 1).s / max
+  const b = (max - 2).s / (max - 1)
+
+  expect(quotient(a, b)).toEqual(1)
+  expect(quotient(b, a)).toEqual(0)
+  expect(failure { || text(a + b) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(a - b) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(a % b) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(a / b) }).toEqual("BLAST_INEXACT")
+  expect(failure { || text(min.s / -1) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(min.s + min.s) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(max.s - min.s) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(max.s * max) }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || text(min.s % 0.s) }).toEqual("BLAST_ZERO")
+  expect(failure { || text(quotient(max.s, 0.s)) }).toEqual("BLAST_ZERO")
+end
+
+test "round once at the requested position with no floating point approximation" do
+  const max = blackBox(9223372036854775807)
+  const min = blackBox(-9223372036854775808)
+  const scale = 1_000_000_000_000_000_000
+  const a = max / scale
+  const b = (max - 1) / scale
+  const c = min / scale
+
+  expect(decimal.divide(a, b, places: 18, rounding: "halfEven")).toEqual(1.0)
+  expect(decimal.divide(a, b, places: 18, rounding: "ceil")).toEqual(1.000000000000000001)
+  expect(decimal.divide(b, a, places: 18, rounding: "floor")).toEqual(0.999999999999999999)
+  expect(decimal.divide(c, a, places: 18, rounding: "floor")).toEqual(-1.000000000000000001)
+  expect(decimal.divide(c, a, places: 18, rounding: "towardZero")).toEqual(-1.0)
+  expect(decimal.divide(-5, 2, places: 0, rounding: "halfEven")).toEqual(-2.0)
+  expect(decimal.divide(-5, 2, places: 0, rounding: "halfAwayFromZero")).toEqual(-3.0)
+  expect(decimal.divide(1999, 1000, places: 2, rounding: "halfEven")).toEqual(2.0)
+  expect(decimal.divide(max, 100, places: 18, rounding: "ceil")).toEqual(92233720368547758.07)
+
+  expect(failure { || text(decimal.divide(
+    min,
+    -1,
+    places: 0,
+    rounding: "floor"
+  )) }).toEqual("BLAST_OVERFLOW")
+
+  expect(failure { || text(decimal.divide(
+    a,
+    0,
+    places: 2,
+    rounding: "ceil"
+  )) }).toEqual("BLAST_ZERO")
+end
+
+func exactTwice(n: int): int
+  return quotient((n.s / 3) * 6, 1.s)
+end
+
+test "wide temporary products need no heap result" do
+  const live = liveObjects()
+  const size = managedBytes()
+  const before = heapAllocs()
+  const result = exactTwice(4611686018427387902)
+  const calls = heapAllocs() - before
+
+  expect(result).toEqual(9223372036854775804)
+  expect(calls).toEqual(0)
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end

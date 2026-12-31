@@ -132,6 +132,7 @@ done
 ./blast test tests/compiler/folding.blast
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
+./blast test tests/compiler/wide-numbers.blast
 ./blast test --mutate --json tests/compiler/fraction-order.blast > "$work/fraction-order.json"
 for value in true false; do
   grep -Fq '"name":"before?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/fraction-order.json"

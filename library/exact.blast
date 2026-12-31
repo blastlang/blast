@@ -1,0 +1,127 @@
+import "std:internal" {
+  callerFailure, scratchWords, readWord, highProduct, unsignedQuotient,
+  wordProduct, wordDifference, wordSum, wordFlag, wordBelow
+}
+
+import "./slots" { bl_get }
+import "./wide" { bl_magnitude, bl_divide_wide }
+import "./normalization" { bl_narrow, bl_normalize }
+
+const add = 43
+const subtract = 45
+const multiply = 42
+const divide = 47
+const remainder = 37
+
+export func bl_quotient(left: int, right: int): int
+  const a = bl_get(left, 0)
+  const b = bl_get(left, 1)
+  const c = bl_get(right, 0)
+  const d = bl_get(right, 1)
+
+  if c === 0
+    return callerFailure(3)
+  end
+
+  const x = bl_magnitude(a)
+  const y = bl_magnitude(c)
+  const negative = wordFlag((a < 0) !== (c < 0))
+  const n = wordProduct(x, d)
+  const high = highProduct(x, d)
+  const divisor = wordProduct(b, y)
+  const top = highProduct(b, y)
+
+  if high === 0 && top === 0
+    return bl_narrow(unsignedQuotient(n, divisor), 0, negative)
+  end
+
+  const work = scratchWords(4)
+  const whole = bl_divide_wide(n, high, divisor, top, work)
+
+  return bl_narrow(whole, readWord(work, 1), negative)
+end
+
+export func bl_compute_exact(
+  operation: int, left: int, right: int, decimal: int, destination: int
+): int
+  const a = bl_get(left, 0)
+  const b = bl_get(left, 1)
+  const c = bl_get(right, 0)
+  const d = bl_get(right, 1)
+  const x = bl_magnitude(a)
+  const y = bl_magnitude(c)
+
+  if operation === multiply || operation === divide
+    const factor = operation === multiply ? y : d
+    const divisor = operation === multiply ? d : y
+
+    return bl_normalize(
+      wordProduct(x, factor), highProduct(x, factor),
+      wordProduct(b, divisor), highProduct(b, divisor),
+      wordFlag((a < 0) !== (c < 0)), decimal, destination
+    )
+  end
+
+  // Matching denominators already share a scale. Otherwise the two
+  // unsigned cross products need at most 126 bits each.
+  const common = b === d
+  const p = common ? x : wordProduct(x, d)
+  const ph = common ? 0 : highProduct(x, d)
+  const q = common ? y : wordProduct(b, y)
+  const qh = common ? 0 : highProduct(b, y)
+
+  let negative = wordFlag(a < 0)
+  let low = 0
+  let high = 0
+
+  if operation === remainder
+    if c === 0
+      return callerFailure(3)
+    end
+
+    if ph === 0 && qh === 0
+      low = wordDifference(p, wordProduct(unsignedQuotient(p, q), q))
+    else
+      const work = scratchWords(4)
+
+      bl_divide_wide(p, ph, q, qh, work)
+
+      low = readWord(work, 2)
+      high = readWord(work, 3)
+    end
+  else if operation === add || operation === subtract
+    const rightNegative = wordFlag((c < 0) !== (operation === subtract))
+
+    if negative === rightNegative
+      low = wordSum(p, q)
+      high = wordSum(wordSum(ph, qh), wordFlag(wordBelow(low, p)))
+    else if wordBelow(ph, qh) || (ph === qh && wordBelow(p, q))
+      low = wordDifference(q, p)
+      high = wordDifference(wordDifference(qh, ph), wordFlag(wordBelow(q, p)))
+      negative = rightNegative
+    else
+      low = wordDifference(p, q)
+      high = wordDifference(wordDifference(ph, qh), wordFlag(wordBelow(p, q)))
+    end
+  else
+    return callerFailure(2)
+  end
+
+  if common
+    return bl_normalize(low, high, b, 0, negative, decimal, destination)
+  end
+
+  return bl_normalize(
+    low, high, wordProduct(b, d), highProduct(b, d), negative, decimal, destination
+  )
+end
+
+export func bl_exact(operation: int, left: int, right: int, decimal: int): int
+  return bl_compute_exact(operation, left, right, decimal, 0)
+end
+
+export func bl_exact_into(
+  operation: int, left: int, right: int, decimal: int, destination: int
+): int
+  return bl_compute_exact(operation, left, right, decimal, destination)
+end
