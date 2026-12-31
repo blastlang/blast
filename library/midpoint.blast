@@ -1,0 +1,119 @@
+import "std:bits" { bitAnd, bitOr, shiftRight }
+import "std:internal" {
+  readOctet, readWord, writeWord, scratchWords, wordSum, wordDifference, wordProduct,
+  wordQuotient, nextWord, previousWord
+}
+
+import "./digits" { bl_integer_width, bl_write_integer }
+
+const group = 1_000_000_000
+
+// Expand m * 2^e into decimal digits. For a negative exponent, expand
+// m * 5^-e instead and let the caller shift the decimal point by e.
+// Even the largest midpoint has at most 54 significant bits and needs
+// at most 1075 factors of five. Its 768 digits fit in 86 groups of nine.
+export func bl_dyadic_digits(m: int, e: int, data: int): int
+  const parts = scratchWords(86)
+  const high = wordQuotient(m, group)
+
+  writeWord(parts, 0, wordDifference(m, wordProduct(high, group)))
+  writeWord(parts, 1, high)
+
+  let count = high === 0 ? 1 : 2
+  let power = e < 0 ? wordDifference(0, e) : e
+
+  while power > 0
+    let factor = 1
+
+    if e < 0 && power >= 12
+      factor = 244140625
+      power = wordDifference(power, 12)
+    else if e > 0 && power >= 29
+      factor = 536870912
+      power = wordDifference(power, 29)
+    else
+      while power > 0
+        factor = wordProduct(factor, e < 0 ? 5 : 2)
+        power = previousWord(power)
+      end
+    end
+
+    let i = 0
+    let carry = 0
+
+    while i < count
+      const next = wordSum(wordProduct(readWord(parts, i), factor), carry)
+
+      carry = wordQuotient(next, group)
+
+      writeWord(parts, i, wordDifference(next, wordProduct(carry, group)))
+
+      i = nextWord(i)
+    end
+
+    if carry !== 0
+      writeWord(parts, count, carry)
+
+      count = nextWord(count)
+    end
+  end
+
+  const last = previousWord(count)
+  const first = readWord(parts, last)
+  const width = wordSum(wordProduct(last, 9), bl_integer_width(first))
+
+  let i = 0
+  let stop = width
+
+  while i < last
+    // Adding a leading one pads all nine digits. The next group
+    // overwrites that one, including when the high group is a single digit.
+    bl_write_integer(data, stop, wordSum(group, readWord(parts, i)))
+
+    stop = wordDifference(stop, 9)
+    i = nextWord(i)
+  end
+
+  bl_write_integer(data, stop, first)
+
+  return width
+end
+
+// Compare the whole input with the exact halfway value above the
+// candidate. A very late nonzero digit can still break an exact tie.
+export func bl_midpoint(data: int, start: int, stop: int, order: int, candidate: int): int
+  const biased = shiftRight(candidate, 52)
+  const low = bitAnd(candidate, 0x000fffffffffffff)
+  const digits = biased === 0 ? low : bitOr(low, 0x0010000000000000)
+  const exponent = biased === 0 ? -1075 : wordDifference(biased, 1076)
+  const decimal = scratchWords(96)
+  const width = bl_dyadic_digits(nextWord(wordSum(digits, digits)), exponent, decimal)
+  const limit = previousWord(wordSum(width, exponent < 0 ? exponent : 0))
+
+  if order !== limit
+    return order < limit ? candidate : nextWord(candidate)
+  end
+
+  let i = start
+  let j = 0
+
+  while i < stop || j < width
+    const byte = i < stop ? readOctet(data, i) : 48
+
+    i = nextWord(i)
+
+    if byte === 46
+      continue
+    end
+
+    const other = j < width ? readOctet(decimal, j) : 48
+
+    if byte !== other
+      return byte < other ? candidate : nextWord(candidate)
+    end
+
+    j = nextWord(j)
+  end
+
+  return wordSum(candidate, bitAnd(candidate, 1))
+end

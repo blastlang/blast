@@ -43,66 +43,6 @@ Word bl_float_op(SITE, Word op, Word x, Word y) {
   }
 }
 
-static inline bool decimal_digit(char c) { return c >= '0' && c <= '9'; }
-
-// strtod also accepts whitespace, hex, infinities and NaN. Validate the
-// entire decimal spelling, including embedded NUL and a missing exponent.
-static bool parse_float(Word input, Word *out) {
-  const char *start = TEXT(input), *p = start;
-  bool nonzero = false;
-
-  if (*p == '+' || *p == '-') ++p;
-  if (!decimal_digit(*p)) return false;
-  while (decimal_digit(*p)) nonzero |= *p++ != '0';
-  if (*p == '.') {
-    ++p;
-    if (!decimal_digit(*p)) return false;
-    while (decimal_digit(*p)) nonzero |= *p++ != '0';
-  }
-  if (*p == 'e' || *p == 'E') {
-    ++p;
-    if (*p == '+' || *p == '-') ++p;
-    if (!decimal_digit(*p)) return false;
-    while (decimal_digit(*p)) ++p;
-  }
-  if (p != start + bl_len(input)) return false;
-
-  char *end;
-  double value = strtod(start, &end);
-
-  if (end != p || !isfinite(value) || (value == 0.0 && nonzero)) return false;
-  *out = pack_float(value);
-  return true;
-}
-
-Word bl_text_float(SITE, Word input) {
-  Word result;
-
-  if (!parse_float(input, &result)) FAIL(31);
-  return result;
-}
-
-Word rt_parseFloat(SITE, Word input) {
-  Word bits;
-
-  if (!parse_float(input, &bits)) return 0;
-  Word result = bl_new(0, 1);
-  bl_put(result, 0, bits);
-  return result;
-}
-
-Word bl_decimal_float(SITE, Word x) {
-  // Round once from the exact decimal representation. Converting a large
-  // numerator and denominator separately can change the nearest result.
-  Word text = bl_decimal_text(x);
-  Word result;
-  bool ok = parse_float(text, &result);
-
-  bl_drop(text);
-  if (!ok) FAIL(31);
-  return result;
-}
-
 Word bl_show_float(Word bits) {
   double value = unpack_float(bits);
   char digits[64];

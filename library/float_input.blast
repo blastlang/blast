@@ -1,0 +1,262 @@
+import "std:bits" {
+  bitAnd, bitOr, bitXor, leadingZeros, shiftLeft, shiftRight, floatBits, floatFromBits
+}
+import "std:internal" {
+  callerFailure, readOctet, newBuffer, highProduct,
+  wordBelow, wordFlag, wordSum, wordDifference, wordProduct, nextWord, previousWord
+}
+
+import "./slots" { bl_data, bl_get, bl_len, bl_put }
+import "./midpoint" { bl_midpoint }
+import "./powers" { bl_binary_exponent, bl_power_high }
+import "./wide" { bl_magnitude }
+
+const invalid = 0x7ff0000000000000
+const sign = -9223372036854775808
+
+// The high product is a lower bound. The multiplier loses less than
+// three units, the product less than one. If the input has more than
+// 19 significant digits, the omitted tail contributes less than 16
+// units because its 19-digit prefix needs at most four leading zeros.
+export func bl_rounded_bits(
+  data: int, start: int, stop: int, coefficient: int, power: int, order: int
+): int
+  const zeros = leadingZeros(coefficient)
+  const normalized = shiftLeft(coefficient, zeros)
+  const high = highProduct(normalized, bl_power_high(power))
+  const top = high < 0 ? 63 : 62
+  const scale = wordDifference(nextWord(bl_binary_exponent(power)), zeros)
+  const exponent = wordSum(scale, top)
+
+  if exponent > 1023 || scale < -1138
+    return invalid
+  end
+
+  // Below the first subnormal the halfway bit can be the top bit of
+  // the entire word. A nonzero input that rounds to zero is invalid.
+  if scale === -1138
+    if high < 0 && high !== sign
+      return 1
+    end
+
+    if high !== sign && high < 9223372036854775788
+      return invalid
+    end
+
+    return bl_midpoint(data, start, stop, order, 0)
+  end
+
+  const normal = exponent >= -1022
+  const drop = normal ? wordDifference(top, 52) : wordDifference(-1074, scale)
+  const base = normal ? shiftLeft(wordSum(exponent, 1022), 52) : 0
+  const candidate = wordSum(base, shiftRight(high, drop))
+  const halfway = shiftLeft(1, previousWord(drop))
+  const tail = bitAnd(high, previousWord(shiftLeft(1, drop)))
+
+  if tail > halfway
+    return nextWord(candidate)
+  end
+
+  // More than four leading zeros rules out a discarded decimal tail.
+  const margin = zeros > 4 ? 4 : 20
+
+  if wordDifference(halfway, tail) > margin
+    return candidate
+  end
+
+  return bl_midpoint(data, start, stop, order, candidate)
+end
+
+// Accept a complete decimal spelling. A decimal point needs digits
+// on both sides and an exponent needs digits after its optional sign.
+export func bl_scan_float(input: int): int
+  const data = bl_data(input)
+  const length = bl_len(input)
+
+  if length === 0
+    return invalid
+  end
+
+  const initial = readOctet(data, 0)
+  const start = initial === 43 || initial === 45 ? 1 : 0
+
+  let i = start
+  let point = -1
+  let first = -1
+  let coefficient = 0
+  let digits = 0
+
+  while i < length
+    const byte = readOctet(data, i)
+    const digit = bitXor(byte, 48)
+
+    if digit <= 9
+      if first < 0 && digit !== 0
+        first = i
+      end
+
+      if first >= 0 && digits < 19
+        coefficient = wordSum(wordProduct(coefficient, 10), digit)
+        digits = nextWord(digits)
+      end
+    else if byte === 46 && point < 0 && i !== start
+      point = i
+    else
+      break
+    end
+
+    i = nextWord(i)
+  end
+
+  if i === start || point === previousWord(i)
+    return invalid
+  end
+
+  const stop = i
+
+  let exponent = 0
+
+  if i < length
+    const marker = readOctet(data, i)
+
+    i = nextWord(i)
+
+    if (marker !== 69 && marker !== 101) || i === length
+      return invalid
+    end
+
+    const direction = readOctet(data, i)
+
+    if direction === 45 || direction === 43
+      i = nextWord(i)
+
+      if i === length
+        return invalid
+      end
+    end
+
+    while i < length
+      const digit = bitXor(readOctet(data, i), 48)
+
+      if digit > 9
+        return invalid
+      end
+
+      // Saturate only after the exponent exceeds the length of any
+      // possible coefficient. Keep checking all remaining bytes.
+      if exponent >= 200_000_000_000_000_000
+        exponent = 2_000_000_000_000_000_000
+      else
+        exponent = wordSum(wordProduct(exponent, 10), digit)
+      end
+
+      i = nextWord(i)
+    end
+
+    if direction === 45
+      exponent = wordDifference(0, exponent)
+    end
+  end
+
+  if first < 0
+    return 0
+  end
+
+  const endWhole = point < 0 ? stop : point
+  const places = wordDifference(endWhole, first)
+  const order = wordSum(exponent, places < 0 ? places : previousWord(places))
+
+  if order < -324 || order > 308
+    return invalid
+  end
+
+  const power = wordDifference(nextWord(order), digits)
+  const magnitude = bl_rounded_bits(data, first, stop, coefficient, power, order)
+
+  if magnitude === 0 || magnitude >= invalid
+    return invalid
+  end
+
+  return initial === 45 ? bitOr(magnitude, sign) : magnitude
+end
+
+export func bl_text_float(input: int): int
+  const bits = bl_scan_float(input)
+
+  return bits === invalid ? callerFailure(31) : bits
+end
+
+export func rt_parseFloat(input: int): int
+  const bits = bl_scan_float(input)
+
+  if bits === invalid
+    return 0
+  end
+
+  const result = newBuffer(0, 1)
+
+  bl_put(result, 0, bits)
+
+  return result
+end
+
+// Divide two normalized significands. When both fit in 53 bits the
+// hardware quotient is already exact to the requested precision.
+export func bl_decimal_float(input: int): int
+  const numerator = bl_get(input, 0)
+
+  if numerator === 0
+    return 0
+  end
+
+  const magnitude = bl_magnitude(numerator)
+  const denominator = bl_get(input, 1)
+  const left = leadingZeros(magnitude)
+  const right = leadingZeros(denominator)
+  const a = shiftLeft(magnitude, left)
+  const b = shiftLeft(denominator, right)
+  const bias = 0x3fe0000000000000
+  const x = floatFromBits(wordSum(bias, shiftRight(a, 11)))
+  const y = floatFromBits(wordSum(bias, shiftRight(b, 11)))
+  const estimate = floatBits(x / y)
+  const delta = wordDifference(right, left)
+  const negative = bitAnd(numerator, sign)
+
+  if bitAnd(bitOr(a, b), 2047) === 0
+    return bitOr(negative, wordSum(estimate, shiftLeft(delta, 52)))
+  end
+
+  // Wider values need the original low bits. Subtract the estimated
+  // product in two words, restore 0 <= remainder < divisor and use
+  // that exact remainder to resolve ties, including a carry into 1.0.
+  const extra = wordFlag(wordBelow(a, b))
+  const exponent = wordDifference(delta, extra)
+  const low = shiftLeft(a, wordSum(52, extra))
+  const high = shiftRight(a, wordDifference(12, extra))
+  const guess = wordDifference(estimate, shiftLeft(wordDifference(1022, extra), 52))
+  const product = wordProduct(guess, b)
+  const borrow = wordFlag(wordBelow(low, product))
+
+  let whole = guess
+  let remainder = wordDifference(low, product)
+  let top = wordDifference(wordDifference(high, highProduct(guess, b)), borrow)
+
+  while top < 0
+    whole = previousWord(whole)
+    remainder = wordSum(remainder, b)
+    top = wordSum(top, wordFlag(wordBelow(remainder, b)))
+  end
+
+  while top > 0 || !wordBelow(remainder, b)
+    whole = nextWord(whole)
+    top = wordDifference(top, wordFlag(wordBelow(remainder, b)))
+    remainder = wordDifference(remainder, b)
+  end
+
+  const distance = wordDifference(b, remainder)
+  const up = wordBelow(distance, remainder) || (distance === remainder && bitAnd(whole, 1) === 1)
+  const base = shiftLeft(wordSum(exponent, 1022), 52)
+  const bits = wordSum(base, wordSum(whole, wordFlag(up)))
+
+  return bitOr(negative, bits)
+end

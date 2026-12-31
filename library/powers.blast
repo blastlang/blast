@@ -1,0 +1,60 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight }
+import "std:internal" { wordSum, wordDifference, wordProduct, highProduct }
+
+// Store the leading 64 bits of 10^p, rounded down, as a signed word.
+// The first list steps from -352 through 336 in sixteens. The remaining
+// factor is one of 10^0 through 10^15 and fits exactly.
+const powers = [
+  -3_656_182_843_304_620_163, -2_025_922_448_585_811_785, -215_969_822_234_494_768,
+  -8_326_631_408_344_020_699, -7_211_161_980_820_077_193, -5_972_742_139_117_552_794,
+  -4_597_819_916_706_768_583, -3_071_349_608_317_525_546, -1_376_627_125_537_124_675,
+  -8_970_925_639_256_982_432, -7_926_472_270_612_804_602, -6_766_896_092_596_731_857,
+  -5_479_507_920_956_448_621, -4_050_219_931_171_323_192, -2_463_391_496_091_671_392,
+  -701_658_031_336_336_515, -8_596_242_524_610_931_813, -7_510_490_449_794_491_995,
+  -6_305_063_497_298_744_923, -4_966_770_740_134_231_719, -3_480_967_307_441_105_734,
+  -1_831_394_126_398_103_205, -9_223_372_036_854_775_808, -8_206_744_073_709_551_616,
+  -7_078_060_301_547_948_643, -5_824_969_590_173_362_730, -4_433_759_430_461_380_907,
+  -2_889_205_879_056_697_349, -1_174_406_963_520_662_366, -8_858_670_899_299_929_442,
+  -7_801_844_473_689_174_817, -6_628_531_442_943_809_817, -5_325_892_301_117_581_398,
+  -3_879_672_333_084_147_821, -2_274_045_625_900_771_990, -491_441_886_632_713_915,
+  -8_479_549_122_611_984_081, -7_380_934_748_073_420_955, -6_161_227_774_276_542_835,
+  -4_807_081_008_671_376_254, -3_303_676_090_774_835_316, -1_634_561_335_591_402_499,
+  -9_114_107_888_677_362_827, -8_085_436_500_636_932_890
+]
+
+const factors = [
+  -9_223_372_036_854_775_808, -6_917_529_027_641_081_856, -4_035_225_266_123_964_416,
+  -432_345_564_227_567_616, -7_187_745_005_283_311_616, -4_372_995_238_176_751_616,
+  -854_558_029_293_551_616, -7_451_627_795_949_551_616, -4_702_848_726_509_551_616,
+  -1_266_874_889_709_551_616, -7_709_325_833_709_551_616, -5_024_971_273_709_551_616,
+  -1_669_528_073_709_551_616, -7_960_984_073_709_551_616, -5_339_544_073_709_551_616,
+  -2_062_744_073_709_551_616
+]
+
+// The fixed ratio gives floor(p * log2(10)) over the entire table.
+// Bias the product before shifting to round negative powers down.
+export func bl_binary_exponent(power: int): int
+  const product = wordProduct(power, 217706)
+
+  return wordDifference(shiftRight(wordSum(product, 134217728), 16), 2048)
+end
+
+// Each input has its leading bit set. After normalization the result
+// is below or equal to the exact multiplier by less than three units.
+export func bl_power_high(power: int): int
+  const first = powers[shiftRight(wordSum(power, 352), 4)]
+  const index = bitAnd(power, 15)
+
+  if index === 0
+    return first
+  end
+
+  const last = factors[index]
+  const high = highProduct(first, last)
+
+  if high < 0
+    return high
+  end
+
+  return bitOr(shiftLeft(high, 1), shiftRight(wordProduct(first, last), 63))
+end

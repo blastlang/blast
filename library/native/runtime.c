@@ -63,9 +63,6 @@ extern Word bl_int_text(Word);
 // Implemented in library/output.blast.
 extern Word bl_send(Word, Word, Word);
 
-// Implemented in library/fractions.blast.
-extern Word bl_decimal_text(Word);
-
 // Implemented in library/validation.blast.
 extern Word bl_valid_utf8(Word, Word);
 extern Word rt_validUtf8(SITE, Word);

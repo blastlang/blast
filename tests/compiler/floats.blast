@@ -1,8 +1,10 @@
-import "std:bits" { floatBits, floatFromBits }
+import "std:bits" { floatBits, floatFromBits, shiftLeft }
 import "std:bytes" { pack }
+import "std:perf" { blackBox, heapAllocs }
+import "std:text" { byteAt }
 import "std:math" {
   atan2, ceil, cos, exp, floor, hypot, log, log2, log10, parseFloat, pow,
-  round, sin, sqrt, tan, trunc
+  quotient, round, sin, sqrt, tan, trunc
 }
 
 type Point
@@ -119,6 +121,101 @@ test "text conversions distinguish an invalid value from zero" do
   expect(parseFloat("+3.125e-1")).toEqual(0.3125f)
   expect(float("5e-324")).toEqual(5e-324f)
   expect(float("0012.5")).toEqual(12.5f)
+end
+
+test "ties between adjacent floats choose the even significand" do
+  const lower = "1.00000000000000011102230246251565404236316680908203125"
+  const upper = "1.00000000000000033306690738754696212708950042724609375"
+  const more = "0".repeat(4096)
+
+  expect(floatBits(float(lower))).toEqual(0x3ff0000000000000)
+  expect(floatBits(float(upper))).toEqual(0x3ff0000000000002)
+  expect(floatBits(float(lower + more))).toEqual(0x3ff0000000000000)
+  expect(floatBits(float(lower + more + "1"))).toEqual(0x3ff0000000000001)
+  expect(floatBits(float("1.00000000000000033306690738754696212708950042724609374"))).toEqual(0x3ff0000000000001)
+  expect(float("-" + upper)).toEqual(-floatFromBits(0x3ff0000000000002))
+  expect(float("0." + more + "1E+4097")).toEqual(1f)
+  expect(float("1" + more + ".0e-4096")).toEqual(1f)
+  expect(parseFloat("1e" + more + "9x")).toEqual(nil)
+end
+
+// Generate exact decimal strings one digit at a time. This check uses
+// no floating arithmetic, cached multipliers or float formatting.
+func multiplyDigits(value: text, factor: int): text
+  let digits = (0..<value.byteLength).map { |i| byteAt(value, i) }
+  let carry = 0
+  let i = digits.length
+
+  while i > 0
+    i -= 1
+
+    const product = (digits[i] - 48) * factor + carry
+
+    digits[i] = 48 + product % 10
+    carry = quotient(product, 10)
+  end
+
+  const result = pack(digits).text()
+
+  return carry === 0 ? result : text(carry) + result
+end
+
+func roundedPair(digits: text, scale: int): int[]
+  const exact = digits + "e" + text(scale)
+  const above = digits + "1e" + text(scale - 1)
+
+  return [floatBits(float(exact)), floatBits(float(above))]
+end
+
+test "every normal exponent rounds an exact midpoint and the next decimal digit" do
+  // (2^53 + 1) * 2^k lies halfway between 2^(53+k) and its successor.
+  let digits = "9007199254740993"
+
+  for k of 0..970
+    const lower = shiftLeft(1076 + k, 52)
+
+    expect(roundedPair(digits, 0)).toEqual([lower, lower + 1])
+
+    digits = multiplyDigits(digits, 2)
+  end
+
+  digits = "9007199254740993"
+
+  for k of 1..1075
+    digits = multiplyDigits(digits, 5)
+
+    const lower = shiftLeft(1076 - k, 52)
+
+    expect(roundedPair(digits, -k)).toEqual([lower, lower + 1])
+  end
+end
+
+test "rounding crosses the normal, subnormal and finite boundaries" do
+  expect(parseFloat("2.4703282292062327e-324")).toEqual(nil)
+  expect(floatBits(float("2.4703282292062328e-324"))).toEqual(1)
+  expect(floatBits(float("2.2250738585072011e-308"))).toEqual(0x000fffffffffffff)
+  expect(floatBits(float("2.2250738585072012e-308"))).toEqual(0x0010000000000000)
+  expect(floatBits(float("1.7976931348623158e308"))).toEqual(0x7fefffffffffffff)
+  expect(parseFloat("1.7976931348623159e308")).toEqual(nil)
+  expect(parseFloat("-1e-" + "9".repeat(512))).toEqual(nil)
+  expect(parseFloat("0e" + "9".repeat(512))).toEqual(0f)
+end
+
+test "decimals round once even when the numerator is too large for a float" do
+  const large = blackBox(9007199254740993)
+  const price = large * 0.01
+  const before = heapAllocs()
+  const bits = floatBits(float(price))
+  const count = heapAllocs() - before
+
+  // Rounding the numerator first gives a result one unit lower.
+  expect(bits).toEqual(0x42d47ae147ae147c)
+  expect(count).toEqual(0)
+  expect(floatBits(float(9007199254740993.0))).toEqual(0x4340000000000000)
+  expect(floatBits(float(9007199254740995.0))).toEqual(0x4340000000000002)
+  expect(float(0.999999999999999999)).toEqual(1f)
+  expect(float(1.000000000000000001)).toEqual(1f)
+  expect(floatBits(float(-9.223372036854775808))).toEqual(-0x3fdd8da22e2dbc54)
 end
 
 test "invalid arithmetic and inexact integer conversions are catchable" do
