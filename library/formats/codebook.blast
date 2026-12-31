@@ -1,0 +1,234 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight, reverseBits }
+import "std:internal" { clearBytes, scratchWords, readWord, writeWord, wordAddress }
+
+// Canonical codes are consecutive within each width. Store the width
+// in four low bits and the wire order of the code immediately above it.
+export func bl_set_codes(codes: int, size: int): int
+  const ranks = scratchWords(16)
+
+  clearBytes(ranks, 128)
+
+  let i = 0
+
+  while i < size
+    const width = readWord(codes, i)
+
+    if width > 0
+      writeWord(ranks, width, readWord(ranks, width) + 1)
+    end
+
+    i += 1
+  end
+
+  let next = 0
+
+  i = 1
+
+  while i <= 15
+    const count = readWord(ranks, i)
+
+    writeWord(ranks, i, next)
+
+    next = (next + count) * 2
+    i += 1
+  end
+
+  i = 0
+
+  while i < size
+    const width = readWord(codes, i)
+
+    if width > 0
+      const ordinal = readWord(ranks, width)
+      const bits = shiftRight(reverseBits(ordinal), 64 - width)
+
+      writeWord(ranks, width, ordinal + 1)
+      writeWord(codes, i, bitOr(shiftLeft(bits, 4), width))
+    end
+
+    i += 1
+  end
+
+  return 0
+end
+
+export func bl_make_fixed(codes: int): int
+  let i = 0
+
+  while i < 288
+    const width = i < 144 ? 8 : (i < 256 ? 9 : (i < 280 ? 7 : 8))
+
+    writeWord(codes, i, width)
+
+    i += 1
+  end
+
+  while i < 320
+    writeWord(codes, i, 5)
+
+    i += 1
+  end
+
+  bl_set_codes(codes, 288)
+
+  return bl_set_codes(wordAddress(codes, 288), 32)
+end
+
+// Order by weight and then by node number for reproducible ties.
+export func bl_push_weight(heap: int, size: int, value: int): int
+  let at = size
+
+  while at > 0
+    const parent = shiftRight(at - 1, 1)
+    const above = readWord(heap, parent)
+
+    if above <= value
+      break
+    end
+
+    writeWord(heap, at, above)
+
+    at = parent
+  end
+
+  writeWord(heap, at, value)
+
+  return size + 1
+end
+
+export func bl_take_weight(heap: int, size: int): int
+  const first = readWord(heap, 0)
+  const last = size - 1
+  const value = readWord(heap, last)
+
+  let at = 0
+
+  while 2 * at + 1 < last
+    let child = 2 * at + 1
+
+    if child + 1 < last && readWord(heap, child + 1) < readWord(heap, child)
+      child += 1
+    end
+
+    const below = readWord(heap, child)
+
+    if value <= below
+      break
+    end
+
+    writeWord(heap, at, below)
+
+    at = child
+  end
+
+  writeWord(heap, at, value)
+
+  return first
+end
+
+// A tree of at most 288 leaves fits in 576 nodes. Parents always have
+// higher numbers, so one backwards pass gives every code length.
+// If a tree is too deep, halve positive weights rounding up and retry.
+// Equal weights need at most nine bits (five for the header alphabet).
+export func bl_make_codes(frequency: int, size: int, codes: int, limit: int, heap: int): int
+  const parents = wordAddress(heap, 288)
+
+  clearBytes(codes, size * 8)
+
+  let scale = 0
+
+  while true
+    let count = 0
+    let last = 0
+    let i = 0
+
+    while i < size
+      const used = readWord(frequency, i)
+
+      if used > 0
+        const weight = shiftRight(used - 1, scale) + 1
+
+        count = bl_push_weight(heap, count, shiftLeft(weight, 10) + i)
+        last = i
+      end
+
+      i += 1
+    end
+
+    if count < 2
+      writeWord(codes, last, 1)
+
+      // A code-length tree must be complete, even for one used width.
+      if limit === 7
+        const other = last === 0 ? 1 : 0
+
+        writeWord(codes, other, 1)
+        bl_set_codes(codes, size)
+
+        if other > last
+          last = other
+        end
+      end
+
+      return last + 1
+    end
+
+    let node = size
+
+    while count > 1
+      const a = bl_take_weight(heap, count)
+      const b = bl_take_weight(heap, count - 1)
+      const weight = bitAnd(a, -1024) + bitAnd(b, -1024)
+
+      writeWord(parents, bitAnd(a, 1023), node)
+      writeWord(parents, bitAnd(b, 1023), node)
+
+      count = bl_push_weight(heap, count - 2, weight + node)
+      node += 1
+    end
+
+    writeWord(parents, node - 1, 0)
+
+    let widest = 0
+
+    i = node - 1
+
+    while i > 0
+      i -= 1
+
+      if i >= size || readWord(frequency, i) > 0
+        const width = readWord(parents, readWord(parents, i)) + 1
+
+        writeWord(parents, i, width)
+
+        if i < size
+          writeWord(codes, i, width)
+
+          if width > widest
+            widest = width
+          end
+        end
+      end
+    end
+
+    if widest <= limit
+      bl_set_codes(codes, size)
+
+      return last + 1
+    end
+
+    scale += 1
+  end
+end
+
+export func bl_tree_bits(frequency: int, codes: int, size: int): int
+  let total = 0
+  let i = 0
+
+  while i < size
+    total += readWord(frequency, i) * bitAnd(readWord(codes, i), 15)
+    i += 1
+  end
+
+  return total
+end

@@ -1,5 +1,5 @@
 import "std:bytes" { pack, joinBytes, fromText }
-import "std:compression" { Compression, decompress }
+import "std:compression" { Compression, compress, decompress }
 import "std:perf" { liveObjects, managedBytes }
 
 // Reference streams produced outside Blast exercise each block type.
@@ -105,4 +105,102 @@ test "failed expansions discard their partial output" do
 
   expect(liveObjects()).toEqual(live)
   expect(managedBytes()).toEqual(used)
+end
+
+test "fixed blocks and wrapper bytes match independent reference streams" do
+  const word = fromText("hello")
+
+  expect(compress(fromText(""), .deflate)).toEqual(pack([3, 0]))
+  expect(compress(word, .deflate)).toEqual(pack([203, 72, 205, 201, 201, 7, 0]))
+
+  expect(compress(word, .zlib)).toEqual(pack([
+    120,
+    156,
+    203,
+    72,
+    205,
+    201,
+    201,
+    7,
+    0,
+    6,
+    44,
+    2,
+    21
+  ]))
+
+  expect(compress(fromText("Hello"))).toEqual(hello())
+end
+
+test "a uniform distribution of distinct bytes selects a stored block" do
+  let values: int[] = []
+
+  for i of 0..<256
+    mut values.push(i)
+  end
+
+  const data = pack(values)
+  const stored = joinBytes([pack([1, 0, 1, 255, 254]), data])
+
+  expect(compress(data, .deflate)).toEqual(stored)
+end
+
+test "a local code table keeps short periods compact over multiple blocks" do
+  const data = fromText("abc".repeat(62_342))
+  const encoded = compress(data, .deflate)
+
+  expect(encoded[0] % 8).toEqual(4)
+  expect(encoded.length < 300).toEqual(true)
+  expect(decompress(encoded, .deflate, data.length)).toEqual(data)
+end
+
+test "the last byte of the history window is still searchable" do
+  let values: int[] = []
+
+  for i of 0..<256
+    mut values.push(i)
+  end
+
+  const prefix = pack(values)
+  const padding = fromText("x".repeat(32_768 - prefix.length))
+  const near = joinBytes([prefix, padding, prefix])
+  const far = joinBytes([prefix, padding, fromText("x"), prefix])
+  const included = compress(near, .deflate)
+  const excluded = compress(far, .deflate)
+
+  expect(included.length + 172 < excluded.length).toEqual(true)
+  expect(decompress(included, .deflate)).toEqual(near)
+  expect(decompress(excluded, .deflate)).toEqual(far)
+end
+
+test "block boundaries preserve partial bytes and checksums" do
+  const block = fromText("a🚀b\u0000".repeat(10_000))
+  const first = block.slice(0, 32_768)
+
+  for n of [0, 1, 2, 3, 257, 258, 259, 32_767, 32_768, 32_769, 65_534, 65_535, 65_536]
+    const input = joinBytes([block.slice(0, n), first, fromText("end")])
+
+    for format of [Compression.deflate, .zlib, .gzip]
+      const data = compress(input, format)
+
+      expect(decompress(data, format, input.length)).toEqual(input)
+      expect(compress(input, format)).toEqual(data)
+    end
+  end
+end
+
+test "separate encoders can run concurrently and produce identical members" do
+  let items: bytes[] = []
+
+  for i of 0..<24
+    mut items.push(fromText("Hello"))
+  end
+
+  parallel for mut item of items
+    item = compress(item)
+  end
+
+  for entry of items
+    expect(entry).toEqual(hello())
+  end
 end

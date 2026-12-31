@@ -261,18 +261,20 @@ Reads check bounds, including unaligned offsets. Non-finite bit patterns fail. `
 ## Compressed data
 
 ```blast
-import "std:bytes" { pack }
-import "std:compression" { decompress }
+import "std:bytes" { fromText }
+import "std:compression" { compress, decompress }
 
-const data = pack([120, 156, 203, 72, 205, 201, 201, 7, 0, 6, 44, 2, 21])
-const message = decompress(data, .zlib, limit: 1024)
+const data = compress(fromText("hello"))
+const message = decompress(data, limit: 1024)
 
 print(message.text())
 ```
 
-This prints `hello`. Use `decompress(readBytes(path))` for [gzip](https://www.rfc-editor.org/rfc/rfc1952.html). The second argument accepts `.gzip`, [`.zlib`](https://www.rfc-editor.org/rfc/rfc1950.html) or raw [`.deflate`](https://www.rfc-editor.org/rfc/rfc1951.html). The result is always `bytes`. Call `.text()` only when you expect UTF-8.
+This prints `hello`. Both functions default to [gzip](https://www.rfc-editor.org/rfc/rfc1952.html). The second argument accepts `.gzip`, [`.zlib`](https://www.rfc-editor.org/rfc/rfc1950.html) or raw [`.deflate`](https://www.rfc-editor.org/rfc/rfc1951.html). The result is always `bytes`. Call `.text()` only when you expect UTF-8.
 
-The default output limit is 64 MiB. A limit of zero accepts empty output. Each gzip member starts a new history and contributes to the same limit. The decoder checks each gzip checksum and byte count and the zlib Adler checksum. Raw DEFLATE has no checksum. A preset dictionary, a truncated stream, trailing data or a format mismatch raises `BLAST_COMPRESSION`. An invalid or exceeded output limit raises `BLAST_COMPRESSION_LIMIT`. See the [reference streams and error tests](../tests/compiler/compression.blast).
+For a file, use `decompress(readBytes(path))` or `writeBytes(path, compress(data, .zlib))` with `std:io`. Choose the matching format when reading it back. The [encoder](../library/formats/deflate.blast) emits a single gzip member without a timestamp or file name. It can store a block directly or encode it with fixed or custom Huffman codes. The same compiler produces identical output across supported targets.
+
+The default decompression limit is 64 MiB. A limit of zero accepts empty output. Each gzip member starts a new history and contributes to the same limit. The decoder checks each gzip checksum and byte count and the zlib Adler checksum. Raw DEFLATE has no checksum. A preset dictionary, a truncated stream, trailing data or a format mismatch raises `BLAST_COMPRESSION`. An invalid or exceeded output limit raises `BLAST_COMPRESSION_LIMIT`. See the [reference streams and error tests](../tests/compiler/compression.blast).
 
 ## Extraction limits
 

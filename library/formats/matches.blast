@@ -1,0 +1,204 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight, trailingZeros, leadingZeros }
+import "std:internal" {
+  readWord, writeWord, readOctet, read32, clearBytes, wordProduct
+}
+
+export const inputSlot = 0
+export const startSlot = 1
+export const stopSlot = 2
+export const headsSlot = 3
+export const maskSlot = 4
+export const linksSlot = 5
+export const tokenSlot = 6
+export const countSlot = 7
+export const frequencySlot = 8
+export const extraSlot = 9
+
+// The hash only selects candidates. Compare the actual bytes, even
+// on a hit. Positions are stored one-based so a cleared bucket is empty.
+export func bl_add_position(block: int, pos: int): int
+  const data = readWord(block, inputSlot)
+
+  let key = 0
+
+  if readWord(block, stopSlot) - pos > 3
+    key = bitAnd(read32(data, pos), 0xffffff)
+  else
+    key = readOctet(data, pos) + 256 * readOctet(data, pos + 1) + 65536 * readOctet(data, pos + 2)
+  end
+
+  const hashed = shiftRight(wordProduct(key, 2654435761), 17)
+  const index = bitAnd(hashed, readWord(block, maskSlot))
+  const heads = readWord(block, headsSlot)
+  const previous = readWord(heads, index)
+
+  writeWord(readWord(block, linksSlot), bitAnd(pos, 32767), previous)
+  writeWord(heads, index, pos + 1)
+
+  return previous
+end
+
+// Inspect at most sixteen earlier positions within the 32 KiB window.
+// Matches can overlap their own output. The original input is immutable.
+export func bl_find_match(block: int, pos: int, previous: int): int
+  const data = readWord(block, inputSlot)
+  const links = readWord(block, linksSlot)
+  const left = readWord(block, stopSlot) - pos
+  const limit = left < 258 ? left : 258
+
+  let best = 2
+  let distance = 0
+  let attempt = 0
+  let at = previous - 1
+
+  while at >= 0 && pos - at <= 32768 && attempt < 16
+    if readOctet(data, pos + best) === readOctet(data, at + best)
+      let n = 0
+
+      while n + 4 <= limit
+        const diff = bitXor(read32(data, pos + n), read32(data, at + n))
+
+        if diff !== 0
+          n += shiftRight(trailingZeros(diff), 3)
+
+          break
+        end
+
+        n += 4
+      end
+
+      while n < limit && readOctet(data, pos + n) === readOctet(data, at + n)
+        n += 1
+      end
+
+      if n > best && (n > 3 || pos - at <= 4096)
+        best = n
+        distance = pos - at
+
+        if best === limit
+          break
+        end
+      end
+    end
+
+    // This slot has just been overwritten when the window is full.
+    if pos - at === 32768
+      break
+    end
+
+    at = readWord(links, bitAnd(at, 32767)) - 1
+    attempt += 1
+  end
+
+  return distance === 0 ? 0 : bitOr(shiftLeft(best, 16), distance)
+end
+
+export func bl_length_width(code: int): int
+  return code < 265 || code === 285 ? 0 : shiftRight(code - 257, 2) - 1
+end
+
+export func bl_offset_width(code: int): int
+  return code < 4 ? 0 : shiftRight(code, 1) - 1
+end
+
+// One token holds a literal or length symbol, a distance symbol and
+// their extra fields in 9, 5, 5 and 13 bits. Keep the two alphabets
+// adjacent with room for all 288 fixed literal and length symbols.
+export func bl_record_match(block: int, found: int): int
+  const length = shiftRight(found, 16)
+  const offset = bitAnd(found, 65535) - 1
+
+  let symbol = length + 254
+  let other = offset
+  let lengthBits = 0
+  let offsetBits = 0
+
+  if length === 258
+    symbol = 285
+  else if length > 10
+    lengthBits = 61 - leadingZeros(length - 3)
+    symbol = 261 + 4 * lengthBits + bitAnd(shiftRight(length - 3, lengthBits), 3)
+  end
+
+  if offset >= 4
+    offsetBits = 62 - leadingZeros(offset)
+    other = 2 + 2 * offsetBits + bitAnd(shiftRight(offset, offsetBits), 1)
+  end
+
+  const frequencies = readWord(block, frequencySlot)
+  const more = readWord(block, extraSlot) + lengthBits + offsetBits
+
+  writeWord(block, extraSlot, more)
+  writeWord(frequencies, 288 + other, readWord(frequencies, 288 + other) + 1)
+
+  const tail = bitAnd(length - 3, shiftLeft(1, lengthBits) - 1)
+  const low = bitAnd(offset, shiftLeft(1, offsetBits) - 1)
+
+  return symbol + shiftLeft(other, 9) + shiftLeft(tail, 14) + shiftLeft(low, 19)
+end
+
+export func bl_find_tokens(block: int): int
+  const data = readWord(block, inputSlot)
+  const stop = readWord(block, stopSlot)
+  const tokens = readWord(block, tokenSlot)
+  const frequencies = readWord(block, frequencySlot)
+
+  clearBytes(frequencies, 320 * 8)
+  writeWord(frequencies, 256, 1)
+  writeWord(block, extraSlot, 0)
+
+  let pos = readWord(block, startSlot)
+  let count = 0
+
+  while pos < stop
+    let found = 0
+
+    if stop - pos >= 3
+      const head = bl_add_position(block, pos)
+
+      if head !== 0
+        found = bl_find_match(block, pos, head)
+      end
+    end
+
+    let token = 0
+
+    if found === 0
+      token = readOctet(data, pos)
+      pos += 1
+    else
+      token = bl_record_match(block, found)
+
+      const size = shiftRight(found, 16)
+      const distance = bitAnd(found, 65535)
+      const next = pos + size
+
+      // Record one full period before the next search. Otherwise a
+      // short repeat can turn into a distant match after a long run.
+      if size > 32 && distance > 2 && distance < size
+        bl_add_position(block, next - distance)
+      end
+
+      pos += size > 32 ? size - 2 : 1
+
+      while pos < next && stop - pos >= 3
+        bl_add_position(block, pos)
+
+        pos += 1
+      end
+
+      pos = next
+    end
+
+    const symbol = bitAnd(token, 511)
+
+    writeWord(tokens, count, token)
+    writeWord(frequencies, symbol, readWord(frequencies, symbol) + 1)
+
+    count += 1
+  end
+
+  writeWord(block, countSlot, count)
+
+  return count
+end

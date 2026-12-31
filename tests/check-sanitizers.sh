@@ -101,6 +101,7 @@ for sanitizer in address thread; do
     tests/compiler/unit-defaults.blast tests/compiler/terminal.blast tests/compiler/projections.blast \
     tests/compiler/methods.blast tests/compiler/assignments.blast tests/compiler/first-input.blast \
     tests/compiler/lazy-edits.blast tests/compiler/chain-presence.blast tests/compiler/field-presence.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
+    tests/compiler/compression.blast tests/compiler/compressed-json.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
     library/time_tests.blast library/delays_tests.blast tests/compiler/ticks.blast \
     examples/history.blast bench/replay.blast; do
@@ -108,6 +109,8 @@ for sanitizer in address thread; do
     case "$program" in
       tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
       tests/compiler/grouping.blast|tests/compiler/optional-paths.blast) library=json ;;
+      tests/compiler/compressed-json.blast) library=json_codecs ;;
+      tests/compiler/compression.blast) library=codecs ;;
       tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast|tests/compiler/type-defaults.blast) library=json ;;
     esac
     instrument "$sanitizer" "$program" test "$library"
@@ -156,10 +159,6 @@ instrument address examples/workspace/apps/time-trial
 
 instrument address compiler/src/main.blast
 BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh
-
-instrument address tests/compiler/compression.blast test codecs
-"$work/instrumented"
-printf '%s\n' 'Checked compression, output limits and rejected data under address and undefined behavior sanitizers.'
 
 ./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" >/dev/null
 instrument address tests/compiler/documents.blast test files

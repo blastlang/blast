@@ -1,0 +1,150 @@
+import "std:bits" { bitAnd, shiftLeft, shiftRight }
+import "std:internal" { clearBytes, readWord, writeWord, readOctet, wordAddress }
+
+import "./matches" { frequencySlot }
+import "./huffman" { bl_code_order }
+import "./bitstream" { bl_emit_bits, bl_emit_symbol }
+import "./codebook" { bl_make_codes, bl_tree_bits }
+
+// One workspace serves every block. Each tree has 288 literal and
+// length entries followed by 32 distance entries. The largest alphabet
+// needs a heap of 288 words and a parent array of 576 words.
+export const fixedTree = 0
+export const localTree = 320
+
+const headerTree = 640
+const headerCounts = 659
+const runs = 678
+const workArea = 994
+const letters = 1858
+const offsets = 1859
+const widths = 1860
+const runCount = 1861
+
+export const bookSize = 1862
+
+// Compress repeated widths with the same alphabet for both trees.
+// One entry carries a five-bit symbol and up to seven extra bits.
+export func bl_run_table(book: int, codes: int, size: int, start: int): int
+  let pos = start
+  let i = 0
+
+  while i < size
+    const width = bitAnd(readWord(codes, i), 15)
+
+    let stop = i + 1
+
+    while stop < size && bitAnd(readWord(codes, stop), 15) === width
+      stop += 1
+    end
+
+    let first = true
+
+    while i < stop
+      const n = stop - i
+
+      let kind = width
+      let more = 0
+
+      if width === 0 && n >= 11
+        kind = 18
+        more = (n > 138 ? 138 : n) - 11
+        i += 11 + more
+      else if width === 0 && n >= 3
+        kind = 17
+        more = n - 3
+        i += n
+      else if !first && n >= 3
+        kind = 16
+        more = (n > 6 ? 6 : n) - 3
+        i += 3 + more
+      else
+        i += 1
+      end
+
+      writeWord(book, runs + pos, kind + shiftLeft(more, 5))
+      writeWord(book, headerCounts + kind, readWord(book, headerCounts + kind) + 1)
+
+      pos += 1
+      first = false
+    end
+  end
+
+  return pos
+end
+
+// Return the cost in bits including the tree description. The block
+// tag and extra match fields cost the same for fixed and local codes.
+export func bl_plan_block(block: int, book: int): int
+  const frequency = readWord(block, frequencySlot)
+  const codes = wordAddress(book, localTree)
+  const distances = wordAddress(codes, 288)
+  const heap = wordAddress(book, workArea)
+  const n = bl_make_codes(frequency, 286, codes, 15, heap)
+  const d = bl_make_codes(wordAddress(frequency, 288), 30, distances, 15, heap)
+  const counts = wordAddress(book, headerCounts)
+  const tree = wordAddress(book, headerTree)
+
+  clearBytes(counts, 19 * 8)
+
+  const a = bl_run_table(book, codes, n, 0)
+  const total = bl_run_table(book, distances, d, a)
+
+  bl_make_codes(counts, 19, tree, 7, heap)
+
+  const order = bl_code_order()
+
+  let size = 19
+
+  while size > 4 && readWord(tree, readOctet(order, size - 1)) === 0
+    size -= 1
+  end
+
+  writeWord(book, letters, n)
+  writeWord(book, offsets, d)
+  writeWord(book, widths, size)
+  writeWord(book, runCount, total)
+
+  const repeat = 2 * readWord(counts, 16) + 3 * readWord(counts, 17) + 7 * readWord(counts, 18)
+  const header = 14 + 3 * size + bl_tree_bits(counts, tree, 19) + repeat
+
+  return header + bl_tree_bits(frequency, codes, 320)
+end
+
+export func bl_dynamic_header(writer: int, book: int): int
+  const size = readWord(book, widths)
+  const order = bl_code_order()
+
+  bl_emit_bits(writer, readWord(book, letters) - 257, 5)
+  bl_emit_bits(writer, readWord(book, offsets) - 1, 5)
+  bl_emit_bits(writer, size - 4, 4)
+
+  let i = 0
+
+  while i < size
+    const code = readWord(book, headerTree + readOctet(order, i))
+
+    bl_emit_bits(writer, bitAnd(code, 15), 3)
+
+    i += 1
+  end
+
+  i = 0
+
+  while i < readWord(book, runCount)
+    const run = readWord(book, runs + i)
+    const symbol = bitAnd(run, 31)
+
+    bl_emit_symbol(writer, readWord(book, headerTree + symbol))
+
+    if symbol >= 16
+      const width = symbol === 16 ? 2 : (symbol === 17 ? 3 : 7)
+
+      bl_emit_bits(writer, shiftRight(run, 5), width)
+    end
+
+    i += 1
+  end
+
+  return 0
+end

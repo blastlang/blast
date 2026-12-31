@@ -1,0 +1,113 @@
+import "std:bits" { bitAnd, bitXor, shiftRight }
+import "std:internal" { readWord, writeWord, wordAddress, copyBytes, allocationFailure }
+
+import "./bitstream" {
+  widthSlot, cursorSlot, endSlot, bl_reserve_bits, bl_finish_bits, bl_align_bits, bl_emit_symbol, bl_emit_bits
+}
+import "./matches" {
+  inputSlot, startSlot, stopSlot, tokenSlot, countSlot, frequencySlot, extraSlot,
+  bl_find_tokens, bl_length_width, bl_offset_width
+}
+import "./codebook" { bl_tree_bits }
+import "./block_header" { fixedTree, localTree, bl_plan_block, bl_dynamic_header }
+
+export func bl_emit_tokens(writer: int, block: int, codes: int): int
+  const tokens = readWord(block, tokenSlot)
+  const count = readWord(block, countSlot)
+
+  let i = 0
+
+  while i < count
+    const token = readWord(tokens, i)
+    const symbol = bitAnd(token, 511)
+
+    bl_emit_symbol(writer, readWord(codes, symbol))
+
+    if symbol > 256
+      const offset = bitAnd(shiftRight(token, 9), 31)
+      const lengthBits = bl_length_width(symbol)
+      const offsetBits = bl_offset_width(offset)
+
+      if lengthBits !== 0
+        bl_emit_bits(writer, bitAnd(shiftRight(token, 14), 31), lengthBits)
+      end
+
+      bl_emit_symbol(writer, readWord(codes, 288 + offset))
+
+      if offsetBits !== 0
+        bl_emit_bits(writer, shiftRight(token, 19), offsetBits)
+      end
+    end
+
+    i += 1
+  end
+
+  return bl_emit_symbol(writer, readWord(codes, 256))
+end
+
+export func bl_emit_stored(writer: int, block: int, last: int): int
+  const start = readWord(block, startSlot)
+  const n = readWord(block, stopSlot) - start
+
+  bl_emit_bits(writer, last, 3)
+  bl_align_bits(writer)
+  bl_emit_bits(writer, n, 16)
+  bl_emit_bits(writer, bitXor(n, 65535), 16)
+
+  const cursor = readWord(writer, cursorSlot)
+
+  if n > readWord(writer, endSlot) - cursor
+    return allocationFailure()
+  end
+
+  copyBytes(cursor, readWord(block, inputSlot) + start, n)
+  writeWord(writer, cursorSlot, cursor + n)
+
+  return 0
+end
+
+// Compare complete costs, including the alignment before a stored
+// block. An unfinished byte remains available to the next block.
+export func bl_emit_block(writer: int, block: int, book: int, last: int): int
+  bl_find_tokens(block)
+
+  const n = readWord(block, stopSlot) - readWord(block, startSlot)
+  const pending = readWord(writer, widthSlot)
+  const plain = 4 + n + shiftRight(pending + 3 + 7, 3)
+  const frequency = readWord(block, frequencySlot)
+  const base = pending + 3 + readWord(block, extraSlot)
+
+  let codes = wordAddress(book, fixedTree)
+  let bits = base + bl_tree_bits(frequency, codes, 320)
+  let kind = 1
+
+  if n >= 64
+    const alternative = base + bl_plan_block(block, book)
+
+    if alternative < bits
+      bits = alternative
+      kind = 2
+      codes = wordAddress(book, localTree)
+    end
+  end
+
+  if bits >= plain * 8
+    bl_reserve_bits(writer, plain)
+    bl_emit_stored(writer, block, last)
+  else
+    bl_reserve_bits(writer, shiftRight(bits + 7, 3))
+    bl_emit_bits(writer, 2 * kind + last, 3)
+
+    if kind === 2
+      bl_dynamic_header(writer, book)
+    end
+
+    bl_emit_tokens(writer, block, codes)
+
+    if last !== 0
+      bl_align_bits(writer)
+    end
+  end
+
+  return bl_finish_bits(writer)
+end

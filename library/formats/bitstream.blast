@@ -1,0 +1,76 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight }
+import "std:internal" {
+  readWord, writeWord, wordAddress, writeOctet, reserveWords, allocationFailure
+}
+
+import "../slots" { bl_len, bl_data }
+
+// The writer retains a partial byte across block boundaries. Reserve
+// once per block. No interior pointer survives a buffer relocation.
+export const bufferSlot = 0
+export const cursorSlot = 1
+export const bitsSlot = 2
+export const widthSlot = 3
+export const endSlot = 4
+
+export func bl_reserve_bits(writer: int, bytes: int): int
+  const out = reserveWords(wordAddress(writer, bufferSlot), bytes)
+  const start = bl_data(out) + bl_len(out)
+
+  writeWord(writer, cursorSlot, start)
+  writeWord(writer, endSlot, start + bytes)
+
+  return start
+end
+
+export func bl_finish_bits(writer: int): int
+  const out = readWord(writer, bufferSlot)
+  const size = readWord(writer, cursorSlot) - bl_data(out)
+
+  writeWord(out, 1, size)
+
+  return out
+end
+
+// Callers provide the low 0..16 bits with all other bits clear.
+export func bl_emit_bits(writer: int, value: int, width: int): int
+  const pending = readWord(writer, widthSlot)
+
+  let bits = bitOr(readWord(writer, bitsSlot), shiftLeft(value, pending))
+  let n = pending + width
+  let cursor = readWord(writer, cursorSlot)
+
+  if shiftRight(n, 3) > readWord(writer, endSlot) - cursor
+    return allocationFailure()
+  end
+
+  while n >= 8
+    writeOctet(cursor, 0, bitAnd(bits, 255))
+
+    cursor += 1
+    bits = shiftRight(bits, 8)
+    n -= 8
+  end
+
+  writeWord(writer, cursorSlot, cursor)
+  writeWord(writer, bitsSlot, bits)
+  writeWord(writer, widthSlot, n)
+
+  return 0
+end
+
+export func bl_align_bits(writer: int): int
+  const width = readWord(writer, widthSlot)
+
+  return width === 0 ? 0 : bl_emit_bits(writer, 0, 8 - width)
+end
+
+export func bl_emit_symbol(writer: int, code: int): int
+  return bl_emit_bits(writer, shiftRight(code, 4), bitAnd(code, 15))
+end
+
+export func bl_emit_u32(writer: int, value: int): int
+  bl_emit_bits(writer, bitAnd(value, 65535), 16)
+
+  return bl_emit_bits(writer, bitAnd(shiftRight(value, 16), 65535), 16)
+end

@@ -18,7 +18,7 @@ On Apple silicon with the macOS command line tools installed, run these commands
 ./blast test examples/motion.blast
 ```
 
-The first command builds the local compiler from a [checked seed](docs/BOOTSTRAP.md). Later runs reuse it. The native workflow works offline with a POSIX shell, a C toolchain, gzip and system utilities. The [document readers](docs/FILES.md) and [compression library](docs/FILES.md#compressed-data) use Blast’s own DEFLATE decoder.
+The first command builds the local compiler from a [checked seed](docs/BOOTSTRAP.md). Later runs reuse it. The native workflow works offline with a POSIX shell, a C toolchain, gzip and system utilities. The [compression library](docs/FILES.md#compressed-data) reads and writes gzip, zlib and raw DEFLATE in Blast.
 
 Connect [your editor](docs/EDITOR.md) to `./blast lsp` for completion, diagnostics, quick fixes, navigation and formatting.
 

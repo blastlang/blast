@@ -1,0 +1,119 @@
+import "std:bits" { bitAnd, shiftRight, swapBytes }
+import "std:internal" {
+  allocateCleared, freeBytes, scratchWords, newBuffer, clearBytes, wordAddress, wordFlag, readWord,
+  writeWord, writeOctet, allocationFailure
+}
+
+import "../slots" { bl_data, bl_len }
+import "./checksums" { bl_crc_span, bl_adler_span }
+import "./bitstream" {
+  bufferSlot,
+  cursorSlot,
+  bl_reserve_bits,
+  bl_emit_bits,
+  bl_emit_u32,
+  bl_finish_bits
+}
+import "./matches" {
+  inputSlot, startSlot, stopSlot, headsSlot, maskSlot, linksSlot, tokenSlot, frequencySlot
+}
+import "./codebook" { bl_make_fixed }
+import "./block_header" { fixedTree, bookSize }
+import "./emit_blocks" { bl_emit_block }
+
+// No timestamp, file name or host metadata. The same input and format
+// produce the same bytes on every target.
+export func bl_begin_member(writer: int, mode: int): int
+  if mode === 1
+    bl_reserve_bits(writer, 2)
+    bl_emit_bits(writer, 0x9c78, 16)
+  else if mode === 2
+    bl_reserve_bits(writer, 10)
+    bl_emit_u32(writer, 0x00088b1f)
+    bl_emit_u32(writer, 0)
+    bl_emit_bits(writer, 0xff00, 16)
+  end
+
+  return bl_finish_bits(writer)
+end
+
+export func bl_end_member(writer: int, mode: int, input: int): int
+  const n = bl_len(input)
+
+  if mode === 1
+    const checksum = bl_adler_span(bl_data(input), n)
+
+    bl_reserve_bits(writer, 4)
+    bl_emit_u32(writer, shiftRight(swapBytes(checksum), 32))
+  else if mode === 2
+    bl_reserve_bits(writer, 8)
+    bl_emit_u32(writer, bl_crc_span(bl_data(input), n))
+    bl_emit_u32(writer, bitAnd(n, 0xffffffff))
+  end
+
+  const out = bl_finish_bits(writer)
+
+  writeOctet(bl_data(out), bl_len(out), 0)
+
+  return out
+end
+
+// Up to 65,535 bytes fit in one stored block. The dictionary crosses
+// block boundaries and needs at most 32,768 previous positions.
+export func bl_encode_stream(input: int, mode: int): int
+  const n = bl_len(input)
+  const capacity = n < 65535 ? n : 65535
+  const window = n < 32768 ? n : 32768
+
+  let buckets = 8
+
+  while buckets < window
+    buckets *= 2
+  end
+
+  const book = allocateCleared(bookSize + 320 + buckets + window + capacity, 8)
+
+  if book === 0
+    return allocationFailure()
+  end
+
+  const frequency = wordAddress(book, bookSize)
+  const heads = wordAddress(frequency, 320)
+  const links = wordAddress(heads, buckets)
+  const tokens = wordAddress(links, window)
+  const block = scratchWords(10)
+  const writer = scratchWords(5)
+
+  writeWord(block, inputSlot, bl_data(input))
+  writeWord(block, frequencySlot, frequency)
+  writeWord(block, headsSlot, heads)
+  writeWord(block, maskSlot, buckets - 1)
+  writeWord(block, linksSlot, links)
+  writeWord(block, tokenSlot, tokens)
+
+  clearBytes(writer, 40)
+  writeWord(writer, bufferSlot, newBuffer(-2, 0))
+  writeWord(writer, cursorSlot, bl_data(readWord(writer, bufferSlot)))
+  bl_begin_member(writer, mode)
+  bl_make_fixed(wordAddress(book, fixedTree))
+
+  let pos = 0
+
+  while true
+    const stop = n - pos > 65535 ? pos + 65535 : n
+
+    writeWord(block, startSlot, pos)
+    writeWord(block, stopSlot, stop)
+    bl_emit_block(writer, block, book, wordFlag(stop === n))
+
+    if stop === n
+      break
+    end
+
+    pos = stop
+  end
+
+  freeBytes(book)
+
+  return bl_end_member(writer, mode, input)
+end
