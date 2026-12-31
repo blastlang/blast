@@ -74,7 +74,7 @@ func calculation(operation: Instruction, answer: text): Routine
   return fn
 end
 
-func malformed(name: text, args: text[]): text
+func callIssue(name: text, args: text[]): text
   let fn = routine("example", [])
 
   fn.steps = [Instruction(op: "call", target: name, args: args, result: "partial"), finish()]
@@ -209,6 +209,19 @@ test "long control flow uses an explicit traversal stack" do
   mut fn.steps.push(finish())
   expect(reachableEnds(fn).length).toEqual(1001)
   expect(problem(fn)).toEqual("")
+end
+
+test "storage operations accept raw words without a frame or source site" do
+  expect(callIssue("bl_no_memory", [])).toEqual("")
+  expect(callIssue("bl_reserve_spare", ["0", "1", "-1"])).toEqual("")
+
+  for name of ["bl_new", "bl_grow", "bl_new_copy", "bl_reserve"]
+    const mismatch = "BLAST_IR Invalid instruction stream in example. Argument count mismatch for " + name + "."
+
+    expect(callIssue(name, ["0", "1"])).toEqual("")
+    expect(callIssue(name, ["0"])).toEqual(mismatch)
+    expect(callIssue(name, ["0", "0", "0", "1"])).toEqual(mismatch)
+  end
 end
 
 test "invalid names cannot become backend symbols" do
@@ -347,23 +360,23 @@ end
 test "the first external call must already have a known signature" do
   const prefix = "BLAST_IR Invalid instruction stream in example. "
 
-  expect(malformed("bl_len", ["0"])).toEqual("")
-  expect(malformed("memcpy", ["1", "2"])).toEqual(prefix + "Argument count mismatch for memcpy.")
-  expect(malformed("memset", ["1", "0", "3"])).toEqual(prefix + "Memory operations do not produce a value.")
+  expect(callIssue("bl_len", ["0"])).toEqual("")
+  expect(callIssue("memcpy", ["1", "2"])).toEqual(prefix + "Argument count mismatch for memcpy.")
+  expect(callIssue("memset", ["1", "0", "3"])).toEqual(prefix + "Memory operations do not produce a value.")
 
-  expect(malformed("bl_function", ["7", "0"])).toEqual(
+  expect(callIssue("bl_function", ["7", "0"])).toEqual(
     prefix + "A function value needs a four-argument entry point."
   )
 
-  expect(malformed("bl_function", ["&example", "0"])).toEqual(
+  expect(callIssue("bl_function", ["&example", "0"])).toEqual(
     prefix + "A function value needs a four-argument entry point."
   )
 
-  expect(malformed("rt_byteAt", ["0", "0", "0", "0"])).toEqual("")
-  expect(malformed("bl_len", [])).toEqual(prefix + "Argument count mismatch for bl_len.")
-  expect(malformed("rt_byteAt", ["0", "0"])).toEqual(prefix + "Argument count mismatch for rt_byteAt.")
-  expect(malformed("bl_typo", ["1"])).toEqual(prefix + "Unknown call target bl_typo.")
-  expect(malformed("rt_typo", [])).toEqual(prefix + "Unknown call target rt_typo.")
+  expect(callIssue("rt_byteAt", ["0", "0", "0", "0"])).toEqual("")
+  expect(callIssue("bl_len", [])).toEqual(prefix + "Argument count mismatch for bl_len.")
+  expect(callIssue("rt_byteAt", ["0", "0"])).toEqual(prefix + "Argument count mismatch for rt_byteAt.")
+  expect(callIssue("bl_typo", ["1"])).toEqual(prefix + "Unknown call target bl_typo.")
+  expect(callIssue("rt_typo", [])).toEqual(prefix + "Unknown call target rt_typo.")
 
   for name of [
     "rt_fromText",
@@ -374,7 +387,7 @@ test "the first external call must already have a known signature" do
     "rt_replaceAll",
     "rt_abs"
   ]
-    expect(malformed(name, [])).toEqual(prefix + "Unknown call target " + name + ".")
+    expect(callIssue(name, [])).toEqual(prefix + "Unknown call target " + name + ".")
   end
 end
 
@@ -626,7 +639,7 @@ test "table loads and raw shifts stay inside the hosted runtime" do
     expect(problem(calculation(operation, "partial"))).toEqual(bounded + op + ".")
   end
 
-  expect(malformed("memmove", ["1", "2", "3"])).toEqual(
+  expect(callIssue("memmove", ["1", "2", "3"])).toEqual(
     "BLAST_IR Invalid instruction stream in example. Memory operations do not produce a value."
   )
 end

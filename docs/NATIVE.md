@@ -15,6 +15,7 @@ print("Hello, World!")
 ./blast bench files --json
 ./blast bench ordering --json | ./blast tests/oracles/ordering.blast
 ./blast bench tables --json | ./blast tests/oracles/tables.blast
+./blast bench storage --json | ./blast tests/oracles/storage.blast
 BLAST_THREADS=4 ./blast bench replay --json | ./blast tests/oracles/replay.blast
 ./blast bench telemetry --json --seed 2147483646
 work="$(mktemp -d)"

@@ -142,6 +142,8 @@ for name in 'indexed?' 'prefix?'; do
 done
 ./blast bench tables --json > "$work/samples.json"
 ./blast tests/oracles/tables.blast < "$work/samples.json"
+./blast bench storage --json > "$work/samples.json"
+./blast tests/oracles/storage.blast < "$work/samples.json"
 ./blast test --mutate --json bench/json.blast > "$work/json-mutations"
 for value in true false; do
   grep -Fq '"name":"matches?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/json-mutations"

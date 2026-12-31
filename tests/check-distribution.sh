@@ -220,6 +220,16 @@ reject_series 's/"name":"insertText"/"name":"insertInt"/' 'Unexpected table oper
 reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'incomplete table storage'
 reject_series 's/"bufferCopies":0/"bufferCopies":51/' 'snapshots'
 
+native bench storage --json > "$work/series"
+native build tests/oracles/storage.blast -o "$work/verify-storage" > /dev/null
+verify="$work/verify-storage"
+"$verify" < "$work/series"
+reject_series 's/"rows":150000/"rows":149999/' 'Unexpected storage input length'
+reject_series 's/"name":"grow"/"name":"map"/' 'Unexpected storage operation'
+reject_series 's/"allocations":[0-9][0-9]*/"allocations":52/' 'Unexpected storage allocation count'
+reject_series 's/"bufferCopies":51/"bufferCopies":0/' 'wrong number of buffers'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'retained a result'
+
 native bench json --json > "$work/series"
 native build tests/oracles/json.blast -o "$work/verify-json" > /dev/null
 verify="$work/verify-json"

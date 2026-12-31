@@ -200,6 +200,33 @@ func footprint(span: Range): int[]
   return [items.length, items[0], items[items.length - 1], bytes]
 end
 
+func mixedRows(n: int): text[][]
+  const high = 9223372036854775807
+  const row = [text(n)]
+
+  return (high - n + 1..high).map { |i| i === high ? ["last"] : row }
+end
+
+test "range maps transfer temporary rows and retain borrowed rows across growth" do
+  const start = managedBytes()
+
+  for n of [2, 8, 9, 131_072, 131_073, 1_048_577]
+    let rows = mixedRows(n)
+
+    mut rows[0].push("changed")
+
+    expect(rows.length).toEqual(n)
+    expect(rows[0]).toEqual([text(n), "changed"])
+    expect(rows[n - 1]).toEqual(["last"])
+
+    if n > 2
+      expect(rows[n - 2]).toEqual([text(n)])
+    end
+  end
+
+  expect(managedBytes()).toEqual(start)
+end
+
 test "the last growth of a large range map stops at the endpoint" do
   const low = -9223372036854775808
   const high = 9223372036854775807

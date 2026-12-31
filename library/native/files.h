@@ -237,7 +237,7 @@ Word rt_fileContains(SITE, Word path, Word needle) {
   bool found = false;
   bool bad = false;
 
-  if (!buf) no_memory();
+  if (!buf) bl_no_memory();
 
   while (!found) {
     ssize_t got = read(fd, buf + kept, chunk(size));
@@ -344,7 +344,7 @@ static int publish_file(const char *name, Word contents, const struct stat *prev
   size_t n = strlen(name);
   char *temp = malloc(n + 8);
 
-  if (!temp) no_memory();
+  if (!temp) bl_no_memory();
 
   memcpy(temp, name, n);
   memcpy(temp + n, ".XXXXXX", 8);
@@ -482,7 +482,7 @@ Word bl_database_commit(SITE, Word path, Word expected, Word contents) {
   } else {
     size_t length = slash == name ? 1 : (size_t)(slash - name);
     char *parent = strndup(name, length);
-    if (!parent) no_memory();
+    if (!parent) bl_no_memory();
     directory = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     free(parent);
   }

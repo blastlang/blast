@@ -497,6 +497,20 @@ A sequential range map reserves up to 1 MiB before running the first transformat
 
 In a separate alternating comparison of the same six seeds, capping only the final resize left process peak RSS at 10,600,448 / 10,616,832 bytes. Earlier allocations can contribute to the peak. With the deferred reservation, mean / largest peak RSS was 8,366,763 / 8,372,224 bytes against 10,608,640 / 10,616,832 bytes for the original growth policy. Both builds used the new allocator and the same build options as above.
 
+### List growth and range maps
+
+Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.
+
+On an Apple M4 Max running macOS 27.2.1 Arm64, each build used native Blast with memory auditing and Apple Clang 21.0.0 `-std=c11 -O2 -fno-strict-aliasing` for the runtime. The clock resolution was 42 ns. Eight pairs alternated the order of the builds. Each process recorded four warmups followed by 51 samples, for 408 measurements per operation and build.
+
+| Operation | Earlier mean | Earlier slowest | Revised mean | Revised slowest | Allocations per run | Buffer copies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Grow | 253,360 ns | 359,125 ns | 254,021 ns | 351,167 ns | 16 | 0 |
+| Detach | 402,879 ns | 927,125 ns | 396,697 ns | 618,708 ns | 1 | 1 |
+| Map | 457,662 ns | 704,500 ns | 279,354 ns | 377,292 ns | 2 | 0 |
+
+All operations released the temporary storage. Allocation and copy counts stayed the same. An earlier attempt moved growth to Blast but still called a helper for every mapped item. Over four alternating pairs on the same setup (204 samples per build), that version raised mean map time from 475,214 to 589,784 ns and the slowest time from 565,833 to 710,375 ns. The revised compiler checks capacity at the append site and calls the [storage routines](../library/storage.blast) when it needs more space.
+
 Import `managedBytes` and `peakManagedBytes` from `std:perf` to observe the bytes requested for live managed buffers and their high-water mark since startup. Each buffer includes its 32-byte header, element capacity and one trailing byte. Only the last owner releases the storage. Growing a buffer adds the difference in capacity. A copy adds the entire new buffer. A static literal outside the managed heap contributes zero. Allocator bookkeeping, temporary storage inside reallocations, stacks, external libraries and OS resources are outside these counters.
 
 The compiler enables accounting for tests, for programs that read the counters and for builds with `BLAST_MEMORY_AUDIT=1`. The counters are process-wide. Read them after joining workers if you need a stable value. Counting adds work to allocations and releases. Use a separate build to assess timings without accounting.

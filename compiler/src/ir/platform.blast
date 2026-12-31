@@ -1,3 +1,5 @@
+import "std:text" { sliceBytes }
+
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" { State, effect, invoke, op, store, take }
 import "./program" { Instruction }
@@ -15,7 +17,8 @@ export func rawEntry?(name: text)
       "bl_text_bucket", "bl_mix_key", "bl_same_key", "bl_probe", "bl_table_index", "bl_make_table",
       "bl_table_new", "bl_key_index", "bl_table_has", "bl_table_find", "bl_index_fits",
       "bl_reindex", "bl_insert_row", "bl_mark_key", "bl_group_slot", "bl_erase_row",
-      "bl_table_remove" => true
+      "bl_table_remove", "bl_reserve", "bl_reserve_spare", "bl_detach",
+      "bl_map_range", "bl_map_reserve" => true
 
     _ => false
   end
@@ -126,11 +129,9 @@ export func wordOperation(mut s: State, at: Token, name: text, args: text[])
   else if name === "#wordFailure" && checked
     effect(mut s, "bl_error", ["frame", "from", args[0], "0"])
     take(mut s, "int", "0")
-  else if name === "#wordReserveSpare"
-    invoke(mut s, "bl_reserve_spare", args)
-    take(mut s, "int", s.reg)
-  else if name === "#wordReserve" || name === "#wordBuffer"
-    invoke(mut s, name === "#wordReserve" ? "bl_reserve" : "bl_new", args)
+  else if name.startsWith?("#word/")
+    // Only compiler-provided signatures name these unframed operations.
+    invoke(mut s, sliceBytes(name, 6, name.byteLength), args)
     take(mut s, "int", s.reg)
   else if name === "#wordKeep" || name === "#wordDrop"
     effect(mut s, name === "#wordKeep" ? "bl_keep" : "bl_drop", args)

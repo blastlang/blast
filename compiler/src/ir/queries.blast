@@ -7,7 +7,7 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
-  op, store, branchTo, jump, mark, keep, drop, restore
+  op, store, appendReserved, branchTo, jump, mark, keep, drop, restore
 }
 import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
@@ -558,19 +558,15 @@ export func closeQuery(mut s: State, q: Query)
 
     kind = q.name === "mapValues" ? tableType(item.kind, keys) : item.kind + "[]"
 
+    keep(mut s, item)
+
     if q.size === ""
       // A range might fail on an early item before its full count fits.
-      effect(
-        mut s,
-        "bl_map_push",
-        [q.result, item.code, q.walk.current, q.walk.stop, q.walk.inclusive]
-      )
-
-      drop(mut s, item)
+      invoke(mut s, "bl_map_reserve", [q.result, q.walk.current, q.walk.stop, q.walk.inclusive])
+      appendReserved(mut s, s.reg, item.code)
     else
       // Known lengths need one allocation. Managed slots start at zero,
       // so unwinding a partial map drops only the completed elements.
-      keep(mut s, item)
       op(mut s, "load", [q.result])
       effect(mut s, "bl_put", [s.reg, q.current, item.code])
     end

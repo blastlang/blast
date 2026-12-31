@@ -1,0 +1,120 @@
+import "std:internal" {
+  readWord, writeWord, readOctet, writeOctet, wordAddress, acquireWord,
+  wordSum, wordDifference, nextWord, wordBelow, wordFlag, copyBytes,
+  newBuffer, copyBuffer, growBuffer, allocationFailure, retainWord, releaseWord
+}
+
+import "./slots" { bl_data, bl_len, bl_get }
+
+// Retain each managed child before releasing the slot's old reference.
+// Records describe ownership per field. Lists own all children or none.
+export func bl_detach(address: int, value: int, capacity: int): int
+  const layout = readWord(value, 3)
+  const n = bl_len(value)
+  const size = layout < 0 ? n : wordAddress(0, n)
+  const copy = copyBuffer(layout, capacity)
+
+  writeWord(copy, 1, n)
+  copyBytes(bl_data(copy), bl_data(value), size)
+  writeOctet(bl_data(copy), size, 0)
+
+  if layout === 1
+    let i = 0
+
+    while i < n
+      retainWord(bl_get(copy, i))
+
+      i = nextWord(i)
+    end
+  else if layout > 1
+    let i = 0
+
+    while i < n
+      if readOctet(layout, i) !== 0
+        retainWord(bl_get(copy, i))
+      end
+
+      i = nextWord(i)
+    end
+  end
+
+  writeWord(address, 0, copy)
+  releaseWord(value)
+
+  return copy
+end
+
+// The limit counts spare elements as an unsigned word. A limit of -1
+// allows ordinary geometric growth without a known upper bound.
+export func bl_reserve_spare(address: int, extra: int, limit: int): int
+  const value = readWord(address, 0)
+  const n = bl_len(value)
+  const capacity = readWord(value, 2)
+  const need = wordSum(n, extra)
+
+  if extra < 0 || n < 0 || n > capacity || need < 0
+    return allocationFailure()
+  end
+
+  const unique = acquireWord(value) === 1
+
+  if need <= capacity
+    return unique ? value : bl_detach(address, value, need)
+  end
+
+  // All capacities fit within the allocator's word count bound.
+  let next = wordSum(wordSum(capacity, capacity), 8)
+
+  if next < need
+    next = need
+  else if wordBelow(limit, wordDifference(next, need))
+    next = wordSum(need, limit)
+  end
+
+  if !unique
+    return bl_detach(address, value, next)
+  end
+
+  const grown = growBuffer(value, next)
+
+  writeWord(address, 0, grown)
+
+  return grown
+end
+
+export func bl_reserve(address: int, extra: int): int
+  return bl_reserve_spare(address, extra, -1)
+end
+
+// A transform can fail on the first element of an enormous range.
+// Compare the unsigned distance before adding the inclusive endpoint.
+export func bl_map_range(layout: int, first: int, stop: int, inclusive: int): int
+  const span = wordDifference(stop, first)
+  const extra = wordFlag(inclusive !== 0)
+
+  let capacity = 0
+
+  if stop >= first && !wordBelow(wordDifference(131072, extra), span)
+    capacity = wordSum(span, extra)
+  end
+
+  const result = newBuffer(layout, capacity)
+
+  writeWord(result, 1, 0)
+
+  return result
+end
+
+// After the first success, reserve up to eight MiB at once. Count only
+// the elements after this one, even for the entire closed signed range.
+export func bl_map_reserve(address: int, current: int, stop: int, inclusive: int): int
+  let spare = wordDifference(wordDifference(stop, current), wordFlag(inclusive === 0))
+  let extra = 1
+
+  if readWord(readWord(address, 0), 2) === 0 && wordBelow(spare, 1048576)
+    extra = nextWord(spare)
+    spare = 0
+  end
+
+  return bl_reserve_spare(address, extra, spare)
+end

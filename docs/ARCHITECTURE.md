@@ -242,7 +242,9 @@ The Arm64 backend can [load constants before a loop](../compiler/src/codegen/inv
 
 ## Values and exclusive changes
 
-The [record checker](../compiler/src/check/symbols.blast) registers declarations before validating their layouts. The [value runtime](../library/native/values.h) uses deterministic ownership counts and copy-on-write storage for nested values. Copies may share storage until the program edits one of them. Check the original, the edited copy and an undo whenever this code changes.
+The [record checker](../compiler/src/check/symbols.blast) registers declarations before validating their layouts. The [storage routines](../library/storage.blast) reuse a buffer with one owner and detach shared storage on the first edit. A detached copy retains each managed field before releasing the old reference. Check the original, the edited copy and an undo whenever this code changes.
+
+A sequential range map reserves up to one MiB before the first callback. If the result would be larger, the first successful callback can trigger a reservation of up to eight MiB. For larger results, each growth step is capped by the unsigned count of items left after the current one. The [range tests](../tests/compiler/ranges.blast) check these limits and partial cleanup even for a range containing every signed integer.
 
 The native backends can compute the address of an indexed write directly after checking bounds and observing a single owner. A shared or constant buffer takes the runtime path. The [allocator](../compiler/src/codegen/allocation.blast) accounts for that call on both paths. A discarded read immediately before a write can share the bounds check when both use the same slot and index. If an intervening expression can throw, the destination check still happens first. The [nested collection tests](../tests/compiler/nested.blast) check copy counts, error order and concurrent changes to shared rows.
 

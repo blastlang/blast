@@ -157,3 +157,49 @@ test "list operations and repetition keep the caller's last frame" do
   expect(run(253, -9223372036854775808, 0)).toEqual(-10)
   expect(run(254, 3, 2)).toEqual(-30)
 end
+
+type Ticket
+  number: int
+  notes: text[]
+  used: bool
+  label: text
+end
+
+func edit(mut ticket: Ticket)
+  mut ticket.notes.push(ticket.label)
+
+  ticket.label = "changed"
+  ticket.used = true
+  ticket.number += 1
+end
+
+test "detaching a full or partly filled list retains only the managed fields" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for n of [1, 7, 8, 9, 23, 24, 25, 55, 56, 57]
+    let tickets: Ticket[] = []
+
+    n.times do |i|
+      mut tickets.push(Ticket(number: i, notes: [text(i)], used: false, label: "A" + text(i)))
+    end
+
+    const saved = tickets
+    const copies = bufferCopies()
+
+    mut tickets.push(tickets[0])
+
+    expect(bufferCopies() - copies).toEqual(1)
+
+    edit(mut tickets[n])
+
+    expect(saved.length).toEqual(n)
+    expect(saved[0]).toEqual(Ticket(number: 0, notes: ["0"], used: false, label: "A0"))
+    expect(tickets[0]).toEqual(saved[0])
+    expect(tickets[n]).toEqual(Ticket(number: 1, notes: ["0", "A0"], used: true, label: "changed"))
+    expect(tickets[n - 1]).toEqual(saved[n - 1])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end

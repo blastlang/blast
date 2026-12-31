@@ -46,7 +46,7 @@ Word rt_blackBox(SITE, Word input) {
   return input;
 }
 
-static _Noreturn void no_memory(void) {
+_Noreturn Word bl_no_memory(void) {
   static const char error[] = "BLAST_MEMORY allocation\n";
 
   (void)write(2, error, sizeof(error) - 1);
@@ -67,7 +67,7 @@ Word bl_finish(void) {
 }
 
 static size_t byte_count(Word layout, Word length) {
-  if ((UWord)length > (INT64_MAX - sizeof(Buffer) - 1) / sizeof(Word)) no_memory();
+  if ((UWord)length > (INT64_MAX - sizeof(Buffer) - 1) / sizeof(Word)) bl_no_memory();
   return (size_t)length * (layout < 0 ? 1 : sizeof(Word));
 }
 
@@ -75,7 +75,7 @@ Word bl_new(Word layout, Word length) {
   size_t n = byte_count(layout, length);
   Buffer *b = layout > 0 ? calloc(1, sizeof(*b) + n + 1) : malloc(sizeof(*b) + n + 1);
 
-  if (!b) no_memory();
+  if (!b) bl_no_memory();
 
   count(&live, 1);
   count(&allocations, 1);
@@ -83,20 +83,6 @@ Word bl_new(Word layout, Word length) {
   *b = (Buffer){1, length, length, layout};
   ((Byte *)(b + 1))[n] = 0;
   return WORD(b);
-}
-
-// A sequential map can throw on its first item even when the full count
-// exceeds a signed word. Reserve at most 1 MiB up front. Larger ranges
-// grow as elements arrive, without evaluating an overflowing length.
-Word bl_map_range(Word layout, Word first, Word stop, Word inclusive) {
-  UWord span = (UWord)stop - (UWord)first;
-  UWord extra = inclusive != 0;
-  UWord limit = (1U << 20) / sizeof(Word);
-  Word capacity = stop >= first && span <= limit - extra ? (Word)(span + extra) : 0;
-  Word result = bl_new(layout, capacity);
-
-  buffer(result)->length = 0;
-  return result;
 }
 
 static bool owned(Word layout, Word index) {
@@ -170,76 +156,25 @@ Word bl_drop(Word value) {
   return 0;
 }
 
-// Growth preserves exclusively owned storage. A copy must retain all
-// managed children before the old owner's reference is released.
-Word bl_reserve_spare(Word address, Word extra, Word limit) {
-  UWord spare = (UWord)limit;
-  Word *slot = PTR(address);
-  Word value = *slot;
+Word bl_grow(Word value, Word next) {
   Buffer *b = buffer(value);
-  Word n = b->length;
-  Word capacity = b->capacity;
-  Word layout = b->layout;
+  Word growth = (Word)byte_count(b->layout, next - b->capacity);
+  size_t size = sizeof(*b) + byte_count(b->layout, next) + 1;
 
-  if (extra < 0 || n < 0 || n > capacity || extra > INT64_MAX - n) no_memory();
+  b = realloc(b, size);
+  if (!b) bl_no_memory();
 
-  Word need = n + extra;
-  Word next = capacity * 2 + 8;
+  count(&allocations, 1);
+  if (audit) added_bytes(growth);
+  b->capacity = next;
+  return WORD(b);
+}
 
-  if (next < need) next = need;
-  if ((UWord)(next - need) > spare) next = need + (Word)spare;
-
-  if (owners(b) == 1) {
-    if (need <= capacity) return value;
-
-    size_t size = sizeof(*b) + byte_count(layout, next) + 1;
-
-    b = realloc(b, size);
-
-    if (!b) no_memory();
-
-    count(&allocations, 1);
-    if (audit) added_bytes((Word)byte_count(layout, next - capacity));
-    b->capacity = next;
-    *slot = WORD(b);
-    return *slot;
-  }
-
-  Word copy = bl_new(layout, need > capacity ? next : need);
-  size_t size = byte_count(layout, n);
+Word bl_new_copy(Word layout, Word capacity) {
+  Word result = bl_new(layout, capacity);
 
   count(&copies, 1);
-  buffer(copy)->length = n;
-  memcpy(TEXT(copy), TEXT(value), size);
-  TEXT(copy)[size] = 0;
-  if (layout > 0) {
-    for (Word i = 0; i < n; ++i) {
-      if (owned(layout, i)) bl_keep(bl_get(copy, i));
-    }
-  }
-  *slot = copy;
-  bl_drop(value);
-  return copy;
-}
-
-Word bl_reserve(Word address, Word extra) {
-  return bl_reserve_spare(address, extra, -1);
-}
-
-// This item already exists. Count only the elements after it, so even
-// the full closed signed range has a representable unsigned remainder.
-Word bl_map_push(Word address, Word item, Word current, Word stop, Word inclusive) {
-  UWord spare = (UWord)stop - (UWord)current - (inclusive == 0);
-  Word extra = 1;
-
-  // Once the first transform succeeds, reserve up to 8 MiB in one step.
-  // Larger outputs keep growing incrementally as the walk makes progress.
-  if (buffer(*PTR(address))->capacity == 0 && spare < (8U << 20) / sizeof(Word)) {
-    extra += (Word)spare;
-    spare = 0;
-  }
-
-  return bl_append_item(bl_reserve_spare(address, extra, (Word)spare), item);
+  return result;
 }
 
 // Every closure entry has the same calling convention. The managed
@@ -301,11 +236,11 @@ static bool compared(Compared *table, ComparedPair *first, Word a, Word b) {
   if (table->used >= table->capacity / 2) {
     Compared prior = *table;
 
-    if (prior.capacity > SIZE_MAX / 2 / sizeof(*slot)) no_memory();
+    if (prior.capacity > SIZE_MAX / 2 / sizeof(*slot)) bl_no_memory();
     table->capacity *= 2;
     table->rows = calloc(table->capacity, sizeof(*slot));
 
-    if (!table->rows) no_memory();
+    if (!table->rows) bl_no_memory();
 
     for (size_t i = 0; i < prior.capacity; ++i) {
       ComparedPair pair = prior.rows[i];
@@ -367,13 +302,13 @@ static Word compare_fields(Word a, Word b) {
 
       if (i < bl_len(a)) {
         if (depth == capacity) {
-          if (capacity > SIZE_MAX / 2 / sizeof(*stack)) no_memory();
+          if (capacity > SIZE_MAX / 2 / sizeof(*stack)) bl_no_memory();
           capacity *= 2;
 
           bool local = stack == first;
           Comparison *next = realloc(local ? NULL : stack, capacity * sizeof(*stack));
 
-          if (!next) no_memory();
+          if (!next) bl_no_memory();
           if (local) memcpy(next, first, sizeof(first));
           stack = next;
         }

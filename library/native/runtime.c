@@ -40,9 +40,11 @@ extern Word bl_len(Word);
 extern Word bl_slot(Word, Word);
 extern Word bl_get(Word, Word);
 extern Word bl_put(Word, Word, Word);
-extern Word bl_append_item(Word, Word);
 extern Word bl_push(SITE, Word, Word);
 extern Word bl_set_at(SITE, Word, Word, Word);
+
+// Implemented in library/storage.blast.
+extern Word bl_reserve(Word, Word);
 
 // Implemented in library/buffers.blast and library/digits.blast.
 extern Word bl_from_memory(Word, Word);
