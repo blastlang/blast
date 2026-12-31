@@ -1,0 +1,142 @@
+import "std:bits" { bitAnd, bitOr, bitNot, countOnes, shiftLeft, shiftRight }
+import "std:internal" {
+  readWord, countBelowI8x64, wordSum, wordDifference, nextWord, previousWord, wordBelow,
+  readOctet, writeOctet, compareBytes, searchBytes, searchOctet, newBuffer, callerFailure
+}
+
+import "./slots" { bl_data, bl_len }
+import "./buffers" { bl_boundary, bl_valid_span }
+
+// For valid UTF-8, unsigned byte ordering is scalar ordering. Compare
+// the common prefix by length so a zero byte cannot end the comparison.
+export func bl_text_compare(left: int, right: int): int
+  if left === right
+    return 0
+  end
+
+  const a = bl_len(left)
+  const b = bl_len(right)
+  const order = compareBytes(bl_data(left), bl_data(right), a < b ? a : b)
+
+  return order === 0 ? wordDifference(a, b) : order
+end
+
+export func rt_findText(input: int, needle: int, start: int): int
+  if !bl_boundary(input, start)
+    return callerFailure(6)
+  end
+
+  const width = bl_len(needle)
+
+  if width === 0
+    return start
+  end
+
+  const data = bl_data(input)
+  const source = wordSum(data, start)
+  const length = wordDifference(bl_len(input), start)
+
+  if length < width
+    return -1
+  end
+
+  const pattern = bl_data(needle)
+
+  let address = 0
+
+  if width === 1
+    address = searchOctet(source, readOctet(pattern, 0), length)
+  else
+    address = searchBytes(source, length, pattern, width)
+  end
+
+  return address === 0 ? -1 : wordDifference(address, data)
+end
+
+export func rt_findByte(input: int, byte: int, start: int): int
+  if !wordBelow(byte, 256)
+    return callerFailure(51)
+  end
+
+  const size = bl_len(input)
+
+  if wordBelow(size, start)
+    return callerFailure(52)
+  end
+
+  const data = bl_data(input)
+  const address = searchOctet(wordSum(data, start), byte, wordDifference(size, start))
+
+  return address === 0 ? -1 : wordDifference(address, data)
+end
+
+export func rt_codePoint(value: int): int
+  if !wordBelow(value, 0x110000) || (value >= 0xd800 && value <= 0xdfff)
+    return callerFailure(5)
+  end
+
+  const width = value < 128 ? 1 : (value < 2048 ? 2 : (value < 65536 ? 3 : 4))
+  const result = newBuffer(-1, width)
+  const data = bl_data(result)
+
+  let rest = value
+  let i = previousWord(width)
+
+  while i > 0
+    writeOctet(data, i, bitOr(0x80, bitAnd(rest, 63)))
+
+    rest = shiftRight(rest, 6)
+    i = previousWord(i)
+  end
+
+  const lead = width === 1 ? 0 : (width === 2 ? 0xc0 : (width === 3 ? 0xe0 : 0xf0))
+
+  writeOctet(data, 0, bitOr(lead, rest))
+
+  return result
+end
+
+// In validated text every byte except a 10xxxxxx continuation starts
+// one scalar. Test the two high bits of all eight bytes at once.
+export func rt_countScalars(input: int, first: int, stop: int): int
+  if !bl_valid_span(input, first, stop)
+    return callerFailure(6)
+  end
+
+  const high = -9187201950435737472
+
+  let address = wordSum(bl_data(input), first)
+  let left = wordDifference(stop, first)
+  let count = left
+
+  // As signed bytes only continuations fall in -128 through -65.
+  // Read whole blocks and leave every trailing byte inside the span.
+  while left >= 64
+    count = wordDifference(count, countBelowI8x64(address, -64))
+    address = wordSum(address, 64)
+    left = wordDifference(left, 64)
+  end
+
+  while left >= 8
+    const bits = readWord(address, 0)
+    const masked = bitAnd(high, bitAnd(bits, bitNot(shiftLeft(bits, 1))))
+
+    count = wordDifference(count, countOnes(masked))
+    address = wordSum(address, 8)
+    left = wordDifference(left, 8)
+  end
+
+  let i = 0
+
+  while i < left
+    const byte = readOctet(address, i)
+
+    if byte >= 128 && byte < 192
+      count = previousWord(count)
+    end
+
+    i = nextWord(i)
+  end
+
+  return count
+end

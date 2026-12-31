@@ -373,6 +373,46 @@ func rotate(mut m: Machine, dst: int, src: int, amount: text, left: bool)
   three(mut m, 0x9ac02c00, "ror", dst, src, left ? 16 : count)
 end
 
+// Each true comparison contributes -1. The sum of four lanes fits
+// in a signed byte and the final horizontal sum is at most 64.
+func countBelowI8x64(mut m: Machine, src: int, limit: int, dst: int)
+  const value = bitAnd(limit, 255)
+
+  emit(mut m, 0xad400400 + src * 32)
+  emit(mut m, 0xad410c02 + src * 32)
+  emit(mut m, 0x4f00e404 + quotient(value, 32) * 65536 + (value % 32) * 32)
+
+  if m.listing
+    line(mut m, `ldp q0, q1, [${reg(src)}]`)
+    line(mut m, `ldp q2, q3, [${reg(src)}, #32]`)
+    line(mut m, `movi v4.16b, #${value}`)
+  end
+
+  for i of 0..<4
+    emit(mut m, 0x4e203480 + i * 65537)
+
+    if m.listing
+      line(mut m, `cmgt v${i}.16b, v4.16b, v${i}.16b`)
+    end
+  end
+
+  emit(mut m, 0x4e218400)
+  emit(mut m, 0x4e238442)
+  emit(mut m, 0x4e228400)
+  emit(mut m, 0x6e20b800)
+  emit(mut m, 0x4e31b800)
+  emit(mut m, 0x0e013c00 + dst)
+
+  if m.listing
+    line(mut m, "add v0.16b, v0.16b, v1.16b")
+    line(mut m, "add v2.16b, v2.16b, v3.16b")
+    line(mut m, "add v0.16b, v0.16b, v2.16b")
+    line(mut m, "neg v0.16b, v0.16b")
+    line(mut m, "addv b0, v0.16b")
+    line(mut m, `umov w${dst}, v0.b[0]`)
+  end
+end
+
 func transform(mut m: Machine, step: Instruction, dst: int)
   const name = step.target
   const src = read(mut m, step.args[2], 0)
@@ -1423,6 +1463,10 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       line(mut m, `cmp ${reg(test)}, #0`)
       line(mut m, `csel ${reg(dst)}, ${reg(yes)}, ${reg(no)}, ne`)
     end
+  else if op === "countBelowI8x64"
+    const src = read(mut m, args[0], 0)
+
+    countBelowI8x64(mut m, src, int(args[1]), dst)
   else if op === "load8" || op === "store8"
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)

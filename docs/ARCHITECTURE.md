@@ -173,6 +173,10 @@ The [buffer runtime](../library/buffers.blast) checks both UTF-8 boundaries befo
 
 The same module builds byte sequences and slices of lists. A full slice takes another reference to its source. A shorter slice copies only the selected data and retains the selected owners. The [buffer tests](../tests/compiler/buffer-views.blast) check all 256 byte values and memory use after failed conversions. The compiler restricts untyped byte access to runtime entries and rejects it in bounded code.
 
+The [character routines](../library/characters.blast) compare and search text by byte length, including embedded zeroes. On validated UTF-8, every byte outside the continuation range starts one scalar. The counter subtracts the number of continuations from the byte length. Arm64 and x86-64 compare 64 bytes at a time as signed bytes less than −64. Shorter tails use eight-byte words and individual bytes within the requested span. The [tests](../tests/compiler/utf8.blast) cover all 64 starting alignments and all 64 possible tail sizes.
+
+The [integer writer](../library/digits.blast) keeps the magnitude negative so the smallest signed integer fits. It writes pairs of digits from the end of the reserved space, then adds a leading digit and sign as needed. Converting to a new string and appending to an existing string share that writer. The [append tests](../tests/compiler/appends.blast) check decimal width changes and that appending preserves existing snapshots.
+
 ## Word operations
 
 Both `int(input)` and `int.parse(input)` use the same [decimal reader](../library/integer.blast). The caller supplies one word for the answer and reads it only after the parser reports success. This leaves every signed value available, including zero and the most negative word. Invalid input raises `BLAST_INPUT` at the strict call site or produces `nil` at the optional one. The [conversion tests](../tests/compiler/parse-integer.blast) cover both behaviors at the stack limit.

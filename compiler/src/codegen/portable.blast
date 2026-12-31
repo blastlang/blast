@@ -75,6 +75,13 @@ func parameters(count: int): text
   return types
 end
 
+func memoryFunction?(name: text)
+  return match name
+    "memcpy", "memset", "memcmp", "memchr", "memmem" => true
+    _ => false
+  end
+end
+
 func declarations(unit: Unit): text
   let functions: int[by text] = []
 
@@ -84,7 +91,7 @@ func declarations(unit: Unit): text
     end
 
     for step of fn.steps
-      if step.op === "call" && step.target !== "memcpy" && step.target !== "memset"
+      if step.op === "call" && !memoryFunction?(step.target)
         mut functions.setAt(step.target, step.args.length)
       end
     end
@@ -116,6 +123,8 @@ func binary(op: text): text
     return "+"
   else if op === "sub"
     return "-"
+  else if op === "mul"
+    return "*"
   else if op === "and"
     return "&"
   else if op === "or"
@@ -172,10 +181,20 @@ func statement(step: Instruction): text
       mut inputs.push(operand(input))
     end
 
-    if target === "memcpy" || target === "memset"
-      const source = (target === "memcpy" ? "(const void *)(intptr_t)" : "(int)") + inputs[1]
+    if memoryFunction?(target)
+      const data = "(void *)(intptr_t)" + inputs[0]
+      const source = "(const void *)(intptr_t)"
 
-      return `${target}((void *)(intptr_t)${inputs[0]}, ${source}, (size_t)${inputs[2]});`
+      if target === "memmem"
+        const suffix = `${source}${inputs[2]}, (size_t)${inputs[3]}`
+
+        return `${lhs}(W)(intptr_t)memmem(${data}, (size_t)${inputs[1]}, ${suffix});`
+      end
+
+      const second = (target === "memset" || target === "memchr" ? "(int)" : source) + inputs[1]
+      const cast = target === "memchr" ? "(W)(intptr_t)" : ""
+
+      return `${lhs}${cast}${target}(${data}, ${second}, (size_t)${inputs[2]});`
     end
 
     return lhs + target + "(" + join(inputs, ",") + ");"
@@ -194,16 +213,20 @@ func statement(step: Instruction): text
   else if op === "return"
     return "return " + a + ";"
   else if op === "load"
-    return lhs + "*(W *)(intptr_t)" + a + ";"
+    // The text runtime also loads words at arbitrary byte offsets.
+    return `__builtin_memcpy(&${dest}, (const void *)(intptr_t)${a}, 8);`
   end
 
   const b = operand(args[1])
 
   if op === "load8"
     return `${lhs}((const uint8_t *)(intptr_t)${a})[${b}];`
+  else if op === "countBelowI8x64"
+    return `{ W n = 0; const int8_t *p = (const int8_t *)(intptr_t)${a}; ` +
+      `for (int i = 0; i < 64; ++i) n += p[i] < ${b}; ${lhs}n; }`
   else if op === "store8"
     return `((uint8_t *)(intptr_t)${a})[${b}] = (uint8_t)${operand(args[2])};`
-  else if op === "add" || op === "sub"
+  else if op === "add" || op === "sub" || op === "mul"
     return `${lhs}(W)((uint64_t)${a} ${binary(op)} (uint64_t)${b});`
   else if op === "select"
     return `${lhs}${a} ? ${b} : ${operand(args[2])};`

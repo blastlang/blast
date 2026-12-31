@@ -44,11 +44,10 @@ extern Word bl_append_item(Word, Word);
 extern Word bl_push(SITE, Word, Word);
 extern Word bl_set_at(SITE, Word, Word, Word);
 
-// Implemented in library/buffers.blast.
+// Implemented in library/buffers.blast and library/digits.blast.
 extern Word bl_from_memory(Word, Word);
 extern Word bl_concat(Word, Word);
-extern Word bl_boundary(Word, Word);
-extern Word bl_valid_span(Word, Word, Word);
+extern Word bl_int_text(Word);
 
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
@@ -69,7 +68,6 @@ static _Thread_local Word item_index = -1;
 #include "values.h"
 #include "control.h"
 #include "utf8.h"
-#include "text.h"
 #include "numbers.h"
 #include "floats.h"
 #include "tables.h"

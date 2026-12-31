@@ -149,7 +149,7 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
     return
   end
 
-  if fn.bounded && (op === "add" || op === "sub" || op === "offset")
+  if fn.bounded && (op === "add" || op === "sub" || op === "mul" || op === "offset")
     invalid(fn.name, "Bounded arithmetic must be checked.")
   end
 
@@ -167,6 +167,20 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
     result = true
   else if !fn.bounded && op === "store8"
     arity = 3
+  else if !fn.bounded && op === "countBelowI8x64"
+    if count !== 2 || !immediate(step.args[1]) || !canonical(step.args[1]) ||
+      int(step.args[1]) < -128 || int(step.args[1]) > 127
+      invalid(fn.name, "A signed byte comparison needs a constant from -128 through 127.")
+    end
+
+    result = true
+  else if !fn.bounded && op === "quotient"
+    // A positive constant divisor rules out zero and MIN / -1.
+    if count !== 2 || !immediate(step.args[1]) || !canonical(step.args[1]) || int(step.args[1]) <= 0
+      invalid(fn.name, "A raw quotient needs a positive constant divisor.")
+    end
+
+    result = true
   else if op === "load"
     arity = 1
     result = true
@@ -175,7 +189,7 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
       invalid(fn.name, "Only bounded results can be published.")
     end
   else if findText(
-    "|eq|ne|slt|sle|sgt|sge|ult|ugt|add|sub|and|or|xor|offset|",
+    "|eq|ne|slt|sle|sgt|sge|ult|ugt|add|sub|mul|and|or|xor|offset|",
     "|" + op + "|",
     0
   ) >= 0

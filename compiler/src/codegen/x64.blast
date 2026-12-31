@@ -397,6 +397,50 @@ func exchange(mut m: Machine, width: int, mask: int)
   pair(mut m, 0x09, "orq", 0, 2)
 end
 
+// SSE2 has an unaligned load and a signed byte comparison. Subtract
+// the masks from zero, then sum each half with absolute differences.
+func countBelowI8x64(mut m: Machine, address: text, limit: int)
+  loadInto(mut m, address, 0)
+  literal(mut m, 1, bitAnd(limit, 255) * 0x01010101)
+  bytesOf(mut m, [0x66, 0x0f, 0x6e, 0xc1])
+  bytesOf(mut m, [0x66, 0x0f, 0x70, 0xc0, 0])
+  bytesOf(mut m, [0x66, 0x0f, 0xef, 0xdb])
+
+  if m.listing
+    line(mut m, "movd %ecx, %xmm0")
+    line(mut m, "pshufd $0, %xmm0, %xmm0")
+    line(mut m, "pxor %xmm3, %xmm3")
+  end
+
+  for offset of [0, 16, 32, 48]
+    bytesOf(mut m, [0xf3, 0x0f, 0x6f, 0x48, offset])
+    bytesOf(mut m, [0x66, 0x0f, 0x6f, 0xd0])
+    bytesOf(mut m, [0x66, 0x0f, 0x64, 0xd1])
+    bytesOf(mut m, [0x66, 0x0f, 0xf8, 0xda])
+
+    if m.listing
+      line(mut m, `movdqu ${offset}(%rax), %xmm1`)
+      line(mut m, "movdqa %xmm0, %xmm2")
+      line(mut m, "pcmpgtb %xmm1, %xmm2")
+      line(mut m, "psubb %xmm2, %xmm3")
+    end
+  end
+
+  bytesOf(mut m, [0x66, 0x0f, 0xef, 0xc0])
+  bytesOf(mut m, [0x66, 0x0f, 0xf6, 0xd8])
+  bytesOf(mut m, [0x66, 0x0f, 0x70, 0xc3, 0x4e])
+  bytesOf(mut m, [0x66, 0x0f, 0xd4, 0xc3])
+  bytesOf(mut m, [0x66, 0x0f, 0x7e, 0xc0])
+
+  if m.listing
+    line(mut m, "pxor %xmm0, %xmm0")
+    line(mut m, "psadbw %xmm0, %xmm3")
+    line(mut m, "pshufd $78, %xmm3, %xmm0")
+    line(mut m, "paddq %xmm3, %xmm0")
+    line(mut m, "movd %xmm0, %eax")
+  end
+end
+
 func transform(mut m: Machine, step: Instruction)
   const name = step.target
 
@@ -1231,6 +1275,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else if op === "checkedMul" || op === "mul"
     multiply(mut m, step)
+  else if op === "countBelowI8x64"
+    countBelowI8x64(mut m, args[0], int(args[1]))
   else if op === "load8" || op === "store8"
     loadInto(mut m, args[0], 0)
     loadInto(mut m, args[1], 1)

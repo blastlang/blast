@@ -1,4 +1,6 @@
-import "std:bytes" { fromText, joinBytes, pack }
+import "std:bits" { bitNot }
+import "std:bytes" { findByte, fromText, joinBytes, pack }
+import "std:text" { codePoint, countScalars, findText }
 
 test "shortest and longest scalar encodings cross every block boundary" do
   const units = [
@@ -67,4 +69,111 @@ test "continuations, overlong forms, surrogates and out-of-range scalars fail" d
 
     prefix += "x"
   end
+end
+
+test "scalar counts respect every alignment and every partial block" do
+  const block = "é語🚀0123456".repeat(8)
+
+  for start of 0..<64
+    const prefix = "a".repeat(start)
+    const value = prefix + block + "x".repeat(63) + "🙂"
+
+    for tail of 0..<64
+      expect(countScalars(value, start, start + 128 + tail)).toEqual(80 + tail)
+    end
+  end
+
+  for n of 0..67
+    const value = codePoint(0x10ffff).repeat(n)
+
+    expect(countScalars(value, 0, n * 4)).toEqual(n)
+    expect(countScalars(value, n * 4, n * 4)).toEqual(0)
+  end
+end
+
+test "text ordering and search continue through embedded zero bytes" do
+  const value = "é\u0000𐀀a\u0000\uE000"
+  const data = fromText(value)
+
+  expect(findText(value, "\u0000", 0)).toEqual(2)
+  expect(findText(value, "\u0000", 3)).toEqual(8)
+  expect(findText(value, "a\u0000", 0)).toEqual(7)
+  expect(findText(value, "\u0000\uE000", 0)).toEqual(8)
+  expect(findText(value, "", 12)).toEqual(12)
+  expect(findText(value, "a", 12)).toEqual(-1)
+  expect(findByte(data, 0x80, 4)).toEqual(5)
+  expect(findByte(data, 0, 12)).toEqual(-1)
+  expect(value < "é\u0000𐀀b").toEqual(true)
+  expect(value > "é\u0000\uE000").toEqual(true)
+  expect(value > "é\u0000𐀀").toEqual(true)
+end
+
+func rejectsByte(input: bytes, byte: int, offset: int): bool
+  try
+    findByte(input, byte, offset)
+
+    return false
+  catch error when error.code === "BLAST_RANGE"
+    return true
+  end
+end
+
+test "byte search accepts both endpoints and rejects invalid values before narrowing" do
+  const data = pack([255, 0, 255])
+
+  expect(findByte(data, 255, 0)).toEqual(0)
+  expect(findByte(data, 255, 1)).toEqual(2)
+  expect(rejectsByte(data, 0, 0)).toEqual(false)
+  expect(rejectsByte(data, 255, 3)).toEqual(false)
+  expect(rejectsByte(data, -1, 0)).toEqual(true)
+  expect(rejectsByte(data, 256, 0)).toEqual(true)
+  expect(rejectsByte(data, 0, -1)).toEqual(true)
+  expect(rejectsByte(data, 255, 4)).toEqual(true)
+end
+
+func lastFrame(n: int, input: text, mode: int): int
+  if n > 0
+    return lastFrame(n - 1, input, mode)
+  end
+
+  if mode === 0
+    return countScalars(input, 1, 137)
+  else if mode === 1
+    return countScalars(input, 1, 136)
+  else if mode === 2
+    return findText(input, "", 2)
+  else if mode === 3
+    return findText(input, "🙂", 1)
+  else if mode === 4
+    return codePoint(0xd800) === input ? 0 : 1
+  else if mode === 6
+    return bitNot(mode)
+  end
+
+  return codePoint(0x1f642) === "🙂" ? 1 : 0
+end
+
+func observed(n: int, input: text, mode: int): int
+  try
+    return lastFrame(n, input, mode)
+  catch error when error.code === "BLAST_DEPTH"
+    return -10
+  catch error when error.code === "BLAST_SLICE"
+    return -20
+  catch error when error.code === "BLAST_UNICODE"
+    return -30
+  end
+end
+
+test "the last legal frame retains Unicode and slice diagnostics" do
+  const value = "a" + "🙂".repeat(34)
+
+  expect(observed(253, value, 0)).toEqual(34)
+  expect(observed(253, value, 1)).toEqual(-20)
+  expect(observed(253, value, 2)).toEqual(-20)
+  expect(observed(253, value, 3)).toEqual(1)
+  expect(observed(253, value, 4)).toEqual(-30)
+  expect(observed(253, value, 5)).toEqual(1)
+  expect(observed(253, value, 6)).toEqual(-7)
+  expect(observed(254, value, 0)).toEqual(-10)
 end

@@ -732,6 +732,6 @@ Two alternating comparisons used an Apple M4 Max running Darwin 27.2.0 arm64. Bo
 | Missing literal in 65,536 bytes | 3,932.69 µs | 4,062.38 µs | 33.88 µs | 46.25 µs |
 | Capture after 65,536 bytes | 3,911.62 µs | 4,265.67 µs | 38.69 µs | 44.00 µs |
 
-The first comparison replaced a per-scalar loop with [word-sized counting](../library/native/text.h) on validated UTF-8 and added required-literal searches. The mixed block was `é語🚀0123456`. The missing literal was `not here`. The capture extracted `ED42` from `ITEM:ED42` after 4,096 copies of the block.
+The first comparison replaced a per-scalar loop with [word-sized counting](../library/characters.blast) on validated UTF-8 and added required-literal searches. The mixed block was `é語🚀0123456`. The missing literal was `not here`. The capture extracted `ED42` from `ITEM:ED42` after 4,096 copies of the block.
 
 The second comparison added a shortcut for small ASCII sets. On the same mixed input, `[A-Z]+` found no match. The mean went from 4,021.10 µs to 82.27 µs and the maximum went from 4,155.88 µs to 87.46 µs. On 8,192 copies of `a`, `^(a|aa)+b$` did more work. The mean went from 3,710.57 µs to 3,720.20 µs and the slowest observation increased from 3,878.29 µs to 9,036.17 µs. The ASCII shortcut does not apply to this pattern. The timing data alone cannot explain the outlier.

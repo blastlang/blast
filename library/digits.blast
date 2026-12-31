@@ -1,0 +1,83 @@
+import "std:internal" {
+  readOctet, writeOctet, writeWord, newBuffer, reserveWords, literalData,
+  previousWord, nextWord, wordSum, wordDifference, wordProduct, wordQuotient
+}
+
+import "./slots" { bl_data, bl_len }
+
+// Keep the magnitude negative so every signed word fits, including MIN.
+export func bl_integer_width(value: int): int
+  let number = value > 0 ? wordDifference(0, value) : value
+  let width = value < 0 ? 2 : 1
+
+  while number <= -10000
+    number = wordQuotient(number, 10000)
+    width = wordSum(width, 4)
+  end
+
+  if number <= -1000
+    return wordSum(width, 3)
+  end
+
+  if number <= -100
+    return wordSum(width, 2)
+  end
+
+  return number <= -10 ? nextWord(width) : width
+end
+
+// Emit complete pairs from right to left. The caller reserves the
+// final storage once, so appending an integer needs no temporary text.
+export func bl_write_integer(data: int, endAt: int, value: int): int
+  const pairs = literalData("00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899")
+
+  let number = value > 0 ? wordDifference(0, value) : value
+  let i = endAt
+
+  while number <= -10
+    const rest = wordQuotient(number, 100)
+    const pair = wordDifference(wordProduct(rest, 100), number)
+    const first = wordSum(pair, pair)
+
+    i = wordDifference(i, 2)
+
+    writeOctet(data, i, readOctet(pairs, first))
+    writeOctet(data, nextWord(i), readOctet(pairs, nextWord(first)))
+
+    number = rest
+  end
+
+  if number !== 0 || value === 0
+    i = previousWord(i)
+
+    writeOctet(data, i, wordDifference(48, number))
+  end
+
+  if value < 0
+    writeOctet(data, previousWord(i), 45)
+  end
+
+  return 0
+end
+
+export func bl_int_text(value: int): int
+  const width = bl_integer_width(value)
+  const output = newBuffer(-1, width)
+
+  bl_write_integer(bl_data(output), width, value)
+
+  return output
+end
+
+export func bl_append_int(address: int, value: int): int
+  const width = bl_integer_width(value)
+  const output = reserveWords(address, width)
+  const size = wordSum(bl_len(output), width)
+  const data = bl_data(output)
+
+  bl_write_integer(data, size, value)
+  writeOctet(data, size, 0)
+  writeWord(output, 1, size)
+
+  return 0
+end

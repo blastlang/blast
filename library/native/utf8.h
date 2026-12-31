@@ -92,3 +92,15 @@ static bool valid_utf8(const Byte *p, size_t n) {
 #endif
   return scalar_utf8(p, n);
 }
+
+static Word external_text(SITE, const char *p) {
+  size_t n = strlen(p);
+
+  if (!valid_utf8((const Byte *)p, n)) FAIL(5);
+
+  return bl_from_memory(WORD(p), n);
+}
+
+Word rt_validUtf8(SITE, Word input) {
+  return valid_utf8((Byte *)TEXT(input), bl_len(input));
+}

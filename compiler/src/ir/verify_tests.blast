@@ -290,6 +290,60 @@ test "only the hosted runtime can read and write individual bytes" do
   expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in bytes. Invalid operands for store8.")
 end
 
+func rawOperands(op: text, args: text[]): text
+  let fn = routine("probe", ["x"])
+
+  fn.steps = [Instruction(op, args, result: "partial"), finish()]
+
+  return problem(fn)
+end
+
+test "raw division requires a positive constant even outside bounded code" do
+  const prefix = "BLAST_IR Invalid instruction stream in probe. "
+  const reason = prefix + "A raw quotient needs a positive constant divisor."
+  const divide = Instruction(op: "quotient", args: ["x", "1"], result: "partial")
+  const product = Instruction(op: "mul", args: ["x", "2"], result: "partial")
+
+  expect(rawOperands("quotient", ["x", "1"])).toEqual("")
+  expect(rawOperands("quotient", ["x", "9223372036854775807"])).toEqual("")
+  expect(rawOperands("quotient", ["x"])).toEqual(reason)
+
+  for divisor of ["0", "-1", "x", "02", "2x", "9223372036854775808"]
+    expect(rawOperands("quotient", ["x", divisor])).toEqual(reason)
+  end
+
+  expect(problem(calculation(divide, "partial"))).toEqual(
+    "BLAST_IR Invalid instruction stream in calc. Unknown operation quotient."
+  )
+
+  expect(problem(calculation(product, "partial"))).toEqual(
+    "BLAST_IR Invalid instruction stream in calc. Bounded arithmetic must be checked."
+  )
+end
+
+test "the block counter takes exactly one address and a signed byte limit" do
+  const reason = "BLAST_IR Invalid instruction stream in probe. " +
+    "A signed byte comparison needs a constant from -128 through 127."
+
+  const op = "countBelowI8x64"
+  const read = Instruction(op, args: ["x", "-64"], result: "partial")
+
+  expect(problem(calculation(read, "partial"))).toEqual(
+    "BLAST_IR Invalid instruction stream in calc. Unknown operation countBelowI8x64."
+  )
+
+  for limit of ["-128", "-64", "0", "127"]
+    expect(rawOperands(op, ["x", limit])).toEqual("")
+  end
+
+  for limit of ["-129", "128", "-0", "x", "01", "9223372036854775808"]
+    expect(rawOperands(op, ["x", limit])).toEqual(reason)
+  end
+
+  expect(rawOperands(op, ["x"])).toEqual(reason)
+  expect(rawOperands(op, ["x", "0", "0"])).toEqual(reason)
+end
+
 test "the first external call must already have a known signature" do
   const prefix = "BLAST_IR Invalid instruction stream in example. "
 
