@@ -1,4 +1,5 @@
 import "std:internal" { zeroFloats }
+import "std:math" { max, quotient }
 
 // Dimensions and coordinates are ordered from the outermost axis to
 // the contiguous axis. A scalar has one value and no axes.
@@ -24,6 +25,42 @@ export type Tensor<T>
 
   func reshape(shape: int[]): Tensor<T>
     return tensor(shape, this.data)
+  end
+
+  func map<U>(transform: (T) => U): Tensor<U>
+    return tensor(this.axes, this.data.map(transform))
+  end
+
+  // The final two axes are the matrix. Leading axes identify batches.
+  func transpose(): Tensor<T>
+    const rank = this.axes.length
+
+    if rank < 2
+      return this
+    end
+
+    const rows = this.axes[rank - 2]
+    const columns = this.axes[rank - 1]
+
+    let shape = this.axes
+
+    shape[rank - 2] = columns
+    shape[rank - 1] = rows
+
+    if rows === 1 || columns === 1
+      return tensor(shape, this.data)
+    end
+
+    const size = rows * columns
+
+    const values = (0..<this.size()).map do |i|
+      const index = i % size
+      const first = i - index
+
+      return this.data[first + (index % rows) * columns + quotient(index, rows)]
+    end
+
+    return tensor(shape, values)
   end
 
   func at(indices: int[]): T
@@ -63,6 +100,137 @@ export func tensor<T>(shape: int[], values: T[]): Tensor<T>
   end
 
   return {axes: shape, data: values}
+end
+
+export func dot<T: Number>(left: T[], right: T[]): T
+  if left.length !== right.length
+    throw "A dot product needs two lists of the same length."
+  end
+
+  return left.sum { |value, i| value * right[i] }
+end
+
+// Align batch axes from the right. A missing or singleton axis repeats
+// the same matrix without making a copy of its contents.
+func productShape(left: int[], right: int[], rank: int): int[]
+  const tail = rank + (left.length > 1 ? 1 : 0)
+  const length = tail + (right.length > 1 ? 1 : 0)
+
+  return (0..<length).map do |i|
+    if i === tail
+      return right[right.length - 1]
+    end
+
+    if i === rank
+      return left[left.length - 2]
+    end
+
+    const a = left.get(left.length - 2 - rank + i) ?? 1
+    const b = right.get(right.length - 2 - rank + i) ?? 1
+
+    if a !== b && a !== 1 && b !== 1
+      throw `Cannot broadcast batch axis ${i} of sizes ${a} and ${b}.`
+    end
+
+    return max(a, b)
+  end
+end
+
+func matrixOffset(
+  shape: int[],
+  rank: int,
+  axes: int[],
+  batch: int,
+  count: int,
+  elements: int,
+  size: int
+): int
+  if elements === size || batch === 0
+    return 0
+  end
+
+  if quotient(elements, size) === count
+    return batch * size
+  end
+
+  let offset = 0
+  let stride = size
+  let remaining = batch
+
+  for (let i = axes.length - 3; i >= 0; i -= 1)
+    const width = shape[rank - axes.length + 2 + i]
+
+    if axes[i] > 1
+      offset += remaining % width * stride
+      stride *= axes[i]
+    end
+
+    remaining = quotient(remaining, width)
+  end
+
+  return offset
+end
+
+export func matmul<T: Number>(
+  left: Tensor<T>, right: Tensor<T>, maxElements: int? = nil
+): Tensor<T>
+  const a = left.shape()
+  const b = right.shape()
+
+  if a.empty? || b.empty?
+    throw "Matrix multiplication needs a vector or matrix on each side."
+  end
+
+  const width = a[a.length - 1]
+  const shared = b.length === 1 ? b[0] : b[b.length - 2]
+
+  if width !== shared
+    throw `Cannot multiply ${width} columns by ${shared} rows.`
+  end
+
+  const rows = a.length === 1 ? 1 : a[a.length - 2]
+  const columns = b.length === 1 ? 1 : b[b.length - 1]
+  const rank = max(0, max(a.length, b.length) - 2)
+  const shape = productShape(a, b, rank)
+
+  let count = 1
+
+  for axis of 0..<rank
+    count *= shape[axis]
+  end
+
+  const size = rows * columns
+  const total = count * size
+
+  if const limit = maxElements
+    if total > limit
+      throw `Matrix product needs ${total} elements, limit is ${limit}.`
+    end
+  end
+
+  const x = left.values()
+  const y = right.values()
+  const xSize = rows * width
+  const ySize = width * columns
+
+  const values = (0..<total).map do |index|
+    const cell = index % size
+    const batch = quotient(index, size)
+    const leftStart = matrixOffset(shape, rank, a, batch, count, x.length, xSize)
+    const rightStart = matrixOffset(shape, rank, b, batch, count, y.length, ySize)
+    const first = leftStart + quotient(cell, columns) * width
+    const second = rightStart + cell % columns
+
+    let sum = x[first] * y[second]
+
+    for k of 1..<width
+      sum += x[first + k] * y[second + k * columns]
+    end
+
+    return sum
+  end
+
+  return tensor(shape, values)
 end
 
 export enum Activation

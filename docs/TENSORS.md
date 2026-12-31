@@ -1,4 +1,41 @@
-# Read digits with a small network
+# Tensors and neural networks
+
+A `Tensor<T>` holds a shape and a flat list of values. The last axis changes fastest. Coordinates start at zero. A scalar has shape `[]` and one value. Every axis of a larger tensor has positive length.
+
+## Multiply vectors and matrices
+
+```blast
+import "std:tensor" { dot, matmul, tensor }
+
+const points = tensor([2, 3], [1, 2, 3, 4, 5, 6])
+const weights = tensor([3, 2], [1, 2, 3, 4, 5, 6])
+const scores = matmul(points, weights, maxElements: 4)
+
+printJSON(scores.shape())
+printJSON(scores.values())
+printJSON(points.transpose().values())
+print(dot([1.5, 2.0], [0.5, 0.25]))
+```
+
+The shape is `[2,2]`. The first row of the result is `[22,28]` and the second is `[49,64]`. Transposing `points` gives `[1,4,2,5,3,6]` in storage order. The dot product is `1.25`.
+
+Use `dot` for two lists of equal length and `matmul` for tensors. The two inputs use the same [number type](SYNTAX.md#generic-arithmetic). Products accumulate in index order. Integer overflow, decimal errors and nonfinite float results stop the calculation. An empty dot product such as `dot<int>([], [])` returns zero.
+
+| Left shape | Right shape | Result |
+|---|---|---|
+| `[k]` | `[k]` | Scalar `[]` |
+| `[m, k]` | `[k]` | Vector `[m]` |
+| `[k]` | `[k, n]` | Vector `[n]` |
+| `[m, k]` | `[k, n]` | Matrix `[m, n]` |
+| `[batch, m, k]` | `[k, n]` | Batch `[batch, m, n]` |
+
+For more axes, line up the leading dimensions from the right. Corresponding dimensions must match or one must be `1`. Missing axes act like `1`. For example, `[2, 1, 1, 2]` times `[1, 3, 2, 1]` produces `[2, 3, 1, 1]`. The same input can serve many output matrices without making a copy for each one.
+
+Pass `maxElements` to reject an oversized result before multiplication. It counts output elements. The [network budget](#choose-a-budget) below counts bytes.
+
+`values()` and `shape()` give snapshots. `reshape(shape)` preserves storage order. `transpose()` swaps the last two axes of each matrix and leaves a vector or scalar alone. `points.map { |value| float(value) }` converts the elements and keeps the shape. These operations also work with [nonnumeric values](../tests/compiler/tensor.blast).
+
+## Read digits with a small network
 
 Run the [seven-bar display reader](../examples/digits.blast).
 
