@@ -1,0 +1,116 @@
+import "std:bits" { bitAnd, floatBits, shiftRight }
+import "std:perf" { blackBox }
+
+import "./series" { Series, reportSeries, sample }
+
+func checksum(value: float): int
+  const bits = floatBits(value)
+
+  return bitAnd(bits, 0xffffffff) + shiftRight(bits, 32)
+end
+
+func read(n: int, values: text[]): int
+  let bits = 0
+
+  n.times do |i|
+    bits += checksum(float(values[i % 8]))
+  end
+
+  return bits
+end
+
+func prices(n: int): int
+  let bits = 0
+
+  n.times do |i|
+    bits += checksum(float(i * 0.01))
+  end
+
+  return bits
+end
+
+func longPrices(n: int): int
+  let bits = 0
+
+  n.times do |i|
+    const price = (9_223_372_036_854_775_807 - i) * 0.000000000000000001
+
+    bits += checksum(float(price))
+  end
+
+  return bits
+end
+
+func display(n: int, values: float[], expected: text[]): int
+  for i of 0..<n
+    const index = i % 8
+
+    if text(values[index]) !== expected[index]
+      return i
+    end
+  end
+
+  return n
+end
+
+func measure(n: int): Series[]
+  const usual = [
+    "-3.141592653589793",
+    "0.25",
+    "12",
+    "314.625",
+    "-0.1001",
+    "20.0000000004",
+    "0.333333333333333333",
+    "-9400.33"
+  ]
+
+  const range = [
+    "5e-324",
+    "1.7976931348623157e308",
+    "1.23456789012345e124",
+    "1.44e-190",
+    "3.141592653589793e-2",
+    "-0.0000000000507",
+    "2.2250738585072014e-308",
+    "6e+279"
+  ]
+
+  const labels = [
+    "0.1",
+    "0.30000000000000004",
+    "-1.5",
+    "1.7976931348623157e308",
+    "-0.0001",
+    "5e-324",
+    "3.141592653589793",
+    "1e20"
+  ]
+
+  const values = labels.map { |input| float(input) }
+  const a = { || read(n, usual) }
+  const b = { || read(n, range) }
+  const c = { || prices(n) }
+  const d = { || longPrices(n) }
+  const e = { || display(n, values, labels) }
+
+  let short = Series(name: "fixed")
+  let big = Series(name: "powers")
+  let price = Series(name: "price")
+  let extended = Series(name: "long")
+  let output = Series(name: "print")
+
+  // Each checksum adds the two unsigned halves of every binary64 word.
+  // The display loop compares every string with the original spelling.
+  55.times do
+    sample(mut short, a, 20_789_440_967_679)
+    sample(mut big, b, 22_134_420_700_338)
+    sample(mut price, c, 25_714_728_660_011)
+    sample(mut extended, d, 37_647_616_316_371)
+    sample(mut output, e, n)
+  end
+
+  return [short, big, price, extended, output]
+end
+
+reportSeries(args, 8_191, measure(blackBox(8_191)))

@@ -56,9 +56,8 @@ extern Word bl_reserve(Word, Word);
 extern Word bl_keep(Word);
 extern Word bl_drop(Word);
 
-// Implemented in library/buffers.blast and library/digits.blast.
+// Implemented in library/buffers.blast.
 extern Word bl_from_memory(Word, Word);
-extern Word bl_int_text(Word);
 
 // Implemented in library/output.blast.
 extern Word bl_send(Word, Word, Word);

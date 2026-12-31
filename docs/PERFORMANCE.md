@@ -527,6 +527,22 @@ An Apple M4 Max running macOS 27.2.1 Arm64 ran pairs of native processes in alte
 
 The large duration exposed a regression in the first implementation. Eight pairs under the same protocol gave 408 observations per build. Its mean rose from 2,074,144 ns to 3,605,663 ns, with slowest times of 14,708,584 ns and 8,127,875 ns. A direct path for equal denominators brought the mean to 1,291,045 ns and the slowest time to 3,937,500 ns across ten pairs. The paired baseline averaged 2,314,386 ns with a slowest time of 34,110,166 ns. Both experiments still allocated once per input. Moving the last temporary to the stack removed all 20,000 allocations per measurement. Other loads on the machine varied, so compare within each pair of builds.
 
+### Floating-point input and output
+
+Run `./blast bench floats --json | ./blast tests/oracles/floats.blast`. The [benchmark](../bench/floats.blast) cycles through eight fixed-point spellings, eight spellings spanning the binary64 range and eight output values. The decimal inputs are cents from 0 through 8,190 and 8,191 consecutive integers ending at the maximum signed word, scaled by 10^-18. The first four loops sum the unsigned halves of every result word. The last loop checks every printed string. The [checker](../tests/oracles/floats.blast) expects one allocation for each printed result and none in the other loops. No loop should copy a buffer or retain managed storage.
+
+An Apple M4 Max running macOS 27.2.1 Arm64 ran ten pairs of native processes in alternating order. Each build used managed accounting and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the platform runtime. Clock resolution was 42 ns. Each process kept 51 observations after four warmups, for 510 measurements per loop and build. The earlier build parsed text with `strtod`, converted decimals through text and printed with repeated precision trials. The revised build uses the Blast scanner, direct decimal conversion and interval printer.
+
+| 8,191 inputs | Earlier mean | Earlier slowest | Revised mean | Revised slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Read fixed-point text | 193,262 ns | 255,458 ns | 173,959 ns | 248,708 ns |
+| Read mixed exponents | 218,217 ns | 272,167 ns | 211,512 ns | 823,042 ns |
+| Convert prices | 634,258 ns | 765,500 ns | 229,104 ns | 409,375 ns |
+| Convert 18-place decimals | 2,167,844 ns | 2,577,917 ns | 1,301,514 ns | 1,525,958 ns |
+| Print and compare | 8,971,264 ns | 10,547,959 ns | 658,826 ns | 799,125 ns |
+
+Mixed exponents had a smaller mean and a larger maximum in this run. The sample includes the smallest subnormal and largest finite binary64 values. The first scanner sent more short inputs to the exact midpoint comparison than necessary. In a preliminary run with an exclusive-or checksum and six pairs, mixed exponents averaged 365,365 ns with a slowest time of 880,250 ns. Its baseline averaged 210,793 ns with a slowest time of 235,167 ns. Converting prices with full integer division also regressed to 1,119,413 ns on average and 1,880,125 ns at worst. The corresponding baseline took 635,223 ns on average and 700,458 ns at worst. Those preliminary figures cover 306 observations per loop and build with the same inputs, host, flags and clock resolution.
+
 ### Stored calls and cached reads
 
 Run `./blast bench calls --json | ./blast tests/oracles/calls.blast`. The [workload](../bench/calls.blast) adds a captured offset of seven to each integer from 0 through 149,999. A second loop sums 150,000 reads of a shared `Lazy<int>` that holds ten. Each loop checks its sum. The [checker](../tests/oracles/calls.blast) recomputes the reported statistics and rejects any managed allocation, buffer copy or retained storage in the measured iterations.

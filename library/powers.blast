@@ -1,5 +1,13 @@
 import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight }
-import "std:internal" { wordSum, wordDifference, wordProduct, highProduct }
+import "std:internal" {
+  wordSum,
+  wordDifference,
+  wordProduct,
+  highProduct,
+  wordBelow,
+  wordFlag,
+  writeWord
+}
 
 // Store the leading 64 bits of 10^p, rounded down, as a signed word.
 // The first list steps from -352 through 336 in sixteens. The remaining
@@ -20,6 +28,25 @@ const powers = [
   -8_479_549_122_611_984_081, -7_380_934_748_073_420_955, -6_161_227_774_276_542_835,
   -4_807_081_008_671_376_254, -3_303_676_090_774_835_316, -1_634_561_335_591_402_499,
   -9_114_107_888_677_362_827, -8_085_436_500_636_932_890
+]
+
+// The low halves extend the same powers to 128 bits for printing.
+const tails = [
+  41_224_521_807_705_895, -208_543_120_469_091_547, -8_565_652_321_871_781_196,
+  -6_921_820_921_902_855_404, 5_684_501_474_941_004_850, -2_724_040_723_534_582_065,
+  -391_512_631_556_746_488, -351_761_693_178_066_332, -6_559_282_480_285_457_368,
+  4_776_009_810_824_339_053, 8_890_957_387_685_944_783, -5_139_275_616_254_662_020,
+  6_479_872_166_822_743_894, -115_786_069_501_571_136, -6_017_737_129_434_686_498,
+  5_568_164_059_729_762_005, 1_286_845_328_412_881_940, -2_536_221_894_791_146_470,
+  4_549_648_098_962_661_924, 6_152_128_301_777_116_498, 7_484_447_039_699_372_786,
+  5_489_534_351_736_154_547, 0, 0,
+  -1_143_914_305_352_105_984, -7_606_384_970_252_091_392, 4_377_335_499_248_575_995,
+  -2_579_590_211_097_073_402, -4_192_876_202_749_718_498, 280_014_188_641_050_032,
+  -4_148_040_191_917_883_081, 6_851_699_533_943_015_846, 6_303_799_689_591_218_185,
+  9_041_978_409_614_302_462, -8_810_199_395_808_373_737, -6_381_430_974_388_925_822,
+  -9_025_939_945_749_304_721, -5_995_859_411_864_064_215, -2_469_221_522_477_225_289,
+  5_417_133_557_047_315_992, 8_323_548_129_336_963_345, 5_172_023_733_869_224_041,
+  -1_828_156_321_336_891_840, 2_394_313_059_052_595_121
 ]
 
 const factors = [
@@ -57,4 +84,28 @@ export func bl_power_high(power: int): int
   end
 
   return bitOr(shiftLeft(high, 1), shiftRight(wordProduct(first, last), 63))
+end
+
+// Multiply both halves by an exact factor and keep the top 128 bits.
+// The final normalization may need one bit from the lowest word.
+export func bl_power_pair(power: int, output: int): int
+  const index = shiftRight(wordSum(power, 352), 4)
+  const upper = powers[index]
+  const lower = tails[index]
+  const last = factors[bitAnd(power, 15)]
+  const center = wordProduct(upper, last)
+  const low = wordSum(center, highProduct(lower, last))
+  const high = wordSum(highProduct(upper, last), wordFlag(wordBelow(low, center)))
+
+  if high < 0
+    writeWord(output, 0, low)
+
+    return high
+  end
+
+  const bit = shiftRight(wordProduct(lower, last), 63)
+
+  writeWord(output, 0, bitOr(shiftLeft(low, 1), bit))
+
+  return bitOr(shiftLeft(high, 1), shiftRight(low, 63))
 end

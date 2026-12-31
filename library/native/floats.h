@@ -43,30 +43,6 @@ Word bl_float_op(SITE, Word op, Word x, Word y) {
   }
 }
 
-Word bl_show_float(Word bits) {
-  double value = unpack_float(bits);
-  char digits[64];
-
-  if (fabs(value) <= 0x1p53 && trunc(value) == value) return bl_int_text((Word)value);
-
-  // Stop at the first precision that recovers the same binary64 value.
-  for (int precision = 1; precision <= 17; ++precision) {
-    int length = snprintf(digits, sizeof(digits), "%.*g", precision, value);
-
-    if (length < 1 || (size_t)length >= sizeof(digits)) abort();
-    if (strtod(digits, NULL) == value) {
-      char *e = strchr(digits, 'e');
-
-      if (e) {
-        int exponent = (int)strtol(e + 1, NULL, 10);
-        length = (int)(e - digits) + snprintf(e, sizeof(digits) - (e - digits), "e%d", exponent);
-      }
-      return bl_from_memory(WORD(digits), length);
-    }
-  }
-  abort();
-}
-
 Word rt_sqrt(SITE, Word x) { return finite_float(HERE, sqrt(unpack_float(x))); }
 Word rt_sin(SITE, Word x) { return finite_float(HERE, sin(unpack_float(x))); }
 Word rt_cos(SITE, Word x) { return finite_float(HERE, cos(unpack_float(x))); }

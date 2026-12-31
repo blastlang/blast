@@ -1,0 +1,202 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight, leadingZeros }
+import "std:internal" {
+  newBuffer, readOctet, writeOctet, readWord, scratchWords, highProduct,
+  wordBelow, wordFlag, wordSum, wordDifference, wordProduct, wordQuotient, nextWord, previousWord
+}
+
+import "./digits" { bl_integer_width, bl_int_text, bl_write_integer }
+import "./midpoint" { bl_dyadic_digits }
+import "./powers" { bl_binary_exponent, bl_power_pair }
+import "./slots" { bl_data }
+
+// Return twice the integer part, plus one if any fractional digit
+// remains. The scale places the decimal point after 18 or 19 digits.
+export func bl_scaled_digits(m: int, e: int, scale: int): int
+  // A scaled boundary has up to 55 bits and 1076 factors of five.
+  // The 769th digit needs one word beyond the parser's workspace.
+  const data = scratchWords(97)
+  const width = bl_dyadic_digits(m, e, data)
+  const places = wordSum(wordSum(width, scale), e < 0 ? e : 0)
+
+  let i = 0
+  let value = 0
+
+  while i < places
+    const digit = i < width ? wordDifference(readOctet(data, i), 48) : 0
+
+    value = wordSum(wordProduct(value, 10), digit)
+    i = nextWord(i)
+  end
+
+  while i < width
+    if readOctet(data, i) !== 48
+      return nextWord(wordSum(value, value))
+    end
+
+    i = nextWord(i)
+  end
+
+  return wordSum(value, value)
+end
+
+// Scale m * 2^e by 10^scale with a shared 128-bit multiplier.
+// The first product loses less than one unit. The multiplier loses
+// less than three, scaled by m / 2^64 with m below 2^55. Only the
+// last two positions before a carry need an exact expansion.
+export func bl_scaled_floor(
+  m: int, e: int, scale: int, shift: int, high: int, low: int
+): int
+  const center = wordProduct(high, m)
+  const bottom = wordSum(center, highProduct(low, m))
+  const top = wordSum(highProduct(high, m), wordFlag(wordBelow(bottom, center)))
+  const whole = bitOr(shiftLeft(top, wordDifference(64, shift)), shiftRight(bottom, shift))
+  const mask = previousWord(shiftLeft(1, shift))
+  const tail = bitAnd(bottom, mask)
+
+  if tail >= previousWord(mask)
+    return bl_scaled_digits(m, e, scale)
+  end
+
+  // Exactly representable powers of ten have at most 128 significant
+  // binary digits after removing all factors of two.
+  const exact = tail === 0 && scale >= 0 && scale <= 55 && wordProduct(low, m) === 0
+
+  return wordSum(wordSum(whole, whole), wordFlag(!exact))
+end
+
+// Place the decimal point and optional exponent directly in the
+// result. Preserve fixed notation through 10^-4 and print no plus sign.
+export func bl_float_text(digits: int, power: int, negative: int): int
+  const width = bl_integer_width(digits)
+  const order = previousWord(wordSum(power, width))
+  const scientific = order < -4 || power > 0
+  const point = scientific ? 1 : nextWord(order)
+  const leading = point <= 0 ? wordDifference(2, point) : wordFlag(point < width)
+  const stop = wordSum(wordSum(negative, width), leading)
+  const size = scientific ? wordSum(nextWord(stop), bl_integer_width(order)) : stop
+  const result = newBuffer(-1, size)
+  const data = bl_data(result)
+
+  bl_write_integer(data, stop, digits)
+
+  if negative !== 0
+    writeOctet(data, 0, 45)
+  end
+
+  if point <= 0
+    writeOctet(data, negative, 48)
+    writeOctet(data, nextWord(negative), 46)
+
+    let i = wordSum(negative, 2)
+
+    while i < wordSum(negative, leading)
+      writeOctet(data, i, 48)
+
+      i = nextWord(i)
+    end
+  else if point < width
+    let i = negative
+
+    while i < wordSum(negative, point)
+      writeOctet(data, i, readOctet(data, nextWord(i)))
+
+      i = nextWord(i)
+    end
+
+    writeOctet(data, i, 46)
+  end
+
+  if scientific
+    writeOctet(data, stop, 101)
+    bl_write_integer(data, size, order)
+  end
+
+  return result
+end
+
+// Start with every integer in the interval that rounds to this value.
+// Removing one digit at a time keeps both endpoints exact. Choose the
+// nearest candidate at the shortest precision that still recovers it.
+export func bl_closest_decimal(
+  left: int, middle: int, right: int, scale: int, negative: int
+): int
+  let lower = left
+  let upper = right
+  let whole = shiftRight(middle, 1)
+  let lost = bitAnd(middle, 1) !== 0
+  let power = wordDifference(0, scale)
+  let selected = whole
+  let exponent = power
+
+  while upper >= 10
+    lower = wordQuotient(wordSum(lower, 9), 10)
+    upper = wordQuotient(upper, 10)
+
+    if lower > upper
+      break
+    end
+
+    const shorter = wordQuotient(whole, 10)
+    const digit = wordDifference(whole, wordProduct(shorter, 10))
+    const roundUp = digit > 5 || (digit === 5 && (lost || bitAnd(shorter, 1) !== 0))
+    const rounded = wordSum(shorter, wordFlag(roundUp))
+
+    whole = shorter
+    lost = lost || digit !== 0
+    power = nextWord(power)
+
+    if rounded >= lower && rounded <= upper
+      selected = rounded
+      exponent = power
+    end
+  end
+
+  return bl_float_text(selected, exponent, negative)
+end
+
+export func bl_show_float(bits: int): int
+  const magnitude = bitAnd(bits, 0x7fffffffffffffff)
+  const biased = shiftRight(magnitude, 52)
+  const fraction = bitAnd(magnitude, 0x000fffffffffffff)
+  const digits = biased === 0 ? fraction : bitOr(fraction, 0x0010000000000000)
+
+  if magnitude === 0 || magnitude === 0x4340000000000000
+    const integer = magnitude === 0 ? 0 : 9007199254740992
+
+    return bl_int_text(bits < 0 ? wordDifference(0, integer) : integer)
+  end
+
+  if biased >= 1023 && biased <= 1075
+    const shift = wordDifference(1075, biased)
+    const integer = shiftRight(digits, shift)
+
+    if shiftLeft(integer, shift) === digits
+      return bl_int_text(bits < 0 ? wordDifference(0, integer) : integer)
+    end
+  end
+
+  // The midpoint below a normal power of two is closer than the one
+  // above it, except at the transition to the subnormal range.
+  const m = shiftLeft(digits, 2)
+  const e = biased === 0 ? -1076 : wordDifference(biased, 1077)
+  const distance = biased > 1 && fraction === 0 ? 1 : 2
+  const top = wordSum(e, wordDifference(63, leadingZeros(m)))
+
+  // floor(top * log10(2)) for -1074 through 1023. The scale keeps the
+  // three products below 3 * 10^18 and the shift between 7 and 61.
+  const product = wordProduct(top, 78913)
+  const order = wordDifference(shiftRight(wordSum(product, 268435456), 18), 1024)
+  const scale = wordDifference(17, order)
+  const shift = wordDifference(wordDifference(63, e), bl_binary_exponent(scale))
+  const output = scratchWords(1)
+  const high = bl_power_pair(scale, output)
+  const low = readWord(output, 0)
+  const left = bl_scaled_floor(wordDifference(m, distance), e, scale, shift, high, low)
+  const center = bl_scaled_floor(m, e, scale, shift, high, low)
+  const right = bl_scaled_floor(wordSum(m, 2), e, scale, shift, high, low)
+  const odd = bitAnd(digits, 1)
+  const first = shiftRight(wordSum(nextWord(left), odd), 1)
+  const last = shiftRight(wordDifference(right, odd), 1)
+
+  return bl_closest_decimal(first, center, last, scale, wordFlag(bits < 0))
+end
