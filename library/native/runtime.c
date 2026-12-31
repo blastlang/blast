@@ -73,7 +73,6 @@ extern Word bl_table_has(Word, Word);
 
 // Implemented in library/handles.blast.
 extern Word bl_cancel_signal(SITE);
-extern Word bl_lazy_managed_layout(void);
 
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
@@ -97,7 +96,6 @@ static _Thread_local Word item_index = -1;
 #include "terminal.h"
 #include "threads.h"
 #include "streams.h"
-#include "lazy.h"
 
 #ifdef BLAST_TLS
 #include "tls.h"

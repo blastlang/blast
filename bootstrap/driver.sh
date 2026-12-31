@@ -28,6 +28,7 @@ Blast · native development toolchain
   blast bench ordering [--json]
   blast bench tables [--json]
   blast bench storage [--json]
+  blast bench calls [--json]
   blast bench sets [--json]
   blast bench json [--json]
   blast bench optionals [--json]

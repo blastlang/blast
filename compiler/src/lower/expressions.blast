@@ -3916,11 +3916,28 @@ func lazyMember(mut s: State, base: Value)
 
   if !index && field.raw === "value"
     const result = typeInputs(base.kind)[0]
+    const tag = text(s.serial)
 
     advance(mut s.src.cursor)
     site(mut s, field)
-    invoke(mut s, "bl_force", ["frame", s.location, base.code])
-    take(mut s, result, s.reg)
+    invoke(mut s, "bl_lazy_status", [base.code, "0"])
+    branchTo(mut s, s.reg, "ready" + tag, "force" + tag)
+    mark(mut s, "force" + tag)
+    perform(mut s, "bl_force", ["frame", s.location, base.code])
+    jump(mut s, "ready" + tag)
+    mark(mut s, "ready" + tag)
+
+    // The acquire in the status check or the completed load published
+    // this slot. Retain a managed result before releasing its handle.
+    invoke(mut s, "bl_get", [base.code, "1"])
+
+    const item = s.reg
+
+    if managed(result)
+      perform(mut s, "bl_keep", [item])
+    end
+
+    take(mut s, result, item)
 
     s.effects += 1
   else if !index && (field.raw === "loaded?" || field.raw === "failed?")

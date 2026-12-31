@@ -140,6 +140,27 @@ static void check_sync(int status) {
   bl_error(0, 0, 25, 0);
 }
 
+static pthread_mutex_t reader_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t reader_changed = PTHREAD_COND_INITIALIZER;
+
+Word bl_wait_word(Word address, Word expected) {
+  Word value;
+
+  check_sync(pthread_mutex_lock(&reader_lock));
+  while ((value = __atomic_load_n(PTR(address), __ATOMIC_ACQUIRE)) == expected)
+    check_sync(pthread_cond_wait(&reader_changed, &reader_lock));
+  check_sync(pthread_mutex_unlock(&reader_lock));
+
+  return value;
+}
+
+Word bl_wake_readers(void) {
+  check_sync(pthread_mutex_lock(&reader_lock));
+  check_sync(pthread_cond_broadcast(&reader_changed));
+  check_sync(pthread_mutex_unlock(&reader_lock));
+  return 0;
+}
+
 static void *serve(void *arg) {
   Worker *worker = arg;
   sigset_t signals = terminal_signals();

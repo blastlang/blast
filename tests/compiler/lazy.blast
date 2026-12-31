@@ -185,3 +185,33 @@ test "cold chains, ready values and cached errors release all their memory" do
   expect(repeated()).toEqual(100)
   expect(liveObjects() - before).toEqual(0)
 end
+
+type Transform
+  scale: (int, int, int, int, int, int, int, int) => int
+end
+
+func transform(offset: int): Transform
+  const scale: (int, int, int, int, int, int, int, int) => int = {
+    |a, b, c, d, e, f, g, h| offset + a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8
+  }
+
+  return Transform(scale)
+end
+
+func delayed(offset: int): Lazy<Transform>
+  return lazy { transform(offset) }
+end
+
+test "a stored function can outlive both a temporary and a shared lazy handle" do
+  const first = delayed(7).value.scale
+  const source = delayed(13)
+  const nested = lazy { source.value }
+  const other = nested.value.scale
+
+  expect(first(1, 2, 3, 4, 5, 6, 7, 8)).toEqual(211)
+  expect(other(8, 7, 6, 5, 4, 3, 2, 1)).toEqual(133)
+  expect(nested.value.scale === other).toEqual(true)
+  expect(source.value.scale === other).toEqual(true)
+  expect(first === other).toEqual(false)
+  expect(first(0, 0, 0, 0, 0, 0, 0, 0)).toEqual(7)
+end

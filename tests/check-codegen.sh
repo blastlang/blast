@@ -390,6 +390,11 @@ grep -Fq '__builtin_add_overflow' "$work/c"
 grep -Fq '__builtin_mul_overflow' "$work/c"
 grep -Fq '__atomic_fetch_add(' "$work/c"
 grep -Fq '__atomic_compare_exchange_n(' "$work/c"
+grep -Fq '(intptr_t)fn_[4]' "$work/c"
+if grep -q 'bl_invoke' "$work/asm" "$work/c"; then
+  printf '%s\n' 'A stored call still uses an external trampoline.' >&2
+  exit 1
+fi
 grep -Fq '__ATOMIC_ACQ_REL' "$work/c"
 grep -Eq '^\.comm _?bl_runtime_state,64,(6|64)$' "$work/asm"
 case "$(uname -m)" in
@@ -418,12 +423,14 @@ case "$(uname -m)" in
     grep -Fq 'ldaxr x16, [x0]' "$work/asm"
     grep -Fq 'stlxr w17, x2, [x0]' "$work/asm"
     grep -Fq 'clrex' "$work/asm"
+    grep -Fq 'blr x16' "$work/asm"
     grep -Fq 'stlxr w17, x16, [x0]' "$work/asm"
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
     grep -Fq 'lock xaddq %rax, (%rcx)' "$work/asm"
     grep -Fq 'lock cmpxchgq %rdx, (%rcx)' "$work/asm"
+    grep -Fq 'callq *%rax' "$work/asm"
     grep -Fq 'pmovmskb %xmm15, %eax' "$work/asm"
     grep -Fq 'pmovmskb %xmm0, %eax' "$work/asm"
     grep -Fq 'movzwl 32(%rax), %eax' "$work/asm"

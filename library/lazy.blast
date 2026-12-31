@@ -1,0 +1,75 @@
+import "std:internal" {
+  readWord, wordFlag, scratchWords, acquireWord, compareExchangeWord, waitWhileEqual,
+  wakeReaders, runLoader, tryLoader, raiseCached
+}
+
+import "./owners" { bl_drop }
+import "./slots" { bl_get, bl_put, bl_slot }
+
+const pending = 0
+const loading = 1
+const waiting = 2
+const loaded = 3
+const failed = 4
+
+export func bl_lazy_status(handle: int, failure: int): int
+  const state = acquireWord(bl_slot(handle, 3))
+
+  return wordFlag(state === (failure !== 0 ? failed : loaded))
+end
+
+// The protected callback receives the same caller frame and site that
+// first requested the value. The loader itself takes no arguments.
+export func bl_load_value(loader: int, out: int, input: int): int
+  return runLoader(loader)
+end
+
+export func bl_publish(state: int, outcome: int): int
+  // A reader can register between finishing the work and publishing it.
+  // Only this worker can move the state out of loading or waiting.
+  if compareExchangeWord(state, loading, outcome) === waiting
+    compareExchangeWord(state, waiting, outcome)
+    wakeReaders()
+  end
+
+  return outcome
+end
+
+export func bl_force(handle: int): int
+  const state = bl_slot(handle, 3)
+
+  let status = acquireWord(state)
+
+  if status === pending
+    status = compareExchangeWord(state, pending, loading)
+
+    if status === pending
+      const loader = bl_get(handle, 0)
+      const result = scratchWords(1)
+      const error = tryLoader(loader, result)
+
+      bl_put(handle, 0, 0)
+      bl_drop(loader)
+      bl_put(handle, 1, readWord(result, 0))
+      bl_put(handle, 2, error)
+
+      status = bl_publish(state, error === 0 ? loaded : failed)
+    end
+  end
+
+  if status === loading
+    const seen = compareExchangeWord(state, loading, waiting)
+
+    status = seen === loading ? waiting : seen
+  end
+
+  if status === waiting
+    status = waitWhileEqual(state, waiting)
+  end
+
+  if status === failed
+    return raiseCached(bl_get(handle, 2))
+  end
+
+  return 0
+end

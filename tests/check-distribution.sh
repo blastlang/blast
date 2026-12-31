@@ -15,7 +15,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done
@@ -219,6 +219,16 @@ reject_series 's/"rows":32768/"rows":32767/' 'Unexpected table input length'
 reject_series 's/"name":"insertText"/"name":"insertInt"/' 'Unexpected table operation'
 reject_series 's/"resultBytes":[1-9][0-9]*/"resultBytes":0/' 'incomplete table storage'
 reject_series 's/"bufferCopies":0/"bufferCopies":51/' 'snapshots'
+
+native bench calls --json > "$work/series"
+native build tests/oracles/calls.blast -o "$work/verify-calls" > /dev/null
+verify="$work/verify-calls"
+"$verify" < "$work/series"
+reject_series 's/"rows":150000/"rows":149999/' 'Unexpected call count'
+reject_series 's/"name":"cached scalar"/"name":"unknown"/' 'Unexpected call workload'
+reject_series 's/"allocations":0/"allocations":1/' 'A repeated call allocated'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'A repeated call allocated'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'A repeated call allocated'
 
 native bench storage --json > "$work/series"
 native build tests/oracles/storage.blast -o "$work/verify-storage" > /dev/null

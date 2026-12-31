@@ -512,6 +512,19 @@ On an Apple M4 Max running macOS 27.2.1 Arm64, six alternating pairs of native b
 
 The revised comparisons made zero managed allocations on these four inputs. The earlier implementation counted zero managed allocations but used uncounted native storage for pending work. An intermediate version that saved every unfinished continuation allocated 11 managed buffers for the chain and 18 for the repeated tree. These counts describe comparison alone. Building the inputs requires separate storage.
 
+### Stored calls and cached reads
+
+Run `./blast bench calls --json | ./blast tests/oracles/calls.blast`. The [workload](../bench/calls.blast) adds a captured offset of seven to each integer from 0 through 149,999. A second loop sums 150,000 reads of a shared `Lazy<int>` that holds ten. Each loop checks its sum. The [checker](../tests/oracles/calls.blast) recomputes the reported statistics and rejects any managed allocation, buffer copy or retained storage in the measured iterations.
+
+An Apple M4 Max running macOS 27.2.1 Arm64 ran ten pairs of native processes in alternating order. Each used memory auditing and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Clock resolution was 42 ns. Each process warmed up four times before collecting 51 observations per loop, for 510 measurements per input and build.
+
+| 150,000 operations | Earlier mean | Earlier slowest | Revised mean | Revised slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Captured integer adjustment | 411,731 ns | 487,667 ns | 210,960 ns | 252,875 ns |
+| Cached scalar read | 535,524 ns | 1,168,458 ns | 159,646 ns | 197,250 ns |
+
+The native writers load the captured environment and call the stored entry directly. A cached read checks publication before entering the loader. Both builds used zero managed allocations for these loops. An earlier experiment put the status check in the same routine as initialization. Under the same protocol its cached reads averaged 619,621 ns with a slowest time of 907,542 ns. Its paired baseline averaged 558,329 ns with a slowest time of 1,191,666 ns. These timings cover local calls and reads after initialization. They exclude the cost of racing to load a shared value.
+
 ### List growth and range maps
 
 Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.
