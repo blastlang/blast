@@ -1,0 +1,75 @@
+import "../check/instances" { specialize, template }
+import "../check/members" { cursorMethod? }
+import "../check/parameters" { applied, typeInputs }
+import "../check/symbols" { findDecl }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" {
+  State, Value, bind, invoke, keep, op, site, slot, store, take, target
+}
+
+export func resolveCursor(mut s: State, at: Token, source: Value, index: int): int
+  const method = s.decls[index]
+
+  if method.hidden && method.token.file !== s.src.file
+    complain(at, "BLAST_PRIVATE The method next is private to its module.")
+  end
+
+  if !cursorMethod?(method, source.kind)
+    complain(
+      at,
+      "BLAST_TYPE A loop needs a synchronous next() with no arguments and an optional result."
+    )
+  end
+
+  if !template(method)
+    return index
+  end
+
+  const args = typeInputs(source.kind)
+
+  specialize(mut s.decls, index, args, at)
+
+  return findDecl(s.decls, applied(method.key, args))
+end
+
+// A mutable next() advances a private snapshot. Handles inside the
+// snapshot retain their usual sharing, including file position.
+export func openCursor(mut s: State, at: Token, source: Value, tag: text): text
+  keep(mut s, source)
+  slot(mut s)
+
+  const cursor = s.reg
+
+  bind(mut s, at, "#cursor" + tag, source.kind, true, true, cursor)
+  store(mut s, cursor, source.code)
+
+  return cursor
+end
+
+export func nextItem(mut s: State, at: Token, cursor: text, method: int)
+  const decl = s.decls[method]
+
+  let receiver = cursor
+
+  if !decl.modes[0]
+    op(mut s, "load", [cursor])
+
+    receiver = s.reg
+  end
+
+  site(mut s, at)
+  invoke(mut s, target(s, method), ["frame", s.location, receiver])
+  take(mut s, decl.result, s.reg)
+end
+
+// Increment only after receiving another item. Exhaustion immediately
+// after the last representable position still completes normally.
+export func advancePosition(mut s: State, at: Token, position: text)
+  op(mut s, "load", [position])
+
+  const previous = s.reg
+
+  site(mut s, at)
+  invoke(mut s, "bl_add", ["frame", s.location, previous, "1"])
+  store(mut s, position, s.reg)
+end

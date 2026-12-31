@@ -216,7 +216,7 @@ Use `for line, i of reader(path)` for plain text. The first line has index zero.
 
 Open once outside the loop. Copies share the descriptor, buffered bytes and position. The last reference releases the descriptor on a normal return, early return or caught failure. Use `close()` in `finally` when another reference might survive. File replacement leaves the open descriptor on the original input. When several tasks read the same cursor, each complete operation takes the next available piece. Task assignment depends on scheduling.
 
-The reader keeps a 64 KiB buffer and builds one bounded line at a time. Invalid UTF-8 and an overlong line close the reader. A JSON decoding error consumes just that row. Retaining rows, collecting chunks or choosing a large line limit can raise memory use. [Stream checks](../tests/check-streams.sh) exercise the chunk boundary, low descriptor limits and early exit before a malformed tail.
+The reader keeps a 64 KiB buffer and builds one bounded line at a time. Invalid UTF-8 and an overlong line close the reader. A JSON decoding error consumes just that row. Use [`eachBatch`](SYNTAX.md#batches) to process a fixed number of lines or records together. Retaining rows, collecting chunks or choosing a large line limit can raise memory use. [Stream checks](../tests/check-streams.sh) exercise the chunk boundary, low descriptor limits, cancellation and early exit before a malformed tail.
 
 ## Rows and worksheets
 

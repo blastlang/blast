@@ -1,4 +1,5 @@
-import "std:perf" { liveObjects, managedBytes }
+import "std:async" { Cancellation, cancellation }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 type Cursor<T>
   items: T[]
@@ -214,4 +215,199 @@ test "an explicit each method takes precedence over implicit iteration" do
   for item of input
     throw "unexpected"
   end
+end
+
+type Once
+  left: int
+
+  mut func next(): int?
+    if this.left < 0
+      throw "repeated read after nil"
+    end
+
+    const current = this.left
+
+    this.left -= 1
+
+    return current === 0 ? nil : current
+  end
+end
+
+type CancelRead
+  handle: Cancellation
+  reads: int = 0
+
+  mut func next(): text?
+    this.reads += 1
+
+    if this.reads === 1
+      return "kept"
+    end
+
+    if this.reads > 2
+      throw "read beyond cancellation"
+    end
+
+    this.handle.cancel()
+
+    return "late"
+  end
+end
+
+type Custom
+  total: int
+
+  func next(): int?
+    return nil
+  end
+
+  func batches(size: int): int
+    return this.total + size
+  end
+
+  func eachBatch(size: int, callback: (int) => text): text
+    return callback(this.total - size)
+  end
+end
+
+test "a cursor issues a short tail once and never reads past nil" do
+  expect(Once(left: 0).batches(1)).toEqual([])
+  expect(Once(left: 5).batches(2)).toEqual([[5, 4], [3, 2], [1]])
+  expect(Once(left: 4).batches(2)).toEqual([[4, 3], [2, 1]])
+  expect(Once(left: 3).batches(1)).toEqual([[3], [2], [1]])
+  expect(Once(left: 2).batches(9223372036854775807)).toEqual([[2, 1]])
+
+  const input = Cursor(items: [false, true, false, false, true])
+
+  expect(input.batches(3)).toEqual([[false, true, false], [false, true]])
+  expect(input.position).toEqual(0)
+end
+
+test "captured records outlive the cursor batch and detach independently" do
+  const source = entries()
+
+  let saved: (() => text)[] = []
+
+  source.eachBatch(1) do |part, index|
+    const read: () => text = { || `${index}/${part[0].name}/${part[0].scores.sum}` }
+
+    mut saved.push(read)
+  end
+
+  let kept = source.batches(1)
+
+  mut kept[0][0].scores.push(8)
+
+  expect(saved[0]()).toEqual("0/red/3")
+  expect(saved[1]()).toEqual("1/blue/3")
+  expect(kept[0][0].scores).toEqual([1, 2, 8])
+  expect(source.items[0].scores).toEqual([1, 2])
+end
+
+test "each batch can hand work to a bounded task group" do
+  const input = Cursor(items: ["7", "2", "skip", "skip", "3"])
+
+  let results: int[][] = []
+  let exits: int[] = []
+
+  input.eachBatch(2) do |part, i|
+    try
+      if i === 1
+        return
+      end
+
+      const parsed = await parallel(part, limit: 2) do |word|
+        return int(word)
+      end
+
+      mut results.push(parsed)
+    finally
+      mut exits.push(i)
+    end
+  end
+
+  expect(results).toEqual([[7, 2], [3]])
+  expect(exits).toEqual([0, 1, 2])
+end
+
+test "read failures and cancellations release pending groups before recovery" do
+  const initial = liveObjects()
+
+  for size of 1..12
+    const handle = cancellation()
+
+    let visited = 0
+    let caught = 0
+
+    try
+      Broken().eachBatch(size) do |part|
+        visited += part.length
+      end
+    catch error
+      expect(error.message).toEqual("read failed")
+
+      caught += 1
+    end
+
+    expect(visited).toEqual(size === 1 ? 1 : 0)
+
+    try
+      const parts = Broken().batches(size)
+
+      throw "returned " + text(parts.length)
+    catch error
+      expect(error.message).toEqual("read failed")
+
+      caught += 1
+    end
+
+    try
+      CancelRead(handle).eachBatch(size, cancel: handle) do |part|
+        if part[0] !== "kept" || part.length !== 1
+          throw "delivered a cancelled group"
+        end
+      end
+    catch error
+      expect(error.code).toEqual("BLAST_CANCELLED")
+
+      caught += 1
+    end
+
+    expect(caught).toEqual(3)
+  end
+
+  expect(liveObjects()).toEqual(initial)
+end
+
+test "declared batch members win over cursor methods" do
+  const custom = Custom(total: 7)
+
+  const shown = custom.eachBatch(3) do |n|
+    return text(n)
+  end
+
+  expect(shown).toEqual("4")
+  expect(custom.batches(5)).toEqual(12)
+end
+
+test "small batches allocate once per group and release it before the next" do
+  const words = Cursor(items: ["one", "two", "three", "", "five", "six", "seven"])
+  const owners = liveObjects()
+  const before = heapAllocs()
+
+  let count = 0
+
+  words.eachBatch(2) do |part|
+    expect(liveObjects() - owners).toEqual(2)
+
+    count += part.length
+  end
+
+  const used = heapAllocs() - before
+
+  expect(count).toEqual(7)
+  expect(words.position).toEqual(0)
+  expect(liveObjects()).toEqual(owners)
+  // One detached cursor and four lists. No allocation for the final nil.
+  expect(used).toEqual(5)
 end

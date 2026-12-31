@@ -36,6 +36,8 @@ reject() {
 check 'true' lines empty 1
 check 'null
 true' resume empty
+check '[]' batches empty 4
+reject BLAST_BATCH_SIZE batches empty 0
 check '0' chunks empty 1
 reject BLAST_CHUNK chunks empty 0
 reject BLAST_CHUNK lines empty -1
@@ -47,6 +49,17 @@ check '"first"
 {"line":"🚀","i":1}
 {"line":"bye","i":2}
 true' resume mixed
+check '{"i":0,"lines":["first",""]}
+{"i":1,"lines":["","🚀"]}
+{"i":2,"lines":["bye"]}
+[["first",""],["","🚀"],["bye"]]' batches mixed 2
+check '{"i":0,"lines":["first","","","🚀","bye"]}
+[["first","","","🚀","bye"]]' batches mixed 9223372036854775807
+check '["first",""]
+BLAST_CANCELLED
+BLAST_CANCELLED
+""
+[["🚀","bye"]]' cancel mixed
 check '"first"
 ""
 ""
@@ -152,6 +165,8 @@ if [ "$#" = 0 ]; then
 fi
 reject 'JSON Lines row 3. Expected int at $.value.' typed readings
 printf '%s\n' '{"sensor":"💡","value":0}' '{"sensor":"ok","value":-1}' | cmp - actual
+reject 'JSON Lines row 3. Expected int at $.value.' grouped readings
+printf '[0,-1]\n' | cmp - actual
 printf 'null\n42\nfalse\n' > values
 check 'null
 42

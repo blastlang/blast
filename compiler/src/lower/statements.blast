@@ -43,6 +43,7 @@ import "../ir/builder" {
   writable
 }
 import "../ir/callbacks" { joinWorker, shareBindings, packCaptures, sharedInput }
+import "../ir/cursors" { advancePosition, nextItem, openCursor, resolveCursor }
 import "../ir/handlers" {
   Handler,
   setup,
@@ -73,8 +74,7 @@ import "./cases" { selectCase }
 import "./fields" { Fields, bindRecord, readFields, recordFields, selectRecord }
 import "./expressions" {
   integerOp,
-  nextItem,
-  batchSize,
+  readBatches,
   expression,
   leave,
   optionalInput,
@@ -978,13 +978,12 @@ func iterationBlock(mut s: State, start: Token)
 
   advance(mut s.src.cursor)
 
-  let size = ""
-  let signal = ""
+  let plan: Batches? = nil
 
   if method === "eachBatch"
-    const width = batchSize(mut s, at, mut signal)
+    const parsed = readBatches(mut s, at, source, tag)
 
-    size = width
+    plan = parsed
   end
 
   need(mut s.src.cursor, "do")
@@ -999,10 +998,8 @@ func iterationBlock(mut s: State, start: Token)
     need(mut s.src.cursor, "|")
   end
 
-  if method === "eachBatch"
+  if let batches = plan
     const first = names.first.empty? ? "#batch" + tag : names.first
-
-    let batches = Batches(at, source, size, tag, signal)
 
     beginBatches(mut s, mut batches, first, names.second?.raw ?? "")
 
@@ -1099,17 +1096,8 @@ func iterateCursor(
   const head = "head" + tag
   const start = "body" + tag
   const exit = "exit" + tag
-
-  // A mutable next() advances a private snapshot. Handles inside
-  // the snapshot retain their usual sharing, including file position.
-  keep(mut s, source)
-  slot(mut s)
-
-  const cursor = s.reg
-
-  bind(mut s, at, "#cursor" + tag, source.kind, true, true, cursor)
-  store(mut s, cursor, source.code)
-
+  const next = resolveCursor(mut s, at, source, method)
+  const cursor = openCursor(mut s, at, source, tag)
   const boundary = s.locals.length
   const indexed = direction === "in" || names.second.present?
 
@@ -1125,8 +1113,7 @@ func iterateCursor(
 
   jump(mut s, head)
   mark(mut s, head)
-  instruction(mut s, "load", [cursor])
-  nextItem(mut s, at, Value(kind: source.kind, code: s.reg, place: cursor), method)
+  nextItem(mut s, at, cursor, next)
 
   const item = s.result
 
@@ -1134,13 +1121,7 @@ func iterateCursor(
   mark(mut s, start)
 
   if indexed
-    instruction(mut s, "load", [position])
-
-    const previous = s.reg
-
-    site(mut s, at)
-    invoke(mut s, "bl_add", ["frame", s.location, previous, "1"])
-    store(mut s, position, s.reg)
+    advancePosition(mut s, at, position)
   end
 
   if direction === "in"

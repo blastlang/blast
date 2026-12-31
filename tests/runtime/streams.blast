@@ -1,3 +1,4 @@
+import "std:async" { cancellation }
 import "std:bytes" { pack }
 import "std:fs" { replaceTextFile }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
@@ -112,6 +113,39 @@ else if mode === "resume"
 else if mode === "typed"
   for row of jsonLines<Reading>(path)
     printJSON(row)
+  end
+else if mode === "batches"
+  const input = reader(path)
+
+  input.eachBatch(int(args[2])) do |lines, i|
+    printJSON({i, lines})
+  end
+
+  printJSON(reader(path).batches(int(args[2])))
+else if mode === "cancel"
+  const input = reader(path)
+  const job = cancellation()
+
+  try
+    input.eachBatch(2, cancel: job) do |lines|
+      printJSON(lines)
+      job.cancel()
+    end
+  catch error
+    print(error.code)
+  end
+
+  try
+    printJSON(input.batches(2, cancel: job))
+  catch error
+    print(error.code)
+  end
+
+  printJSON(input.next())
+  printJSON(input.batches(2))
+else if mode === "grouped"
+  jsonLines<Reading>(path).eachBatch(2) do |records|
+    printJSON(records.map { |item| item.value })
   end
 else if mode === "values"
   jsonLines<JSON>(path).each do |row|

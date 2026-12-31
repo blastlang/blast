@@ -270,6 +270,8 @@ The [task emitter](../compiler/src/ir/tasks.blast) lowers `await parallel(...)` 
 
 The [collection group emitter](../compiler/src/ir/groups.blast) shares a read-only input across workers, evaluates the call arguments per item and reserves one result slot per input. A call can further limit the configured worker count. The [batch emitter](../compiler/src/ir/batches.blast) snapshots the source and clamps each batch to the remaining length before updating its position. `eachBatch` releases the current batch when the block ends. `batches` keeps the batches in a result list.
 
+The [cursor emitter](../compiler/src/ir/cursors.blast) binds one copy of the receiver and resolves its `next()` method before the loop. A cursor provides no length. Its first item starts a list with room for up to eight values. Later reads expand that list within the requested limit. Each successful append transfers the item into the list and advances its initialized length. If a read fails, the unwind roots release the cursor and the completed portion of the current batch. An end marker after a short batch suppresses the next read.
+
 A direct `await` is an ordinary call after type checking. There are no detached tasks or suspended stack frames. When the caller catches an error from `parallel`, the scheduler joins the group and chooses the lowest failing input index. With `parallel.settled` each worker uses the same [error boundary](../library/guards.blast) as `try` and moves either its result or its original error into a [typed case](../library/async.blast). The [async checks](../tests/check-async.sh) use two blocking reads to require actual overlap and count distinct worker IDs to verify the per-call limit.
 
 ### Editing a table

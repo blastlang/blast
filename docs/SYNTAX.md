@@ -1266,6 +1266,22 @@ The totals are 10, 10 and 4. The final line is `[[7,3],[9,1],[4]]`. The block se
 
 Lists yield lists, tables keep their keys and insertion order, ranges yield integer lists, and bytes yield byte slices. A byte boundary can split a UTF-8 character. An empty source yields no batches. A nonpositive size raises `BLAST_BATCH_SIZE`. The range count must fit an `int`. See [the batch tests](../tests/compiler/batches.blast) for boundary cases.
 
+A [cursor](#cursors) that yields `T` gives each block a `T[]`. The first batch can run before the next row is read. A final short batch runs once. An error while reading a batch discards that unfinished group. Earlier groups may already have run. Use `batches` only when the source ends and the entire result fits in memory.
+
+```blast
+import "std:streams" { reader }
+
+reader(args[0]).eachBatch(256) do |lines, index|
+  const widths = await parallel(lines, limit: 4) do |line|
+    return line.length
+  end
+
+  printJSON({index, lines: lines.length, characters: widths.sum})
+end
+```
+
+The reader supplies at most 256 lines to each group. Up to four workers count characters, and the loop prints one summary per group. For [typed JSON Lines](FILES.md#read-a-stream), substitute `jsonLines<Reading>(path)` and work directly with records.
+
 ## Modules and comments
 
 Start with the module path. A bare name binds the default. Braces select named exports. Use `as` inside the braces to rename one locally.
@@ -1480,7 +1496,7 @@ When the work fits the budget this prints `[1,2]`, `[3]` and `Finished`. The dea
 
 - Fixed arguments run before dispatch. Each worker checks the handle before starting its task and before publishing a successful return. A skipped task never evaluates its block. An existing task error takes precedence over a late cancellation.
 - `parallel.settled` preserves completed results and creates a failure with the original task index for each skipped or late result. `parallel` joins and reports the first error in input order to the caller's handler.
-- `eachBatch` and `batches` check before taking a chunk and at each normal step. Empty inputs have no checkpoints. A handle is captured once. Reassigning the variable in the block leaves that traversal on its original handle.
+- `eachBatch` and `batches` check before taking a chunk and at each normal step. Empty collections have no checkpoints. A cursor checks before each read, including the first, and before handing over a batch. A cancelled job leaves unread items in the source. An in-progress read can still finish. A handle is captured once. Reassigning the variable in the block leaves that traversal on its original handle.
 - Cancellation is cooperative. Use `job.check()` inside long loops. A blocking call can finish after the deadline. A cancellation leaves earlier side effects in place. Use `finally` for cleanup, and pass the handle explicitly to nested groups that should stop together.
 
 See the [cancellation tests](../tests/compiler/cancellation.blast) for simultaneous requests, late results, throwing tasks and cleanup.

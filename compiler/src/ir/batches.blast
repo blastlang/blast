@@ -1,10 +1,12 @@
 import "../check/collections" { checkContainer, element, keyType }
 import "../check/symbols" { managed }
-import "../syntax/diagnostics" { Token, complain }
+import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, value, slot, bind, restore, requirePositive, op, invoke, effect, store, keep,
-  mark, jump, branchTo, watchSlot, forget, take
+  mark, jump, branchTo, watchSlot, forget, take, appendReserved, drop
 }
+import "./cursors" { advancePosition, nextItem, openCursor }
+import "./optional" { unwrap }
 import "./ranges" { Walk, rangeBounds }
 
 export type Batches
@@ -13,6 +15,9 @@ export type Batches
   size: text
   tag: text
   signal: text = ""
+  method: int = -1
+  chunkType: text = ""
+  exhausted: text = ""
   scope: int = 0
   boundary: int = 0
   chunk: text = ""
@@ -21,10 +26,6 @@ end
 
 export func batchable(kind: text): bool
   return kind === "Range" || kind === "bytes" || element(kind) !== ""
-end
-
-func chunkKind(source: Value): text
-  return source.kind === "Range" ? "int[]" : source.kind
 end
 
 // Lists and bytes can use the same storage as a subscript slice.
@@ -40,7 +41,7 @@ func fill(
 )
   const table = keys !== ""
   const range = b.source.kind === "Range"
-  const kind = element(chunkKind(b.source))
+  const kind = element(b.chunkType)
   const layout = managed(kind) ? "1" : "0"
 
   if !table && !range
@@ -99,15 +100,100 @@ func fill(
   mark(mut s, "yield" + b.tag)
 end
 
+func checkpoint(mut s: State, b: Batches)
+  if b.signal !== ""
+    effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
+  end
+end
+
+// A cursor has no known length. Pull exactly one item at a time and
+// allocate a list only after the first successful read of each batch.
+func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
+  const tag = b.tag
+  const cursor = openCursor(mut s, b.at, b.source, tag)
+  const layout = managed(element(b.chunkType)) ? "1" : "0"
+
+  b.boundary = s.locals.length
+
+  if number !== ""
+    slot(mut s)
+
+    b.number = s.reg
+
+    store(mut s, b.number, "-1")
+    bind(mut s, b.at, number, "int", false, false, b.number)
+  end
+
+  slot(mut s)
+
+  b.exhausted = s.reg
+
+  store(mut s, b.exhausted, "0")
+  slot(mut s)
+
+  b.chunk = s.reg
+
+  jump(mut s, "batchHead" + tag)
+  mark(mut s, "batchHead" + tag)
+  store(mut s, b.chunk, "0")
+  jump(mut s, "readBatch" + tag)
+  mark(mut s, "readBatch" + tag)
+  checkpoint(mut s, b)
+  nextItem(mut s, b.at, cursor, b.method)
+
+  const item = s.result
+
+  branchTo(mut s, item.code, "received" + tag, "batchTail" + tag)
+  mark(mut s, "received" + tag)
+  op(mut s, "load", [b.chunk])
+  branchTo(mut s, s.reg, "appendBatch" + tag, "newBatch" + tag)
+  mark(mut s, "newBatch" + tag)
+  // Reserve at most eight slots up front. Treat the rest of the batch
+  // as a half-open range so growth cannot overshoot the requested size.
+  op(mut s, "ult", [b.size, "8"])
+  op(mut s, "select", [s.reg, b.size, "8"])
+  invoke(mut s, "bl_map_range", [layout, "0", s.reg, "0"])
+  store(mut s, b.chunk, s.reg)
+  bind(mut s, b.at, name, b.chunkType, false, true, b.chunk)
+  jump(mut s, "appendBatch" + tag)
+  mark(mut s, "appendBatch" + tag)
+  unwrap(mut s, item)
+  op(mut s, "load", [b.chunk])
+  invoke(mut s, "bl_len", [s.reg])
+  invoke(mut s, "bl_map_reserve", [b.chunk, s.reg, b.size, "0"])
+
+  const list = s.reg
+
+  // The batch takes the owner of a managed item. A scalar leaves its
+  // box behind and needs only the unwrapped word in the list.
+  if managed(s.result.kind)
+    keep(mut s, item)
+  else
+    drop(mut s, item)
+  end
+
+  appendReserved(mut s, list, s.result.code)
+  invoke(mut s, "bl_len", [list])
+  op(mut s, "ult", [s.reg, b.size])
+  branchTo(mut s, s.reg, "readBatch" + tag, "yieldBatch" + tag)
+  mark(mut s, "batchTail" + tag)
+  checkpoint(mut s, b)
+  store(mut s, b.exhausted, "1")
+  op(mut s, "load", [b.chunk])
+  branchTo(mut s, s.reg, "yieldBatch" + tag, "batchDone" + tag)
+  mark(mut s, "yieldBatch" + tag)
+  checkpoint(mut s, b)
+
+  if number !== ""
+    advancePosition(mut s, b.at, b.number)
+  end
+end
+
 export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   const source = b.source
   const tag = b.tag
 
   b.scope = s.locals.length
-
-  if !batchable(source.kind)
-    complain(b.at, "BLAST_TYPE Batches need a list, table, range or bytes.")
-  end
 
   requirePositive(mut s, b.at, b.size, "38")
 
@@ -116,6 +202,12 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
     store(mut s, s.reg, b.signal)
     forget(mut s, b.signal)
     bind(mut s, b.at, "#signal" + tag, "std:internal::CancelSignal", false, true, s.reg)
+  end
+
+  if b.method >= 0
+    cursorBatches(mut s, mut b, name, number)
+
+    return
   end
 
   let data = source.code
@@ -174,10 +266,7 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   op(mut s, "ult", [first, length])
   branchTo(mut s, s.reg, "batchBody" + tag, "batchDone" + tag)
   mark(mut s, "batchBody" + tag)
-
-  if b.signal !== ""
-    effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
-  end
+  checkpoint(mut s, b)
 
   // Clamp before adding so even the largest valid size can take a tail.
   invoke(mut s, "bl_sub", ["frame", s.location, length, first])
@@ -199,7 +288,7 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   b.chunk = s.reg
 
   store(mut s, b.chunk, "0")
-  bind(mut s, b.at, name, chunkKind(source), false, true, b.chunk)
+  bind(mut s, b.at, name, b.chunkType, false, true, b.chunk)
   fill(mut s, b, data, keys, first, count, stop)
 end
 
@@ -207,24 +296,28 @@ export func endBatches(mut s: State, b: Batches)
   restore(mut s, b.boundary)
   jump(mut s, "batchStep" + b.tag)
   mark(mut s, "batchStep" + b.tag)
+  checkpoint(mut s, b)
 
-  if b.signal !== ""
-    effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
+  if b.method >= 0
+    // A short final batch has already observed nil. Never poll again.
+    op(mut s, "load", [b.exhausted])
+    branchTo(mut s, s.reg, "batchDone" + b.tag, "batchHead" + b.tag)
+  else
+    if b.number !== ""
+      op(mut s, "load", [b.number])
+      op(mut s, "add", [s.reg, "1"])
+      store(mut s, b.number, s.reg)
+    end
+
+    jump(mut s, "batchHead" + b.tag)
   end
 
-  if b.number !== ""
-    op(mut s, "load", [b.number])
-    op(mut s, "add", [s.reg, "1"])
-    store(mut s, b.number, s.reg)
-  end
-
-  jump(mut s, "batchHead" + b.tag)
   mark(mut s, "batchDone" + b.tag)
   restore(mut s, b.scope)
 end
 
 export func collectBatches(mut s: State, mut b: Batches)
-  const kind = chunkKind(b.source)
+  const kind = b.chunkType
 
   checkContainer(b.at, kind)
   invoke(mut s, "bl_new", ["1", "0"])

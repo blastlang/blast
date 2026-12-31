@@ -50,6 +50,10 @@ end' 5 'method next'
 reject_private_access 'sample.each do |item|
   print(item)
 end' 1 'method next'
+reject_private_access 'printJSON(sample.batches(2))' 18 'method next'
+reject_private_access 'sample.eachBatch(2) do |items|
+  printJSON(items)
+end' 8 'method next'
 reject_private_access 'const { readings: values } = sample' 9 'field readings'
 reject_private_access 'printJSON([sample].map { |{ readings }| readings })' 29 'field readings'
 reject_private_access 'const read: (Reading) => int = { |{ resets }| resets }' 37 'field resets'

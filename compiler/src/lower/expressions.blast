@@ -22,8 +22,7 @@ import "../check/instances" {
 import "../check/members" {
   Member,
   boundMethod,
-  cursorMethod?,
-  implicitEach?,
+  implicitLoop?,
   byteMethods,
   enumMembers,
   jsonMethods,
@@ -138,6 +137,7 @@ import "../ir/ranges" { Walk, literalBounds, rangeBounds, searchRange, rangeItem
 import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
+import "../ir/cursors" { resolveCursor }
 import "../ir/groups" { Group, openGroup, closeGroup }
 import "../ir/functions" {
   beginClosure, endClosure, namedFunction, invokeFunction, beginQueryBlock, invokeQueryBlock
@@ -1001,37 +1001,6 @@ func functionInputs(
 
     requireType(t, values[i].kind, kind)
   end
-end
-
-export func nextItem(mut s: State, at: Token, source: Value, index: int)
-  const method = s.decls[index]
-
-  if method.hidden && method.token.file !== s.src.file
-    complain(at, "BLAST_PRIVATE The method next is private to its module.")
-  end
-
-  if !cursorMethod?(method, source.kind)
-    complain(
-      at,
-      "BLAST_TYPE A loop needs a synchronous next() with no arguments and an optional result."
-    )
-  end
-
-  let actual = index
-
-  if generic(method)
-    const args = typeInputs(source.kind)
-
-    specialize(mut s.decls, index, args, at)
-
-    actual = findDecl(s.decls, applied(method.key, args))
-  end
-
-  const decl = s.decls[actual]
-
-  let inputs = [source]
-
-  sendCall(mut s, at, target(s, actual), decl.modes, decl.result, mut inputs)
 end
 
 func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
@@ -3942,9 +3911,39 @@ func rangeMember(mut s: State, base: Value)
   rangeProperty(mut s, at, base, name)
 end
 
-export func batchSize(mut s: State, at: Token, mut signal: text): text
+func supportsBatches?(s: State, kind: text, name: text)
+  if batchable(kind)
+    return true
+  end
+
+  const owner = findDecl(s.decls, kind)
+
+  return owner >= 0 && findDecl(s.decls, baseName(kind) + ".next") >= 0 &&
+    implicitLoop?(s.decls[owner], kind, s.decls, name)
+end
+
+export func readBatches(mut s: State, at: Token, source: Value, tag: text): Batches
+  let method = -1
+  let chunk = source.kind === "Range" ? "int[]" : source.kind
+
+  if !batchable(source.kind)
+    const index = findDecl(s.decls, baseName(source.kind) + ".next")
+
+    if index < 0
+      complain(at, "BLAST_TYPE Batches need a list, table, range, bytes or cursor.")
+    end
+
+    const resolved = resolveCursor(mut s, at, source, index)
+    const item = payload(s.decls[resolved].result)
+
+    checkContainer(at, item)
+
+    method = resolved
+    chunk = item + "[]"
+  end
+
   if requested(s.src)
-    throw toJSON({call: batchCall(at.raw, s.result.kind)})
+    throw toJSON({call: batchCall(at.raw, chunk)})
   end
 
   need(mut s.src.cursor, "(")
@@ -3952,6 +3951,8 @@ export func batchSize(mut s: State, at: Token, mut signal: text): text
   requireType(at, s.result.kind, "int")
 
   const size = s.result.code
+
+  let signal = ""
 
   if peek(s.src.cursor) === ","
     advance(mut s.src.cursor)
@@ -3963,7 +3964,7 @@ export func batchSize(mut s: State, at: Token, mut signal: text): text
 
   need(mut s.src.cursor, ")")
 
-  return size
+  return Batches(at, source, size, tag, signal, method, chunkType: chunk)
 end
 
 func lazyMember(mut s: State, base: Value)
@@ -4030,22 +4031,22 @@ func member(mut s: State, hint: text, chained: bool)
     return
   end
 
-  if t.raw !== "[" && batchable(base.kind)
+  if t.raw !== "["
     const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
-    if name.raw === "eachBatch"
+    if name.raw === "eachBatch" && supportsBatches?(s, base.kind, name.raw)
       return
     end
 
-    if name.raw === "batches"
+    if name.raw === "batches" && supportsBatches?(s, base.kind, name.raw)
       advance(mut s.src.cursor)
       advance(mut s.src.cursor)
 
-      let signal = ""
+      const tag = text(s.serial)
 
-      const size = batchSize(mut s, name, mut signal)
+      s.serial += 1
 
-      let batches = Batches(at: name, source: base, size, tag: text(s.serial), signal)
+      let batches = readBatches(mut s, name, base, tag)
 
       collectBatches(mut s, mut batches)
 
@@ -4085,7 +4086,11 @@ func member(mut s: State, hint: text, chained: bool)
     if method === "each" || method === "times"
       const index = findDecl(s.decls, base.kind)
 
-      if index < 0 || (method === "each" && implicitEach?(s.decls[index], base.kind, s.decls))
+      if index < 0
+        return
+      end
+
+      if method === "each" && implicitLoop?(s.decls[index], base.kind, s.decls, method)
         return
       end
     end
