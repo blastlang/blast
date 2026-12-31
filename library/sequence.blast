@@ -200,6 +200,93 @@ func compactItems<T, S: Source<T?>>(sequence: Sequence<T?, S>): Sequence<T, Coll
   return sequence.filterMap { |item| item }
 end
 
+// An indexed adapter owns one position in its input. Advance before
+// calling user code. A failed callback still consumed the current item.
+type MappedAt<T, U, S: Source<T>>
+  source: S
+  change: (T, int) => U
+  position: int = -1
+
+  mut func next(): Step<U>?
+    if const item = mut this.source.next()
+      this.position += 1
+
+      return Step(value: this.change(item.value, this.position))
+    end
+
+    return nil
+  end
+end
+
+enum Selection
+  matching
+  prefix
+  remainder
+end
+
+type SelectedAt<T, S: Source<T>>
+  source: S
+  testItem: (T, int) => bool
+  mode: Selection
+  position: int = -1
+  finished: bool = false
+
+  mut func next(): Step<T>?
+    if this.finished
+      if this.mode === .remainder
+        return mut this.source.next()
+      end
+
+      return nil
+    end
+
+    while const item = mut this.source.next()
+      this.position += 1
+
+      const matches = this.testItem(item.value, this.position)
+
+      if this.mode === .remainder
+        if !matches
+          this.finished = true
+
+          return item
+        end
+      else if matches
+        return item
+      else if this.mode === .prefix
+        this.finished = true
+
+        return nil
+      end
+    end
+
+    return nil
+  end
+end
+
+type DistinctAt<T, K: Key, S: Source<T>>
+  source: S
+  key: (T, int) => K
+  position: int = -1
+  seen: bool[by K] = []
+
+  mut func next(): Step<T>?
+    while const item = mut this.source.next()
+      this.position += 1
+
+      const key = this.key(item.value, this.position)
+
+      if !this.seen.has?(key)
+        mut this.seen.setAt(key, true)
+
+        return item
+      end
+    end
+
+    return nil
+  end
+end
+
 export type Sequence<T, S: Source<T>>
   private source: S
 
@@ -241,6 +328,34 @@ export type Sequence<T, S: Source<T>>
 
   func uniqueBy<K: Key>(key: (T) => K): Sequence<T, Distinct<T, K, S>>
     return Sequence(source: Distinct(source: this.source, key))
+  end
+
+  private func mapAt<U>(change: (T, int) => U): Sequence<U, MappedAt<T, U, S>>
+    return Sequence(source: MappedAt(source: this.source, change))
+  end
+
+  private func selectAt(keep: (T, int) => bool): Sequence<T, SelectedAt<T, S>>
+    return Sequence(source: SelectedAt(source: this.source, testItem: keep, mode: .matching))
+  end
+
+  private func filterMapAt<U>(change: (T, int) => U?): Sequence<U, Collected<U?, U, MappedAt<T, U?, S>>>
+    return this.mapAt(change).filterMap { |value| value }
+  end
+
+  private func flatMapAt<U>(change: (T, int) => U[]): Sequence<U, Flattened<U[], U, MappedAt<T, U[], S>>>
+    return this.mapAt(change).flatMap { |values| values }
+  end
+
+  private func takeWhileAt(keep: (T, int) => bool): Sequence<T, SelectedAt<T, S>>
+    return Sequence(source: SelectedAt(source: this.source, testItem: keep, mode: .prefix))
+  end
+
+  private func dropWhileAt(skip: (T, int) => bool): Sequence<T, SelectedAt<T, S>>
+    return Sequence(source: SelectedAt(source: this.source, testItem: skip, mode: .remainder))
+  end
+
+  private func uniqueByAt<K: Key>(key: (T, int) => K): Sequence<T, DistinctAt<T, K, S>>
+    return Sequence(source: DistinctAt(source: this.source, key))
   end
 
   func toList(): T[]

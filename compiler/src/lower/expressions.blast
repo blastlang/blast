@@ -52,7 +52,9 @@ import "../check/presence" {
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, cursorQuery?, queryExample, queryName }
-import "../check/sequences" { sequenceProperty?, sequenceTarget }
+import "../check/sequences" {
+  positionCall, positionInput?, positionTarget, sequenceProperty?, sequenceTarget, withPosition
+}
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
@@ -391,6 +393,22 @@ func inputValue(mut s: State, trailing: bool, hint: text, direct: bool, data: te
   promote(mut s, hint)
 end
 
+// Infer and diagnose the signature the user wrote. The sequence
+// supplies an index after the value, just like an eager query.
+func sequenceInput(mut s: State, hint: text, pattern: text, direct: bool): text
+  if blockOpening(peek(s.src.cursor))
+    closure(mut s, token(s.src.cursor), hint, false, "int")
+  else
+    inputValue(mut s, false, hint, direct)
+  end
+
+  if callable(s.result.kind) && typeInputs(s.result.kind).length === 3
+    return withPosition(pattern)
+  end
+
+  return pattern
+end
+
 // Read just the annotated inputs of a block before filling missing ones
 // from defaults. Its body is still checked and emitted exactly once.
 func fallbackHint(s: State, at: Token, pattern: text, params: Parameters, args: text[]): text
@@ -468,6 +486,12 @@ func callInputs(
   result: text = "void"
 )
   if requested(s.src)
+    if index >= 0 && types.length === 2 && positionInput?(receiver.kind, types[1])
+      const method = params === nil ? s.decls[index] : boundMethod(s.decls[index], receiver.kind)
+
+      throw toJSON({call: positionCall(s.decls, t, method)})
+    end
+
     if index >= 0 && params !== nil && receiver.kind !== ""
       throw toJSON({call: callSignature(boundMethod(s.decls[index], receiver.kind))})
     end
@@ -572,6 +596,8 @@ func callInputs(
       advance(mut s.src.cursor)
     end
 
+    const positioned = i === 1 && !receiver.kind.empty? && positionInput?(receiver.kind, types[i])
+
     if params !== nil
       let context = expectedType(types[i], params, solved)
 
@@ -587,18 +613,31 @@ func callInputs(
         context = fallbackHint(s, at, types[i], params, solved)
       end
 
-      inputValue(mut s, trailing, context, direct, exclusive ? "" : dataHint(types[i]))
-      infer(types[i], s.result.kind, params, mut solved)
+      let pattern = types[i]
+
+      if positioned
+        const selected = sequenceInput(mut s, context, pattern, direct)
+
+        pattern = selected
+      else
+        inputValue(mut s, trailing, context, direct, exclusive ? "" : dataHint(pattern))
+      end
+
+      infer(pattern, s.result.kind, params, mut solved)
       inferInterfaces(s.decls, params, mut solved)
 
-      const wanted = expectedType(types[i], params, solved)
+      const wanted = expectedType(pattern, params, solved)
 
       if wanted !== ""
         promote(mut s, wanted)
         requireType(checkAt, s.result.kind, wanted)
       else if s.result.kind !== "nil"
-        requireType(checkAt, s.result.kind, substitute(types[i], params.kinds, solved))
+        requireType(checkAt, s.result.kind, substitute(pattern, params.kinds, solved))
       end
+    else if positioned
+      const expected = sequenceInput(mut s, types[i], types[i], direct)
+
+      requireType(checkAt, s.result.kind, expected)
     else if (types[i] === "#number" || types[i] === "#exact") && number === ""
       // The first argument written supplies the numeric type. A named
       // limit can precede the value it constrains.
@@ -986,20 +1025,28 @@ func functionInputs(
     mut solved
   )
 
+  if params !== nil
+    // Arguments establish the types. An enclosing annotation can fill
+    // in a parameter that occurs only in the result, as in empty<T>().
+    if solved.contains?("")
+      infer(decl.result, context, params, mut solved)
+    end
+
+    finishInference(s.decls, t, params, mut solved)
+    specialize(mut s.decls, index, solved, t)
+
+    index = findDecl(s.decls, applied(decl.key, solved))
+  end
+
+  if values.length === 2 && baseName(receiver.kind) === "std:sequence::Sequence"
+    const selected = positionTarget(mut s.decls, t, index, values[1].kind)
+
+    index = selected
+  end
+
   if params === nil
     return
   end
-
-  // Arguments establish the types. An enclosing annotation can fill
-  // in a parameter that occurs only in the result, as in empty<T>().
-  if solved.contains?("")
-    infer(decl.result, context, params, mut solved)
-  end
-
-  finishInference(s.decls, t, params, mut solved)
-  specialize(mut s.decls, index, solved, t)
-
-  index = findDecl(s.decls, applied(decl.key, solved))
 
   for i in values
     const kind = s.decls[index].types[i]
@@ -1041,7 +1088,12 @@ func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Valu
   end
 
   if s.options.indexed
-    mut s.references.push(declaration(t, decl))
+    const source = s.decls[index]
+
+    const shown = decl.hidden && !source.hidden ?
+      decl.with(name: source.name, token: source.token, hidden: false) : decl
+
+    mut s.references.push(declaration(t, shown))
   end
 
   sendCall(mut s, t, target(s, actual), decl.modes, decl.result, mut values)

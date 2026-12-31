@@ -2,10 +2,82 @@ import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType }
 import "./constraints" { validKey }
 import "./instances" { specialize }
-import "./members" { cursorItem }
+import "./members" { boundMethod, cursorItem }
 import "./optional" { optional, payload }
-import "./parameters" { applied, baseName, typeInputs }
+import "./parameters" { applied, baseName, callable, signature, substitute, typeInputs }
+import "./signatures" { Alternative, Call, declared }
 import "./symbols" { Decl, findDecl }
+
+// Only the standard sequence methods accept a second callback input.
+// Leave all other function arguments and user methods invariant.
+export func positionInput?(receiver: text, argument: text): bool
+  return callable(argument) && baseName(receiver) === "std:sequence::Sequence" &&
+    typeInputs(argument).length === 2
+end
+
+export func withPosition(pattern: text): text
+  const parts = typeInputs(pattern)
+
+  return signature([parts[0], "int"], parts[1])
+end
+
+export func positionCall(decls: Decl[], at: Token, method: Decl): Call
+  const first = declared(method)
+  const index = findDecl(decls, "std:sequence::Sequence." + at.raw + "At")
+
+  if index < 0
+    return first
+  end
+
+  let other = boundMethod(decls[index], method.types[0])
+
+  if const params = method.params
+    if params.origin >= 0
+      if const form = other.params
+        const types = other.types.map { |kind| substitute(kind, form.kinds, params.kinds) }
+        const result = substitute(other.result, form.kinds, params.kinds)
+
+        other = other.with(types, result, params)
+      end
+    end
+  end
+
+  const call = declared(other.with(name: method.name, hidden: false))
+  const alternate = Alternative(label: call.label, parameters: call.parameters.map { |p| p.detail })
+
+  return first.with(alternate)
+end
+
+export func positionTarget(mut decls: Decl[], at: Token, plain: int, callback: text): int
+  const decl = decls[plain]
+
+  if !positionInput?(decl.types[0], decl.types[1]) || callback === decl.types[1]
+    return plain
+  end
+
+  const base = "std:sequence::Sequence." + at.raw + "At"
+  const method = findDecl(decls, base)
+  const args = typeInputs(decl.key)
+  const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
+
+  if method < 0 || !decls[method].callable? || !decls[method].hidden ||
+    callback !== withPosition(decl.types[1])
+    complain(at, problem)
+  end
+
+  specialize(mut decls, method, args, at)
+
+  const index = findDecl(decls, applied(base, args))
+
+  if index < 0 || decls[index].types !== [decl.types[0], callback] ||
+    decls[index].modes !== [false, false] || decls[index].asynchronous ||
+    baseName(decls[index].result) !== "std:sequence::Sequence" ||
+    typeInputs(decls[index].result).first !== typeInputs(decl.result).first
+    complain(at, problem)
+  end
+
+  return index
+end
 
 // Keep the ordinary query diagnostics when an item cannot be
 // compacted or used as a key.

@@ -269,3 +269,100 @@ test "scalar step storage stays bounded across both callback orders" do
     expect(managedBytes()).toEqual(bytes)
   end
 end
+
+func addPosition(value: int, index: int): int
+  return value + 2 * index
+end
+
+func keepPosition?(value: int, index: int): bool
+  return index.even?
+end
+
+func skipFirst(value: int, index: int): int?
+  return index === 0 ? nil : value
+end
+
+func indexed<T, U>(input: T[], change: (T, int) => U): U[]
+  return input.lazy.map(change).toList()
+end
+
+test "each lazy stage counts its own input from zero" do
+  const numbers = [3, 5, 6, 8, 9]
+  const items = numbers.lazy
+  const score = addPosition
+
+  expect(items.select(keepPosition?).map(score).toList()).toEqual([3, 8, 13])
+  expect(items.map<int>(addPosition).toList()).toEqual([3, 7, 10, 14, 17])
+  expect(indexed(numbers, score)).toEqual([3, 7, 10, 14, 17])
+
+  const picked = items.select(keep: keepPosition?).map(change: score)
+  const shifted = items.drop(1).select { |n, i| i.even? }.map { |n, i| n + 100 * i }
+  const mixed = items.select { |n| n.odd? }.map { |n, i| n + 100 * i }
+  const sliced = items.dropWhile { |n, i| i < 2 }.takeWhile { |n, i| i < 2 }
+
+  expect(picked.take(3)).toEqual([3, 8, 13])
+  expect(shifted.toList()).toEqual([5, 108])
+  expect(mixed.toList()).toEqual([3, 105, 209])
+  expect(sliced.toList()).toEqual([6, 8])
+  expect(items.uniqueBy { |n, i| i % 3 }.toList()).toEqual([3, 5, 6])
+  expect(items.filterMap(skipFirst).take(3)).toEqual([5, 6, 8])
+end
+
+test "a copied sequence retains the offset inside the current group" do
+  const input = ["a", "b", "c"].lazy
+
+  let spread = input.flatMap { |value, i| [text(i), value] }
+
+  const first = mut spread.next()
+  const rest = spread
+  const second = mut spread.next()
+
+  expect(first?.value).toEqual("0")
+  expect(second?.value).toEqual("a")
+  expect(rest.take(3)).toEqual(["a", "1", "b"])
+  expect(spread.toList()).toEqual(["1", "b", "2", "c"])
+end
+
+test "optional values and table entries have positions" do
+  const samples: int?[] = [nil, 7, nil, 4]
+  const cells = ["b": 3, "a": 7]
+  const captured = text(8)
+
+  const labels = cells.lazy.map do |{ key, value }, i|
+    return captured + key + text(value + i)
+  end
+
+  expect(labels.toList()).toEqual(["8b3", "8a8"])
+  expect(samples.lazy.map { |n, i| n ?? i }.toList()).toEqual([0, 7, 2, 4])
+  expect(samples.lazy.compact.map { |n, i| n + i }.toList()).toEqual([7, 5])
+end
+
+func checked(value: int, index: int): text
+  if index === 1
+    throw "Invalid position"
+  end
+
+  return text(index) + text(value)
+end
+
+test "resuming after a callback error counts the consumed item" do
+  let items = [7, 8, 9].lazy.map(checked)
+
+  const first = mut items.next()
+
+  let message = "none"
+
+  try
+    const second = mut items.next()
+
+    message = second?.value ?? "missing"
+  catch error
+    message = error.message
+  end
+
+  const third = mut items.next()
+
+  expect(first?.value).toEqual("07")
+  expect(message).toEqual("Invalid position")
+  expect(third?.value).toEqual("29")
+end

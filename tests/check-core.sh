@@ -37,8 +37,10 @@ printf '%s\n' '["east","north"]' | cmp - "$work/hot"
 ./blast graph --json examples/sequence.blast > "$work/sequence.graph"
 grep -Fq '"from":"std:sequence","bindings":[]' "$work/sequence.graph"
 ./blast test --mutate --json tests/compiler/sequences.blast > "$work/sequence.json"
-for value in true false; do
-  grep -Fq '"name":"divisible?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/sequence.json"
+for name in 'divisible?' 'keepPosition?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/sequence.json"
+  done
 done
 ./blast test --mutate --json library/range_tests.blast > "$work/offsets.json"
 for name in rt_rangeEmpty rt_rangeContains validOffset; do
@@ -187,7 +189,7 @@ test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
-for name in builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' template eligible enclosed covers redundant 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
+for name in builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
   done

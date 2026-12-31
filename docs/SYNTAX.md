@@ -184,6 +184,18 @@ printJSON(page)
 - `drop(n)` skips a prefix. `limit(n)` bounds the sequence without reading it. A negative count raises `BLAST_RANGE` immediately. `dropWhile` starts at the first item that fails its test. `takeWhile` reads and discards the first failing item, then stops.
 - `take(n)` returns up to `n` items as a list. `toList()` reads to the end. Loops, batches, searches and reductions work directly on a sequence. For an unbounded source, put a limit **before** a filter if you need to bound the number of input reads.
 
+The second block input is the zero-based position **at that stage**. A skipped value counts toward the position in `select`. Only a selected value reaches `map`.
+
+```blast
+const labels = ["red", "blue", "gold", "green"].lazy
+  .select { |color, i| i.odd? }
+  .map { |color, i| `${i}. ${color}` }
+
+printJSON(labels.toList())
+```
+
+This prints `["0. blue","1. green"]`. You can also pass a function that accepts the value alone or the value and its position. On a table, read the original key from the entry. The position still counts entries.
+
 Each pass starts from a copy of the sequence. Editing the original list or table leaves the sequence unchanged. Readers share their position, so `rows.lazy.select { |row| row.ready? }.take(1)` leaves the following row for the next read. A block that throws stops the traversal at that item. See the [sequence tests](../tests/compiler/sequences.blast).
 
 ### Changing a value in a condition
