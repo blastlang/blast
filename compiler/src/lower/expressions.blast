@@ -50,7 +50,7 @@ import "../check/presence" {
   written
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
-import "../check/queries" { checkQuery, queryExample, queryName }
+import "../check/queries" { checkQuery, cursorQuery?, queryExample, queryName }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
   batches as batchCall, callback, collection as collectionCall, constructor,
@@ -3216,13 +3216,13 @@ func bytesMethod(mut s: State, base: Value, t: Token)
   primitiveCall(mut s, t, primitive("std:bytes::" + name), base)
 end
 
-func searchItem(mut s: State, base: Value, t: Token)
-  const kind = element(base.kind)
+func searchItem(mut s: State, base: Value, t: Token, shape: text, method: int = -1)
+  const kind = element(shape)
 
   advance(mut s.src.cursor)
 
   if requested(s.src)
-    throw toJSON({call: collectionCall(t.raw, base.kind)})
+    throw toJSON({call: collectionCall(t.raw, shape)})
   end
 
   singleInput(mut s, t, "value")
@@ -3238,7 +3238,7 @@ func searchItem(mut s: State, base: Value, t: Token)
   const item = s.result
   const name = t.raw === "contains?" ? "any?" : t.raw === "keyOf" ? "findKey" : "findIndex"
 
-  let q = queryState(name, text(s.serial), base, t)
+  let q = queryState(name, text(s.serial), base, t, method, shape)
 
   s.serial += 1
 
@@ -3344,7 +3344,7 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
 
   if element(base.kind) !== "" &&
     (table ? name === "keyOf" : name === "contains?" || name === "indexOf")
-    searchItem(mut s, base, t)
+    searchItem(mut s, base, t, base.kind)
 
     return
   end
@@ -3598,12 +3598,12 @@ func queryBody(mut s: State, at: Token, expected: text)
   invokeQueryBlock(mut s, mut body, at)
 end
 
-func reduction(mut s: State, at: Token, base: Value, hint: text)
-  const inputs = reductionInputs(mut s, at, base.kind, hint)
+func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, shape: text)
+  const inputs = reductionInputs(mut s, at, shape, hint)
   const initial = inputs[0]
   const fn = inputs[1]
 
-  let q = queryState("reduce", text(s.serial), base, at)
+  let q = queryState("reduce", text(s.serial), base, at, method, shape)
 
   s.serial += 1
   q.initial = initial
@@ -3615,7 +3615,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text)
       complain(at, "BLAST_QUERY Give reduce a block or pass a function after the initial value.")
     end
 
-    const parameters = collectionInputs(mut s, base.kind, initial.kind, at)
+    const parameters = collectionInputs(mut s, shape, initial.kind, at)
 
     bindQuery(mut s, mut q, parameters)
 
@@ -3660,7 +3660,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text)
   drop(mut s, fn)
 end
 
-func query(mut s: State, base: Value, hint: text)
+func query(mut s: State, base: Value, hint: text, method: int, shape: text)
   advance(mut s.src.cursor)
 
   const at = token(s.src.cursor)
@@ -3669,7 +3669,7 @@ func query(mut s: State, base: Value, hint: text)
   advance(mut s.src.cursor)
 
   if at.raw === "reduce"
-    reduction(mut s, at, base, hint)
+    reduction(mut s, at, base, hint, method, shape)
 
     return
   end
@@ -3709,7 +3709,7 @@ func query(mut s: State, base: Value, hint: text)
   // collection here so it remains live while the ordering is applied.
   const source = sorting ? value(base.kind, base.code) : base
 
-  let q = queryState(sorting ? "map" : at.raw, text(s.serial), source, at)
+  let q = queryState(sorting ? "map" : at.raw, text(s.serial), source, at, method, shape)
 
   s.serial += 1
 
@@ -3739,7 +3739,7 @@ func query(mut s: State, base: Value, hint: text)
   let contract: text[] = []
 
   if block || statements
-    const parameters = collectionInputs(mut s, base.kind)
+    const parameters = collectionInputs(mut s, shape)
 
     bindQuery(mut s, mut q, parameters)
   else if peek(s.src.cursor) === "("
@@ -3911,15 +3911,24 @@ func rangeMember(mut s: State, base: Value)
   rangeProperty(mut s, at, base, name)
 end
 
-func supportsBatches?(s: State, kind: text, name: text)
-  if batchable(kind)
-    return true
+func implicitCursor(s: State, kind: text, name: text): int
+  const method = findDecl(s.decls, baseName(kind) + ".next")
+
+  if method < 0
+    return -1
   end
 
   const owner = findDecl(s.decls, kind)
 
-  return owner >= 0 && findDecl(s.decls, baseName(kind) + ".next") >= 0 &&
-    implicitLoop?(s.decls[owner], kind, s.decls, name)
+  if owner >= 0 && implicitLoop?(s.decls[owner], kind, s.decls, name)
+    return method
+  end
+
+  return -1
+end
+
+func supportsBatches?(s: State, kind: text, name: text)
+  return batchable(kind) || implicitCursor(s, kind, name) >= 0
 end
 
 export func readBatches(mut s: State, at: Token, source: Value, tag: text): Batches
@@ -4054,8 +4063,37 @@ func member(mut s: State, hint: text, chained: bool)
     end
   end
 
-  if t.raw !== "[" && (element(base.kind) !== "" || base.kind === "Range")
-    const table = keyType(base.kind) !== ""
+  const collection = element(base.kind) !== "" || base.kind === "Range"
+
+  let cursor = -1
+  let shape = base.kind
+
+  // Callback signatures use the corresponding list element and index.
+  // The receiver retains its own type and is read one item at a time.
+  if t.raw !== "[" && !collection && base.kind !== "text" && base.kind !== "bytes"
+    const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+    if cursorQuery?(name.raw)
+      const index = implicitCursor(s, base.kind, name.raw)
+
+      if index >= 0
+        const resolved = resolveCursor(mut s, name, base, index)
+
+        cursor = resolved
+        shape = payload(s.decls[resolved].result) + "[]"
+
+        if name.raw === "contains?" || name.raw === "indexOf"
+          advance(mut s.src.cursor)
+          searchItem(mut s, base, name, shape, cursor)
+
+          return
+        end
+      end
+    end
+  end
+
+  if t.raw !== "[" && (collection || cursor >= 0)
+    const table = keyType(shape) !== ""
 
     if s.src.callOffset >= 0 && s.src.cursor.pos + 2 < s.src.cursor.tokens.length
       const name = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
@@ -4066,12 +4104,12 @@ func member(mut s: State, hint: text, chained: bool)
         (name !== "findKey" || table) && (name !== "findIndex" || !table) &&
         name !== "min" && name !== "max" && name !== "compact" && name !== "unique" && name !== "tally" &&
         (name !== "mapValues" || table)
-        throw toJSON({call: callback(name, base.kind)})
+        throw toJSON({call: callback(name, shape)})
       end
     end
 
     if checkQuery(s.src.cursor, table)
-      query(mut s, base, hint)
+      query(mut s, base, hint, cursor, shape)
 
       return
     end
@@ -4090,7 +4128,7 @@ func member(mut s: State, hint: text, chained: bool)
         return
       end
 
-      if method === "each" && implicitLoop?(s.decls[index], base.kind, s.decls, method)
+      if method === "each" && implicitCursor(s, base.kind, method) >= 0
         return
       end
     end

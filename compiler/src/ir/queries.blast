@@ -7,9 +7,10 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
-  op, store, appendReserved, branchTo, jump, mark, keep, drop, restore
+  op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore
 }
-import "./optional" { present, unwrap }
+import "./cursors" { advancePosition, nextItem, openCursor }
+import "./optional" { bindPayload, present, unwrap }
 import "./ordering" { compareWords }
 import "./ranges" { Walk, prepareRange, rangeHead, rangePosition, rangeStep }
 import "./tables" { column, replaceValues }
@@ -20,6 +21,8 @@ export type Query
   source: Value
   walk: Walk
   at: Token
+  input: text
+  method: int
   initial: Value? = nil
   result: text = ""
   size: text = ""
@@ -30,27 +33,29 @@ export type Query
   item: text = ""
   key: text = ""
   current: text = ""
+  scope: int = 0
   depth: int = 0
 end
 
-export func queryState(name: text, tag: text, source: Value, at: Token): Query
-  return Query(name, tag, source, at, walk: Walk())
-end
+export func queryState(
+  name: text, tag: text, source: Value, at: Token, method: int, shape: text
+): Query
+  const input = shape === "Range" ? "int" : element(shape)
 
-func itemKind(kind: text): text
-  return kind === "Range" ? "int" : element(kind)
+  return Query(name, tag, source, at, input, method, walk: Walk())
 end
 
 // Each block sees the item and optionally its table key or list index.
 // The expression cannot mutate its receiver during traversal.
 export func openQuery(mut s: State, mut q: Query, position: bool)
-  q.depth = s.locals.length
+  q.scope = s.locals.length
 
   const base = q.source
-  const kind = itemKind(base.kind)
+  const kind = q.input
   const keys = keyType(base.kind)
 
   let items = base.code
+  let cursor = ""
 
   if keys !== ""
     invoke(mut s, "bl_get", [base.code, "1"])
@@ -60,13 +65,19 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
 
   const range = base.kind === "Range"
 
-  if range
+  if q.method >= 0
+    const address = openCursor(mut s, q.at, base, q.tag)
+
+    cursor = address
+  else if range
     prepareRange(mut s, mut q.walk, base)
   else
     invoke(mut s, "bl_len", [items])
 
     q.size = s.reg
   end
+
+  q.depth = s.locals.length
 
   slot(mut s)
 
@@ -99,13 +110,25 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   end
 
   if !range
-    store(mut s, q.index, "0")
+    store(mut s, q.index, cursor.empty? ? "0" : "-1")
   end
 
   jump(mut s, "beginQuery" + q.tag)
   mark(mut s, "query" + q.tag)
 
-  if range
+  if cursor !== ""
+    nextItem(mut s, q.at, cursor, q.method)
+    branchTo(mut s, s.result.code, "inspect" + q.tag, "doneQuery" + q.tag)
+    mark(mut s, "inspect" + q.tag)
+
+    const item = bindPayload(mut s, q.at, "#queryItem" + q.tag, false)
+
+    q.item = item
+
+    if position || q.name === "findIndex"
+      advancePosition(mut s, q.at, q.index)
+    end
+  else if range
     rangeHead(mut s, mut q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)
 
     q.item = q.walk.item
@@ -182,7 +205,7 @@ func appendUnique(mut s: State, q: Query, key: Value): text
     effect(mut s, "bl_mark_key", [index, key.code, s.reg])
     drop(mut s, key)
 
-    return tableType(itemKind(q.source.kind), key.kind)
+    return tableType(q.input, key.kind)
   end
 
   const next = "duplicate" + q.tag
@@ -248,8 +271,8 @@ func appendTally(mut s: State, q: Query, key: Value): text
   op(mut s, "load", [row])
 
   // A single list or table cannot have more than INT64_MAX rows.
-  // An integer range can, so keep its count checked.
-  if q.source.kind === "Range"
+  // A range or a cursor can, so keep its count checked.
+  if q.source.kind === "Range" || q.method >= 0
     invoke(mut s, "bl_add", ["frame", s.location, s.reg, "1"])
   else
     op(mut s, "add", [s.reg, "1"])
@@ -262,7 +285,7 @@ func appendTally(mut s: State, q: Query, key: Value): text
 end
 
 func appendGroup(mut s: State, q: Query, key: Value): text
-  const kind = itemKind(q.source.kind)
+  const kind = q.input
   const row = groupSlot(mut s, q, key)
 
   checkContainer(q.at, kind + "[]")
@@ -353,7 +376,7 @@ func matchType(q: Query): text
     return keyType(q.source.kind)
   end
 
-  return itemKind(q.source.kind)
+  return q.input
 end
 
 // Walk until the first hit. Compute the position only when requested
@@ -377,11 +400,19 @@ func matchValue(mut s: State, q: Query)
   store(mut s, q.result, s.result.code)
 end
 
+func stopQuery(mut s: State, q: Query)
+  if q.method >= 0
+    releaseTo(mut s, q.depth)
+  end
+
+  jump(mut s, "doneQuery" + q.tag)
+end
+
 func matched(mut s: State, q: Query)
   if q.name === "count"
     op(mut s, "load", [q.result])
 
-    if q.source.kind === "Range"
+    if q.source.kind === "Range" || q.method >= 0
       invoke(mut s, "bl_add", ["frame", s.location, s.reg, "1"])
     else
       op(mut s, "add", [s.reg, "1"])
@@ -390,7 +421,7 @@ func matched(mut s: State, q: Query)
     store(mut s, q.result, s.reg)
   else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
     matchValue(mut s, q)
-    jump(mut s, "doneQuery" + q.tag)
+    stopQuery(mut s, q)
 
     return
   else if q.name === "select"
@@ -398,7 +429,7 @@ func matched(mut s: State, q: Query)
     appendSelected(mut s, q, s.reg)
   else
     store(mut s, q.result, q.name === "any?" ? "1" : "0")
-    jump(mut s, "doneQuery" + q.tag)
+    stopQuery(mut s, q)
 
     return
   end
@@ -406,8 +437,12 @@ func matched(mut s: State, q: Query)
   jump(mut s, "advance" + q.tag)
 end
 
-// Keep the winning item borrowed from the source until the walk ends.
-// Only a computed score needs independent ownership between iterations.
+// A collection keeps the winning item alive. A cursor releases its
+// item on every step, so the current winner needs an independent owner.
+func ownsBest?(q: Query)
+  return q.method >= 0 && managed(q.input)
+end
+
 func bestItem(mut s: State, q: Query, score: Value)
   if opaque(score.kind)
     requireOrdered(q.at, score.kind)
@@ -438,7 +473,15 @@ func bestItem(mut s: State, q: Query, score: Value)
   store(mut s, q.score, score.code)
   store(mut s, q.found, "1")
   op(mut s, "load", [q.item])
-  store(mut s, q.result, s.reg)
+
+  const winner = s.reg
+
+  if ownsBest?(q)
+    keep(mut s, value(q.input, winner))
+    releaseAt(mut s, q.result)
+  end
+
+  store(mut s, q.result, winner)
   jump(mut s, next)
   mark(mut s, next)
   drop(mut s, score)
@@ -451,11 +494,17 @@ func finishBest(mut s: State, q: Query, score: text)
     effect(mut s, "bl_drop", [s.reg])
   end
 
+  if ownsBest?(q)
+    forget(mut s, q.result)
+
+    return
+  end
+
   op(mut s, "load", [q.found])
   branchTo(mut s, s.reg, "saveBest" + q.tag, "selectedBest" + q.tag)
   mark(mut s, "saveBest" + q.tag)
   op(mut s, "load", [q.result])
-  present(mut s, value(itemKind(q.source.kind), s.reg))
+  present(mut s, value(q.input, s.reg))
   keep(mut s, s.result)
   store(mut s, q.result, s.result.code)
   jump(mut s, "selectedBest" + q.tag)
@@ -517,7 +566,7 @@ export func closeQuery(mut s: State, q: Query)
 
     store(mut s, q.result, item.code)
   else if q.score !== ""
-    kind = maybe(itemKind(q.source.kind))
+    kind = maybe(q.input)
 
     bestItem(mut s, q, item)
   else if q.name === "sum"
@@ -560,7 +609,10 @@ export func closeQuery(mut s: State, q: Query)
 
     keep(mut s, item)
 
-    if q.size === ""
+    if q.method >= 0
+      invoke(mut s, "bl_reserve", [q.result, "1"])
+      appendReserved(mut s, s.reg, item.code)
+    else if q.size === ""
       // A range might fail on an early item before its full count fits.
       invoke(mut s, "bl_map_reserve", [q.result, q.walk.current, q.walk.stop, q.walk.inclusive])
       appendReserved(mut s, s.reg, item.code)
@@ -578,7 +630,13 @@ export func closeQuery(mut s: State, q: Query)
     else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
       kind = maybe(matchType(q))
     else if q.name === "select"
-      kind = q.source.kind === "Range" ? "int[]" : q.source.kind
+      if q.method >= 0 || q.source.kind === "Range"
+        checkContainer(q.at, q.input)
+
+        kind = q.input + "[]"
+      else
+        kind = q.source.kind
+      end
     end
 
     const yes = "matched" + q.tag
@@ -597,7 +655,9 @@ export func closeQuery(mut s: State, q: Query)
 
   restore(mut s, q.depth)
 
-  if q.source.kind === "Range"
+  if q.method >= 0
+    jump(mut s, "query" + q.tag)
+  else if q.source.kind === "Range"
     rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)
   else
     op(mut s, "add", [q.current, "1"])
@@ -621,6 +681,10 @@ export func closeQuery(mut s: State, q: Query)
 
     if managed(item.kind)
       watchSlot(mut s, q.score)
+    end
+
+    if ownsBest?(q)
+      watchSlot(mut s, q.result)
     end
   else if managed(kind)
     watchSlot(mut s, q.result)
@@ -646,7 +710,9 @@ export func closeQuery(mut s: State, q: Query)
     store(mut s, q.result, s.reg)
   end
 
-  if q.source.kind !== "Range"
+  if q.method >= 0
+    restore(mut s, q.scope)
+  else if q.source.kind !== "Range"
     drop(mut s, q.source)
   end
 

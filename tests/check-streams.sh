@@ -60,6 +60,12 @@ BLAST_CANCELLED
 BLAST_CANCELLED
 ""
 [["🚀","bye"]]' cancel mixed
+check '1
+""
+["0🚀","1bye"]
+null
+""
+{"first":1,"":2,"🚀":1,"bye":1}' queries mixed
 check '"first"
 ""
 ""
@@ -167,6 +173,10 @@ reject 'JSON Lines row 3. Expected int at $.value.' typed readings
 printf '%s\n' '{"sensor":"💡","value":0}' '{"sensor":"ok","value":-1}' | cmp - actual
 reject 'JSON Lines row 3. Expected int at $.value.' grouped readings
 printf '[0,-1]\n' | cmp - actual
+printf '%s\n' '{"sensor":"last","value":7}' >> readings
+check '{"sensor":"ok","value":-1}
+JSON Lines row 3. Expected int at $.value.
+{"sensor":"last","value":7}' search readings
 printf 'null\n42\nfalse\n' > values
 check 'null
 42

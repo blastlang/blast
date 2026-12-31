@@ -177,7 +177,7 @@ This prints `{"id":17,"lines":[{"quantity":0}],"quantity":0}`. Zero counts as a 
 
 ## Read a stream
 
-Import `reader` and `jsonLines` from `"std:streams"` when the entire input need not live in memory. The [sensor example](../examples/stream.blast) stops on the first matching record.
+Import `reader` and `jsonLines` from `"std:streams"` when the entire input need not live in memory. The [sensor example](../examples/stream.blast) uses a [cursor query](SYNTAX.md#query-a-cursor) to stop at the first matching record. A loop can also bind just the fields it needs.
 
 ```blast
 import "std:streams" { jsonLines }

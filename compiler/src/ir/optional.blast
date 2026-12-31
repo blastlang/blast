@@ -4,7 +4,7 @@ import "../check/symbols" { enumIndex, managed, tagged }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, State, Value, value, produced, op, invoke, effect, keep, slot, store,
-  branchTo, mark, jump, drop
+  branchTo, mark, jump, drop, bind
 }
 
 // A missing value is a zero address. Managed values already have an
@@ -41,6 +41,31 @@ export func unwrap(mut s: State, input: Value)
 
     s.result = value(kind, s.reg)
   end
+end
+
+// Only a present payload reaches this block. Transfer a managed value
+// to the binding or release a scalar's box after extracting the word.
+export func bindPayload(mut s: State, at: Token, name: text, editable: bool): text
+  const input = s.result
+
+  unwrap(mut s, input)
+
+  const result = s.result
+
+  if managed(result.kind)
+    keep(mut s, input)
+  else
+    drop(mut s, input)
+  end
+
+  slot(mut s)
+
+  const address = s.reg
+
+  bind(mut s, at, name, result.kind, editable, true, address)
+  store(mut s, address, result.code)
+
+  return address
 end
 
 // A retained proof must be valid on every entry, including the next

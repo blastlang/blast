@@ -94,6 +94,33 @@ Only `nil` ends the loop. Zero, `false` and empty text are items. A `break` or `
 
 You can also write `numbers.each do |n, i|`. As with lists, a bare `return` skips the rest of that block invocation. An explicit `each` member takes precedence. The loop needs a visible, synchronous `next()` without parameters, even defaulted ones. Type arguments come from the receiver. See the [cursor tests](../tests/compiler/cursors.blast) for generic records and field bindings.
 
+### Query a cursor
+
+The same [queries](#collections-and-missing-values) work on a cursor as it produces items. The [sensor example](../examples/stream.blast) can stop after one matching row.
+
+```blast
+import "std:streams" { jsonLines }
+
+type Reading
+  sensor: text
+  value: int
+end
+
+const rows = jsonLines<Reading>(args[0])
+const first = rows.find { |row| row.sensor === "north" }
+const rest = rows.sum { |row| row.value }
+
+printJSON({first, rest})
+```
+
+For north with value 4 followed by west with value 7, the first result is the north record and `rest` is 7. Both operations use the same reader. If north is missing, `find` reaches the end and `rest` is zero.
+
+- `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
+- `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
+- `select`, `map`, `flatMap`, `filterMap`, `groupBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
+
+An explicit method or field on the receiver takes precedence. See the [cursor query tests](../tests/compiler/cursor-queries.blast) for typed callbacks, ownership and empty inputs.
+
 ### Changing a value in a condition
 
 A call that returns `bool` can change a value and choose a branch in one step. Here `add` returns `true` the first time each ID appears.

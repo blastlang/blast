@@ -388,6 +388,13 @@ for name in Order.free? Order.costsMoreThan? decision?; do
   done
 done
 
+./blast test --mutate --json tests/compiler/cursor-queries.blast > "$work/report"
+for name in 'hasZero?' 'Custom.contains?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+
 ./blast test --mutate --json tests/compiler/catches.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"accepts?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

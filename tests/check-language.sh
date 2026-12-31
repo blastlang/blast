@@ -51,6 +51,7 @@ reject_private_access 'sample.each do |item|
   print(item)
 end' 1 'method next'
 reject_private_access 'printJSON(sample.batches(2))' 18 'method next'
+reject_private_access 'printJSON(sample.find { |n| n > 0 })' 18 'method next'
 reject_private_access 'sample.eachBatch(2) do |items|
   printJSON(items)
 end' 8 'method next'
@@ -143,7 +144,7 @@ grep -Fq BLAST_FIELD "$work/error"
 if grep -Fq '"fix":' "$work/error"; then exit 1; fi
 
 ./blast test --mutate --json compiler/src/check/query_tests.blast > "$work/query-mutations"
-for name in queryName checkQuery; do
+for name in queryName checkQuery 'cursorQuery?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/query-mutations"
   done

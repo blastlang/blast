@@ -1,0 +1,255 @@
+import "std:perf" { liveObjects, managedBytes }
+
+type Series<T>
+  values: T[]
+  position: int = 0
+  limit: int = -1
+
+  mut func next(): T?
+    if this.position === this.limit
+      throw "read past limit"
+    end
+
+    const item = this.values.get(this.position)
+
+    this.position += 1
+
+    return item
+  end
+end
+
+type Row
+  key: text
+  id: int
+  sizes: int[]
+  note: text?
+end
+
+type Rows
+  remaining: int
+  failAt: int = -1
+
+  mut func next(): Row?
+    if this.remaining === this.failAt
+      throw "row failed"
+    end
+
+    if this.remaining === 0
+      return nil
+    end
+
+    this.remaining -= 1
+
+    const id = this.remaining
+    const note: text? = id.even? ? "n" + text(id) : nil
+
+    return Row(key: "g" + text(id % 3), id, sizes: [id, id + 1], note)
+  end
+end
+
+func data(): Rows
+  return Rows(remaining: 5)
+end
+
+func totalSizes(row: Row, i: int): int
+  return row.sizes.sum + i
+end
+
+func addRow(total: int, row: Row, i: int): int
+  return total + row.id + i
+end
+
+func hasZero?(items: Series<int>)
+  return items.any? { |n| n.zero? }
+end
+
+test "short circuiting stops before the next read, including false and zero" do
+  const input = Series(values: [2, 0, 9], limit: 2)
+  const flags = Series(values: [true, false, true], limit: 2)
+
+  expect(input.find { |n| n.zero? }).toEqual(0)
+  expect(input.findIndex { |n| n.zero? }).toEqual(1)
+  expect(input.indexOf(0)).toEqual(1)
+  expect(input.contains?(0)).toEqual(true)
+  expect(hasZero?(input)).toEqual(true)
+  expect(hasZero?(Series(values: [1, 3]))).toEqual(false)
+  expect(flags.find { |flag| !flag }).toEqual(false)
+  expect(flags.all? { |flag| flag }).toEqual(false)
+  expect(flags.none? { |flag| !flag }).toEqual(false)
+  expect(input.position).toEqual(0)
+end
+
+test "cursor queries evaluate callbacks in order and return ordinary typed lists" do
+  const items = data()
+
+  expect(items.map(totalSizes)).toEqual([9, 8, 7, 6, 5])
+  expect(items.map { |{ id }, i| id + i }).toEqual([4, 4, 4, 4, 4])
+  expect(items.select { |r| r.id.odd? }.map { |r| r.id }).toEqual([3, 1])
+  expect(items.filterMap { |r| r.note }).toEqual(["n4", "n2", "n0"])
+  expect(items.flatMap { |r| r.sizes }).toEqual([4, 5, 3, 4, 2, 3, 1, 2, 0, 1])
+  expect(items.reduce(3, addRow)).toEqual(23)
+  expect(items.reduce("") { |joined, r| joined + text(r.id) }).toEqual("43210")
+  expect(items.sum { |row| row.sizes.sum }).toEqual(25)
+  expect(items.count { |row| row.note.present? }).toEqual(3)
+  expect(items.remaining).toEqual(5)
+end
+
+test "matched records, grouped records and keys survive their source" do
+  const chosen = data().find { |row| row.id === 3 }
+  const groups = data().groupBy { |row| row.key }
+  const distinct = data().uniqueBy { |row| row.key }
+  const names = Series(values: ["a", "b", "", "b", "a"])
+
+  expect(chosen?.sizes).toEqual([3, 4])
+  expect(data().findIndex { |row, index| row.id === index }).toEqual(2)
+  expect(groups["g1"].map { |row| row.id }).toEqual([4, 1])
+  expect(groups["g0"].map { |row| row.id }).toEqual([3, 0])
+  expect(distinct.map { |row| row.id }).toEqual([4, 3, 2])
+  expect(data().tallyBy { |row| row.key }).toEqual(["g1": 2, "g0": 2, "g2": 1])
+  expect(names.tally).toEqual(["a": 2, "b": 2, "": 1])
+  expect(names.unique).toEqual(["a", "b", ""])
+end
+
+test "best keeps the first winner across ties and replaces it on a better score" do
+  const smallest = data().minBy { |row| row.key }
+  const largest = data().maxBy { |row| row.key }
+  const last = data().minBy { |row| row.id }
+  const early = data().maxBy { |row| row.id }
+  const inputs = Series(values: ["c", "a", "z", "a"])
+  const values = Series(values: [5, 3, 2, 7])
+
+  expect(smallest?.id).toEqual(3)
+  expect(largest?.sizes).toEqual([2, 3])
+  expect(last?.note).toEqual("n0")
+  expect(early?.note).toEqual("n4")
+  expect(inputs.min).toEqual("a")
+  expect(inputs.max).toEqual("z")
+  expect(values.min).toEqual(2)
+  expect(values.max).toEqual(7)
+  expect(values.sum).toEqual(17)
+end
+
+test "empty cursors return the same identities as empty lists" do
+  const input = Series<int>(values: [])
+
+  expect(input.all? { |n| n > 0 }).toEqual(true)
+  expect(input.any? { |n| n > 0 }).toEqual(false)
+  expect(input.none? { |n| n > 0 }).toEqual(true)
+  expect(input.count { |n| n > 0 }).toEqual(0)
+  expect(input.find { |n| n > 0 }).toEqual(nil)
+  expect(input.findIndex { |n| n > 0 }).toEqual(nil)
+  expect(input.reduce(7) { |a, n| a + n }).toEqual(7)
+  expect(input.min).toEqual(nil)
+  expect(input.max).toEqual(nil)
+  expect(input.map { |n| n + 1 }).toEqual([])
+  expect(input.select { |n| n > 0 }).toEqual([])
+  expect(input.sum).toEqual(0)
+  expect(Rows(remaining: 0).maxBy { |r| r.key }).toEqual(nil)
+end
+
+type Custom
+  value: text
+
+  func next(): text?
+    return nil
+  end
+
+  func map(transform: (text) => int): int
+    return transform(this.value)
+  end
+
+  func contains?(key: text)
+    return key === this.value
+  end
+end
+
+func keepRows(): (() => text)[]
+  return data().map do |{ key, sizes }, index|
+    return do
+      return `${key}/${index}/${sizes.sum}`
+    end
+  end
+end
+
+test "saved callbacks keep their copy of each input and position" do
+  const saved = keepRows()
+
+  expect(saved[0]()).toEqual("g1/0/9")
+  expect(saved[1]()).toEqual("g0/1/7")
+  expect(saved[4]()).toEqual("g0/4/1")
+
+  const custom = Custom(value: "abc")
+
+  expect(custom.map { |word| word.length }).toEqual(3)
+  expect(custom.contains?("abc")).toEqual(true)
+  expect(custom.contains?("xyz")).toEqual(false)
+end
+
+func failQuery(mode: int)
+  const input = Rows(remaining: 7, failAt: 2)
+
+  if mode === 0
+    const top = input.maxBy { |row| row.key + "!" }
+  else if mode === 1
+    const items = input.map { |row| row.sizes }
+  else if mode === 2
+    const kept = input.select { |row| row.id.even? }
+  else if mode === 3
+    const grouped = input.groupBy { |row| row.key }
+  else if mode === 4
+    const seen = input.uniqueBy { |row| row.key }
+  else if mode === 5
+    const acc = input.reduce("") { |s, row| s + row.key }
+  else if mode === 6
+    const found = input.find { |row| row.id < 0 }
+  else if mode === 7
+    const scores = input.minBy do |row|
+      if row.id === 3
+        throw "score failed"
+      end
+
+      return row.key + text(row.id)
+    end
+  else
+    const merged = input.flatMap { |row| row.sizes }
+  end
+end
+
+test "a read error or a bad callback releases partial results and the last row" do
+  const initial = liveObjects()
+  const bytes = managedBytes()
+
+  let caught = 0
+
+  for repeat of 0..<12
+    for mode of 0..8
+      try
+        failQuery(mode)
+      catch error
+        expect(error.message).toEqual(mode === 7 ? "score failed" : "row failed")
+
+        caught += 1
+      end
+    end
+  end
+
+  expect(caught).toEqual(108)
+  expect(liveObjects()).toEqual(initial)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a reducer can retain a field while a nested cursor reads the next group" do
+  const widths = data().map do |row|
+    return Series(values: row.sizes).sum
+  end
+
+  const seed: int[] = []
+  const last = data().reduce(seed) { |prior, row| row.note.present? ? row.sizes : prior }
+
+  expect(last).toEqual([0, 1])
+  expect(widths).toEqual([9, 7, 5, 3, 1])
+
+  const totals = data().reduce(0) { |sum, { sizes }, i| sum + sizes.sum + i }
+
+  expect(totals).toEqual(35)
+end
