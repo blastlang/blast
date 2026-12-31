@@ -1,0 +1,217 @@
+import "std:perf" { liveObjects, managedBytes }
+
+type Cursor<T>
+  items: T[]
+  position: int = 0
+
+  mut func next(): T?
+    const item = this.items.get(this.position)
+
+    this.position += 1
+
+    return item
+  end
+end
+
+type Entry
+  name: text
+  scores: int[]
+end
+
+type Broken
+  count: int = 0
+
+  mut func next(): text?
+    this.count += 1
+
+    if this.count === 2
+      throw "read failed"
+    end
+
+    return "value " + text(this.count)
+  end
+end
+
+type Special
+  value: int
+
+  func each(visit: (int) => int): int
+    return visit(this.value)
+  end
+
+  func next(): int?
+    return nil
+  end
+end
+
+func entries(): Cursor<Entry>
+  return Cursor(items: [
+    Entry(name: "red", scores: [1, 2]),
+    Entry(name: "blue", scores: [3])
+  ])
+end
+
+func later(): (() => text)[]
+  let saved: (() => text)[] = []
+
+  entries().each do |{ name: color, scores }, i|
+    const show: () => text = { || `${i}/${color}/${scores[0]}` }
+
+    mut saved.push(show)
+  end
+
+  return saved
+end
+
+func head(): Entry?
+  for entry of entries()
+    return entry
+  end
+
+  return nil
+end
+
+func found?(key: text)
+  for { name } of entries()
+    if name === key
+      return true
+    end
+  end
+
+  return false
+end
+
+test "a search returns at a match and reaches the end on a miss" do
+  expect(found?("red")).toEqual(true)
+  expect(found?("blue")).toEqual(true)
+  expect(found?("green")).toEqual(false)
+end
+
+test "a cursor walks its entry snapshot and stops only on nil" do
+  let input = Cursor(items: [false, true, false])
+  let seen: bool[] = []
+  let values: int[] = []
+
+  for item of input
+    input = Cursor(items: [true])
+
+    mut seen.push(item)
+  end
+
+  for let n, index of Cursor(items: [0, 3, 0])
+    n += index
+
+    mut values.push(n)
+  end
+
+  const empty = Cursor<int>(items: [])
+
+  empty.each do
+    throw "empty"
+  end
+
+  expect(seen).toEqual([false, true, false])
+  expect(input.position).toEqual(0)
+  expect(input.items).toEqual([true])
+  expect(values).toEqual([0, 4, 2])
+end
+
+test "positions count skipped items and changing a local copy leaves the counter alone" do
+  const input = Cursor(items: ["", "skip", "last", "unread"])
+  const before = liveObjects()
+
+  let sum = 0
+
+  for word, index of input
+    if word === "skip"
+      continue
+    end
+
+    sum += word.length + index
+
+    if word === "last"
+      break
+    end
+  end
+
+  for let i in input
+    i += 1
+    sum += i
+  end
+
+  input.each do
+    sum += 1
+
+    return
+  end
+
+  expect(input.position).toEqual(0)
+  expect(sum).toEqual(20)
+  expect(liveObjects()).toEqual(before)
+end
+
+test "yielded records can escape the loop, fields detach on write" do
+  const source = entries()
+  const saved = later()
+
+  let total = 0
+
+  for let { scores: copy } of source
+    mut copy.push(4)
+
+    total += copy.sum
+  end
+
+  expect(total).toEqual(14)
+  expect(saved[0]()).toEqual("0/red/1")
+  expect(saved[1]()).toEqual("1/blue/3")
+  expect(source.items[0].scores).toEqual([1, 2])
+  expect(head()?.name).toEqual("red")
+end
+
+test "nested cursor exits release all owners on read and body failures" do
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  let caught = 0
+  let done = 0
+
+  for round of 0..<32
+    try
+      for value of Broken()
+        for item of entries()
+          if round.even?
+            throw value + item.name
+          end
+
+          break
+        end
+      end
+    catch error
+      expect(error.message).toEqual(round.even? ? "value 1red" : "read failed")
+
+      caught += 1
+    finally
+      done += 1
+    end
+  end
+
+  expect(caught).toEqual(32)
+  expect(done).toEqual(32)
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "an explicit each method takes precedence over implicit iteration" do
+  const input = Special(value: 3)
+
+  const answer = input.each do |n|
+    return n + 1
+  end
+
+  expect(answer).toEqual(4)
+
+  for item of input
+    throw "unexpected"
+  end
+end

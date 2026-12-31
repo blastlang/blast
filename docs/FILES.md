@@ -188,17 +188,13 @@ type Reading
   note: text?
 end
 
-const readings = jsonLines<Reading>(args[0])
-
-while const row = readings.next()
-  if row.sensor === "north"
-    print(row.value)
+for { sensor, value } of jsonLines<Reading>(args[0])
+  if sensor === "north"
+    print(value)
 
     break
   end
 end
-
-readings.close()
 ```
 
 ```sh
@@ -207,12 +203,14 @@ printf '%s\n' '{"sensor":"west","value":9}' '{"sensor":"north","value":0}' > "$w
 ./blast examples/stream.blast "$work/readings.jsonl" north
 ```
 
-The example returns `{"sensor":"north","value":0,"note":null}`. A missing match prints `null`. A malformed field reports its one-based row and JSON path. A blank line is invalid. `next()` returns `nil` at end of input. A nullable field is fine. For a source that permits an entire row of `null`, use `jsonLines<JSON>(path)` to keep that value distinct from end of input.
+The loop prints `0`. The example script returns the whole record as `{"sensor":"north","value":0,"note":null}`. A missing match prints `null`. A malformed field reports its one-based row and JSON path. A blank line is invalid. `next()` returns `nil` at end of input. A nullable field is fine. For a source that permits an entire row of `null`, use `jsonLines<JSON>(path)` to keep that value distinct from end of input.
+
+Use `for line, i of reader(path)` for plain text. The first line has index zero. A blank line yields `""`. To continue reading later, keep the [cursor](SYNTAX.md#cursors) in a binding. After `break`, `input.next()` and a second loop both start at the next unread line. Each loop starts its own count at zero.
 
 | Read | Result |
 |---|---|
 | `reader(path).chunk(n)` | Up to `min(n, 65536)` bytes, or `nil` at the end. A chunk may end in the middle of a Unicode scalar. |
-| `input.line()` | One UTF-8 line without its LF, CRLF or CR ending. A blank line gives empty text. |
+| `input.line()` or `input.next()` | One UTF-8 line without its LF, CRLF or CR ending. A blank line gives empty text. |
 | `input.lineWithin(n)` or `readings.nextWithin(n)` | A positive byte limit for one line, excluding its ending. The default is 1 MiB. |
 | `input.closed?` and `input.close()` | Check or close a shared cursor. Closing twice is safe. Reading a closed cursor raises `BLAST_CLOSED`. |
 

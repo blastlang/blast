@@ -2,7 +2,8 @@ import "std:text" { split, sliceBytes }
 
 import "../check/collections" { element, keyType }
 import "../check/numbers" { exact }
-import "../check/optional" { optional }
+import "../check/optional" { optional, payload }
+import "../check/parameters" { baseName }
 import "../check/presence" { Presence, Subject, common, either, given, proofOf, replaces?, written }
 import "../check/defaults" { resolved }
 import "../check/instances" { validateType }
@@ -72,6 +73,7 @@ import "./cases" { selectCase }
 import "./fields" { Fields, bindRecord, readFields, recordFields, selectRecord }
 import "./expressions" {
   integerOp,
+  nextItem,
   batchSize,
   expression,
   leave,
@@ -641,7 +643,10 @@ func bindPresent(mut s: State, start: int)
     return
   end
 
-  const name = s.src.cursor.tokens[start + 1]
+  bindPayload(mut s, s.src.cursor.tokens[start + 1], keyword === "let")
+end
+
+func bindPayload(mut s: State, name: Token, editable: bool)
   const input = s.result
 
   unwrap(mut s, input)
@@ -658,7 +663,7 @@ func bindPresent(mut s: State, start: int)
 
   const address = s.reg
 
-  bind(mut s, name, name.raw, result.kind, keyword === "let", true, address)
+  bind(mut s, name, name.raw, result.kind, editable, true, address)
   store(mut s, address, result.code)
 end
 
@@ -1076,6 +1081,95 @@ func iterateRange(
   mark(mut s, exit)
 end
 
+func iterateCursor(
+  mut s: State,
+  tag: text,
+  at: Token,
+  direction: text,
+  mode: text,
+  names: LoopNames,
+  method: int
+)
+  if mode === "mut"
+    complain(at, "BLAST_MUT A cursor yields a value. Use let for a writable copy.")
+  end
+
+  const count = s.locals.length
+  const source = s.result
+  const head = "head" + tag
+  const start = "body" + tag
+  const exit = "exit" + tag
+
+  // A mutable next() advances a private snapshot. Handles inside
+  // the snapshot retain their usual sharing, including file position.
+  keep(mut s, source)
+  slot(mut s)
+
+  const cursor = s.reg
+
+  bind(mut s, at, "#cursor" + tag, source.kind, true, true, cursor)
+  store(mut s, cursor, source.code)
+
+  const boundary = s.locals.length
+  const indexed = direction === "in" || names.second.present?
+
+  let position = ""
+
+  if indexed
+    slot(mut s)
+
+    position = s.reg
+
+    store(mut s, position, "-1")
+  end
+
+  jump(mut s, head)
+  mark(mut s, head)
+  instruction(mut s, "load", [cursor])
+  nextItem(mut s, at, Value(kind: source.kind, code: s.reg, place: cursor), method)
+
+  const item = s.result
+
+  branchTo(mut s, item.code, start, exit)
+  mark(mut s, start)
+
+  if indexed
+    instruction(mut s, "load", [position])
+
+    const previous = s.reg
+
+    site(mut s, at)
+    invoke(mut s, "bl_add", ["frame", s.location, previous, "1"])
+    store(mut s, position, s.reg)
+  end
+
+  if direction === "in"
+    const index = s.reg
+
+    drop(mut s, item)
+    slot(mut s)
+    store(mut s, s.reg, index)
+    bind(mut s, names.at, names.first, "int", mode === "let", false, s.reg)
+  else if const fields = names.fields
+    bindRecord(mut s, fields, item.with(kind: payload(item.kind)), mode === "let")
+  else if names.first !== ""
+    bindPayload(mut s, names.at, mode === "let")
+  else
+    drop(mut s, item)
+  end
+
+  if const marker = names.second
+    bind(mut s, marker, marker.raw, "int", false, false, position)
+  end
+
+  mut s.loops.push(Loop(isBlock: direction === "each", step: head, exit, depth: boundary))
+  iteration(mut s)
+  restore(mut s, boundary)
+  jump(mut s, head)
+  mark(mut s, exit)
+  restore(mut s, count)
+end
+
 func iterate(
   mut s: State,
   tag: text,
@@ -1088,8 +1182,20 @@ func iterate(
   const seq = s.result
   const first = names.first
 
-  if names.fields.present? && element(seq.kind).empty?
-    complain(names.at, "BLAST_FIELD A field pattern needs a list or table of records.")
+  if element(seq.kind).empty?
+    if direction !== "times" && seq.kind !== "Range" && seq.kind !== "text" && seq.kind !== "bytes"
+      const method = findDecl(s.decls, baseName(seq.kind) + ".next")
+
+      if method >= 0
+        iterateCursor(mut s, tag, t, direction, mode, names, method)
+
+        return
+      end
+    end
+
+    if names.fields.present?
+      complain(names.at, "BLAST_FIELD A field pattern needs a list, table or cursor of records.")
+    end
   end
 
   if seq.kind === "Range" && direction !== "times"
@@ -1128,7 +1234,7 @@ func iterate(
 
       kind = scalars ? "text" : "int"
     else if kind === ""
-      complain(t, "A loop needs a list, table, range, text or bytes.")
+      complain(t, "A loop needs a list, table, range, text, bytes or a cursor with next().")
     end
 
     if key !== "" && names.second.present?

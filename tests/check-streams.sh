@@ -34,11 +34,19 @@ reject() {
 
 : > empty
 check 'true' lines empty 1
+check 'null
+true' resume empty
 check '0' chunks empty 1
 reject BLAST_CHUNK chunks empty 0
 reject BLAST_CHUNK lines empty -1
 reject BLAST_IO first missing
 printf 'first\r\n\r\r\n🚀\rbye' > mixed
+check '"first"
+""
+{"line":"","i":0}
+{"line":"🚀","i":1}
+{"line":"bye","i":2}
+true' resume mixed
 check '"first"
 ""
 ""

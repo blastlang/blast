@@ -22,6 +22,8 @@ import "../check/instances" {
 import "../check/members" {
   Member,
   boundMethod,
+  cursorMethod?,
+  implicitEach?,
   byteMethods,
   enumMembers,
   jsonMethods,
@@ -999,6 +1001,37 @@ func functionInputs(
 
     requireType(t, values[i].kind, kind)
   end
+end
+
+export func nextItem(mut s: State, at: Token, source: Value, index: int)
+  const method = s.decls[index]
+
+  if method.hidden && method.token.file !== s.src.file
+    complain(at, "BLAST_PRIVATE The method next is private to its module.")
+  end
+
+  if !cursorMethod?(method, source.kind)
+    complain(
+      at,
+      "BLAST_TYPE A loop needs a synchronous next() with no arguments and an optional result."
+    )
+  end
+
+  let actual = index
+
+  if generic(method)
+    const args = typeInputs(source.kind)
+
+    specialize(mut s.decls, index, args, at)
+
+    actual = findDecl(s.decls, applied(method.key, args))
+  end
+
+  const decl = s.decls[actual]
+
+  let inputs = [source]
+
+  sendCall(mut s, at, target(s, actual), decl.modes, decl.result, mut inputs)
 end
 
 func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
@@ -4049,8 +4082,12 @@ func member(mut s: State, hint: text, chained: bool)
 
     // Declared types can have ordinary methods or function fields
     // with these names. Built-in receivers use the loop checker.
-    if (method === "each" || method === "times") && findDecl(s.decls, base.kind) < 0
-      return
+    if method === "each" || method === "times"
+      const index = findDecl(s.decls, base.kind)
+
+      if index < 0 || (method === "each" && implicitEach?(s.decls[index], base.kind, s.decls))
+        return
+      end
     end
   end
 

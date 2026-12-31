@@ -44,6 +44,12 @@ reject_private_access() {
   done
 }
 reject_private_access 'print(sample.readings)' 14 'field readings'
+reject_private_access 'for item of sample
+  print(item)
+end' 5 'method next'
+reject_private_access 'sample.each do |item|
+  print(item)
+end' 1 'method next'
 reject_private_access 'const { readings: values } = sample' 9 'field readings'
 reject_private_access 'printJSON([sample].map { |{ readings }| readings })' 29 'field readings'
 reject_private_access 'const read: (Reading) => int = { |{ resets }| resets }' 37 'field resets'

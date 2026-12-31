@@ -58,6 +58,42 @@ print(completed([73, 75, 77, 0, 0]))
 
 This prints `3` after skipping trailing zeros. A reachable `break` needs a return after the loop if execution could then reach the end of the function. A `break` in an inner loop only leaves that loop. Blast checks the types of both branches even when one condition is a literal. See the [control flow tests](../tests/compiler/control.blast) for examples with `try` and `finally`.
 
+### Cursors
+
+Use `for row of jsonLines<Reading>(path)` or `for line of reader(path)` to read a [file](FILES.md#read-a-stream) one item at a time. Your own types can use the same loops. Give the type a `next()` method that returns an optional value.
+
+```blast
+type Countdown
+  left: int
+
+  mut func next(): int?
+    if this.left < 0
+      return nil
+    end
+
+    const current = this.left
+
+    this.left -= 1
+
+    return current
+  end
+end
+
+const numbers = Countdown(left: 2)
+
+for n, i of numbers
+  print(`${i} → ${n}`)
+end
+
+print(numbers.left)
+```
+
+This prints `0 → 2`, `1 → 1`, `2 → 0` and finally `2`. The loop evaluates its source once. A mutable `next()` advances the loop's copy. Repeat the loop to count down again. Copies of a file reader share their position, so a second loop resumes where the first left off.
+
+Only `nil` ends the loop. Zero, `false` and empty text are items. A `break` or `return` leaves the next item unread. Use `for let item of source` to edit a local copy. With `for i in source` the loop still reads every item to get its position.
+
+You can also write `numbers.each do |n, i|`. As with lists, a bare `return` skips the rest of that block invocation. An explicit `each` member takes precedence. The loop needs a visible, synchronous `next()` without parameters, even defaulted ones. Type arguments come from the receiver. See the [cursor tests](../tests/compiler/cursors.blast) for generic records and field bindings.
+
 ### Changing a value in a condition
 
 A call that returns `bool` can change a value and choose a branch in one step. Here `add` returns `true` the first time each ID appears.
