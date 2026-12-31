@@ -4,6 +4,7 @@ import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
 import "./constraints" { jsonParameter, keyParameter, opaque, orderedParameter }
 import "./defaults" { resolveDeclarations }
+import "./interfaces" { bindInterfaces, requireInterfaces }
 import "./layout" { validateLayouts }
 import "./members" { enumMembers }
 import "./numbers" { exact }
@@ -57,13 +58,17 @@ export func requireData(decls: Decl[], kind: text, at: Token)
   checkData(decls, kind, at, mut seen)
 end
 
-func constraint(decls: Decl[], parameter: text, kind: text, at: Token)
+func constraint(decls: Decl[], params: Parameters, slot: int, kind: text, at: Token)
+  const parameter = params.kinds[slot]
+
   if jsonParameter(parameter)
     requireData(decls, kind, at)
   else if orderedParameter(parameter)
     requireOrdered(at, kind)
   else if keyParameter(parameter)
     requireKey(at, kind)
+  else if !params.bounds.empty?
+    requireInterfaces(decls, params, slot, kind, at)
   end
 end
 
@@ -102,7 +107,7 @@ func instantiate(
 
   for i in args
     ensure(mut decls, args[i], at, depth + 1)
-    constraint(decls, params.kinds[i], args[i], at)
+    constraint(decls, params, i, args[i], at)
   end
 
   if findDecl(decls, key) >= 0
@@ -195,6 +200,10 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
 
   const index = findDecl(decls, base)
 
+  if index >= 0 && decls[index].role === "interface"
+    complain(at, "BLAST_INTERFACE Use " + label(base) + " as a type constraint.")
+  end
+
   if index >= 0 && (decls[index].role === "type" || decls[index].role === "enum")
     if template(decls[index])
       complain(at, "BLAST_GENERIC Supply type arguments for " + decls[index].name + ".")
@@ -282,6 +291,7 @@ export func validateDecls(
   const original = decls.length
 
   resolveDeclarations(mut decls)
+  bindInterfaces(mut decls)
 
   for index of 0..<original
     const decl = decls[index]
@@ -290,13 +300,15 @@ export func validateDecls(
       for i in params.defaults
         if const initial = params.defaults[i]
           validateType(mut decls, initial.kind, initial.at)
-          constraint(decls, params.kinds[i], initial.kind, initial.at)
+          constraint(decls, params, i, initial.kind, initial.at)
         end
       end
     end
 
-    for kind of decl.types
-      validateType(mut decls, kind, decl.token)
+    for kind, i of decl.types
+      if i !== 0 || decl.role !== "signature"
+        validateType(mut decls, kind, decl.token)
+      end
     end
 
     for i in decl.defaults

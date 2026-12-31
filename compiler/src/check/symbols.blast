@@ -11,6 +11,7 @@ import "../syntax/cursor" {
   identifier,
   need,
   peek,
+  startsInterface,
   startsMatch,
   token
 }
@@ -19,6 +20,7 @@ import "../syntax/lexer" { decoded }
 import "./constraints" { constraintName, parameter }
 import "./optional" { maybe, optional, payload }
 import "./parameters" {
+  Bound,
   Parameters,
   TypeDefault,
   applied,
@@ -68,6 +70,10 @@ export type Decl
   start: int
   finish: int
   token: Token
+
+  func callable?
+    return this.role === "func" || this.role === "signature"
+  end
 end
 
 export func findDecl(decls: Decl[], key: text): int
@@ -684,13 +690,19 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
     if peek(src.cursor) === ":"
       advance(mut src.cursor)
 
-      constraint = peek(src.cursor)
+      constraint = identifier(src.cursor)
 
       if !constraintName(constraint)
-        complain(
-          token(src.cursor),
-          "BLAST_GENERIC Use JSONData, Ordered or Key as a type constraint."
-        )
+        const site = token(src.cursor)
+        const key = qualify(src, constraint)
+
+        mut output.bounds.push(Bound(slot: output.names.length, key, at: site))
+
+        if src.indexed
+          mut src.annotations.push(Binding(module: src.file, name: constraint, key, token: site))
+        end
+
+        constraint = "Interface"
       end
 
       advance(mut src.cursor)
@@ -809,7 +821,8 @@ func collectOne(
   mutableReceiver: bool,
   hidden: bool,
   inherited: Parameters?,
-  mut known: Earlier[by text]
+  mut known: Earlier[by text],
+  required: bool = false
 )
   const exposed = peek(src.cursor) === "export"
 
@@ -835,8 +848,15 @@ func collectOne(
 
   const role = peek(src.cursor)
 
-  if role !== "type" && role !== "func" && role !== "enum" && role !== "const"
-    complain(token(src.cursor), "BLAST_EXPORT Export a constant, function, type or enum.")
+  if role !== "type" &&
+    role !== "func" &&
+    role !== "enum" &&
+    role !== "const" &&
+    role !== "interface"
+    complain(
+      token(src.cursor),
+      "BLAST_EXPORT Export a constant, function, type, enum or interface."
+    )
   end
 
   advance(mut src.cursor)
@@ -863,6 +883,13 @@ func collectOne(
   let params = inherited
 
   if peek(src.cursor) === "<"
+    if required || role === "interface"
+      complain(
+        token(src.cursor),
+        "BLAST_INTERFACE Use a concrete method signature in an interface."
+      )
+    end
+
     // Receiver parameters come first in the specialization. The enclosing
     // declaration has already bound them in this scope.
     let declared = inherited ?? Parameters(names: [], kinds: [])
@@ -902,6 +929,14 @@ func collectOne(
     end
   else if role === "enum"
     enumCases(mut src, name, mut names, mut sites, mut variants, mut types)
+  else if role === "interface"
+    if constraintName(name)
+      complain(t, "BLAST_INTERFACE " + name + " is a built-in constraint.")
+    end
+
+    if peek(src.cursor) === "end"
+      complain(t, "BLAST_INTERFACE An interface needs at least one method.")
+    end
   else if peek(src.cursor) === "="
     advance(mut src.cursor)
     need(mut src.cursor, "{")
@@ -934,12 +969,22 @@ func collectOne(
         end
       end
 
-      collectOne(mut src, mut decls, name, changes, restricted, params, mut known)
+      collectOne(
+        mut src, mut decls, name, changes, restricted, params, mut known,
+        required: role === "interface"
+      )
 
       continue
     end
 
     const fieldToken = token(src.cursor)
+
+    if role === "interface"
+      complain(
+        fieldToken,
+        "BLAST_INTERFACE Declare public method signatures with func or mut func."
+      )
+    end
 
     if role === "enum"
       complain(fieldToken, "BLAST_ENUM Declare all cases before the methods of " + name + ".")
@@ -987,6 +1032,10 @@ func collectOne(
     mut types.push(kind)
 
     if peek(src.cursor) === "="
+      if required
+        complain(token(src.cursor), "BLAST_INTERFACE Put defaults on the implementation.")
+      end
+
       if editable
         complain(fieldToken, "BLAST_DEFAULT A mut parameter needs a writable argument.")
       end
@@ -1038,14 +1087,16 @@ func collectOne(
 
   const start = src.cursor.pos
 
-  if role === "func"
+  if required
+    need(mut src.cursor, ";")
+  else if role === "func"
     skipBody(mut src.cursor, probing)
   end
 
   mut decls.push(Decl(
     key: key,
     name: name,
-    role: role,
+    role: required ? "signature" : role,
     exposed: exposed && !primary,
     primary,
     hidden: hidden,
@@ -1053,7 +1104,7 @@ func collectOne(
     privateFields: privateFields,
     variants,
     asynchronous: asynchronous,
-    simpleReturn: role === "func" && !asynchronous && simpleReturn(src.cursor, start, modes),
+    simpleReturn: role === "func" && !required && !asynchronous && simpleReturn(src.cursor, start, modes),
     names: names,
     sites,
     defaults: defaults,
@@ -1138,6 +1189,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
   while (
     peek(src.cursor) === "const" ||
     fileDeclaration(peek(src.cursor)) ||
+    startsInterface(src.cursor.tokens, src.cursor.pos) ||
     (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
   )
     if peek(src.cursor) === "test"
@@ -1164,7 +1216,8 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
         complain(tokens[pos + 1], "BLAST_EXPORT Choose just one default export per file.")
       end
 
-      if !["func", "type", "enum", "async", "const"].contains?(next.raw)
+      if !["func", "type", "enum", "async", "const"].contains?(next.raw) &&
+        !startsInterface(tokens, pos + 2)
         advance(mut src.cursor)
         advance(mut src.cursor)
         identifier(src.cursor)
@@ -1192,7 +1245,10 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const index = findDecl(decls, key)
 
     if index < 0
-      complain(at, "BLAST_EXPORT Choose a constant, function, type or enum declared in this file.")
+      complain(
+        at,
+        "BLAST_EXPORT Choose a constant, function, type, enum or interface declared in this file."
+      )
     end
 
     if !decls[index].primary

@@ -1,7 +1,7 @@
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, findText, sliceBytes, split, startsWith, endsWith, trim }
 
-import "./cursor" { assignmentOperator, catchFilter, signedArm, startsMatch }
+import "./cursor" { assignmentOperator, catchFilter, signedArm, startsInterface, startsMatch }
 import "./diagnostics" { Token, complain }
 import "./lexer" { scan }
 
@@ -210,9 +210,10 @@ func header(tokens: Token[], start: int): int
 end
 
 func opensBlock(tokens: Token[], start: int, stop: int): bool
-  const word = tokens[header(tokens, start)].raw
+  const index = header(tokens, start)
+  const word = tokens[index].raw
 
-  if word === "type" || word === "enum"
+  if word === "type" || word === "enum" || startsInterface(tokens, index)
     return tokens[stop - 1].raw !== ";" && tokens[stop - 1].raw !== "}"
   end
 
@@ -257,11 +258,13 @@ func boundary(tokens: Token[], start: int, matching: bool = false): int
 
   let at = i + 2
 
-  if (head === "func" || head === "type" || head === "enum") && at < last && tokens[at].raw === "<"
+  const record = head === "type" || head === "enum" || startsInterface(tokens, i)
+
+  if (head === "func" || record) && at < last && tokens[at].raw === "<"
     at = through(tokens, at, "<", ">")
   end
 
-  if (head === "type" || head === "enum") && at <= last && tokens[at].raw !== "="
+  if record && at <= last && tokens[at].raw !== "="
     return at
   end
 
@@ -310,7 +313,7 @@ func boundary(tokens: Token[], start: int, matching: bool = false): int
       end
     end
 
-    return i
+    return i < last && tokens[i].raw === ";" ? i + 1 : i
   end
 
   if head === "if" || head === "while" || head === "for"
@@ -1073,6 +1076,7 @@ export func formatSource(input: text, file: text): text
   let indent = ""
   let start = 0
   let matches: int[] = []
+  let signatures = false
   let previous = Row(kind: Group.statement, body: "", opens: 0, closes: false, wide: false)
 
   while start < tokens.length - 1
@@ -1102,7 +1106,17 @@ export func formatSource(input: text, file: text): text
       indent = sliceBytes(indent, 2, byteLength(indent))
     end
 
-    const current = classify(tokens, start, stop, indent, nl)
+    let current = classify(tokens, start, stop, indent, nl)
+
+    const head = header(tokens, start)
+
+    if signatures && tokens[head].raw === "func"
+      current.opens = 0
+    else if startsInterface(tokens, head)
+      signatures = true
+    else if token.raw === "end"
+      signatures = false
+    end
 
     if token.raw === "end" && matching
       mut matches.dropLast()

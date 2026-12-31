@@ -1,0 +1,112 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./members" { boundMethod }
+import "./parameters" { Parameters, label, baseName, typeInputs }
+import "./references" { describe }
+import "./symbols" { Decl, findDecl }
+
+// The body of an unused generic is checked with opaque arguments. Give
+// each argument the declared methods of its bound, even when that bound
+// is defined later in the module. These signatures have no executable body.
+export func bindInterfaces(mut decls: Decl[])
+  const original = decls.length
+
+  for i of 0..<original
+    const params = decls[i].params
+
+    if params === nil
+      continue
+    end
+
+    for bound of params.bounds
+      const index = findDecl(decls, bound.key)
+
+      if index < 0 || index >= original || decls[index].role !== "interface"
+        complain(
+          bound.at,
+          "BLAST_GENERIC Use JSONData, Ordered, Key or an interface as a type constraint."
+        )
+      end
+
+      const kind = params.kinds[bound.slot]
+
+      // Methods inherit the enclosing type's parameters.
+      if findDecl(decls, kind) >= 0
+        continue
+      end
+
+      const owner = decls[index]
+
+      mut decls.push(owner.with(key: kind, primary: false, exposed: false))
+
+      for j of 0..<original
+        const method = decls[j]
+
+        if method.role === "signature" && method.types[0] === owner.key
+          let inputs = method.types
+
+          mut inputs.setAt(0, kind)
+          mut decls.push(method.with(key: kind + "." + method.token.raw, types: inputs))
+        end
+      end
+    end
+  end
+end
+
+// Check the complete public call, including argument names and ownership.
+// A method's receiver may provide type arguments. A caller satisfying the
+// interface must never have to infer additional method parameters.
+func matches?(actual: Decl, required: Decl, kind: text)
+  if actual.hidden || actual.asynchronous || actual.names !== required.names ||
+    actual.modes !== required.modes || actual.result !== required.result ||
+    actual.types[0] !== kind || (actual.params?.names.length ?? 0) !== typeInputs(kind).length
+    return false
+  end
+
+  for i of 1..<actual.types.length
+    if actual.types[i] !== required.types[i]
+      return false
+    end
+  end
+
+  return true
+end
+
+export func methodIssue(decls: Decl[], kind: text, required: Decl): text
+  const index = findDecl(decls, baseName(kind) + "." + required.token.raw)
+
+  if index < 0 || !decls[index].callable?
+    return "The method is missing."
+  end
+
+  const actual = boundMethod(decls[index], kind)
+
+  if actual.hidden
+    return "The method is private."
+  end
+
+  return matches?(actual, required, kind) ? "" : "Found " + describe(actual) + "."
+end
+
+export func requireInterfaces(decls: Decl[], params: Parameters, slot: int, kind: text, at: Token)
+  for bound of params.bounds
+    if bound.slot !== slot
+      continue
+    end
+
+    for method of decls
+      if method.role !== "signature" || method.types[0] !== bound.key
+        continue
+      end
+
+      const reason = methodIssue(decls, kind, method)
+
+      if !reason.empty?
+        complain(
+          at,
+          "BLAST_INTERFACE " + label(kind) + " does not satisfy " + bound.at.raw +
+          ". Expected " + describe(method) + ". " + reason
+        )
+      end
+    end
+  end
+end

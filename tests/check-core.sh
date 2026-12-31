@@ -175,7 +175,7 @@ test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
-for name in builtinImport settledGroup sortingQuery eligible enclosed covers redundant ordered callable tagged nativeType managed simpleReturn reserved; do
+for name in builtinImport settledGroup sortingQuery eligible enclosed covers redundant ordered callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
   done
@@ -246,6 +246,10 @@ for name in 'Box.contains?' 'same?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done
+done
+./blast test --mutate --json tests/compiler/interfaces.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"Part.available?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json tests/compiler/type-defaults.blast > "$work/report"
 for value in true false; do

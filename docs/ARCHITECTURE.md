@@ -79,6 +79,8 @@ For a [generic method](SYNTAX.md#generic-methods), the receiver supplies the fir
 
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
+A [method constraint](SYNTAX.md#require-a-method) gives the opaque parameter a copy of each required signature. The [interface checker](../compiler/src/check/interfaces.blast) resolves the complete declaration list first, including forward references. At each specialization it compares the public methods after substituting the receiver's arguments. Both the original signatures and the opaque copies stay out of code generation. The resulting program calls the concrete methods directly.
+
 The [constraints](../compiler/src/check/constraints.blast) identify which operations the body may use before specialization. A table pattern such as `V[by K]` infers and substitutes its key and value separately. The key has to satisfy `Key`, which admits `int` and `text`. The [same table sorter](../library/sort.blast) handles both cases. Each concrete instance selects the correct storage and lookup operations.
 
 ### Recursive layouts

@@ -12,7 +12,11 @@ import "./constraints" {
   validKey
 }
 import "./hints" { Calculation, eligible, note, suggestions }
+import "./interfaces" { bindInterfaces, methodIssue }
+import "./members" { cursorMethod?, implicitLoop?, members }
 import "./parameters" { callable, ordered, signature }
+import "./queries" { checkQuery, cursorQuery? }
+import "./signatures" { requested }
 import "./symbols" { Decl, collect, tagged }
 
 func declarations(source: text): Decl[]
@@ -62,6 +66,27 @@ test "a callable signature cannot acquire its parameter's constraint" do
   expect(builtinImport("./math", "abs")).toEqual(false)
 end
 
+test "only functions and required methods are callable declarations" do
+  const decls = declarations(`interface Named
+  func name(): text
+end
+
+type Person
+  func name(): text
+    return "Ada"
+  end
+end`)
+
+  expect(decls.length).toEqual(4)
+  expect(decls[0].role).toEqual("signature")
+  expect(decls[0].callable?).toEqual(true)
+  expect(decls[1].role).toEqual("interface")
+  expect(decls[1].callable?).toEqual(false)
+  expect(decls[2].role).toEqual("func")
+  expect(decls[2].callable?).toEqual(true)
+  expect(decls[3].callable?).toEqual(false)
+end
+
 test "only enum cases carrying fields require a tag and payload" do
   const rows = declarations("enum Event\n  empty\n  item(id: int)\nend\n")
   const flags = declarations("enum State\n  idle\n  started\nend\n")
@@ -70,6 +95,68 @@ test "only enum cases carrying fields require a tag and payload" do
   expect(tagged(rows[0])).toEqual(true)
   expect(tagged(flags[0])).toEqual(false)
   expect(tagged(records[0])).toEqual(false)
+end
+
+test "a constraint supplies only the promised methods to an opaque receiver" do
+  let decls = declarations(`interface Stream
+  mut func next(): int?
+end
+
+type Counter
+  mut func next(): int?
+    return nil
+  end
+end
+
+func read<T: Stream>(items: T)
+end`)
+
+  const required = decls[0]
+  const concrete = decls[3].key
+  const generic = decls[4].types[0]
+
+  expect(methodIssue(decls, concrete, required)).toEqual("")
+  expect(methodIssue(decls, generic, required)).toEqual("The method is missing.")
+
+  bindInterfaces(mut decls)
+
+  expect(methodIssue(decls, generic, required)).toEqual("")
+
+  expect(methodIssue(decls, concrete, required.with(result: "int"))).toEqual(
+    "Found mut func Counter.next(): int?."
+  )
+
+  expect(cursorMethod?(decls[2], concrete)).toEqual(true)
+  expect(cursorMethod?(decls[2].with(result: "int"), concrete)).toEqual(false)
+  expect(implicitLoop?(decls[3], concrete, decls, "each")).toEqual(true)
+  expect(implicitLoop?(decls[3], concrete, decls, "next")).toEqual(false)
+
+  const queries = members(generic, false, "other.blast", decls, false, false)
+  const writing = members(generic, false, "other.blast", decls, true, false)
+
+  expect(queries.any? { |entry| entry.name === "each" }).toEqual(true)
+  expect(queries.any? { |entry| entry.name === "next" }).toEqual(false)
+  expect(writing.map { |entry| entry.name }).toEqual(["next"])
+end
+
+test "the editor distinguishes a query, an empty call and a method with inputs" do
+  const choices = members("text", false, "example.blast", [], false, false)
+
+  expect(choices.find { |entry| entry.name === "trim" }?.emptyCall).toEqual(true)
+  expect(choices.find { |entry| entry.name === "repeat" }?.emptyCall).toEqual(false)
+  expect(cursorQuery?("map")).toEqual(true)
+  expect(cursorQuery?("sort")).toEqual(false)
+
+  const file = "example.blast"
+  const text = "words.find { |n| n > 0 }"
+  const cursor = Cursor(tokens: scan(text, file), pos: 1)
+  const src = Source(file, owner: 0, text, cursor, bindings: [], annotations: [])
+
+  expect(checkQuery(cursor, false)).toEqual(true)
+  expect(checkQuery(cursor.with(pos: 0), false)).toEqual(false)
+  expect(requested(src)).toEqual(false)
+  expect(requested(src.with(callOffset: 5))).toEqual(true)
+  expect(requested(src.with(callOffset: 6))).toEqual(false)
 end
 
 test "reuse a helper only when its full calculation has no side effects" do

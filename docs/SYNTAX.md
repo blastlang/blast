@@ -685,6 +685,38 @@ This prints `42 ms` and `21`. In `map<U>`, the reading supplies `T` and the bloc
 
 Record and enum methods can use the same constraints, defaults and named arguments as functions. A method cannot redeclare a [type parameter of its receiver](../tests/ui/generics/method-shadow.blast). See [generic methods](../tests/compiler/methods.blast) for a writable receiver, a case with data and a method on a plain record.
 
+### Require a method
+
+An `interface` lists the methods a generic function needs. Here each item knows how to calculate its own price. The subtotal only needs the result.
+
+```blast
+interface Priced
+  func price(): decimal
+end
+
+func subtotal<T: Priced>(items: T[]): decimal
+  return items.reduce(0.0) { |amount, item| amount + item.price() }
+end
+
+type Ticket
+  seats: int
+
+  func price(): decimal
+    return this.seats * 12.50
+  end
+end
+
+print(subtotal([Ticket(seats: 2), Ticket(seats: 1)]))
+```
+
+This prints `37.5`. Any record or enum with a public `price()` returning `decimal` works. You can add the interface in the caller's module without editing the types that satisfy it. Each call chooses a concrete `T`, so a single list still has one item type.
+
+Use a constraint like `T: Priced` on a function, method, record or enum. The compiler checks the body even if nobody calls it. An interface describes what a type must supply. Use the concrete type or a constrained parameter for a stored value.
+
+Match the argument names, argument types, result and `mut` markers exactly. Named arguments then work with every implementation. Declare only the signature in the interface. An implementation can give a parameter a default, but a call through the constraint supplies every argument.
+
+See the [interface declarations](../tests/compiler/contract.blast) and [their callers](../tests/compiler/interfaces.blast) for predicate methods, a writable receiver, generic records and a cursor. Compare a [missing method](../tests/ui/interfaces/missing.blast) with a [different return type](../tests/ui/interfaces/result.blast).
+
 ### Ordered values
 
 Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.
@@ -1341,7 +1373,7 @@ Start with the module path. A bare name binds the default. Braces select named e
 
 If `bar.blast` declares `export default type Widget`, callers can import it as `Foo` and construct `Foo(...)` directly. A plain `type Widget` stays private, even if it is the only declaration. Adding a helper never changes what a file exports.
 
-Use `export const`, `export func`, `export type` or `export enum` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
+Use `export const`, `export func`, `export type`, `export enum` or `export interface` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
 
 Choose local names that leave built-ins such as `int` and `print` available. An alias ending in `?` must refer to a function that returns `bool`. Use `./blast fmt` to move the path first when pasting an import written with `from` or to put braces around a named alias.
 

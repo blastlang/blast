@@ -1,0 +1,175 @@
+import "std:perf" { heapAllocs, liveObjects }
+
+import "./contract" Cost, { Sale as Catalog, bill, countEven, deliver, total }
+
+type Part
+  cents: decimal
+  stock: int = 1
+
+  func price(): decimal
+    return this.cents
+  end
+
+  func available?
+    return this.stock > 0
+  end
+end
+
+enum Pass
+  free
+  regular
+
+  func price(): decimal
+    return this === .free ? 0.0 : 12.0
+  end
+end
+
+type Box<U>
+  value: U
+
+  func price(): U
+    return this.value
+  end
+end
+
+type Basket<T: Catalog = Part>
+  items: T[]
+
+  func due(): decimal
+    return bill(this.items)
+  end
+end
+
+type Log
+  entries: text[] = []
+
+  mut func add(item: text)
+    if item.empty?
+      throw "missing message"
+    end
+
+    mut this.entries.push(item)
+  end
+
+  func last(): text?
+    return this.entries.last
+  end
+end
+
+type Count
+  left: int
+
+  mut func next(): int?
+    if this.left === 0
+      return nil
+    end
+
+    this.left -= 1
+
+    return this.left
+  end
+end
+
+func offer<T: Cost>(item: T): decimal
+  return item.price() / 2
+end
+
+func adjust<T: Scored>(sample: T, amount: int): int
+  return sample.score(offset: amount)
+end
+
+interface Scored
+  func score(offset: int): int
+end
+
+type Score
+  points: int
+
+  func score(offset: int = 0): int
+    return this.points + offset
+  end
+end
+
+test "a structural constraint works with records, enums and specialized methods" do
+  const parts = [Part(cents: 1.25), Part(cents: 2.30, stock: 0)]
+  const basket: Basket = {items: parts}
+  const half: (Part) => decimal = offer<Part>
+
+  expect(total(parts)).toEqual(3.55)
+  expect(bill(parts)).toEqual(1.25)
+  expect(basket.due()).toEqual(1.25)
+  expect(bill([parts[1]])).toEqual(0.0)
+  expect(half(parts[1])).toEqual(1.15)
+  expect(total([Pass.free, Pass.regular])).toEqual(12.0)
+  expect(offer(Box(value: 1.5))).toEqual(0.75)
+end
+
+test "a writable requirement keeps normal copy and error behavior" do
+  const before = liveObjects()
+
+  for i of 0..<16
+    let log = Log()
+
+    const copy = log
+
+    expect(deliver(mut log, "event " + text(i))).toEqual("event " + text(i))
+
+    let reason = ""
+
+    try
+      deliver(mut log, "")
+    catch error
+      reason = error.message
+    end
+
+    expect(reason).toEqual("missing message")
+    expect(copy.last()).toEqual(nil)
+    expect(log.entries.length).toEqual(1)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "a constrained cursor exposes queries and preserves its receiver" do
+  const data = Count(left: 17)
+
+  expect(countEven(data)).toEqual(9)
+  expect(countEven(Count(left: 0))).toEqual(0)
+  expect(data.left).toEqual(17)
+end
+
+test "forward interface references resolve calls without allocating a wrapper" do
+  const sample = Score(points: 7)
+  const before = heapAllocs()
+
+  let result = 0
+
+  for i of 0..<100
+    result += adjust(sample, i)
+  end
+
+  const used = heapAllocs() - before
+
+  expect(result).toEqual(5650)
+  expect(used).toEqual(0)
+end
+
+type Network
+  interface: text
+
+  func name(): text
+    return this.interface
+  end
+end
+
+func interface(name: text): Network
+  return Network(interface: name)
+end
+
+func carrier(interface: Network): text
+  return interface.name()
+end
+
+test "a field, function or variable can still be named interface" do
+  expect(carrier(interface("local"))).toEqual("local")
+end
