@@ -25,6 +25,10 @@ end
 // Sign extend once at the call, before testing a result against zero.
 export func returnsInt?(name: text)
   return match name
+    "pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
+      "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_signal",
+      "pthread_cond_broadcast", "pthread_create", "pthread_join" => true
+
     "clock_gettime", "clock_getres", "nanosleep", "bl_system_thread" => true
 
     "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
@@ -38,6 +42,10 @@ end
 
 export func systemCall?(name: text)
   return match name
+    "pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
+      "pthread_cond_init", "pthread_cond_destroy", "pthread_cond_wait", "pthread_cond_signal",
+      "pthread_cond_broadcast", "pthread_create", "pthread_join", "sysconf" => true
+
     "clock_gettime", "clock_getres", "nanosleep", "bl_system_thread", "alarm", "strtoll" => true
 
     "isatty", "tcgetpgrp", "getpgrp", "ioctl", "tcgetattr", "tcsetattr", "pthread_sigmask", "pselect" => true
@@ -68,6 +76,26 @@ export func portableSystemCall(name: text, inputs: text[]): text
     return `(W)(intptr_t)getenv((const char *)(intptr_t)${first})`
   else if name === "bl_target_word"
     return `BLAST_TARGET_WORD(${first}, ${inputs[1]}, ${inputs[2]})`
+  else if name === "sysconf"
+    return `sysconf((int)${first})`
+  else if name === "pthread_create"
+    const storage = `(pthread_t *)(intptr_t)${first}, (const pthread_attr_t *)(intptr_t)${inputs[1]}`
+
+    return `pthread_create(${storage}, bl_worker_adapter, (void *)(intptr_t)${inputs[3]})`
+  else if name === "pthread_join"
+    return `pthread_join((pthread_t)(uintptr_t)${first}, (void **)(intptr_t)${inputs[1]})`
+  else if name === "pthread_mutex_init"
+    return `pthread_mutex_init((pthread_mutex_t *)(intptr_t)${first}, (const pthread_mutexattr_t *)(intptr_t)${inputs[1]})`
+  else if name === "pthread_mutex_destroy" || name === "pthread_mutex_lock" ||
+    name === "pthread_mutex_unlock"
+    return `${name}((pthread_mutex_t *)(intptr_t)${first})`
+  else if name === "pthread_cond_init"
+    return `pthread_cond_init((pthread_cond_t *)(intptr_t)${first}, (const pthread_condattr_t *)(intptr_t)${inputs[1]})`
+  else if name === "pthread_cond_wait"
+    return `pthread_cond_wait((pthread_cond_t *)(intptr_t)${first}, (pthread_mutex_t *)(intptr_t)${inputs[1]})`
+  else if name === "pthread_cond_destroy" || name === "pthread_cond_signal" ||
+    name === "pthread_cond_broadcast"
+    return `${name}((pthread_cond_t *)(intptr_t)${first})`
   else if name === "clock_gettime" || name === "clock_getres"
     return `${name}((clockid_t)${first}, (struct timespec *)(intptr_t)${inputs[1]})`
   else if name === "nanosleep"

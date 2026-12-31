@@ -409,7 +409,7 @@ if grep -q 'bl_invoke' "$work/asm" "$work/c"; then
   exit 1
 fi
 grep -Fq '__ATOMIC_ACQ_REL' "$work/c"
-grep -Eq '^\.comm _?bl_runtime_state,64,(6|64)$' "$work/asm"
+grep -Eq '^\.comm _?bl_runtime_state,128,(6|64)$' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
     grep -Eq '^[[:space:]]+umulh x' "$work/asm"

@@ -1,0 +1,312 @@
+import "std:math" { min, max }
+import "std:process" { envOr }
+import "std:text" { byteLength, byteAt }
+import "std:internal" {
+  runtimeState, readWord, writeWord, wordAddress, wordProduct, nextWord,
+  acquireWord, allocateCleared, freeBytes, targetWord, systemValue, lostSynchronization,
+  initializeLock, destroyLock, takeLock, leaveLock, initializeCondition, destroyCondition,
+  waitCondition, signalCondition, broadcastCondition, helperEntry, startHelper, joinHelper
+}
+
+import "./groups" { bl_run_lane }
+import "./console" { bl_block_terminal }
+
+// Only the caller can start a group or grow the pool. A nested group
+// stays on the current thread. Reader coordination uses slot zero.
+const capacity = 64
+const limitSlot = 8
+const countSlot = 9
+const poolSlot = 10
+
+// Each slot has a mutex (up to 64 bytes) and condition (up to 48),
+// followed by the native handle, lane, borrowed group and stop flag.
+// Keep neighboring workers' frequently written fields apart.
+const stride = 24
+const changed = 8
+const threadSlot = 14
+const laneSlot = 15
+const groupSlot = 16
+const stopSlot = 17
+
+export func bl_worker_count(available: int, size: int): int
+  const configured = envOr("BLAST_THREADS", "auto")
+
+  if configured === "auto"
+    return min(size, max(1, min(available, 16)))
+  end
+
+  let i = 0
+  let count = 0
+
+  while i < byteLength(configured)
+    const c = byteAt(configured, i)
+
+    if c < 48 || c > 57
+      return 0
+    end
+
+    count = count * 10 + c - 48
+
+    if count > 64
+      return 0
+    end
+
+    i += 1
+  end
+
+  return min(size, count)
+end
+
+export func bl_worker_limit(): int
+  const state = runtimeState()
+
+  let limit = readWord(state, limitSlot)
+
+  if limit === 0
+    const online = systemValue(targetWord(58, 84, 84))
+
+    limit = bl_worker_count(online, capacity)
+
+    writeWord(state, limitSlot, limit)
+  end
+
+  return limit
+end
+
+// A synchronization failure could otherwise unwind the caller while
+// another thread still holds an address into its stack.
+export func bl_sync(status: int): int
+  return status === 0 ? 0 : lostSynchronization()
+end
+
+export func bl_worker_at(pool: int, lane: int): int
+  return wordAddress(pool, wordProduct(lane, stride))
+end
+
+export func bl_init_pair(slot: int): int
+  if initializeLock(slot, 0) !== 0
+    return 0
+  end
+
+  if initializeCondition(wordAddress(slot, changed), 0) !== 0
+    bl_sync(destroyLock(slot))
+
+    return 0
+  end
+
+  return 1
+end
+
+export func bl_destroy_pair(slot: int): int
+  bl_sync(destroyCondition(wordAddress(slot, changed)))
+
+  return bl_sync(destroyLock(slot))
+end
+
+export func bl_wait_word(address: int, expected: int): int
+  const gate = readWord(runtimeState(), poolSlot)
+
+  if gate === 0
+    return lostSynchronization()
+  end
+
+  bl_sync(takeLock(gate))
+
+  let value = acquireWord(address)
+
+  while value === expected
+    bl_sync(waitCondition(wordAddress(gate, changed), gate))
+
+    value = acquireWord(address)
+  end
+
+  bl_sync(leaveLock(gate))
+
+  return value
+end
+
+export func bl_wake_readers(): int
+  const gate = readWord(runtimeState(), poolSlot)
+
+  if gate === 0
+    return lostSynchronization()
+  end
+
+  bl_sync(takeLock(gate))
+  bl_sync(broadcastCondition(wordAddress(gate, changed)))
+
+  return bl_sync(leaveLock(gate))
+end
+
+export func bl_serve_worker(worker: int): int
+  const signal = wordAddress(worker, changed)
+
+  bl_sync(bl_block_terminal(0))
+  bl_sync(takeLock(worker))
+
+  while true
+    while readWord(worker, groupSlot) === 0 && readWord(worker, stopSlot) === 0
+      bl_sync(waitCondition(signal, worker))
+    end
+
+    if readWord(worker, stopSlot) !== 0
+      break
+    end
+
+    const group = readWord(worker, groupSlot)
+
+    bl_sync(leaveLock(worker))
+    bl_run_lane(group, readWord(worker, laneSlot))
+    bl_sync(takeLock(worker))
+
+    writeWord(worker, groupSlot, 0)
+    bl_sync(signalCondition(signal))
+  end
+
+  return bl_sync(leaveLock(worker))
+end
+
+export func bl_start_worker(worker: int): int
+  if bl_init_pair(worker) === 0
+    return 0
+  end
+
+  if startHelper(wordAddress(worker, threadSlot), 0, helperEntry(), worker) !== 0
+    bl_destroy_pair(worker)
+
+    return 0
+  end
+
+  return 1
+end
+
+// No group is published during setup. After a partial launch, helpers
+// that did start remain available and the failed slot is safe to retry.
+export func bl_start_workers(count: int): int
+  const state = runtimeState()
+  const limit = readWord(state, limitSlot)
+
+  if count < 2 || count > limit || limit > capacity
+    return 0
+  end
+
+  let pool = readWord(state, poolSlot)
+
+  if pool === 0
+    pool = allocateCleared(limit, wordProduct(stride, 8))
+
+    if pool === 0
+      return 0
+    end
+
+    if bl_init_pair(pool) === 0
+      freeBytes(pool)
+
+      return 0
+    end
+
+    writeWord(state, poolSlot, pool)
+  end
+
+  let lane = nextWord(readWord(state, countSlot))
+
+  while lane < count
+    const worker = bl_worker_at(pool, lane)
+
+    writeWord(worker, laneSlot, lane)
+
+    if bl_start_worker(worker) === 0
+      return 0
+    end
+
+    writeWord(state, countSlot, lane)
+
+    lane = nextWord(lane)
+  end
+
+  return pool
+end
+
+export func bl_run_together(group: int, count: int): int
+  const pool = bl_start_workers(count)
+
+  if pool === 0
+    return 0
+  end
+
+  let lane = 1
+
+  while lane < count
+    const worker = bl_worker_at(pool, lane)
+
+    bl_sync(takeLock(worker))
+    writeWord(worker, groupSlot, group)
+    bl_sync(signalCondition(wordAddress(worker, changed)))
+    bl_sync(leaveLock(worker))
+
+    lane = nextWord(lane)
+  end
+
+  bl_run_lane(group, 0)
+
+  lane = 1
+
+  while lane < count
+    const worker = bl_worker_at(pool, lane)
+
+    bl_sync(takeLock(worker))
+
+    while readWord(worker, groupSlot) !== 0
+      bl_sync(waitCondition(wordAddress(worker, changed), worker))
+    end
+
+    bl_sync(leaveLock(worker))
+
+    lane = nextWord(lane)
+  end
+
+  return 1
+end
+
+export func bl_stop_workers(): int
+  const state = runtimeState()
+  const count = readWord(state, countSlot)
+  const pool = readWord(state, poolSlot)
+
+  writeWord(state, limitSlot, 0)
+
+  if pool === 0
+    return 0
+  end
+
+  let lane = 1
+
+  while lane <= count
+    const worker = bl_worker_at(pool, lane)
+
+    bl_sync(takeLock(worker))
+    writeWord(worker, stopSlot, 1)
+    bl_sync(signalCondition(wordAddress(worker, changed)))
+    bl_sync(leaveLock(worker))
+
+    lane = nextWord(lane)
+  end
+
+  lane = 1
+
+  while lane <= count
+    const worker = bl_worker_at(pool, lane)
+
+    bl_sync(joinHelper(readWord(worker, threadSlot), 0))
+    bl_destroy_pair(worker)
+
+    lane = nextWord(lane)
+  end
+
+  bl_destroy_pair(pool)
+  freeBytes(pool)
+  writeWord(state, poolSlot, 0)
+  writeWord(state, countSlot, 0)
+
+  return 0
+end

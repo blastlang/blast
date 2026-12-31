@@ -1,4 +1,4 @@
-# Fail creation of the third helper and count how many threads are joined.
+# Fail each helper in turn and count how many threads are joined.
 # The wrapper only goes into this executable. The workload runs in Blast.
 check_thread_start() {
   if [ ! -f "$work/thread-body.c" ]; then
@@ -11,10 +11,10 @@ check_thread_start() {
 #include <stdio.h>
 #include <unistd.h>
 
-static int created, attempts, joined;
+static int created, attempts, joined, fail_at;
 
 static int try_thread_start(pthread_t *tid, const pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
-  if (++attempts == 3) return EAGAIN;
+  if (++attempts == fail_at) return EAGAIN;
   int result = pthread_create(tid, attr, fn, arg);
   if (!result) created++;
   return result;
@@ -34,13 +34,16 @@ static int count_thread_join(pthread_t tid, void **value) {
 
 int main(int argc, char **argv) {
   alarm(10);
+  fail_at = argc == 2 ? argv[1][0] - '0' : 0;
   int result = app_main(argc, argv);
   printf("%d attempts, %d created, %d joined\n", attempts, created, joined);
   return result;
 }
 C
   cc -std=c11 -fno-strict-aliasing -I library/native "$@" "$work/thread-start.c" $blast_link -o "$work/thread-start"
-  BLAST_THREADS=8 "$work/thread-start" > "$work/thread-out"
   printf '%s\n' 'Recovered from an incomplete worker group.' '8 attempts, 7 created, 7 joined' > "$work/thread-want"
-  cmp "$work/thread-want" "$work/thread-out"
+  for attempt in 1 2 3 4 5 6 7; do
+    BLAST_THREADS=8 "$work/thread-start" "$attempt" > "$work/thread-out"
+    cmp "$work/thread-want" "$work/thread-out"
+  done
 }
