@@ -26,13 +26,27 @@ case "${1:-}" in
       > "$work/out" 2> "$work/error" || status=$?
     test "$status" = 2 && test ! -e "$work/missing" || exit 1
     grep -qF 'BLAST_TLS_PROVIDER' "$work/error"
+    # Native code links the libraries directly. Only generated C includes
+    # provider headers. Test a prefix containing the link inputs alone.
+    if [ "$crypto_library" != -lcrypto ]; then
+      mkdir -p "$work/links/lib"
+      ln -s "$crypto_library" "$work/links/lib/${crypto_library##*/}"
+      status=0
+      BLAST_OPENSSL_PREFIX="$work/links" ./blast build tests/runtime/tls.blast -o "$work/incomplete" \
+        > "$work/out" 2> "$work/error" || status=$?
+      test "$status" = 2 && test ! -e "$work/incomplete" || exit 1
+      grep -qF 'BLAST_TLS_PROVIDER' "$work/error"
+      ln -s "$tls_library" "$work/links/lib/${tls_library##*/}"
+      BLAST_OPENSSL_PREFIX="$work/links" ./blast build tests/runtime/tls.blast -o "$work/linked" > /dev/null
+      test -x "$work/linked"
+    fi
     ./blast build tests/runtime/identity.blast -o "$work/identity" > /dev/null
     BLAST_OPENSSL_PREFIX="$work/absent" ./blast build tests/runtime/http.blast -o "$work/plain" > /dev/null
     ./blast build tests/runtime/tls.blast -o "$program" > /dev/null ;;
   --sanitize|--portable)
     mode=$1
     ./blast build --emit c tests/runtime/tls.blast -o "$work/server.c" > /dev/null
-    set -- -std=c11 -fno-strict-aliasing -I library/native
+    set -- -std=c11 -fno-strict-aliasing
     if [ -n "$crypto_folder" ]; then set -- "$@" -I"$crypto_folder/include"; fi
     if [ "$mode" = --sanitize ]; then
       set -- "$@" -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all

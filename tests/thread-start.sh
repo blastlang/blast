@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
   return result;
 }
 C
-  cc -std=c11 -fno-strict-aliasing -I library/native "$@" "$work/thread-start.c" $blast_link -o "$work/thread-start"
+  cc -std=c11 -fno-strict-aliasing "$@" "$work/thread-start.c" $blast_link -o "$work/thread-start"
   for fault in create attach; do
     started=7
     if [ "$fault" = attach ]; then started=8; fi

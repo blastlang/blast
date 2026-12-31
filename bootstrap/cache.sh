@@ -24,8 +24,8 @@ prepare_cache() {
   generator=$(cc --version) || return 1
   key=$(
     {
-      printf '%s\0' "$generator" "$machine" "$blast_link" "$library" "$http" '-O2' "${SDKROOT:-}" "${MACOSX_DEPLOYMENT_TARGET:-}" "${DEVELOPER_DIR:-}" "${LIBRARY_PATH:-}"
-      cat "$unit" "$core" "$base/library/native/runtime.c"
+      printf '%s\0' "$generator" "$machine" "$blast_link" "$library" "$http" "${SDKROOT:-}" "${MACOSX_DEPLOYMENT_TARGET:-}" "${DEVELOPER_DIR:-}" "${LIBRARY_PATH:-}"
+      cat "$unit" "$core"
     } | blast_digest
   ) || return 1
 }

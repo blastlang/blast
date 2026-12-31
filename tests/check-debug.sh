@@ -143,7 +143,7 @@ awk '
   END { exit changed != 1 }
 ' "$work/core.s" > "$work/stop.s"
 cc -x assembler -c "$work/stop.s" -o "$work/core.o"
-cc -std=c11 -O2 -fno-strict-aliasing library/native/runtime.c "$work/unit.o" "$work/core.o" $blast_link -o "$work/fault"
+cc "$work/unit.o" "$work/core.o" $blast_link -o "$work/fault"
 if [ "$os" != linux ]; then dsymutil --verify "$work/fault"; fi
 session fault -o 'breakpoint set -f frame.blast -l 2' -o 'run 0' -o next -o next \
   -o continue -k 'thread backtrace' -k 'process kill' \

@@ -74,10 +74,9 @@ if [ -z "$from" ] || [ "$check_seed" = yes ]; then
   fi
 fi
 
-cc -std=c11 -O2 -fno-strict-aliasing -c library/native/runtime.c -o "$work/runtime.o"
 if [ -z "$from" ]; then
   cc -x assembler -c "$work/seed/$blast_host.s" -o "$work/stage0.o"
-  cc "$work/stage0.o" "$work/runtime.o" $blast_link -o "$work/stage0"
+  cc "$work/stage0.o" $blast_link -o "$work/stage0"
   from="$work/stage0"
 fi
 
@@ -102,7 +101,7 @@ render() {
 
 build_native() {
   generate "$work/stage$1" "$work/core$1" obj "$blast_host"
-  cc "$work/stage$1.o" "$work/core$1.o" "$work/runtime.o" $blast_link -o "$work/stage$1"
+  cc "$work/stage$1.o" "$work/core$1.o" $blast_link -o "$work/stage$1"
 }
 
 # An older seed may emit different instructions. Build the current

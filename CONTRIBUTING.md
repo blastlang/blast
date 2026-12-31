@@ -7,7 +7,7 @@ Follow a small program through the compiler, change one behavior and check both 
 | Directory | Start here |
 |---|---|
 | [compiler](compiler/README.md) | [main.blast](compiler/src/main.blast) selects a command. The [compiler driver](compiler/src/driver/compile.blast) checks declarations and selects hosted or bounded lowering. |
-| [library](library/README.md) | [Blast functions](library/core.blast), [format readers](library/formats) and [native runtime](library/native) |
+| [library](library/README.md) | [Blast functions](library/core.blast), [format readers](library/formats) and [runtime startup](library/start.blast) |
 | [bootstrap](bootstrap) | [native.sh](bootstrap/native.sh) verifies the seed and rebuilds the compiler. [driver.sh](bootstrap/driver.sh) runs the toolchain. |
 | [tests](tests/README.md) | [Compiler programs](tests/compiler), [diagnostic pairs](tests/ui), [runtime fixtures](tests/runtime) and [independent expectations](tests/oracles/README.md) |
 | [bench](bench) | [File access](bench/files.blast) and [telemetry](bench/telemetry.blast) workloads, with a [measurement guide](docs/PERFORMANCE.md) |

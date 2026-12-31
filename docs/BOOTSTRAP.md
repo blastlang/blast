@@ -16,7 +16,7 @@ Set `BLASTC` to use a specific executable. The earlier `./blast self` spelling r
 ./blast self-test
 ```
 
-The launcher, build driver and test supervisor are POSIX shell. Blast handles source loading, packages, checking and diagnostics. Its [native backend](../compiler/src/codegen/native.blast) allocates registers, encodes instructions and writes object files. The system C toolchain builds the [platform runtime](../library/native/runtime.c) and links it with the [core](../library/core.blast) and program objects.
+The launcher, build driver and test supervisor are POSIX shell. Blast handles source loading, packages, checking and diagnostics. Its [native backend](../compiler/src/codegen/native.blast) allocates registers, encodes instructions and writes object files. Blast compiles both the [runtime](../library/core.blast) and the program. The [hosted entry point](../compiler/src/lower/hosted.blast) receives the argument count and array from the system. The driver calls `cc` to link the two objects.
 
 ## A source tree without JavaScript
 
@@ -34,7 +34,7 @@ The [distribution builder](../bootstrap/dist.sh) copies an explicit set of compi
 
 ## What bootstrapping checks
 
-1. Check the [seed digest](../bootstrap/seed/sha256) over the four assembly sources. Assemble the source for the current host and link it with the platform runtime. Both the source and the seed must come from a trusted copy. The adjacent digest detects accidental changes. Authenticate the source separately.
+1. Check the [seed digest](../bootstrap/seed/sha256) over the four assembly sources. Assemble the source for the current host and link it with the system libraries. The seed already contains the compiler and its runtime. Both the source and the seed must come from a trusted copy. The adjacent digest detects accidental changes. Authenticate the source separately.
 2. Use the seed compiler once to build the current [compiler package](../compiler/dependencies.toml). This allows changes to the compiler itself. The first seed must already understand the syntax and runtime calls that are used to implement the next version.
 3. Generate three more compilers from the same sources. Compare their generated seed source, compiler objects and core library objects byte for byte. Linked executable metadata can differ. Each generation must run an [application](../tests/compiler/application.blast) with known output and reject an invalid return type before emitting code.
 4. With `--check-seed`, require the compiler to reproduce all four assembly sources byte for byte. A stale source is a failure even if it targets a different machine. The [native tests](../tests/check-native.sh) check independent expected outputs, rejected programs, faulty implementations, provider behavior and mutation results.
@@ -60,11 +60,11 @@ work="$(mktemp -d)"
 BLASTC="$work/blastc" ./blast self-test
 ```
 
-When the compiler changes, `--from` accepts a trusted intermediate compiler. `--write-seed` writes the four compressed assembly files and their shared digest into a fresh directory. Review the new sources and outputs before replacing the previous seed. A new runtime primitive may require two builds. Register the signature first, then use the intermediate compiler to compile code that imports it.
+When the compiler changes, `--from` accepts a trusted intermediate compiler that emits the current runtime interfaces and the `main` entry point. `--write-seed` writes the four compressed assembly files and their shared digest into a fresh directory. Review the new sources and outputs before replacing the previous seed. A new runtime primitive may require two builds. Register the signature first, then use the intermediate compiler to compile code that imports it.
 
 ## What the checkout requires
 
-The compiler, standard library entry points, examples, benchmarks and [guide checker](../tools/guides.blast) use Blast. A POSIX shell starts the compiler, runs external tools and supervises tests. A C11 toolchain with 128-bit integers and overflow builtins builds the platform runtime. The optional C emitter still supports instrumentation and comparisons. Neither a JavaScript engine nor a package manager is part of the build or test path.
+The compiler, standard library entry points, examples, benchmarks and [guide checker](../tools/guides.blast) use Blast. A POSIX shell starts the compiler, runs external tools and supervises tests. The native build uses the system assembler and linker through `cc`. The optional C emitter produces self-contained source for instrumentation and comparisons. These checks use a C11 compiler with 128-bit integers and overflow builtins.
 
 Use `/bin/sh tests/check-source.sh` for the development checkout. The [distribution test](../tests/check-distribution.sh) builds in a fresh directory and checks for missing or unexpected files. It checks that the builder rejects a linked source directory, that the launcher rejects symbolic links in the default compiler path and that a damaged seed cannot install a compiler.
 

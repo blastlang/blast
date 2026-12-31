@@ -509,10 +509,11 @@ if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bi
   exit 1
 fi
 
-cc -std=c11 -O2 -fno-strict-aliasing -x c -I library/native "$work/c" $blast_link -o "$work/portable"
-cc -std=c11 -O2 -fno-strict-aliasing -c library/native/runtime.c -o "$work/runtime.o"
+grep -Eq '^_?main:$' "$work/asm"
+grep -Fq 'int main(int count, char **values)' "$work/c"
+cc -std=c11 -O2 -fno-strict-aliasing -x c "$work/c" $blast_link -o "$work/portable"
 cc -x assembler -c "$work/asm" -o "$work/assembled.o"
-cc "$work/assembled.o" "$work/runtime.o" $blast_link -o "$work/listing"
+cc "$work/assembled.o" $blast_link -o "$work/listing"
 mv "$work/obj" "$work/combined.o"
 cc "$work/combined.o" $blast_link -o "$work/combined"
 
@@ -523,6 +524,25 @@ for build in exe combined listing portable; do
     cmp "$work/expected" "$work/actual"
   done
 done
+
+# An incoming C int can carry unrelated bits in the upper half of
+# the argument register. Set the sign bit without touching argc itself.
+printf '%s\n' 'printJSON(args)' > "$work/arguments.blast"
+./blast build --emit asm "$work/arguments.blast" -o "$work/arguments.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64) mark='  movk x0, #32768, lsl #48' ;;
+  x86_64) mark='  btsq $63, %rdi' ;;
+esac
+awk -v mark="$mark" '
+  { print }
+  /^_?main:$/ { print mark; found++ }
+  END { exit found != 1 }
+' "$work/arguments.s" > "$work/marked.s"
+cc "$work/marked.s" $blast_link -o "$work/arguments"
+"$work/arguments" > "$work/actual"
+printf '%s\n' '[]' | cmp - "$work/actual"
+"$work/arguments" '' 'two words' '☕' > "$work/actual"
+printf '%s\n' '["","two words","☕"]' | cmp - "$work/actual"
 
 # The optimizer must see a barrier, but the native output needs no call.
 ./blast emit tests/compiler/exit.blast > "$work/exit.ir"

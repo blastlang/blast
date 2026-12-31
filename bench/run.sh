@@ -91,12 +91,14 @@ if [ "$suite" = files ]; then
   mkdir "$work/corpus"
   (cd "$work" && ./measure --private-fixtures "$style" "$(uname -sm)")
 elif [ "$suite" != telemetry ]; then
+  . "$base/bootstrap/platform.sh"
+  compiler_digest=$(blast_digest < "$(blast_compiler_path "$base")")
   host=$(uname -smr)
   if [ "$(uname -s)" = Darwin ]; then host="$host $(/usr/sbin/sysctl -n machdep.cpu.brand_string)"; fi
   if [ "$suite" = streams ]; then
-    (cd "$work" && ./measure "$style" "$host" "$(cc --version | head -1)" --private-fixtures)
+    (cd "$work" && ./measure "$style" "$host" "Blast $compiler_digest" --private-fixtures)
   else
-    "$work/measure" "$style" "$host" "$(cc --version | head -1)"
+    "$work/measure" "$style" "$host" "Blast $compiler_digest"
   fi
 elif [ -n "$sweep" ]; then
   . "$base/bootstrap/platform.sh"
@@ -110,7 +112,7 @@ elif [ -n "$sweep" ]; then
     uname -smr
     if [ "$(uname -s)" = Darwin ]; then /usr/sbin/sysctl -n machdep.cpu.brand_string; fi
     cc --version | head -1
-    printf 'options Blast native, C runtime -std=c11 -O2 -fno-strict-aliasing\nmax-ns %s\npolicy %s\n' "$maximum" "$policy"
+    printf 'options Blast native objects, system linker\nmax-ns %s\npolicy %s\n' "$maximum" "$policy"
     printf 'compiler %s\n' "$compiler_digest"
     printf 'benchmark %s\n' "$benchmark_digest"
   } > "$sweep/machine"

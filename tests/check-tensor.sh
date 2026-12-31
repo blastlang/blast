@@ -17,7 +17,7 @@ done
 cp tests/oracles/tensor.blast examples/display.blast "$work/"
 ./blast build "$work/tensor.blast" -o "$work/direct" > /dev/null
 ./blast build --emit c "$work/tensor.blast" -o "$work/portable.c" > /dev/null
-cc -std=c11 -O2 -fno-strict-aliasing -I library/native "$work/portable.c" $blast_link -o "$work/portable"
+cc -std=c11 -O2 -fno-strict-aliasing "$work/portable.c" $blast_link -o "$work/portable"
 
 for program in direct portable; do
   "$work/$program" > "$work/report"

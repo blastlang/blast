@@ -106,7 +106,7 @@ fi
     darwin*) sw_vers -productVersion; /usr/sbin/sysctl -n machdep.cpu.brand_string ;;
     linux) if [ -r /proc/cpuinfo ]; then grep -m 1 '^model name' /proc/cpuinfo || :; fi ;;
   esac
-  printf '%s\n' "RSS units from /usr/bin/time: $rss" 'Blast native, runtime -std=c11 -O2 -fno-strict-aliasing'
+  printf '%s\n' "RSS units from /usr/bin/time: $rss" 'Blast native objects, system linker'
   cc --version | head -n 1
   printf 'Compiler SHA-256: '
   blast_digest < "$(blast_compiler_path "$base")"

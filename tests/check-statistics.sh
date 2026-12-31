@@ -15,7 +15,7 @@ done
 source=tests/oracles/statistics.blast
 ./blast build "$source" -o "$work/direct" > /dev/null
 ./blast build --emit c "$source" -o "$work/portable.c" > /dev/null
-cc -std=c11 -O2 -fno-strict-aliasing -I library/native "$work/portable.c" $blast_link -o "$work/portable"
+cc -std=c11 -O2 -fno-strict-aliasing "$work/portable.c" $blast_link -o "$work/portable"
 for version in direct portable; do
   "$work/$version" > "$work/report"
   grep -qF '"name":"translated","count":30000' "$work/report"

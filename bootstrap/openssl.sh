@@ -51,8 +51,8 @@ require_tls() {
     */libcrypto.dylib) tls_library=${crypto_library%/*}/libssl.dylib ;;
     *) tls_library= ;;
   esac
-  if [ ! -f "$tls_library" ] || [ ! -f "$crypto_folder/include/openssl/ssl.h" ]; then
-    printf '%s\n' 'BLAST_TLS_PROVIDER Install the OpenSSL headers and TLS library in the same prefix.' >&2
+  if [ ! -f "$tls_library" ]; then
+    printf '%s\n' 'BLAST_TLS_PROVIDER Install libssl and libcrypto in the same prefix.' >&2
     exit 2
   fi
 }

@@ -239,15 +239,8 @@ module() {
       core="$runtime.o"
       if [ ! -s "$core" ] || [ ! -s "$unit" ]; then tool_error 'Missing native object. Rebuild the compiler with blast bootstrap.'; fi ;;
     asm) cat "$runtime.asm" "$dir/body" > "$dir/export" ;;
-    c)
-      {
-        printf '%s\n' '#include "runtime.c"'
-        cat "$runtime.c" "$dir/body"
-      } > "$dir/export" ;;
+    c) cat "$runtime.c" "$dir/body" > "$dir/export" ;;
   esac
-}
-compile_runtime() {
-  cc -std=c11 -O2 -fno-strict-aliasing -I"$base/library/native" "$base/library/native/runtime.c" "$@"
 }
 link_program() {
   if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
@@ -262,9 +255,9 @@ link_program() {
     if [ "$os" = linux ] && [ "$crypto_library" != -lcrypto ]; then
       set -- "$@" -Xlinker -rpath -Xlinker "${crypto_library%/*}"
     fi
-    compile_runtime "$unit" "$core" "$@" "$crypto_library"
+    cc "$unit" "$core" "$@" "$crypto_library"
   else
-    compile_runtime "$unit" "$core" "$@" $blast_link
+    cc "$unit" "$core" "$@" $blast_link
   fi
 }
 combine_objects() {
@@ -272,8 +265,7 @@ combine_objects() {
     . "$base/bootstrap/openssl.sh"
     if [ "$tls" = yes ]; then require_tls; else require_openssl; fi
   fi
-  compile_runtime -c -o "$dir/runtime.o"
-  cc -nostdlib -r "$unit" "$core" "$dir/runtime.o" -o "$dir/product"
+  cc -nostdlib -r "$unit" "$core" -o "$dir/product"
 }
 case "$action" in
   verify|test)

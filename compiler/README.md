@@ -30,4 +30,4 @@ BLASTC="$work/blastc" ./blast tools/layers.blast < "$work/modules"
 BLASTC="$work/blastc" /bin/sh tests/check-source.sh
 ```
 
-The [shell driver](../bootstrap/driver.sh) uses the host C toolchain to build and link the [runtime](../library/README.md). When moving compiler modules, check the [distribution file list](../bootstrap/dist.sh) and [regenerate the seed](../docs/BOOTSTRAP.md#what-bootstrapping-checks) because module paths participate in the compiler's source identity.
+The [shell driver](../bootstrap/driver.sh) links the program and [runtime](../library/README.md) objects emitted by Blast. When moving compiler modules, check the [distribution file list](../bootstrap/dist.sh) and [regenerate the seed](../docs/BOOTSTRAP.md#what-bootstrapping-checks) because module paths participate in the compiler's source identity.

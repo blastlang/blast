@@ -18,7 +18,7 @@ test ! -s "$work/undefined"
 nm -u "$work/sensor.o" > "$work/undefined"
 test ! -s "$work/undefined"
 ./blast emit --profile bounded bench/sensor.blast > "$work/ir"
-if grep -Eq '(^  (.* = )?call |^func (bl_|rt_|blast_main))' "$work/ir"; then exit 1; fi
+if grep -Eq '(^  (.* = )?call |^func (bl_|rt_|main\())' "$work/ir"; then exit 1; fi
 ./blast build --profile bounded --emit ir bench/sensor.blast -o "$work/exported.ir" > /dev/null
 cmp "$work/ir" "$work/exported.ir"
 ./blast build --profile bounded --emit asm bench/sensor.blast -o "$work/exported.s" > /dev/null

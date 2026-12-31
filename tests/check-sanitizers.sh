@@ -18,7 +18,6 @@ instrument() {
   if [ "${3:-}" = test ]; then
     compiler=$(blast_require_compiler "$PWD")
     {
-      printf '%s\n' '#include "runtime.c"'
       if [ "$2" = tests/compiler/http.blast ]; then
         "$compiler" --core "library/${4:-core}.blast" "$source-provider" c "$blast_host" --http
       else
@@ -34,7 +33,7 @@ instrument() {
     address) pattern='__asan_report_(load|store)'; checks=address,undefined ;;
     thread) pattern='__tsan_(read|write)'; checks=thread ;;
   esac
-  cc -std=c11 -fno-strict-aliasing -fno-omit-frame-pointer -O1 -g -I library/native \
+  cc -std=c11 -fno-strict-aliasing -fno-omit-frame-pointer -O1 -g \
     -Werror=tautological-compare "$overflow" \
     -fsanitize="$checks" -fno-sanitize-recover=all -x c "$source" $extra $blast_link -o "$work/instrumented"
   nm "$work/instrumented" > "$work/symbols"

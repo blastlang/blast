@@ -70,7 +70,7 @@ static int stop_create(const char *from, const char *to) {
 #define link stop_create
 #include "application.c"
 C
-cc -std=c11 -O2 -fno-strict-aliasing -I library/native "$work/interrupt.c" $blast_link -o "$work/interrupt"
+cc -std=c11 -O2 -fno-strict-aliasing "$work/interrupt.c" $blast_link -o "$work/interrupt"
 cd "$work"
 
 check() {

@@ -29,11 +29,11 @@ The sweep measures 1,048,576 individual sensor classifications across eight seed
 
 ## Requirements
 
-Use a 64-bit macOS or Linux host with a POSIX shell, a C11 toolchain, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
+Use a 64-bit macOS or Linux host with a POSIX shell, `cc` with the system assembler and linker, gzip and system utilities. The full test suite also compiles generated C11 for comparison and instrumentation. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
 
 The compiler has bootstrapped on Apple silicon running macOS and in two Alpine Linux guests, virtualized AArch64 and emulated x86-64. These tests leave physical Linux machines and Intel macOS unverified.
 
-The [mutual TLS server](../library/http.blast) needs OpenSSL 3 or later with development headers, libssl and libcrypto. On macOS the launcher checks Homebrew's OpenSSL prefixes. On Linux it uses the system linker by default. Set `BLAST_OPENSSL_PREFIX` to an absolute installation path to choose a specific provider. The [standalone check](../tests/check-tls.sh) also uses that installation's OpenSSL command. Plain local HTTP works without libssl.
+The [mutual TLS server](../library/http.blast) needs OpenSSL 3 or later with libssl and libcrypto. Compiling generated C for TLS also needs the matching development headers. On macOS the launcher checks Homebrew's OpenSSL prefixes. On Linux it uses the system linker by default. Set `BLAST_OPENSSL_PREFIX` to an absolute installation path to choose a specific provider. The [standalone check](../tests/check-tls.sh) also uses that installation's OpenSSL command. Plain local HTTP works without libssl.
 
 For a complete local application, try the [project board](../examples/board/src/main.blast). Run `./blast run --frozen examples/board serve 0` and open the printed loopback address. The default data file is `~/.blast-board.json`. Set `BLAST_BOARD_FILE` to choose another file. The live loopback tests use curl if available and explicitly report a skip otherwise.
 
@@ -48,7 +48,7 @@ For a complete local application, try the [project board](../examples/board/src/
 
 Run `./blast bootstrap --check-seed -o out/blastc` in a clean checkout. Blast creates `out/` after the checks pass. Other output directories must already exist. Use a fresh path. Use `export BLASTC="$PWD/out/blastc"` to select that build. The default launcher leaves this file alone and rejects symbolic links at `out`, `out/blastc` and the cached executable.
 
-The [bootstrapper](../bootstrap/native.sh) checks the four decompressed assembly sources against their [recorded digest](../bootstrap/seed/sha256). This detects accidental changes. Trust in the compiler and seed comes from how you obtained them. The system assembler builds the source for your host. The linker combines it with the platform runtime. Blast then rebuilds its [compiler](../compiler/src/main.blast). Three generations must produce identical host assembly, compiler objects and core objects. Each generation runs an example and rejects a program with a type error. `--check-seed` also compares the assembly for every target against the archived sources.
+The [bootstrapper](../bootstrap/native.sh) checks the four decompressed assembly sources against their [recorded digest](../bootstrap/seed/sha256). This detects accidental changes. Trust in the compiler and seed comes from how you obtained them. The system assembler builds the source for your host. The assembled seed includes the compiler, the [runtime](../library/core.blast) and its entry point. The system linker resolves calls to the host libraries. Blast then rebuilds its [compiler](../compiler/src/main.blast). Three generations must produce identical host assembly, compiler objects and core objects. Each generation runs an example and rejects a program with a type error. `--check-seed` also compares the assembly for every target against the archived sources.
 
 ## Write a program
 
@@ -83,4 +83,4 @@ The compiler and runtime use the [MIT License](../LICENSE). Keep its copyright a
 
 ## Scope
 
-This is an unversioned development build. The distribution includes the compiler, native runtime, seed, tests, examples and benchmarks. Use `./blast check --profile bounded bench/sensor.blast` to check a freestanding calculation or `./blast crypto check` to test the optional OpenSSL provider. The launcher and test scripts use shell. Blast emits machine code directly. Low-level runtime operations use C and host libraries.
+This is an unversioned development build. The distribution includes the compiler, native runtime, seed, tests, examples and benchmarks. Use `./blast check --profile bounded bench/sensor.blast` to check a freestanding calculation or `./blast crypto check` to test the optional OpenSSL provider. The launcher and test scripts use shell. Blast emits machine code directly. Its [runtime](../library/core.blast) is written in Blast and calls host libraries through the system ABI.
