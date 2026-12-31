@@ -1,0 +1,74 @@
+import "std:math" { quotient }
+
+const billion = 1_000_000_000
+const maxSeconds = 9_223_372_036
+const maxRemainder = 854_775_807
+
+// Round once, toward the next nanosecond. The input is strictly
+// between zero and one second here.
+func bl_fraction_nanos(numerator: int, denominator: int): int
+  if numerator <= maxSeconds
+    return quotient(numerator * billion - 1, denominator) + 1
+  end
+
+  // Multiplying the remainder by ten may itself overflow. Each addition
+  // either fits below the divisor or crosses it by a known difference.
+  let remainder = numerator
+  let digits = 0
+
+  9.times do
+    const gap = denominator - remainder
+
+    digits *= 10
+
+    let next = 0
+
+    10.times do
+      if next >= gap
+        next -= gap
+        digits += 1
+      else
+        next += remainder
+      end
+    end
+
+    remainder = next
+  end
+
+  return remainder === 0 ? digits : digits + 1
+end
+
+// A negative result lets the caller choose the relevant diagnostic.
+export func bl_delay_nanos(numerator: int, denominator: int): int
+  if numerator < 0 || denominator <= 0
+    return -1
+  end
+
+  if numerator === 0
+    return 0
+  end
+
+  if numerator <= maxSeconds
+    return quotient(numerator * billion - 1, denominator) + 1
+  end
+
+  const seconds = quotient(numerator, denominator)
+
+  if seconds > maxSeconds
+    return -1
+  end
+
+  const remainder = numerator % denominator
+
+  if remainder === 0
+    return seconds * billion
+  end
+
+  const fraction = bl_fraction_nanos(remainder, denominator)
+
+  if seconds === maxSeconds && fraction > maxRemainder
+    return -1
+  end
+
+  return seconds * billion + fraction
+end

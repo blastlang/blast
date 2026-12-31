@@ -74,8 +74,8 @@ extern Word bl_table_index(Word);
 extern Word bl_probe(Word, Word);
 extern Word bl_table_has(Word, Word);
 
-// Implemented in library/handles.blast.
-extern Word bl_cancel_signal(SITE);
+// Implemented in library/cancellation.blast.
+extern Word rt_monotonicNanos(SITE);
 
 // Implemented in library/frames.blast and library/errors.blast.
 extern Word bl_release_frames(Word, Word);

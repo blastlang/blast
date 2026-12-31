@@ -90,7 +90,7 @@ Word rt_fail(SITE, Word message) {
   bl_error(HERE, 9, message);
 }
 
-static Word monotonic_nanos(void) {
+Word bl_read_monotonic(void) {
 #if defined(__APPLE__)
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
 
@@ -106,12 +106,6 @@ static Word monotonic_nanos(void) {
 #endif
 }
 
-Word rt_monotonicNanos(SITE) {
-  Word now = monotonic_nanos();
-  if (now < 0) FAIL(17);
-  return now;
-}
-
 Word rt_unixSeconds(SITE) {
   struct timespec t;
 
@@ -119,22 +113,11 @@ Word rt_unixSeconds(SITE) {
   return (Word)t.tv_sec;
 }
 
-Word rt_sleep(SITE, Word duration) {
-  Word n = bl_get(duration, 0), d = bl_get(duration, 1);
-
-  if (n < 0) FAIL(39);
-  if (!n) return 0;
-
-  // Round a fractional nanosecond up. The intermediate product may
-  // exceed a machine word even for a short, representable duration.
-  Wide ns = ((Wide)n * 1000000000 + d - 1) / d;
-
-  if (ns > INT64_MAX) FAIL(39);
-
+Word bl_sleep_nanos(Word ns) {
   struct timespec delay = {(time_t)(ns / 1000000000), (long)(ns % 1000000000)};
 
   while (nanosleep(&delay, &delay)) {
-    if (errno != EINTR) FAIL(39);
+    if (errno != EINTR) return -1;
   }
 
   return 0;

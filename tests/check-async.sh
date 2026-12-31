@@ -16,6 +16,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1
 . ./tests/async-results.sh
+./blast test library/delays_tests.blast
 ./blast build tests/compiler/group-workers.blast -o "$work/groups"
 check_groups() {
   BLAST_THREADS=$1 "$work/groups" "$2" "$3" > "$work/rows" 2> "$work/error" || {

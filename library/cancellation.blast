@@ -1,0 +1,139 @@
+import "std:internal" {
+  acquireWord, compareExchangeWord, readMonotonic, sleepNanos,
+  callerFailure, releaseWord, wordFlag
+}
+
+import "./delays" { bl_delay_nanos }
+import "./handles" { bl_cancel_signal }
+import "./slots" { bl_slot, bl_get, bl_put }
+
+const clockError = 17
+const cancelled = 43
+const expired = 44
+
+export func rt_monotonicNanos(): int
+  const now = readMonotonic()
+
+  if now < 0
+    return callerFailure(clockError)
+  end
+
+  return now
+end
+
+export func rt_sleep(duration: int): int
+  const nanos = bl_delay_nanos(bl_get(duration, 0), bl_get(duration, 1))
+
+  if nanos < 0 || (nanos > 0 && sleepNanos(nanos) !== 0)
+    return callerFailure(39)
+  end
+
+  return 0
+end
+
+export func bl_cancel_deadline(duration: int): int
+  const nanos = bl_delay_nanos(bl_get(duration, 0), bl_get(duration, 1))
+
+  if nanos < 0
+    return callerFailure(45)
+  end
+
+  const now = rt_monotonicNanos()
+
+  if nanos > 9223372036854775807 - now
+    return callerFailure(45)
+  end
+
+  const signal = bl_cancel_signal()
+
+  bl_put(signal, 1, now + nanos)
+
+  if nanos === 0
+    bl_put(signal, 0, expired)
+  end
+
+  return signal
+end
+
+// The deadline never changes. A manual signal needs no clock read.
+// The first successful exchange fixes the reason for every copy.
+export func bl_cancel_reason(signal: int, request: int): int
+  const state = bl_slot(signal, 0)
+  const current = acquireWord(state)
+
+  if current !== 0
+    return current
+  end
+
+  const deadline = bl_get(signal, 1)
+
+  let reason = request
+
+  if deadline !== 0
+    const now = readMonotonic()
+
+    if now < 0
+      return clockError
+    end
+
+    if now >= deadline
+      reason = expired
+    end
+  end
+
+  if reason === 0
+    return 0
+  end
+
+  const previous = compareExchangeWord(state, 0, reason)
+
+  return previous === 0 ? reason : previous
+end
+
+export func bl_cancel_request(signal: int): int
+  if bl_cancel_reason(signal, cancelled) === clockError
+    return callerFailure(clockError)
+  end
+
+  return 0
+end
+
+export func bl_cancel_stopped(signal: int): int
+  const reason = bl_cancel_reason(signal, 0)
+
+  if reason === clockError
+    return callerFailure(clockError)
+  end
+
+  return wordFlag(reason !== 0)
+end
+
+export func bl_cancel_expired(signal: int): int
+  const reason = bl_cancel_reason(signal, 0)
+
+  if reason === clockError
+    return callerFailure(clockError)
+  end
+
+  return wordFlag(reason === expired)
+end
+
+// A fixed call transfers its result directly to the group. If the
+// deadline passed during the call, release the unpublished result.
+export func bl_cancel_guard(signal: int, discard: int): int
+  const reason = bl_cancel_reason(signal, 0)
+
+  if reason !== 0
+    if discard !== 0
+      releaseWord(discard)
+    end
+
+    return callerFailure(reason)
+  end
+
+  return 0
+end
+
+export func bl_cancel_check(signal: int): int
+  return bl_cancel_guard(signal, 0)
+end

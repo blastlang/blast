@@ -97,7 +97,7 @@ for sanitizer in address thread; do
     tests/compiler/methods.blast tests/compiler/assignments.blast tests/compiler/first-input.blast \
     tests/compiler/lazy-edits.blast tests/compiler/chain-presence.blast tests/compiler/field-presence.blast tests/compiler/comparisons.blast tests/compiler/case-names.blast \
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast \
-    library/time_tests.blast tests/compiler/ticks.blast \
+    library/time_tests.blast library/delays_tests.blast tests/compiler/ticks.blast \
     examples/history.blast bench/replay.blast; do
     library=core
     case "$program" in
