@@ -390,7 +390,7 @@ test "declared batch members win over cursor methods" do
   expect(custom.batches(5)).toEqual(12)
 end
 
-test "small batches allocate once per group and release it before the next" do
+test "unshared batches reuse one buffer through the short tail" do
   const words = Cursor(items: ["one", "two", "three", "", "five", "six", "seven"])
   const owners = liveObjects()
   const before = heapAllocs()
@@ -408,6 +408,108 @@ test "small batches allocate once per group and release it before the next" do
   expect(count).toEqual(7)
   expect(words.position).toEqual(0)
   expect(liveObjects()).toEqual(owners)
-  // One detached cursor and four lists. No allocation for the final nil.
-  expect(used).toEqual(5)
+  // One detached cursor and one list for all four groups.
+  expect(used).toEqual(2)
+end
+
+test "a full last group leaves no empty batch or unread item" do
+  const input = Once(left: 1024)
+  const owners = liveObjects()
+  const before = heapAllocs()
+
+  let count = 0
+  let total = 0
+
+  input.eachBatch(8) do |part, index|
+    expect(index).toEqual(count)
+    expect(part.length).toEqual(8)
+
+    total += part.sum
+    count += 1
+  end
+
+  const used = heapAllocs() - before
+
+  expect(count).toEqual(128)
+  expect(total).toEqual(524800)
+  expect(used).toEqual(2)
+  expect(liveObjects()).toEqual(owners)
+end
+
+test "only batches kept by the caller need a replacement" do
+  const input = Once(left: 11)
+
+  let first: int[] = []
+  let second: int[] = []
+  let calls = 0
+
+  const before = heapAllocs()
+
+  input.eachBatch(2) do |part, index|
+    try
+      if index === 1
+        first = part
+
+        return
+      end
+
+      if index === 3
+        second = part
+      end
+    finally
+      calls += 1
+    end
+  end
+
+  const used = heapAllocs() - before
+
+  expect(calls).toEqual(6)
+  expect(first).toEqual([9, 8])
+  expect(second).toEqual([5, 4])
+  expect(used).toEqual(4)
+end
+
+type Journal
+  id: int = 0
+
+  mut func next(): Entry?
+    this.id += 1
+
+    if this.id === 12
+      throw "no more entries"
+    end
+
+    return Entry(name: "item " + text(this.id), scores: [this.id, 1])
+  end
+end
+
+test "a failed refill preserves saved items and releases the partial batch" do
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  for round of 0..<12
+    let saved: Entry[] = []
+    let last: Entry? = nil
+    let message = ""
+
+    try
+      Journal().eachBatch(3) do |part, index|
+        if index === 1
+          saved = part
+        end
+
+        last = part[2]
+      end
+    catch error
+      message = error.message
+    end
+
+    expect(message).toEqual("no more entries")
+    expect(saved[0].name).toEqual("item 4")
+    expect(saved[2].scores).toEqual([6, 1])
+    expect(last?.name).toEqual("item 9")
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
 end

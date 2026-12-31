@@ -71,6 +71,34 @@ export func bl_reserve(address: int, extra: int): int
   return bl_reserve_spare(address, extra, -1)
 end
 
+// The caller transfers one list reference. A retained batch must stay
+// unchanged. Otherwise release its items and keep its capacity for reuse.
+export func bl_recycle_batch(value: int): int
+  if acquireWord(value) !== 1
+    releaseWord(value)
+
+    return 0
+  end
+
+  const count = bl_len(value)
+
+  writeWord(value, 1, 0)
+
+  if readWord(value, 3) === 1
+    const data = bl_data(value)
+
+    let i = 0
+
+    while i < count
+      releaseWord(readWord(data, i))
+
+      i = nextWord(i)
+    end
+  end
+
+  return value
+end
+
 // A transform can fail on the first element of an enormous range.
 // Compare the unsigned distance before adding the inclusive endpoint.
 export func bl_map_range(layout: int, first: int, stop: int, inclusive: int): int
