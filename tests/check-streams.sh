@@ -45,6 +45,9 @@ reject BLAST_IO first missing
 awk 'BEGIN { for (i = 0; i < 150; i++) print i }' > cursor-lines
 check '{"message":"66","task":66}
 "128"' parallel cursor-lines
+check '[128,134,127]
+"128"
+[21,129,129]' settled cursor-lines
 printf 'first\r\n\r\r\n🚀\rbye' > mixed
 check '"first"
 ""

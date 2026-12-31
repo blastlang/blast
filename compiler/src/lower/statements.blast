@@ -1,8 +1,7 @@
 import "std:text" { split, sliceBytes }
 
-import "../check/collections" { checkContainer, concatenate?, element, keyType }
+import "../check/collections" { concatenate?, element, keyType }
 import "../check/constraints" { numberParameter }
-import "../check/members" { cursorItem }
 import "../check/numbers" { exact }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName }
@@ -12,7 +11,7 @@ import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
 import "../check/symbols" { findDecl, managed, readType, skipBody }
 import "../ir/arithmetic" { numeric }
-import "../ir/batches" { Batches, beginBatches, endBatches }
+import "../ir/batches" { Batches, beginBatches, endBatches, startParallelBatch }
 import "../ir/builder" {
   State,
   Value,
@@ -78,6 +77,7 @@ import "./fields" { Fields, bindRecord, readFields, recordFields, selectRecord }
 import "./expressions" {
   integerOp,
   readBatches,
+  parallelInput,
   expression,
   leave,
   optionalInput,
@@ -1403,29 +1403,9 @@ func parallelLoop(mut s: State)
 
   s.serial += 1
 
-  let kind = range ? "int" : element(sequence.kind)
-  let batches = Batches(at: item, source: sequence, size: "64", tag)
+  let batches = parallelInput(mut s, item, sequence, tag, false, mode === "mut")
 
-  if kind === ""
-    const method = findDecl(s.decls, baseName(sequence.kind) + ".next")
-
-    if method < 0
-      complain(item, "BLAST_TYPE A parallel loop needs a list, table, range or cursor.")
-    end
-
-    if mode === "mut"
-      complain(item, "BLAST_MUT A parallel cursor yields read-only items. Remove mut.")
-    end
-
-    const resolved = resolveCursor(mut s, item, sequence, method)
-
-    kind = cursorItem(s.decls[resolved].result)
-
-    checkContainer(item, kind)
-
-    batches.method = resolved
-    batches.chunkType = kind + "[]"
-  end
+  const kind = range ? "int" : element(batches.chunkType)
 
   if range && names.fields.present?
     complain(item, "BLAST_FIELD A field pattern needs a list or table of records.")
@@ -1455,18 +1435,13 @@ func parallelLoop(mut s: State)
     count = s.reg
     shared = walk.first
   else if batches.method >= 0
-    beginBatches(mut s, mut batches, "#items" + tag, "#batch" + tag)
+    const first = startParallelBatch(mut s, mut batches)
+
+    shared = first
+
     instruction(mut s, "load", [batches.chunk])
 
     data = s.reg
-
-    // The batch size is a power of two. If the first position fits,
-    // adding any index in this batch cannot overflow a signed word.
-    site(mut s, siteToken)
-    instruction(mut s, "load", [batches.number])
-    invoke(mut s, "bl_mul", ["frame", s.location, s.reg, batches.size])
-
-    shared = s.reg
   else if mode === "mut"
     root = split(sequence.place, ".")[0]
 

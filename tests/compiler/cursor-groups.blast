@@ -1,0 +1,252 @@
+import "std:async" { Cancellation, Completion, Outcome, cancellation, deadline }
+import "std:perf" { liveObjects, managedBytes }
+import "std:sequence" { Source }
+
+type Line
+  number: int
+  cells: text[]
+end
+
+type Lines
+  length: int
+  stop: Cancellation
+  failAt: int = -1
+  cancelAt: int = -1
+  position: int = 0
+
+  mut func next(): Line?
+    const number = this.position
+
+    if number === this.failAt
+      throw "Read failed"
+    end
+
+    if number === this.cancelAt
+      this.stop.cancel()
+    end
+
+    if number >= this.length
+      return nil
+    end
+
+    this.position += 1
+
+    return Line(number, cells: [text(number), text(number + 1)])
+  end
+end
+
+async func number(n: int, i: int): int
+  return n * 10 + i
+end
+
+async func label(line: Line, i: int): text[]
+  if line.number !== i
+    throw "Wrong position"
+  end
+
+  if i === 70 || i === 110 || i === 146
+    throw line.cells[0]
+  end
+
+  return line.cells
+end
+
+async func save(n: int)
+  if n === 128
+    throw text(n)
+  end
+end
+
+async func copy<T, S: Source<T>>(source: S): T[]
+  return await parallel(source) do |item|
+    return item
+  end
+end
+
+func optional(n: int): int?
+  return n.even? ? nil : n
+end
+
+test "both block forms keep every result in order across groups" do
+  for length of [0, 1, 19, 63, 64, 65, 127, 128, 129, 199, 512, 513]
+    const source = (4..<(4 + length)).lazy
+    const result = await parallel(source, limit: 3) { |n, i| number(n, i) }
+
+    expect(result.length).toEqual(length)
+
+    for n, i of result
+      expect(n).toEqual(40 + i * 11)
+    end
+
+    const rows = Lines(length, stop: cancellation())
+
+    const saved = await parallel(rows) do |{ number, cells }, i|
+      if number !== i
+        throw "Wrong position"
+      end
+
+      return cells
+    end
+
+    expect(saved.length).toEqual(length)
+    expect(rows.position).toEqual(0)
+
+    for cells, i of saved
+      expect(cells).toEqual([text(i), text(i + 1)])
+    end
+  end
+end
+
+test "steps, nested calls and optional results preserve nil" do
+  const values = (0..<160).lazy.map(optional)
+  const original = await copy(values)
+
+  expect(original).toEqual((0..<160).map(optional))
+
+  const result: int?[] = await parallel(values) do |n, i|
+    if n === nil
+      return nil
+    end
+
+    const inner = await parallel([n].lazy) do |value|
+      return value + i
+    end
+
+    return inner[0]
+  end
+
+  expect(result.length).toEqual(160)
+  expect(result[128]).toEqual(nil)
+  expect(result[129]).toEqual(258)
+end
+
+test "worker errors retain their positions and stop ordinary groups before the next read" do
+  const input = Lines(length: 160, stop: cancellation(), failAt: 128)
+
+  let first: Error? = nil
+
+  try
+    const ignored = await parallel(input) { |line, i| label(line, i) }
+  catch error
+    first = error
+  end
+
+  expect(first?.message).toEqual("70")
+  expect(first?.task).toEqual(70)
+
+  const full = Lines(length: 160, stop: cancellation())
+  const results: Outcome<text[]>[] = await parallel.settled(full) { |line, i| label(line, i) }
+
+  expect(results.length).toEqual(160)
+
+  for job, i of results
+    if i === 70 || i === 110 || i === 146
+      expect(job.error()?.task).toEqual(i)
+      expect(job.error()?.message).toEqual(text(i))
+    else
+      expect(job.value()).toEqual([text(i), text(i + 1)])
+    end
+  end
+
+  await parallel((0..<128).lazy) { |n| save(n) }
+
+  const done: Completion[] = await parallel.settled((0..<131).lazy) { |n| save(n) }
+
+  expect(done.length).toEqual(131)
+  expect(done[127].success?).toEqual(true)
+  expect(done[128].error()?.task).toEqual(128)
+  expect(done[129].success?).toEqual(true)
+end
+
+test "settled cancellation keeps exactly one outcome for each input read" do
+  for at of [0, 1, 63, 64, 65, 120, 127, 128, 149]
+    const stop = cancellation()
+    const rows = Lines(length: 150, stop, cancelAt: at, failAt: at + 1)
+
+    const values = await parallel.settled(rows, cancel: stop) do |line|
+      return line.cells
+    end
+
+    expect(values.length).toEqual(at + 1)
+
+    for job, i of values
+      if i >= at - at % 64
+        expect(job.error()?.code).toEqual("BLAST_CANCELLED")
+        expect(job.error()?.task).toEqual(i)
+      else
+        expect(job.value()[0]).toEqual(text(i))
+      end
+    end
+  end
+
+  const stop = cancellation()
+
+  const partial = await parallel.settled((0..<300).lazy, limit: 1, cancel: stop) do |n|
+    if n === 70
+      stop.cancel()
+    end
+
+    return [text(n)]
+  end
+
+  expect(partial.length).toEqual(128)
+  expect(partial[69].value()).toEqual(["69"])
+  expect(partial[70].error()?.task).toEqual(70)
+  expect(partial[127].error()?.task).toEqual(127)
+end
+
+test "empty, expired and invalid groups check controls before the first read" do
+  const stop = deadline(0.ms)
+  const input = Lines(length: 1, stop, failAt: 0)
+
+  const empty = await parallel.settled(input, cancel: stop) do |line|
+    return line.cells
+  end
+
+  expect(empty.length).toEqual(0)
+
+  let codes: text[] = []
+
+  try
+    const ignored = await parallel(input, cancel: stop) do |line|
+      return line.cells
+    end
+  catch error
+    mut codes.push(error.code)
+  end
+
+  try
+    const ignored = await parallel.settled(input, limit: 0) do |line|
+      return line.cells
+    end
+  catch error
+    mut codes.push(error.code)
+  end
+
+  expect(codes).toEqual(["BLAST_DEADLINE", "BLAST_LIMIT"])
+end
+
+test "a read error releases earlier results and does not become an outcome" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for at of [0, 1, 63, 64, 65, 127, 128, 159, 160]
+    const rows = Lines(length: 160, stop: cancellation(), failAt: at)
+
+    let read = false
+
+    try
+      const ignored = await parallel.settled(rows) { |line, i| label(line, i) }
+    catch error
+      expect(error.message).toEqual("Read failed")
+      expect(error.task).toEqual(nil)
+
+      read = true
+    end
+
+    expect(read).toEqual(true)
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

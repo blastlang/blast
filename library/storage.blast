@@ -1,6 +1,6 @@
 import "std:internal" {
   readWord, writeWord, writeOctet, wordAddress, acquireWord,
-  wordSum, wordDifference, nextWord, wordBelow, wordFlag, copyBytes,
+  wordSum, wordDifference, nextWord, wordBelow, wordFlag, copyBytes, clearBytes,
   newBuffer, copyBuffer, growBuffer, allocationFailure, releaseWord
 }
 
@@ -69,6 +69,22 @@ end
 
 export func bl_reserve(address: int, extra: int): int
   return bl_reserve_spare(address, extra, -1)
+end
+
+// Grow the caller's result list once per group. A worker can fail
+// without writing its slot, so every managed slot must start empty.
+export func bl_result_slots(address: int, count: int): int
+  const list = bl_reserve(address, count)
+  const length = bl_len(list)
+  const slots = wordAddress(bl_data(list), length)
+
+  if readWord(list, 3) !== 0
+    clearBytes(slots, wordAddress(0, count))
+  end
+
+  writeWord(list, 1, wordSum(length, count))
+
+  return slots
 end
 
 // The caller transfers one list reference. A retained batch must stay

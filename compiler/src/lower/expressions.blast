@@ -2228,6 +2228,40 @@ func statementBlock(mut body: State, at: Token, expected: text)
   end
 end
 
+export func parallelInput(
+  mut s: State, at: Token, source: Value, tag: text, group: bool, editable: bool = false
+): Batches
+  let batches = Batches(at, source, tag, size: "64", chunkType: source.kind)
+
+  if source.kind === "Range" || element(source.kind) !== ""
+    return batches
+  end
+
+  const method = findDecl(s.decls, baseName(source.kind) + ".next")
+
+  if method < 0
+    if group
+      complain(at, "BLAST_ASYNC A group with a block needs a list, table, range or cursor.")
+    end
+
+    complain(at, "BLAST_TYPE A parallel loop needs a list, table, range or cursor.")
+  end
+
+  if editable
+    complain(at, "BLAST_MUT A parallel cursor yields read-only items. Remove mut.")
+  end
+
+  const resolved = resolveCursor(mut s, at, source, method)
+  const item = cursorItem(s.decls[resolved].result)
+
+  checkContainer(at, item)
+
+  batches.method = resolved
+  batches.chunkType = item + "[]"
+
+  return batches
+end
+
 func awaitEach(mut s: State, at: Token, settled: bool, hint: text)
   expression(mut s, 1, "")
 
@@ -2244,13 +2278,15 @@ func awaitEach(mut s: State, at: Token, settled: bool, hint: text)
 
   const opening = token(s.src.cursor)
   const multiline = opening.raw === "do"
-  const inputs = collectionInputs(mut s, source.kind)
-  const name = s.prefix + "mapped" + text(s.serial)
+  const tag = text(s.serial)
+  const batches = parallelInput(mut s, at, source, tag, true)
+  const inputs = collectionInputs(mut s, batches.chunkType)
+  const name = s.prefix + "mapped" + tag
 
   s.serial += 1
 
   let worker = state(s.src, s.decls, name + "_", s.options)
-  let group = Group(at, source, name, settled, controls)
+  let group = Group(at, batches, name, settled, controls)
 
   openGroup(mut s, mut worker, mut group, inputs.names.length === 2)
   bindItems(mut worker, inputs, group.item, group.key)

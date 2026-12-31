@@ -1714,7 +1714,21 @@ Captured bindings are read-only. Results follow traversal order, including a tab
 
 A positive `limit` bounds the workers in this group, including the caller. It also works with fixed calls such as `await parallel(parse(a), parse(b), limit: 1)`. A nonpositive limit raises `BLAST_LIMIT`. Use [batches](#batches) to bound the number of inputs and results kept together. See [orders in batches](../examples/batches.blast) for both controls in one program. Each batch starts a new group with its own task positions.
 
-Fixed arguments run before dispatch. A failure in one of those arguments, an invalid limit or a worker startup failure reaches the caller. In a block, the argument expression runs on the worker, so `parallel.settled` includes a failure there in that item's outcome. See the [settled group tests](../tests/compiler/settled.blast).
+Pass a [cursor](#cursors) directly when you want one ordered result list. The caller reads at most 64 items at a time and joins their workers before reading the next batch. Both the block index and `error.task` span the entire traversal.
+
+```blast
+const even = (1..140).lazy.select { |n| n.even? }
+
+const pairs = await parallel(even, limit: 4) do |n, i|
+  return [i, n]
+end
+
+printJSON(pairs[64])
+```
+
+This prints `[64,130]`. The result list grows with the number of items. For an unbounded source, use `.limit(n)` on a lazy sequence or process each batch separately with [`eachBatch`](#batches).
+
+Fixed arguments run before dispatch. A failure in one of those arguments, an invalid limit or a worker startup failure reaches the caller. In a block, the argument expression runs on the worker, so `parallel.settled` includes a failure there in that item's outcome. A read error reaches the caller in either form. No worker starts for the unfinished batch. See the [settled group tests](../tests/compiler/settled.blast).
 
 The first nonempty group reads `BLAST_THREADS`. Leave it unset or use `auto` for up to 16 threads based on available processors. A value from 1 through 64 limits the total including the caller. A group uses at most one thread per item. Set `BLAST_THREADS=1` to compare results with sequential execution. The [replay benchmark](PERFORMANCE.md#parallel-updates) measures the cost of repeated groups.
 
@@ -1751,6 +1765,7 @@ When the work fits the budget this prints `[1,2]`, `[3]` and `Finished`. The dea
 
 - Fixed arguments run before dispatch. Each worker checks the handle before starting its task and before publishing a successful return. A skipped task never evaluates its block. An existing task error takes precedence over a late cancellation.
 - `parallel.settled` preserves completed results and creates a failure with the original task index for each skipped or late result. `parallel` joins and reports the first error in input order to the caller's handler.
+- With a [cursor](../tests/compiler/cursor-groups.blast), cancellation stops further reads. `parallel.settled` returns one outcome per item already read, including an in-progress read that succeeds. A handle cancelled before the first read gives an empty list. `parallel` raises on cancellation even before the first read.
 - `eachBatch` and `batches` check before taking a chunk and at each normal step. Empty collections have no checkpoints. A cursor checks before each read, including the first, and before handing over a batch. A cancelled job leaves unread items in the source. An in-progress read can still finish. A handle is captured once. Reassigning the variable in the block leaves that traversal on its original handle.
 - Cancellation is cooperative. Use `job.check()` inside long loops. A blocking call can finish after the deadline. A cancellation leaves earlier side effects in place. Use `finally` for cleanup, and pass the handle explicitly to nested groups that should stop together.
 

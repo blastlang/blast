@@ -35,8 +35,8 @@ check_groups() {
       if (!seen[$1,$2]++) ids[$1]++
     }
     END {
-      if (NR != 7+size*4) exit 1
-      split("mapped settled fixed bindings after cursor", groups)
+      if (NR != 7+size*6) exit 1
+      split("mapped settled fixed bindings after cursor stream checked", groups)
       for (g in groups) {
         name=groups[g]
         expected=(name=="fixed" || name=="bindings") ? 3 : size
@@ -60,6 +60,7 @@ for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/iteration.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cursors.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/parallel-cursors.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/cursor-groups.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/ownership.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast

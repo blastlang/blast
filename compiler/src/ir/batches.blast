@@ -3,7 +3,7 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, value, slot, bind, restore, requirePositive, op, invoke, effect, store, keep,
-  mark, jump, branchTo, watchSlot, forget, take, appendReserved, drop
+  mark, jump, branchTo, watchSlot, forget, take, appendReserved, drop, site
 }
 import "./cursors" { advancePosition, nextItem, openCursor }
 import "./ranges" { Walk, rangeBounds }
@@ -14,6 +14,7 @@ export type Batches
   size: text
   tag: text
   signal: text = ""
+  settleRead: bool = false
   method: int = -1
   chunkType: text = ""
   exhausted: text = ""
@@ -100,7 +101,7 @@ func fill(
 end
 
 func checkpoint(mut s: State, b: Batches)
-  if b.signal !== ""
+  if b.signal !== "" && !b.settleRead
     effect(mut s, "bl_cancel_check", ["frame", s.location, b.signal])
   end
 end
@@ -140,7 +141,18 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   bind(mut s, b.at, name, b.chunkType, false, false, b.chunk)
   jump(mut s, "batchHead" + tag)
   mark(mut s, "batchHead" + tag)
-  checkpoint(mut s, b)
+
+  // A settled group owes an outcome for every item already read.
+  // Cancellation ends the input and sends that prefix to the workers.
+  if b.settleRead
+    site(mut s, b.at)
+    invoke(mut s, "bl_cancel_stopped", ["frame", s.location, b.signal])
+    branchTo(mut s, s.reg, "batchTail" + tag, "readBatch" + tag)
+    mark(mut s, "readBatch" + tag)
+  else
+    checkpoint(mut s, b)
+  end
+
   nextItem(mut s, b.at, cursor, b.method, "received" + tag, "batchTail" + tag)
 
   const item = s.result
@@ -287,6 +299,17 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   store(mut s, b.chunk, "0")
   bind(mut s, b.at, name, b.chunkType, false, true, b.chunk)
   fill(mut s, b, data, keys, first, count, stop)
+end
+
+// The batch size is a power of two. If the first position fits,
+// adding any index in this batch cannot overflow a signed word.
+export func startParallelBatch(mut s: State, mut b: Batches): text
+  beginBatches(mut s, mut b, "#items" + b.tag, "#batch" + b.tag)
+  site(mut s, b.at)
+  op(mut s, "load", [b.number])
+  invoke(mut s, "bl_mul", ["frame", s.location, s.reg, b.size])
+
+  return s.reg
 end
 
 export func endBatches(mut s: State, b: Batches)
