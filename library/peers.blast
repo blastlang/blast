@@ -1,0 +1,115 @@
+import "std:internal" {
+  newBuffer, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow, releaseWord,
+  callerFailure,
+  openSession, sessionIO, closeDescriptor
+}
+
+import "./sockets" {
+  bl_accept_socket,
+  bl_http_listen,
+  bl_http_port,
+  bl_http_close,
+  bl_local_read,
+  bl_local_write
+}
+import "./slots" { bl_data, bl_len, bl_get, bl_put }
+
+// The peer owns its descriptor, both halves of the record channel and
+// any unfinished read. Only std:http can obtain this handle.
+export const peerLayout = -5
+export const descriptor = 0
+export const session = 1
+export const channel = 2
+export const handshake = 0
+export const receive = 1
+export const send = 2
+export const shutdown = 3
+
+const pending = 3
+
+export func bl_close_peer(value: int): int
+  if readWord(value, 3) === peerLayout
+    releaseWord(bl_get(value, pending))
+    closeDescriptor(bl_get(value, descriptor))
+  end
+
+  return 0
+end
+
+export func bl_http_accept(listener: int, identity: int): int
+  const fd = bl_accept_socket(listener)
+  const peer = newBuffer(peerLayout, 32)
+
+  bl_put(peer, descriptor, fd)
+  bl_put(peer, session, 0)
+  bl_put(peer, channel, 0)
+  bl_put(peer, pending, 0)
+
+  if identity !== 0 && openSession(peer, identity) === 0
+    releaseWord(peer)
+
+    return callerFailure(49)
+  end
+
+  return peer
+end
+
+export func bl_http_handshake(peer: int, until: int): int
+  if bl_get(peer, session) !== 0
+    sessionIO(peer, handshake, 0, 0, until)
+  end
+
+  return 0
+end
+
+export func bl_http_read(peer: int, limit: int, until: int): int
+  if limit < 1
+    return callerFailure(40)
+  end
+
+  const size = limit > 8192 ? 8192 : limit
+  const bytes = newBuffer(-2, size)
+
+  // Read into the eventual result. A timeout can unwind the call
+  // before it returns, so the peer owns the buffer until success.
+  releaseWord(bl_get(peer, pending))
+  bl_put(peer, pending, bytes)
+
+  const data = bl_data(bytes)
+
+  const count = bl_get(peer, session) === 0 ?
+    bl_local_read(bl_get(peer, descriptor), data, size, until) :
+    sessionIO(peer, receive, data, size, until)
+
+  if wordBelow(size, count)
+    return callerFailure(40)
+  end
+
+  writeWord(bytes, 1, count)
+  writeOctet(data, count, 0)
+  bl_put(peer, pending, 0)
+
+  return bytes
+end
+
+export func bl_http_write(peer: int, data: int, until: int): int
+  if bl_get(peer, session) === 0
+    return bl_local_write(bl_get(peer, descriptor), bl_data(data), bl_len(data), until)
+  end
+
+  let at = 0
+
+  while at < bl_len(data)
+    const remaining = wordDifference(bl_len(data), at)
+    const size = remaining > 16384 ? 16384 : remaining
+    const n = sessionIO(peer, send, wordSum(bl_data(data), at), size, until)
+
+    if n <= 0 || n > size
+      return callerFailure(40)
+    end
+
+    at = wordSum(at, n)
+  end
+
+  return sessionIO(peer, shutdown, 0, 0, until)
+end

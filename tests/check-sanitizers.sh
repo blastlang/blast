@@ -16,7 +16,6 @@ instrument() {
   extra=${5:-}
   source=$(mktemp "$work/input.XXXXXXXX")
   if [ "${3:-}" = test ]; then
-    if [ "$2" = tests/compiler/http.blast ]; then extra="-DBLAST_HTTP"; fi
     compiler=$(blast_require_compiler "$PWD")
     {
       printf '%s\n' '#include "runtime.c"'

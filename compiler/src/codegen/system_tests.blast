@@ -1,4 +1,12 @@
 import "./system" { systemSymbol, systemCall?, portableSystemCall, returnsInt? }
+import "./transport" { tlsCall?, tlsStatus? }
+
+test "only TLS names select a session call" do
+  expect(tlsCall?("bl_errno_address")).toEqual(false)
+  expect(tlsStatus?("SSL_new")).toEqual(false)
+  expect(tlsCall?("SSL_new")).toEqual(true)
+  expect(tlsStatus?("SSL_accept")).toEqual(true)
+end
 
 test "thread error access follows the target" do
   expect(systemSymbol("bl_errno_address", true, true)).toEqual("__error")
@@ -40,6 +48,28 @@ test "platform entry points and narrow results follow the target ABI" do
   expect(systemSymbol("realpath", true, false)).toEqual("realpath$DARWIN_EXTSN")
   expect(systemSymbol("realpath", true, true)).toEqual("realpath$DARWIN_EXTSN")
   expect(systemSymbol("realpath", false, false)).toEqual("realpath")
+end
+
+test "TLS calls preserve channel lengths, pointers and signed statuses" do
+  for name of [
+    "SSL_accept", "SSL_read", "SSL_write", "SSL_shutdown", "SSL_get_error",
+    "BIO_new_bio_pair", "BIO_free", "BIO_nread0", "BIO_nread", "BIO_nwrite0", "BIO_nwrite"
+  ]
+    expect(returnsInt?(name)).toEqual(true)
+    expect(systemCall?(name)).toEqual(true)
+  end
+
+  for name of [
+    "SSL_new", "SSL_free", "SSL_set_bio", "SSL_CTX_free", "SSL_get0_peer_certificate",
+    "SSL_get_verify_result", "BIO_ctrl_pending", "ERR_clear_error"
+  ]
+    expect(returnsInt?(name)).toEqual(false)
+    expect(systemCall?(name)).toEqual(true)
+  end
+
+  expect(portableSystemCall("BIO_nread", ["b", "p", "n"])).toEqual(
+    "BIO_nread((BIO *)(intptr_t)b, (char **)(intptr_t)p, (int)n)"
+  )
 end
 
 test "socket operations distinguish status codes from byte counts" do

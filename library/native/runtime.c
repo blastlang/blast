@@ -37,51 +37,21 @@ extern Word bl_new(Word, Word);
 extern Word bl_data(Word);
 extern Word bl_len(Word);
 
-// Implemented in library/owners.blast.
-extern Word bl_drop(Word);
-
 // Implemented in library/buffers.blast.
 extern Word bl_from_memory(Word, Word);
-
-// Implemented in library/cancellation.blast.
-extern Word rt_monotonicNanos(SITE);
 
 // Implemented in library/guards.blast.
 extern Word bl_error(SITE, Word kind, Word message);
 
-// Operating system resources use byte storage with a dedicated finalizer.
-enum { TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
-
-typedef struct {
-  Word owners, length, capacity, layout;
-} Buffer;
-
-static inline Buffer *buffer(Word value) {
-  return (Buffer *)(intptr_t)value;
-}
+enum { TLS_LAYOUT = -4 };
 
 #ifdef BLAST_TLS
 #include "tls.h"
 #endif
 
-#ifdef BLAST_HTTP
-#include "local.h"
-#endif
-
 #ifdef BLAST_CRYPTO
 #include "crypto.h"
 #endif
-
-Word bl_close_resource(Word value) {
-#ifdef BLAST_TLS
-  if (buffer(value)->layout == TLS_LAYOUT) destroy_tls(value);
-#endif
-#ifdef BLAST_HTTP
-  if (buffer(value)->layout == HTTP_LAYOUT) destroy_http(value);
-#endif
-
-  return 0;
-}
 
 extern Word blast_main(Word argc, Word argv);
 

@@ -414,8 +414,16 @@ if grep -q 'bl_http_listen' "$work/asm" "$work/c"; then
   exit 1
 fi
 ./blast build --emit asm tests/runtime/http.blast -o "$work/server.s" > /dev/null
-for symbol in bl_http_listen bl_accept_socket bl_local_read bl_local_write; do
+for symbol in bl_http_listen bl_accept_socket bl_local_read bl_local_write bl_close_peer; do
   grep -Eq "^_?${symbol}:" "$work/server.s"
+done
+if grep -Eq 'bl_(open|close)_session|SSL_(accept|read|write)' "$work/server.s"; then
+  printf '%s\n' 'Plain HTTP pulled in the TLS provider.' >&2
+  exit 1
+fi
+./blast build --emit asm tests/runtime/tls.blast -o "$work/secure.s" > /dev/null
+for symbol in bl_open_session bl_close_session bl_session_io bl_close_peer; do
+  grep -Eq "^_?${symbol}:" "$work/secure.s"
 done
 grep -Eq '^\.comm _?bl_runtime_state,192,(6|64)$' "$work/asm"
 case "$(uname -m)" in

@@ -1,0 +1,150 @@
+import "std:internal" {
+  callerFailure, readWord, scratchWords, clearTLSErrors, newTLS, freeTLS, freeIdentity,
+  pairTLS, connectTLS, freeChannel, pendingTLS, nextTLSOutput, consumeTLS, nextTLSInput,
+  produceTLS, acceptTLS, readTLS, writeTLS, shutdownTLS, tlsError, peerCertificate,
+  verifyResult
+}
+
+import "./cancellation" { rt_monotonicNanos }
+import "./peers" { descriptor, session, channel, peerLayout, handshake, receive, send, shutdown }
+import "./slots" { bl_get, bl_put }
+import "./sockets" { bl_local_read, bl_local_write }
+
+const identityLayout = -4
+const wantRead = 2
+const wantWrite = 3
+const closed = 6
+
+export func bl_close_session(value: int): int
+  const layout = readWord(value, 3)
+
+  if layout === identityLayout
+    freeIdentity(bl_get(value, 0))
+  else if layout === peerLayout && bl_get(value, session) !== 0
+    freeTLS(bl_get(value, session))
+    freeChannel(bl_get(value, channel))
+  end
+
+  return 0
+end
+
+// Publish only a complete pair. OpenSSL owns the inside of the
+// channel after SSL_set_bio. The peer retains the network side.
+export func bl_open_session(peer: int, identity: int): int
+  const inside = scratchWords(1)
+  const outside = scratchWords(1)
+
+  clearTLSErrors()
+
+  const client = newTLS(bl_get(identity, 0))
+
+  if client === 0 || pairTLS(inside, 0, outside, 0) !== 1
+    freeTLS(client)
+    clearTLSErrors()
+
+    return 0
+  end
+
+  const internal = readWord(inside, 0)
+
+  connectTLS(client, internal, internal)
+
+  bl_put(peer, session, client)
+  bl_put(peer, channel, readWord(outside, 0))
+
+  return 1
+end
+
+export func bl_send_records(peer: int, until: int): int
+  const network = bl_get(peer, channel)
+  const data = scratchWords(1)
+
+  while pendingTLS(network) !== 0
+    const size = nextTLSOutput(network, data)
+
+    if size <= 0
+      return callerFailure(40)
+    end
+
+    bl_local_write(bl_get(peer, descriptor), readWord(data, 0), size, until)
+
+    if consumeTLS(network, data, size) !== size
+      return callerFailure(40)
+    end
+  end
+
+  return 0
+end
+
+export func bl_receive_records(peer: int, until: int): int
+  const network = bl_get(peer, channel)
+  const data = scratchWords(1)
+  const size = nextTLSInput(network, data)
+
+  if size <= 0
+    return callerFailure(40)
+  end
+
+  const n = bl_local_read(bl_get(peer, descriptor), readWord(data, 0), size, until)
+
+  return n <= 0 || produceTLS(network, data, n) !== n ? callerFailure(40) : 0
+end
+
+export func bl_session_io(peer: int, op: int, data: int, size: int, until: int): int
+  const client = bl_get(peer, session)
+
+  while true
+    if rt_monotonicNanos() >= until
+      return callerFailure(41)
+    end
+
+    clearTLSErrors()
+
+    let n = 0
+
+    if op === handshake
+      n = acceptTLS(client)
+    else if op === receive
+      n = readTLS(client, data, size)
+    else if op === send
+      n = writeTLS(client, data, size)
+    else
+      n = shutdownTLS(client)
+    end
+
+    // Classify an unsuccessful operation before any other OpenSSL
+    // call. Flush pending records even when waiting for more input.
+    const done = n > 0 || (op === shutdown && n === 0)
+    const code = done ? 0 : tlsError(client, n)
+
+    bl_send_records(peer, until)
+
+    if done
+      if op === handshake && (peerCertificate(client) === 0 || verifyResult(client) !== 0)
+        return callerFailure(40)
+      end
+
+      return n
+    end
+
+    if code === wantWrite
+      continue
+    else if code === wantRead
+      if op === shutdown
+        return 0
+      end
+
+      bl_receive_records(peer, until)
+
+      continue
+    else if op === receive && code === closed
+      return 0
+    end
+
+    clearTLSErrors()
+
+    return callerFailure(40)
+  end
+
+  return 0
+end

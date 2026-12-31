@@ -223,6 +223,10 @@ module() {
     runtime="$runtime-http"
     set -- "$@" --http
   fi
+  if [ "$tls" = yes ]; then
+    runtime="$runtime-tls"
+    set -- "$@" --tls
+  fi
   if [ ! -f "$runtime.$core_format" ]; then
     (cd "$base"; "$compiler" --core "library/$library.blast" "$runtime" "$core_format" "$machine" "$@") > "$runtime.$core_format"
   fi
@@ -234,7 +238,6 @@ module() {
     c)
       {
         if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
-        if [ "$http" = yes ]; then printf '%s\n' '#define BLAST_HTTP 1'; fi
         if [ "$tls" = yes ]; then printf '%s\n' '#define BLAST_TLS 1'; fi
         printf '%s\n' '#include "runtime.c"'
         cat "$runtime.c" "$dir/body"
@@ -242,7 +245,6 @@ module() {
   esac
 }
 compile_runtime() {
-  if [ "$http" = yes ]; then set -- -DBLAST_HTTP "$@"; fi
   if [ "$crypto" = yes ]; then set -- -DBLAST_CRYPTO "$@"; fi
   if [ "$tls" = yes ]; then set -- -DBLAST_TLS "$@"; fi
   if [ "$crypto" = yes ] || [ "$tls" = yes ]; then

@@ -1,5 +1,7 @@
 import "std:io" { fail }
 
+import "./transport" { tlsStatus?, tlsCall?, portableTLS }
+
 // errno belongs to the calling thread. Resolve its accessor for the
 // selected target, including when the compiler runs on a different OS.
 export func systemSymbol(name: text, darwin: bool, arm: bool): text
@@ -44,7 +46,7 @@ export func returnsInt?(name: text)
     "memcmp", "open", "close", "fstat", "lstat", "mkdir", "closedir",
       "mkstemp", "fchmod", "flock", "fsync", "link", "rename", "unlink" => true
 
-    _ => false
+    _ => tlsStatus?(name)
   end
 end
 
@@ -70,14 +72,16 @@ export func systemCall?(name: text)
       "opendir", "readdir", "closedir", "mkstemp", "fchmod", "flock", "fsync", "link", "rename",
       "unlink" => true
 
-    _ => false
+    _ => tlsCall?(name)
   end
 end
 
 // Use the system declarations in an instrumented build. Only the
 // private word operations can request these calls.
 export func portableSystemCall(name: text, inputs: text[]): text
-  if name === "bl_errno_address"
+  if tlsCall?(name)
+    return portableTLS(name, inputs)
+  else if name === "bl_errno_address"
     return "(W)(intptr_t)&errno"
   else if name === "getpgrp"
     return "getpgrp()"

@@ -11,10 +11,6 @@ static SSL_CTX **tls_slot(Word input) {
   return (SSL_CTX **)(void *)TEXT(input);
 }
 
-static void destroy_tls(Word input) {
-  SSL_CTX_free(*tls_slot(input));
-}
-
 static int no_prompt(char *out, int size, int write, void *arg) {
   (void)out;
   (void)size;
