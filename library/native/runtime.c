@@ -54,6 +54,12 @@ extern Word bl_valid_utf8(Word, Word);
 extern Word rt_validUtf8(SITE, Word);
 extern Word bl_external_text(SITE, Word, Word);
 
+// Implemented in library/tables.blast.
+extern Word bl_mix_key(Word);
+extern Word bl_table_index(Word);
+extern Word bl_probe(Word, Word);
+extern Word bl_table_has(Word, Word);
+
 // Implemented in library/core.blast.
 extern Word bl_issue(SITE, Word, Word);
 extern Word bl_trace_frame(SITE, Word, Word, Word, Word);
@@ -73,7 +79,6 @@ static _Thread_local Word item_index = -1;
 #include "control.h"
 #include "numbers.h"
 #include "floats.h"
-#include "tables.h"
 #include "files.h"
 #include "terminal.h"
 #include "threads.h"

@@ -172,7 +172,8 @@ Word bl_drop(Word value) {
 
 // Growth preserves exclusively owned storage. A copy must retain all
 // managed children before the old owner's reference is released.
-static Word reserve_with_spare(Word address, Word extra, UWord spare) {
+Word bl_reserve_spare(Word address, Word extra, Word limit) {
+  UWord spare = (UWord)limit;
   Word *slot = PTR(address);
   Word value = *slot;
   Buffer *b = buffer(value);
@@ -222,7 +223,7 @@ static Word reserve_with_spare(Word address, Word extra, UWord spare) {
 }
 
 Word bl_reserve(Word address, Word extra) {
-  return reserve_with_spare(address, extra, UINT64_MAX);
+  return bl_reserve_spare(address, extra, -1);
 }
 
 // This item already exists. Count only the elements after it, so even
@@ -238,7 +239,7 @@ Word bl_map_push(Word address, Word item, Word current, Word stop, Word inclusiv
     spare = 0;
   }
 
-  return bl_append_item(reserve_with_spare(address, extra, spare), item);
+  return bl_append_item(bl_reserve_spare(address, extra, (Word)spare), item);
 }
 
 // Every closure entry has the same calling convention. The managed
@@ -274,11 +275,9 @@ typedef struct {
   size_t capacity, used;
 } Compared;
 
-static UWord bucket(Word key, bool text);
-
 static ComparedPair *pair_slot(Compared table, Word a, Word b) {
   size_t mask = table.capacity - 1;
-  UWord hash = bucket(a, false) + 3 * bucket(b, false);
+  UWord hash = (UWord)bl_mix_key(a) + 3 * (UWord)bl_mix_key(b);
   size_t i = hash & mask;
 
   while (table.rows[i].left && (table.rows[i].left != a || table.rows[i].right != b))

@@ -1,0 +1,332 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+import "std:internal" {
+  readWord, writeWord, read32, readOctet, nextWord, previousWord,
+  wordSum, wordDifference, wordProduct, wordAddress, compareBytes,
+  newBuffer, clearBytes, moveBytes, reserveSpare, reserveWords, acquireWord, releaseWord,
+  callerFailure
+}
+
+import "./slots" { bl_data, bl_len, bl_get, bl_put, bl_slot, bl_append_item, bl_set_at }
+
+// The last word can overlap the previous one. Every read stays inside
+// the key, even when the key is shorter than a word or contains zeroes.
+export func bl_text_bucket(key: int): int
+  const n = bl_len(key)
+
+  let p = bl_data(key)
+  let hash = wordProduct(n, -7046029254386353131)
+
+  if n >= 8
+    const last = wordSum(p, wordDifference(n, 8))
+
+    while p < last
+      hash = wordProduct(bitXor(hash, readWord(p, 0)), -2960836687051489901)
+      p = wordSum(p, 8)
+    end
+
+    return bitXor(hash, readWord(last, 0))
+  end
+
+  if n >= 4
+    const first = read32(p, 0)
+    const last = read32(p, wordDifference(n, 4))
+
+    return bitXor(hash, bitOr(first, shiftLeft(last, 32)))
+  end
+
+  if n > 0
+    const middle = readOctet(p, shiftRight(n, 1))
+    const last = readOctet(p, previousWord(n))
+    const samples = bitOr(readOctet(p, 0), bitOr(shiftLeft(middle, 8), shiftLeft(last, 16)))
+
+    return bitXor(hash, samples)
+  end
+
+  return hash
+end
+
+export func bl_mix_key(x: int): int
+  const mixed = wordProduct(bitXor(x, shiftRight(x, 32)), -7046029254386353131)
+
+  return bitXor(mixed, shiftRight(mixed, 29))
+end
+
+export func bl_same_key(left: int, right: int): bool
+  const n = bl_len(left)
+
+  if n !== bl_len(right)
+    return false
+  end
+
+  const a = bl_data(left)
+  const b = bl_data(right)
+
+  if n < 8 || n > 32
+    return compareBytes(a, b, n) === 0
+  end
+
+  const last = wordDifference(n, 8)
+  const head = bitXor(readWord(a, 0), readWord(b, 0))
+  const tail = bitXor(readWord(wordSum(a, last), 0), readWord(wordSum(b, last), 0))
+
+  let diff = bitOr(head, tail)
+
+  if n > 16
+    diff = bitOr(diff, bitXor(readWord(a, 1), readWord(b, 1)))
+  end
+
+  if n > 24
+    diff = bitOr(diff, bitXor(readWord(a, 2), readWord(b, 2)))
+  end
+
+  return diff === 0
+end
+
+// Keys and values stay in insertion order. Each bucket holds a row
+// number starting at one, leaving zero for an unused bucket.
+export func bl_probe(table: int, key: int): int
+  const keys = bl_get(table, 0)
+  const index = bl_get(table, 2)
+  const strings = readWord(keys, 3) === 1
+  const mask = previousWord(bl_len(index))
+  const bits = strings ? bl_text_bucket(key) : key
+
+  let position = bitAnd(bl_mix_key(bits), mask)
+  let row = bl_get(index, position)
+
+  while row !== 0
+    const stored = bl_get(keys, previousWord(row))
+
+    if key === stored || (strings && bl_same_key(key, stored))
+      break
+    end
+
+    position = bitAnd(nextWord(position), mask)
+    row = bl_get(index, position)
+  end
+
+  return position
+end
+
+export func bl_table_index(count: int): int
+  const need = wordSum(count, count)
+
+  let capacity = 2
+
+  while capacity < need
+    capacity = wordSum(capacity, capacity)
+  end
+
+  const index = newBuffer(0, capacity)
+
+  clearBytes(bl_data(index), wordAddress(0, capacity))
+
+  return index
+end
+
+export func bl_make_table(keys: int, values: int): int
+  const table = newBuffer(1, 3)
+
+  bl_put(table, 0, newBuffer(keys, 0))
+  bl_put(table, 1, values)
+  bl_put(table, 2, bl_table_index(0))
+
+  return table
+end
+
+export func bl_table_new(keys: int, values: int): int
+  return bl_make_table(keys, newBuffer(values, 0))
+end
+
+export func bl_key_index(keys: int): int
+  return bl_make_table(keys, 0)
+end
+
+export func bl_table_has(table: int, key: int): bool
+  return bl_get(bl_get(table, 2), bl_probe(table, key)) !== 0
+end
+
+export func bl_table_find(table: int, key: int): int
+  const row = bl_get(bl_get(table, 2), bl_probe(table, key))
+
+  return row === 0 ? 0 : bl_slot(bl_get(table, 1), previousWord(row))
+end
+
+export func bl_table_row(table: int, key: int): int
+  const row = bl_get(bl_get(table, 2), bl_probe(table, key))
+
+  return row === 0 ? callerFailure(29) : previousWord(row)
+end
+
+export func bl_table_read(table: int, key: int, error: int, fallback: int): int
+  const row = bl_get(bl_get(table, 2), bl_probe(table, key))
+
+  if row !== 0
+    return bl_get(bl_get(table, 1), previousWord(row))
+  end
+
+  return error !== 0 ? callerFailure(error) : fallback
+end
+
+// The index is a power of two, at most half occupied, and shrinks
+// when the rows fit in the next smaller capacity.
+export func bl_index_fits(capacity: int, count: int): bool
+  return count <= shiftRight(capacity, 1) && (capacity === 2 || count > shiftRight(capacity, 2))
+end
+
+export func bl_reindex(table: int): int
+  const keys = bl_get(table, 0)
+  const count = bl_len(keys)
+
+  let index = bl_get(table, 2)
+
+  const capacity = bl_len(index)
+
+  if bl_index_fits(capacity, count) && acquireWord(index) === 1
+    clearBytes(bl_data(index), wordAddress(0, capacity))
+  else
+    releaseWord(index)
+
+    index = bl_table_index(count)
+
+    bl_put(table, 2, index)
+  end
+
+  let i = 0
+
+  while i < count
+    const position = bl_probe(table, bl_get(keys, i))
+
+    i = nextWord(i)
+
+    bl_put(index, position, i)
+  end
+
+  return 0
+end
+
+export func bl_insert_row(table: int, position: int, key: int, item: int): int
+  const count = nextWord(bl_len(bl_get(table, 0)))
+  const capacity = bl_len(bl_get(table, 2))
+  const half = shiftRight(capacity, 1)
+  const grow = count > half
+  const limit = grow ? capacity : half
+  const spare = wordDifference(limit < 8 ? 8 : limit, count)
+
+  bl_append_item(reserveSpare(bl_slot(table, 0), 1, spare), key)
+
+  if bl_get(table, 1) !== 0
+    bl_append_item(reserveSpare(bl_slot(table, 1), 1, spare), item)
+  end
+
+  if grow
+    return bl_reindex(table)
+  end
+
+  const index = reserveWords(bl_slot(table, 2), 0)
+
+  bl_put(index, position, count)
+
+  return 0
+end
+
+// A private key index has a single owner throughout a query.
+export func bl_mark_key(table: int, key: int, item: int): int
+  const position = bl_probe(table, key)
+
+  if bl_get(bl_get(table, 2), position) !== 0
+    return 0
+  end
+
+  bl_insert_row(table, position, key, item)
+
+  return 1
+end
+
+export func bl_group_slot(table: int, key: int): int
+  const position = bl_probe(table, key)
+
+  let row = bl_get(bl_get(table, 2), position)
+
+  if row === 0
+    bl_insert_row(table, position, key, 0)
+
+    row = bl_len(bl_get(table, 1))
+  end
+
+  return bl_slot(bl_get(table, 1), previousWord(row))
+end
+
+export func bl_table_set(address: int, key: int, item: int, literal: int): int
+  const original = readWord(address, 0)
+  const position = bl_probe(original, key)
+  const row = bl_get(bl_get(original, 2), position)
+
+  if row === 0
+    // Keep a bucket number across a possible copy, never a pointer.
+    return bl_insert_row(reserveWords(address, 0), position, key, item)
+  end
+
+  if literal !== 0
+    return callerFailure(30)
+  end
+
+  const i = previousWord(row)
+
+  if bl_get(bl_get(original, 1), i) === item
+    return 0
+  end
+
+  return bl_set_at(bl_slot(reserveWords(address, 0), 1), i, item)
+end
+
+export func bl_erase_row(address: int, i: int): int
+  const list = reserveWords(address, 0)
+  const old = bl_get(list, i)
+  const count = previousWord(bl_len(list))
+
+  writeWord(list, 1, count)
+
+  if i < count
+    const size = wordAddress(0, wordDifference(count, i))
+
+    moveBytes(bl_slot(list, i), bl_slot(list, nextWord(i)), size)
+  end
+
+  if readWord(list, 3) === 1
+    releaseWord(old)
+  end
+
+  return 0
+end
+
+export func bl_table_remove(address: int, key: int): int
+  const original = readWord(address, 0)
+  const position = bl_probe(original, key)
+  const row = bl_get(bl_get(original, 2), position)
+
+  if row === 0
+    return 0
+  end
+
+  const table = reserveWords(address, 0)
+  const i = previousWord(row)
+
+  bl_erase_row(bl_slot(table, 0), i)
+  bl_erase_row(bl_slot(table, 1), i)
+
+  const remaining = bl_len(bl_get(table, 0))
+  const capacity = bl_len(bl_get(table, 2))
+
+  // A later insertion can depend on an earlier bucket in its probe
+  // chain. Removing the final row leaves every earlier chain intact.
+  if i === remaining && bl_index_fits(capacity, remaining)
+    const index = reserveWords(bl_slot(table, 2), 0)
+
+    bl_put(index, position, 0)
+
+    return 0
+  end
+
+  return bl_reindex(table)
+end

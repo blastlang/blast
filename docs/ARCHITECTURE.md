@@ -262,7 +262,7 @@ A direct `await` is an ordinary call after type checking. There are no detached 
 
 ### Editing a table
 
-A [table](../library/native/tables.h) stores keys and values in insertion order. Its lookup index stores one-based row numbers. Zero marks an empty bucket. The index doubles when more than half the buckets would be occupied. Beyond the first eight rows, column growth stops at the number of rows the index can hold. Each column may still belong to a snapshot, so a write detaches only the storage it changes. An unchanged value and a missing key on removal leave the storage shared.
+A [table](../library/tables.blast) stores keys and values in insertion order. Its lookup index stores one-based row numbers. Zero marks an empty bucket. The index doubles when more than half the buckets would be occupied. Beyond the first eight rows, column growth stops at the number of rows the index can hold. Each column may still belong to a snapshot, so a write detaches only the storage it changes. An unchanged value and a missing key on removal leave the storage shared.
 
 The last row was inserted after every other row, even when the index was rebuilt. A lookup for an earlier row can never depend on the last row's bucket. Removing the last row clears just that bucket if the index keeps its size. Removing an earlier row changes subsequent row numbers. The runtime rebuilds in insertion order and reuses an exclusively owned index of the right size. The [table edit tests](../tests/compiler/table-edits.blast) compare the surviving rows with a fresh table and check every lookup through repeated removals and reinsertions.
 

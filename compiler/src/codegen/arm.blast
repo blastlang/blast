@@ -1615,10 +1615,19 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     const src = read(mut m, args[0], 0)
 
     countBelowI8x64(mut m, src, int(args[1]), dst)
-  else if op === "load8" || op === "store8"
+  else if op === "acquire"
+    const src = read(mut m, args[0], 0)
+
+    emit(mut m, 0xc8dffc00 + src * 32 + dst)
+
+    if m.listing
+      line(mut m, `ldar ${reg(dst)}, [${reg(src)}]`)
+    end
+  else if op === "load8" || op === "store8" || op === "load32"
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)
-    const load = op === "load8"
+    const load = op !== "store8"
+    const opcode = op === "load32" ? 0xb8606800 : (load ? 0x38606800 : 0x38206800)
 
     let data = dst
 
@@ -1626,10 +1635,10 @@ func instruction(mut m: Machine, step: Instruction, next: text)
       data = read(mut m, args[2], 2)
     end
 
-    emit(mut m, (load ? 0x38606800 : 0x38206800) + index * 65536 + base * 32 + data)
+    emit(mut m, opcode + index * 65536 + base * 32 + data)
 
     if m.listing
-      const name = load ? "ldrb" : "strb"
+      const name = op === "load32" ? "ldr" : (load ? "ldrb" : "strb")
 
       line(mut m, `${name} w${data}, [${reg(base)}, ${reg(index)}]`)
     end

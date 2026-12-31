@@ -673,7 +673,7 @@ Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produ
 | 4 MiB ASCII | 1.305 ms | 3.622 ms | 0.178 ms | 0.240 ms |
 | 4 MiB mixed UTF-8 | 2.302 ms | 2.409 ms | 0.729 ms | 0.780 ms |
 
-A separate comparison measured [path lookup](../library/native/tables.h) using the same host and build settings. Each sample covered 65,536 operations on 256 preloaded files. With 204 samples per build, direct comparison of short keys lowered the mean from 19.66 to 13.50 ns/op. The slowest batches averaged 20.48 and 15.77 ns/op respectively. Indexed lookups on the latter build averaged 4.08 ns/op and peaked at a batch average of 4.50 ns/op.
+A separate comparison measured [path lookup](../library/tables.blast) using the same host and build settings. Each sample covered 65,536 operations on 256 preloaded files. With 204 samples per build, direct comparison of short keys lowered the mean from 19.66 to 13.50 ns/op. The slowest batches averaged 20.48 and 15.77 ns/op respectively. Indexed lookups on the latter build averaged 4.08 ns/op and peaked at a batch average of 4.50 ns/op.
 
 ### Earlier file observations
 
@@ -687,7 +687,7 @@ For the previous backend on a Darwin arm64 development host with Apple Clang 21 
 | Snapshot by path, batch average | 5.84 ns/op | 6.15 ns/op |
 | Snapshot by index, batch average | 1.73 ns/op | 1.80 ns/op |
 
-Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index](../library/native/tables.h) reads complete eight-byte chunks and verifies candidate names byte for byte. For short keys it stays within the supplied bytes. [Independent filename checks](../tests/path-inputs.sh) include 200 names and 18,528 one-byte changes. Each lookup figure is the [median or nearest-rank p95](../bench/stats.blast) of 51 batch averages. Each batch runs 65,536 operations. This measures throughput with a hot working set. An individual call can take longer than these averages. Time is recorded in nanoseconds. The monotonic clock has platform-specific resolution.
+Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index](../library/tables.blast) reads complete eight-byte chunks and verifies candidate names byte for byte. For short keys it stays within the supplied bytes. [Independent filename checks](../tests/path-inputs.sh) include 200 names and 18,528 one-byte changes. Each lookup figure is the [median or nearest-rank p95](../bench/stats.blast) of 51 batch averages. Each batch runs 65,536 operations. This measures throughput with a hot working set. An individual call can take longer than these averages. Time is recorded in nanoseconds. The monotonic clock has platform-specific resolution.
 
 ### What keeps a broken reader from winning
 

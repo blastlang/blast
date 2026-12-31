@@ -77,7 +77,7 @@ end
 
 func memoryFunction?(name: text)
   return match name
-    "memcpy", "memset", "memcmp", "memchr", "memmem" => true
+    "memcpy", "memset", "memmove", "memcmp", "memchr", "memmem" => true
     _ => false
   end
 end
@@ -212,6 +212,8 @@ func statement(step: Instruction): text
     return `if (${a}) goto L_${target}; else goto L_${step.otherwise};`
   else if op === "return"
     return "return " + a + ";"
+  else if op === "acquire"
+    return `${lhs}__atomic_load_n((const W *)(intptr_t)${a}, __ATOMIC_ACQUIRE);`
   else if op === "load"
     // The text runtime also loads words at arbitrary byte offsets.
     return `__builtin_memcpy(&${dest}, (const void *)(intptr_t)${a}, 8);`
@@ -221,6 +223,8 @@ func statement(step: Instruction): text
 
   if op === "load8"
     return `${lhs}((const uint8_t *)(intptr_t)${a})[${b}];`
+  else if op === "load32"
+    return `{ uint32_t v_; __builtin_memcpy(&v_, (const uint8_t *)(intptr_t)${a} + ${b}, 4); ${lhs}v_; }`
   else if op === "countBelowI8x64"
     return `{ W n = 0; const int8_t *p = (const int8_t *)(intptr_t)${a}; ` +
       `for (int i = 0; i < 64; ++i) n += p[i] < ${b}; ${lhs}n; }`

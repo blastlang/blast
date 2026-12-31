@@ -204,3 +204,62 @@ test "parallel removals and new insertions detach from one shared table" do
     expect(row.keys()[63]).toEqual("name-63")
   end
 end
+
+test "all key lengths survive lookup by value and an edit between shared rows" do
+  for width of 0..40
+    const p = "p".repeat(width)
+    const key = p + "\u0000"
+    const emoji = p + "🚀"
+    const other = p + "\u0000x"
+
+    let rows = [p: 1, key: 2, emoji: 3, other: 4]
+
+    const original = rows
+    const copy = "p".repeat(width)
+
+    expect(rows[copy]).toEqual(1)
+    expect(rows[copy + "\u0000"]).toEqual(2)
+    expect(rows[copy + "🚀"]).toEqual(3)
+    expect(rows[copy + "\u0000x"]).toEqual(4)
+    expect(rows.get(copy + "\u0000y")).toEqual(nil)
+
+    mut rows.remove(copy + "\u0000")
+    mut rows.setAt(copy + "🚀", 5)
+    mut rows.setAt(key, 6)
+
+    expect(rows.keys()).toEqual([p, emoji, other, key])
+    expect(rows.values()).toEqual([1, 5, 4, 6])
+    expect(original.keys()).toEqual([p, key, emoji, other])
+    expect(original.values()).toEqual([1, 2, 3, 4])
+  end
+end
+
+test "signed boundary keys keep their own rows across table growth" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const keys = [low, -1, 0, 1, high]
+
+  let rows = index(keys)
+
+  const original = rows
+
+  for i of 2..513
+    mut rows.setAt(i, i + 10)
+  end
+
+  mut rows.remove(low)
+  mut rows.remove(0)
+  mut rows.remove(high)
+  mut rows.setAt(high, -4)
+
+  expect(matches?(original, keys, 5)).toEqual(true)
+  expect(rows.get(low)).toEqual(nil)
+  expect(rows.get(0)).toEqual(nil)
+  expect(rows[high]).toEqual(-4)
+  expect(rows[-1]).toEqual(1)
+  expect(rows[1]).toEqual(3)
+
+  for i of 2..513
+    expect(rows[i]).toEqual(i + 10)
+  end
+end

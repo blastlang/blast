@@ -509,7 +509,7 @@ static Word read_snapshot(SITE, Word names, Word table, Word layout) {
 
   for (Word i = 0; i < n; ++i) {
     Word path = bl_get(names, i);
-    Word *pos = probe(table, path);
+    Word *pos = PTR(bl_slot(bl_get(table, 2), bl_probe(table, path)));
 
     if (*pos) FAIL(19);
 
@@ -526,7 +526,7 @@ static Word snapshot(SITE, Word names, Word layout) {
 
   bl_put(table, 0, bl_keep(names));
   bl_put(table, 1, bl_new(1, n));
-  bl_put(table, 2, table_index(n));
+  bl_put(table, 2, bl_table_index(n));
 
   if (active_guard) {
     Word status;

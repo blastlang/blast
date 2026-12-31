@@ -597,3 +597,36 @@ test "a static enum case must refer to an earlier text constant" do
 
   expect(tagIssue([name, tag])).toEqual(bad)
 end
+
+test "table loads and raw shifts stay inside the hosted runtime" do
+  const bad = "BLAST_IR Invalid instruction stream in probe. "
+  const bounded = "BLAST_IR Invalid instruction stream in calc. Unknown operation "
+
+  expect(rawOperands("load32", ["x", "1"])).toEqual("")
+  expect(rawOperands("acquire", ["x"])).toEqual("")
+  expect(rawOperands("acquire", ["x", "0"])).toEqual(bad + "Invalid operands for acquire.")
+  expect(rawOperands("load32", ["x"])).toEqual(bad + "Invalid operands for load32.")
+
+  for op of ["shiftLeft", "shiftRight"]
+    const reason = bad + "A raw shift needs a constant from 0 through 63."
+
+    expect(rawOperands(op, ["x", "0"])).toEqual("")
+    expect(rawOperands(op, ["x", "63"])).toEqual("")
+    expect(rawOperands(op, ["x"])).toEqual(reason)
+
+    for amount of ["-1", "64", "x", "00", "1x", "9223372036854775808"]
+      expect(rawOperands(op, ["x", amount])).toEqual(reason)
+    end
+  end
+
+  for op of ["load32", "acquire", "shiftLeft", "shiftRight"]
+    const args = op === "acquire" ? ["x"] : ["x", "0"]
+    const operation = Instruction(op, args, result: "partial")
+
+    expect(problem(calculation(operation, "partial"))).toEqual(bounded + op + ".")
+  end
+
+  expect(malformed("memmove", ["1", "2", "3"])).toEqual(
+    "BLAST_IR Invalid instruction stream in example. Memory operations do not produce a value."
+  )
+end
