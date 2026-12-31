@@ -512,6 +512,21 @@ On an Apple M4 Max running macOS 27.2.1 Arm64, six alternating pairs of native b
 
 The revised comparisons made zero managed allocations on these four inputs. The earlier implementation counted zero managed allocations but used uncounted native storage for pending work. An intermediate version that saved every unfinished continuation allocated 11 managed buffers for the chain and 18 for the repeated tree. These counts describe comparison alone. Building the inputs requires separate storage.
 
+### Exact arithmetic
+
+Run `./blast bench exact --json | ./blast tests/oracles/exact.blast`. The [four loops](../bench/exact.blast) each take 20,000 inputs starting at zero. They calculate a duration in milliseconds, divide a price by eight with ties rounded to even, add two halves of a duration close to the largest signed integer, and take a remainder modulo seven. Each loop checks its result. The [checker](../tests/oracles/exact.blast) validates the reported statistics and rejects any managed allocation, buffer copy or retained storage.
+
+An Apple M4 Max running macOS 27.2.1 Arm64 ran pairs of native processes in alternating order alongside other verification work. Both builds used managed accounting and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the platform runtime. Clock resolution was 42 ns. Each process discarded four warmups and kept 51 observations per loop. The table compares the earlier arithmetic with the Blast implementation including temporary storage across cleanup branches. Each column covers 12 processes and 612 observations per row.
+
+| 20,000 inputs | Earlier mean | Earlier slowest | Revised mean | Revised slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Millisecond arithmetic | 9,208,974 ns | 47,192,500 ns | 2,682,389 ns | 22,693,084 ns |
+| Divide and round | 4,589,656 ns | 42,091,541 ns | 1,295,238 ns | 18,542,542 ns |
+| Restore a large duration | 2,714,062 ns | 34,857,709 ns | 968,091 ns | 13,352,625 ns |
+| Remainders | 3,675,372 ns | 41,008,625 ns | 1,160,194 ns | 17,851,584 ns |
+
+The large duration exposed a regression in the first implementation. Eight pairs under the same protocol gave 408 observations per build. Its mean rose from 2,074,144 ns to 3,605,663 ns, with slowest times of 14,708,584 ns and 8,127,875 ns. A direct path for equal denominators brought the mean to 1,291,045 ns and the slowest time to 3,937,500 ns across ten pairs. The paired baseline averaged 2,314,386 ns with a slowest time of 34,110,166 ns. Both experiments still allocated once per input. Moving the last temporary to the stack removed all 20,000 allocations per measurement. Other loads on the machine varied, so compare within each pair of builds.
+
 ### Stored calls and cached reads
 
 Run `./blast bench calls --json | ./blast tests/oracles/calls.blast`. The [workload](../bench/calls.blast) adds a captured offset of seven to each integer from 0 through 149,999. A second loop sums 150,000 reads of a shared `Lazy<int>` that holds ten. Each loop checks its sum. The [checker](../tests/oracles/calls.blast) recomputes the reported statistics and rejects any managed allocation, buffer copy or retained storage in the measured iterations.

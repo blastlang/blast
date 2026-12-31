@@ -1,10 +1,10 @@
 import "./number_slots" { numberWords, readsNumber? }
 import "./program" { Instruction, Routine, Slot }
-import "./roots" { privateRootOffsets }
+import "./roots" { cleanupPlaces }
 
 // Direct numerical operands often exist just long enough for another
-// arithmetic operation to read them. A value reaching another block, a
-// local variable or an unknown consumer keeps its ordinary heap lifetime.
+// arithmetic operation to read them. A value read in another block,
+// saved for a later read or passed to an unknown consumer stays on the heap.
 func producer?(step: Instruction)
   if step.op !== "call" || step.result.empty?
     return false
@@ -21,7 +21,7 @@ func ownership?(step: Instruction)
     (step.target === "bl_keep" || step.target === "bl_drop")
 end
 
-func lastReads(fn: Routine, roots: int[by text]): int[by text]
+func lastReads(fn: Routine, cleanup: bool[by text]): int[by text]
   let last: int[by text] = []
   let start = 0
 
@@ -42,11 +42,15 @@ func lastReads(fn: Routine, roots: int[by text]): int[by text]
       const arg = step.args[j]
 
       if const prior = last.get(arg)
-        if prior < start
+        if step.target === "bl_drop" && ownership?(step)
+          // Cleanup can land after a branch. A stack value has no owner
+          // to drop, so the operation disappears even on a later edge.
+          continue
+        else if prior < start
           mut last.remove(arg)
         else if readsNumber?(step, j)
           mut last.setAt(arg, i)
-        else if ownership?(step) || (step.op === "store" && j === 1 && roots.has?(step.args[0]))
+        else if ownership?(step) || (step.op === "store" && j === 1 && cleanup.has?(step.args[0]))
           // These operations go away for values held in local storage.
           continue
         else
@@ -90,8 +94,8 @@ export func localNumbers(fn: Routine): Routine?
     return nil
   end
 
-  const roots = privateRootOffsets(fn)
-  const last = lastReads(fn, roots)
+  const cleanup = cleanupPlaces(fn)
+  const last = lastReads(fn, cleanup)
 
   if last.empty?
     return nil
@@ -113,11 +117,11 @@ export func localNumbers(fn: Routine): Routine?
         mut step.args.push("number_" + text(area))
         mut placed.setAt(step.result, true)
       end
-    else if ownership?(step) && placed.has?(step.args[0])
+    else if step.args.length === 1 && ownership?(step) && placed.has?(step.args[0])
       continue
     else if step.op === "store" && placed.has?(step.args[1])
-      // A formerly watched result can share a root with other values.
-      // Still clear that entry, even when the array cannot be compacted.
+      // A private root or a local read only by cleanup can also hold
+      // heap values on other paths. Clear this assignment alone.
       step.args[1] = "0"
     end
 

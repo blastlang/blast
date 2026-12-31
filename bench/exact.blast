@@ -1,0 +1,76 @@
+import "std:math" { quotient }
+import "std:perf" { blackBox }
+
+import "./series" { Series, reportSeries, sample }
+
+func ticks(n: int): int
+  let result = 0
+
+  n.times do |i|
+    result += quotient((i.ms + 2.ms) * 3 - 1.ms, 1.ms)
+  end
+
+  return result
+end
+
+func round(n: int): int
+  let result = 0
+
+  n.times do |i|
+    const cents = decimal.divide(i * 0.01, 8.0, places: 2, rounding: "halfEven")
+
+    result += quotient(cents, 0.01)
+  end
+
+  return result
+end
+
+func nearLimit(n: int): int
+  let result = 0
+
+  n.times do |i|
+    const value = 9_223_372_036_854_775_807 - i
+    const half = value.s / 2
+
+    if half + half === value.s
+      result += 1
+    end
+  end
+
+  return result
+end
+
+func remainders(n: int): int
+  let result = 0
+
+  n.times do |i|
+    result += quotient(i.ms % 7.ms, 1.ms)
+  end
+
+  return result
+end
+
+func measure(n: int): Series[]
+  const a = { || ticks(n) }
+  const b = { || round(n) }
+  const c = { || nearLimit(n) }
+  const d = { || remainders(n) }
+
+  let time = Series(name: "ticks")
+  let price = Series(name: "round")
+  let wide = Series(name: "large")
+  let rem = Series(name: "remainders")
+
+  // For i in 0..<20_000 these totals are the sums of 3i + 5,
+  // round-to-even(i / 8), one per restored value and i modulo 7.
+  55.times do
+    sample(mut time, a, 600_070_000)
+    sample(mut price, b, 24_998_750)
+    sample(mut wide, c, n)
+    sample(mut rem, d, 59_997)
+  end
+
+  return [time, price, wide, rem]
+end
+
+reportSeries(args, 20_000, measure(blackBox(20_000)))

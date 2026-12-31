@@ -44,6 +44,58 @@ test "successive local calculations reuse slots only after the last read" do
   expect(localNumbers(input.with(parameters: ["x", "y", "number_0"]))).toEqual(nil)
 end
 
+test "cleanup on a later edge does not extend a number's last read" do
+  const make = call("bl_fraction", ["x", "1"], "a")
+  const read = call("bl_get", ["a", "0"], "value")
+  const choice = Instruction(op: "branch", args: ["value"], target: "left", otherwise: "right")
+  const left = Instruction(op: "label", args: [], target: "left")
+  const right = Instruction(op: "label", args: [], target: "right")
+  const drop = call("bl_drop", ["a"])
+  const finish = done("value")
+  const input = block([make, read, choice, left, drop, finish, right, drop, finish])
+
+  const output = input.with(
+    slots: [Slot(name: "number_0", words: 6)],
+    steps: [
+      call("bl_fraction_into", ["x", "1", "number_0"], "a"), read, choice, left, finish, right, finish
+    ]
+  )
+
+  expect(problem(input)).toEqual("")
+  expect(localNumbers(input)).toEqual(output)
+  expect(problem(output)).toEqual("")
+
+  for use of [
+    call("bl_get", ["a", "1"], "other"),
+    call("bl_keep", ["a"], "copy"),
+    call("bl_decimal_text", ["a"], "shown"),
+    Instruction(op: "store", args: ["y", "a"])
+  ]
+    expect(localNumbers(block([
+      make,
+      read,
+      choice,
+      left,
+      drop,
+      finish,
+      right,
+      use,
+      finish
+    ]))).toEqual(nil)
+  end
+
+  expect(localNumbers(block([
+    make,
+    read,
+    choice,
+    left,
+    drop,
+    finish,
+    right,
+    done("a")
+  ]))).toEqual(nil)
+end
+
 test "no allocation may move to the stack if a reference can leave this block" do
   const make = call("bl_fraction", ["x", "1"], "a")
 
@@ -112,6 +164,59 @@ test "a private temporary no longer occupies an error root but a dynamic owner k
   exposed.steps[5] = Instruction(op: "load", args: ["r"], result: "read")
 
   expect(localNumbers(exposed)).toEqual(nil)
+end
+
+test "a tagged local can release different owners after the last numerical use" do
+  const enter = call("bl_enter_protected", ["frame", "0", "0", "0", "roots", "1"])
+  const root = Instruction(op: "offset", args: ["roots", "0"], result: "r")
+  const tag = Instruction(op: "add", args: ["value", "1"], result: "address")
+  const register = Instruction(op: "store", args: ["r", "address"])
+  const make = call("bl_fraction", ["x", "1"], "a")
+  const save = Instruction(op: "store", args: ["value", "a"])
+  const other = save.with(args: ["value", "y"])
+  const read = call("bl_get", ["a", "0"], "part")
+  const branch = Instruction(op: "branch", args: ["part"], target: "replace", otherwise: "finish")
+  const replace = Instruction(op: "label", args: [], target: "replace")
+  const release = call("bl_drop", ["a"])
+  const jump = Instruction(op: "jump", args: [], target: "finish")
+  const finish = Instruction(op: "label", args: [], target: "finish")
+  const load = Instruction(op: "load", args: ["value"], result: "owner")
+  const drop = call("bl_drop", ["owner"])
+  const exit = done("part")
+
+  const slots = [
+    Slot(name: "frame", words: 6),
+    Slot(name: "roots", words: 1),
+    Slot(name: "value", words: 1)
+  ]
+
+  const steps = [
+    enter, root, tag, register, make, save, read, branch, replace, release, other, jump, finish, load, drop, exit
+  ]
+
+  const input = block(steps).with(slots)
+  const local = call("bl_fraction_into", ["x", "1", "number_0"], "a")
+  const clear = save.with(args: ["value", "0"])
+
+  const output = block([
+    enter, root, tag, register, local, clear, read, branch, replace, other, jump, finish, load, drop, exit
+  ]).with(slots: [slots[0], slots[1], slots[2], Slot(name: "number_0", words: 6)])
+
+  expect(problem(input)).toEqual("")
+  expect(localNumbers(input)).toEqual(output)
+  expect(problem(output)).toEqual("")
+
+  let later = input
+
+  later.steps[14] = call("bl_compare", ["owner", "y"], "order")
+
+  expect(problem(later)).toEqual("")
+  expect(localNumbers(later)).toEqual(nil)
+
+  later.steps[14] = drop
+  later.steps[15] = done("address")
+
+  expect(localNumbers(later)).toEqual(nil)
 end
 
 test "four simultaneous results bound the extra stack space even in a long function" do
