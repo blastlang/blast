@@ -277,6 +277,72 @@ test "private return paths write a payload for both presence and absence" do
   ])
 end
 
+func relay(name: text, source: text): Routine
+  return routine(name, ["input"]).with(steps: [
+    call(source, ["input"], "item"), finish("item")
+  ])
+end
+
+test "a private return can use a nested target discovered later" do
+  const root = producer()
+  const middle = relay("blast_f2", "blast_f3")
+
+  const outer = routine("blast_f1", ["input"]).with(steps: [
+    call("blast_f2", ["input"], "item"),
+    Instruction(op: "branch", args: ["item"], target: "present", otherwise: "absent"),
+    Instruction(op: "label", args: [], target: "present"),
+    call("bl_get", ["item", "0"], "payload"),
+    call("bl_drop", ["item"]),
+    call("bl_new", ["0", "1"], "result"),
+    call("bl_put", ["result", "0", "payload"]),
+    finish("result"),
+    Instruction(op: "label", args: [], target: "absent"),
+    finish("0")
+  ])
+
+  for order of [[outer, middle, root], [root, middle, outer]]
+    let functions = order
+
+    const plans = optionalReturns(mut functions, [])
+    const entry = plans.entries[outer.name]
+
+    expect(functions.length).toEqual(6)
+    expect(functions.take(3)).toEqual(order)
+    expect(entry.words).toEqual(1)
+    expect(entry.present).toEqual(false)
+
+    if const copy = functions.find { |fn| fn.name === entry.name }
+      const targets = copy.steps.filterMap { |step| step.op === "call" ? step.target : nil }
+
+      expect(targets).toEqual(["optional_blast_f2"])
+    else
+      throw "Missing private entry"
+    end
+  end
+end
+
+test "long paths settle without making copies for unresolved cycles" do
+  let functions = [relay("blast_f1", "blast_f2"), relay("blast_f2", "blast_f1"), producer()]
+  let source = "blast_f3"
+
+  for i of 4..35
+    const name = "blast_f" + text(i)
+
+    mut functions.push(relay(name, source))
+
+    source = name
+  end
+
+  const plans = optionalReturns(mut functions, [])
+
+  expect(functions.length).toEqual(68)
+  expect(plans.entries.length).toEqual(33)
+  expect(plans.entries.has?("blast_f1")).toEqual(false)
+  expect(plans.entries.has?("blast_f2")).toEqual(false)
+  expect(plans.entries[source].present).toEqual(false)
+  expect(plans.entries[source].words).toEqual(1)
+end
+
 test "a caller snapshots two payloads and leaves a third call managed" do
   const targets = Plans(entries: ["blast_f3": Entry(name: "optional_blast_f3", words: 1)])
   const first = call("blast_f3", ["number"], "first")

@@ -163,7 +163,9 @@ When every path needs only presence and known fields, a local stores those parts
 
 For a [direct call](../compiler/src/ir/optional_returns.blast), the compiler can generate a second entry point when all nonempty returns have the same width and each result stays private. The caller reserves one area in its frame for the widest such call. The callee writes every field on each normal exit and returns the presence flag. An absent result writes zeroes. The caller reads the payload before another call can reuse the area. A thrown error skips the read.
 
-The search considers functions of at most 192 instructions over four rounds. A wrapper that immediately returns a call can pass the final destination straight through. Indirect calls and escaping results keep the ordinary entry point. Reachability removes unused copies. The [optional tests](../tests/compiler/scalars.blast) and [record tests](../tests/compiler/projections.blast) exercise both forms of the same function.
+The search considers functions of at most 192 instructions. A new entry schedules its direct callers for another look. Each function publishes at most one entry, so a cycle cannot keep the search alive. If a caller already had a private return, one final pass through its body can use the new targets without changing its width or presence guarantee. This lets a [lazy sequence](../tests/compiler/sequences.blast) filter and then map scalar values without allocating a step for each item.
+
+A wrapper that immediately returns a call can pass the final destination straight through. Indirect calls and escaping results keep the ordinary entry point. Reachability removes unused copies. The [optional tests](../tests/compiler/scalars.blast) and [record tests](../tests/compiler/projections.blast) exercise both forms of the same function.
 
 ### Updating a local record
 

@@ -1,5 +1,5 @@
 import "std:bytes" { fromText }
-import "std:perf" { bufferCopies, liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 import "std:sequence" { Entry, Source, Step }
 
 type Counter
@@ -239,4 +239,33 @@ test "failure releases captures and cannot start a negative window" do
   expect(invalid(1)).toEqual("BLAST_RANGE")
   expect(liveObjects()).toEqual(objects)
   expect(managedBytes()).toEqual(bytes)
+end
+
+func seriesSum(size: int, reverse: bool): int
+  const values = (0..<size).lazy
+
+  if reverse
+    return values.map { |v| v * 3 }.select { |v| v.odd? }.sum
+  end
+
+  return values.select { |v| v.odd? }.map { |v| v * 3 }.sum
+end
+
+test "scalar step storage stays bounded across both callback orders" do
+  for reverse of [false, true]
+    const objects = liveObjects()
+    const bytes = managedBytes()
+    const before = heapAllocs()
+    const first = seriesSum(64, reverse)
+    const small = heapAllocs() - before
+    const start = heapAllocs()
+    const last = seriesSum(8192, reverse)
+    const large = heapAllocs() - start
+
+    expect(first).toEqual(3072)
+    expect(last).toEqual(50331648)
+    expect(large).toEqual(small)
+    expect(liveObjects()).toEqual(objects)
+    expect(managedBytes()).toEqual(bytes)
+  end
 end
