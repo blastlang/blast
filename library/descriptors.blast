@@ -1,6 +1,8 @@
+import "std:bits" { bitOr }
 import "std:internal" {
   callerFailure, read32, scratchWords, writeWord, literalData, searchOctet,
-  errorAddress, openDescriptor, readDescriptor, readAt, writeDescriptor, writeParts
+  errorAddress, readDescriptor, readAt, writeDescriptor, writeParts, openFile,
+  targetWord
 }
 
 import "./slots" { bl_data, bl_len }
@@ -13,14 +15,42 @@ export func bl_errno(): int
   return read32(errorAddress(), 0)
 end
 
-export func bl_open_path(path: int, output: int): int
+export func bl_filename(path: int): int
   const name = bl_data(path)
 
-  if searchOctet(name, 0, bl_len(path)) !== 0
-    return -1
-  end
+  return searchOctet(name, 0, bl_len(path)) === 0 ? name : 0
+end
 
-  return openDescriptor(name, output)
+export func bl_path_text(path: int, error: int): int
+  const name = bl_filename(path)
+
+  return name === 0 ? callerFailure(error) : name
+end
+
+export func bl_try_open(name: int, flags: int, mode: int): int
+  const closeOnExec = targetWord(16777216, 524288, 524288)
+  const options = bitOr(flags, closeOnExec)
+
+  while true
+    const fd = openFile(name, options, mode)
+
+    if fd >= 0 || bl_errno() !== interrupted
+      return fd
+    end
+  end
+end
+
+export func bl_open_descriptor(name: int, output: int): int
+  // Create exclusively with owner read and write permissions.
+  const flags = output === 0 ? 0 : targetWord(2561, 193, 193)
+
+  return bl_try_open(name, flags, 384)
+end
+
+export func bl_open_path(path: int, output: int): int
+  const name = bl_filename(path)
+
+  return name === 0 ? -1 : bl_open_descriptor(name, output)
 end
 
 export func bl_checked_open(path: int, output: int): int

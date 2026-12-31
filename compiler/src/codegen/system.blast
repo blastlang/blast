@@ -2,17 +2,39 @@ import "std:io" { fail }
 
 // errno belongs to the calling thread. Resolve its accessor for the
 // selected target, including when the compiler runs on a different OS.
-export func systemSymbol(name: text, darwin: bool): text
+export func systemSymbol(name: text, darwin: bool, arm: bool): text
   if name === "bl_errno_address"
     return darwin ? "__error" : "__errno_location"
+  else if name === "bl_system_sha256"
+    return darwin ? "CC_SHA256" : "SHA256"
+  else if darwin && name === "realpath"
+    return "realpath$DARWIN_EXTSN"
+  else if darwin && !arm &&
+    (name === "lstat" || name === "fstat" || name === "opendir" || name === "readdir")
+    return name + "$INODE64"
   end
 
   return name
 end
 
+// C int results leave the high half of the register unspecified.
+// Sign extend once at the call, before testing a result against zero.
+export func returnsInt?(name: text)
+  return match name
+    "memcmp", "open", "close", "fstat", "lstat", "mkdir", "closedir",
+      "mkstemp", "fchmod", "flock", "fsync", "link", "rename", "unlink" => true
+
+    _ => false
+  end
+end
+
 export func systemCall?(name: text)
   return match name
-    "bl_errno_address", "strlen", "getenv", "read", "pread", "write", "writev", "lseek", "close" => true
+    "bl_errno_address", "strlen", "getenv", "read", "pread", "write", "writev", "lseek", "close",
+      "bl_target_word", "bl_system_sha256", "open", "fstat", "lstat", "realpath", "mkdir",
+      "opendir", "readdir", "closedir", "mkstemp", "fchmod", "flock", "fsync", "link", "rename",
+      "unlink" => true
+
     _ => false
   end
 end
@@ -30,8 +52,38 @@ export func portableSystemCall(name: text, inputs: text[]): text
     return `(W)strlen((const char *)(intptr_t)${first})`
   else if name === "getenv"
     return `(W)(intptr_t)getenv((const char *)(intptr_t)${first})`
-  else if name === "close"
-    return `close((int)${first})`
+  else if name === "bl_target_word"
+    return `BLAST_TARGET_WORD(${first}, ${inputs[1]}, ${inputs[2]})`
+  else if name === "bl_system_sha256"
+    return `(W)(intptr_t)BLAST_SHA256((const unsigned char *)(intptr_t)${first}, ${inputs[1]}, (unsigned char *)(intptr_t)${inputs[2]})`
+  else if name === "close" || name === "fsync"
+    return `${name}((int)${first})`
+  else if name === "open"
+    return `open((const char *)(intptr_t)${first}, (int)${inputs[1]}, (int)${inputs[2]})`
+  else if name === "fstat"
+    return `fstat((int)${first}, (struct stat *)(intptr_t)${inputs[1]})`
+  else if name === "lstat"
+    return `lstat((const char *)(intptr_t)${first}, (struct stat *)(intptr_t)${inputs[1]})`
+  else if name === "realpath"
+    return `(W)(intptr_t)realpath((const char *)(intptr_t)${first}, (char *)(intptr_t)${inputs[1]})`
+  else if name === "mkdir"
+    return `mkdir((const char *)(intptr_t)${first}, (mode_t)${inputs[1]})`
+  else if name === "opendir"
+    return `(W)(intptr_t)opendir((const char *)(intptr_t)${first})`
+  else if name === "readdir"
+    return `(W)(intptr_t)readdir((DIR *)(intptr_t)${first})`
+  else if name === "closedir"
+    return `closedir((DIR *)(intptr_t)${first})`
+  else if name === "mkstemp"
+    return `mkstemp((char *)(intptr_t)${first})`
+  else if name === "fchmod"
+    return `fchmod((int)${first}, (mode_t)${inputs[1]})`
+  else if name === "flock"
+    return `flock((int)${first}, (int)${inputs[1]})`
+  else if name === "link" || name === "rename"
+    return `${name}((const char *)(intptr_t)${first}, (const char *)(intptr_t)${inputs[1]})`
+  else if name === "unlink"
+    return `unlink((const char *)(intptr_t)${first})`
   else if name === "lseek"
     return `lseek((int)${first}, (off_t)${inputs[1]}, (int)${inputs[2]})`
   else if name === "writev"

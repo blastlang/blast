@@ -21,8 +21,10 @@ for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?' 'platformMath?'; do
   done
 done
 ./blast test --mutate --json compiler/src/codegen/system_tests.blast > "$work/system.json"
-for value in true false; do
-  grep -Fq '"name":"systemCall?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/system.json"
+for name in 'systemCall?' 'returnsInt?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/system.json"
+  done
 done
 printf '%s\n' 'IR control flow, runtime entries, system calls, inlining, loop constants and register allocation passed assertion-based mutation checks.'
 ./blast test compiler/src/codegen/windows_tests.blast

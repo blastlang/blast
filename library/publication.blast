@@ -1,0 +1,260 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  callerFailure, allocationFailure, allocateBytes, freeBytes, copyBytes, compareBytes,
+  wordSum, wordDifference, nextWord, previousWord, readWord, readOctet, writeOctet,
+  literalData, scratchWords, stringSize, targetWord, temporaryFile, setPermissions,
+  inspectPath, inspectFile, lockFile, syncFile, linkFile, moveFile, removeFile, closeDescriptor
+}
+
+import "./descriptors" { bl_errno, bl_path_text, bl_read_chunk, bl_try_open }
+import "./paths" { bl_open_snapshot }
+import "./metadata" { bl_file_mode, bl_file_size, bl_file_device, regularFile, typeMask }
+import "./slots" { bl_len, bl_data }
+import "./output" { bl_send }
+
+const interrupted = 4
+const exists = 17
+const missing = 2
+
+export func bl_sync_file(fd: int): int
+  while true
+    const result = syncFile(fd)
+
+    if result === 0 || bl_errno() !== interrupted
+      return result
+    end
+  end
+end
+
+// A first writer claims a name by linking the temporary file. A
+// regular file already there means another writer won the race.
+export func bl_finish_publish(temp: int, name: int, create: int): int
+  if create === 0
+    return moveFile(temp, name) === 0 ? 1 : -1
+  end
+
+  if linkFile(temp, name) === 0
+    return 1
+  end
+
+  if bl_errno() === exists
+    const info = scratchWords(18)
+
+    if inspectPath(name, info) === 0 && bitAnd(bl_file_mode(info), typeMask) === regularFile
+      return 0
+    end
+  end
+
+  return -1
+end
+
+// Keep the temporary file in the same directory. No reader can see
+// the new contents under the final name until the complete write,
+// permissions, sync and close have all succeeded.
+export func bl_publish_file(name: int, contents: int, permissions: int, create: int): int
+  const n = stringSize(name)
+  const temp = allocateBytes(wordSum(n, 8))
+
+  if temp === 0
+    return allocationFailure()
+  end
+
+  copyBytes(temp, name, n)
+  copyBytes(wordSum(temp, n), literalData(".XXXXXX"), 8)
+
+  const fd = temporaryFile(temp)
+
+  let result = -1
+
+  if fd >= 0
+    const complete = bl_send(fd, contents, 0) !== 0 &&
+      (permissions < 0 || setPermissions(fd, permissions) === 0) && bl_sync_file(fd) === 0
+
+    if closeDescriptor(fd) === 0 && complete
+      result = bl_finish_publish(temp, name, create)
+    end
+
+    if create !== 0 || result !== 1
+      removeFile(temp)
+    end
+  end
+
+  freeBytes(temp)
+
+  return result
+end
+
+export func bl_replace_file(path: int, contents: int, preserve: int): int
+  const name = bl_path_text(path, 7)
+
+  let permissions = -1
+
+  if preserve !== 0
+    const info = scratchWords(18)
+
+    if inspectPath(name, info) !== 0 || bitAnd(bl_file_mode(info), typeMask) !== regularFile
+      return callerFailure(8)
+    end
+
+    permissions = bitAnd(bl_file_mode(info), 511)
+  end
+
+  return bl_publish_file(name, contents, permissions, 0) < 0 ? callerFailure(8) : 0
+end
+
+export func rt_replaceTextFile(path: int, contents: int): int
+  return bl_replace_file(path, contents, 0)
+end
+
+export func rt_rewriteTextFile(path: int, contents: int): int
+  return bl_replace_file(path, contents, 1)
+end
+
+export func bl_compare_file(fd: int, expected: int): int
+  const n = bl_len(expected)
+  const local = scratchWords(128)
+  const data = n <= 1024 ? local : allocateBytes(8192)
+
+  if data === 0
+    return allocationFailure()
+  end
+
+  let pos = 0
+  let result = 1
+
+  while pos < n
+    const left = wordDifference(n, pos)
+    const got = bl_read_chunk(fd, data, left < 8192 ? left : 8192, -1)
+
+    if got <= 0 || compareBytes(data, wordSum(bl_data(expected), pos), got) !== 0
+      result = got < 0 ? -1 : 0
+
+      break
+    end
+
+    pos = wordSum(pos, got)
+  end
+
+  if data !== local
+    freeBytes(data)
+  end
+
+  return result
+end
+
+// Lock the file we observed, then inspect the name again. A writer
+// ahead of us may have replaced the inode while we waited for its lock.
+export func bl_commit_snapshot(fd: int, name: int, expected: int, contents: int): int
+  const opened = scratchWords(18)
+  const current = scratchWords(18)
+
+  if inspectFile(fd, opened) !== 0 || bitAnd(bl_file_mode(opened), typeMask) !== regularFile
+    return -1
+  end
+
+  while lockFile(fd, 2) !== 0
+    if bl_errno() !== interrupted
+      return -1
+    end
+  end
+
+  if inspectPath(name, current) !== 0
+    return bl_errno() === missing ? 0 : -1
+  end
+
+  const mode = bl_file_mode(current)
+
+  if bitAnd(mode, typeMask) !== regularFile
+    return -1
+  end
+
+  // st_ino is the second word on all supported hosts.
+  if bl_file_device(opened) !== bl_file_device(current) || readWord(opened, 1) !== readWord(current, 1) ||
+    bl_file_size(current) !== bl_len(expected)
+    return 0
+  end
+
+  const same = bl_compare_file(fd, expected)
+
+  if same !== 1
+    return same
+  end
+
+  if bl_len(expected) === bl_len(contents) &&
+    compareBytes(bl_data(expected), bl_data(contents), bl_len(expected)) === 0
+    return 1
+  end
+
+  return bl_publish_file(name, contents, bitAnd(mode, 511), 0)
+end
+
+export func rt_commitText(path: int, expected: int, contents: int): int
+  const name = bl_path_text(path, 8)
+
+  let result = 0
+
+  if expected === 0
+    result = bl_publish_file(name, contents, -1, 1)
+  else
+    const fd = bl_open_snapshot(name, 1)
+
+    if fd < 0
+      return 0
+    end
+
+    result = bl_commit_snapshot(fd, name, expected, contents)
+
+    closeDescriptor(fd)
+  end
+
+  return result < 0 ? callerFailure(8) : result
+end
+
+export func bl_sync_parent(path: int): int
+  const name = bl_data(path)
+  const directory = targetWord(1048576, 16384, 65536)
+
+  let at = bl_len(path)
+
+  while at > 0 && readOctet(name, previousWord(at)) !== 47
+    at = previousWord(at)
+  end
+
+  let fd = -1
+
+  if at === 0
+    fd = bl_try_open(literalData("."), directory, 0)
+  else
+    const n = at === 1 ? 1 : previousWord(at)
+    const parent = allocateBytes(nextWord(n))
+
+    if parent === 0
+      return allocationFailure()
+    end
+
+    copyBytes(parent, name, n)
+    writeOctet(parent, n, 0)
+
+    fd = bl_try_open(parent, directory, 0)
+
+    freeBytes(parent)
+  end
+
+  if fd < 0
+    return -1
+  end
+
+  const result = bl_sync_file(fd)
+
+  return closeDescriptor(fd) === 0 ? result : -1
+end
+
+// The data file is already visible. A later directory sync failure
+// leaves durability uncertain and must be distinguishable from a conflict.
+export func bl_database_commit(path: int, expected: int, contents: int): int
+  if rt_commitText(path, expected, contents) === 0
+    return 0
+  end
+
+  return bl_sync_parent(path) === 0 ? 1 : callerFailure(48)
+end

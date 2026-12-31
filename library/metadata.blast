@@ -1,0 +1,30 @@
+import "std:bits" { bitAnd }
+import "std:internal" { read32, readWord, targetWord, scratchWords, inspectFile }
+
+export const regularFile = 32768
+export const typeMask = 61440
+
+// Native layout choices are in Darwin, Linux Arm64, Linux x86-64 order.
+// Eighteen aligned words fit all three stat records. Darwin puts a
+// two-byte mode before the link count and has a four-byte device number.
+export func bl_file_mode(info: int): int
+  return bitAnd(read32(info, targetWord(4, 16, 24)), 65535)
+end
+
+export func bl_file_size(info: int): int
+  return readWord(info, targetWord(12, 6, 6))
+end
+
+export func bl_file_device(info: int): int
+  return bitAnd(readWord(info, 0), targetWord(4294967295, -1, -1))
+end
+
+export func bl_regular_size(fd: int): int
+  const info = scratchWords(18)
+
+  if inspectFile(fd, info) !== 0 || bitAnd(bl_file_mode(info), typeMask) !== regularFile
+    return -1
+  end
+
+  return bl_file_size(info)
+end

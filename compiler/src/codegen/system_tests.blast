@@ -1,19 +1,45 @@
-import "./system" { systemSymbol, systemCall?, portableSystemCall }
+import "./system" { systemSymbol, systemCall?, portableSystemCall, returnsInt? }
 
 test "thread error access follows the target" do
-  expect(systemSymbol("bl_errno_address", true)).toEqual("__error")
-  expect(systemSymbol("bl_errno_address", false)).toEqual("__errno_location")
+  expect(systemSymbol("bl_errno_address", true, true)).toEqual("__error")
+  expect(systemSymbol("bl_errno_address", false, false)).toEqual("__errno_location")
   expect(portableSystemCall("bl_errno_address", [])).toEqual("(W)(intptr_t)&errno")
 
   for name of ["read", "pread", "write", "writev", "close", "lseek", "strlen", "getenv"]
     expect(systemCall?(name)).toEqual(true)
-    expect(systemSymbol(name, true)).toEqual(name)
-    expect(systemSymbol(name, false)).toEqual(name)
+    expect(systemSymbol(name, true, true)).toEqual(name)
+    expect(systemSymbol(name, false, false)).toEqual(name)
   end
 
-  for name of ["readBytes", "rt_readStdin", "bl_read_chunk", "rt_write", "bl_errno", "readdir"]
+  for name of ["readBytes", "rt_readStdin", "bl_read_chunk", "rt_write", "bl_errno", "readdir_r"]
     expect(systemCall?(name)).toEqual(false)
   end
+end
+
+test "platform entry points and narrow results follow the target ABI" do
+  for name of ["open", "close", "fstat", "lstat", "mkdir", "closedir", "mkstemp",
+    "fchmod", "flock", "fsync", "link", "rename", "unlink"]
+    expect(returnsInt?(name)).toEqual(true)
+    expect(systemCall?(name)).toEqual(true)
+  end
+
+  expect(returnsInt?("memcmp")).toEqual(true)
+
+  for name of ["read", "pread", "readdir", "opendir", "lseek", "bl_system_sha256", "bl_target_word"]
+    expect(returnsInt?(name)).toEqual(false)
+    expect(systemCall?(name)).toEqual(true)
+  end
+
+  for name of ["lstat", "fstat", "opendir", "readdir"]
+    expect(systemSymbol(name, true, true)).toEqual(name)
+    expect(systemSymbol(name, true, false)).toEqual(name + "$INODE64")
+    expect(systemSymbol(name, false, true)).toEqual(name)
+    expect(systemSymbol(name, false, false)).toEqual(name)
+  end
+
+  expect(systemSymbol("realpath", true, false)).toEqual("realpath$DARWIN_EXTSN")
+  expect(systemSymbol("realpath", true, true)).toEqual("realpath$DARWIN_EXTSN")
+  expect(systemSymbol("realpath", false, false)).toEqual("realpath")
 end
 
 test "positioned reads pass the full offset and ordinary reads pass no offset" do

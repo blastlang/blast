@@ -1,41 +1,4 @@
-// The file readers in Blast select the parts they need. Native code is
-// limited to bounded I/O, compression and checksums.
 #include <zlib.h>
-
-Word bl_document_bytes(SITE, Word path) {
-  const char *name = path_text(HERE, path, 7);
-  struct stat st;
-  int fd;
-
-  do {
-    fd = open(name, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  } while (fd < 0 && errno == EINTR);
-
-  if (fd < 0) FAIL(7);
-  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || (UWord)st.st_size > 128u * 1024 * 1024) {
-    close(fd);
-    FAIL(35);
-  }
-
-  Word out = bl_new(-2, st.st_size);
-  Word length = 0;
-
-  while (length < st.st_size) {
-    ssize_t n = read(fd, TEXT(out) + length, (size_t)(st.st_size - length));
-
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
-    length += n;
-  }
-
-  close(fd);
-  if (length != st.st_size) {
-    bl_drop(out);
-    FAIL(7);
-  }
-
-  return out;
-}
 
 Word bl_inflate_zip(SITE, Word data, Word at, Word length, Word expected) {
   if ((UWord)at > (UWord)bl_len(data) || (UWord)length > (UWord)(bl_len(data) - at) ||

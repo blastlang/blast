@@ -159,7 +159,7 @@ static void local_write(SITE, int fd, const char *data, Word size, Word until) {
   for (Word at = 0; at < size;) {
     local_ready(HERE, fd, POLLOUT, until);
 
-    ssize_t n = send(fd, data + at, chunk(size - at), flags);
+    ssize_t n = send(fd, data + at, (size_t)(size - at > 1073741824 ? 1073741824 : size - at), flags);
 
     if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
     if (n <= 0) FAIL(40);

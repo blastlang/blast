@@ -7,9 +7,9 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/platform" { platformMath? }
-import "./system" { systemSymbol }
 import "../ir/relations" { wordTest? }
 import "../ir/verify" { immediate }
+import "./system" { systemSymbol, returnsInt? }
 import "./allocation" {
   intrinsic,
   fuses,
@@ -650,6 +650,13 @@ func inlineCall(mut m: Machine, step: Instruction, dst: int)
 end
 
 func call(mut m: Machine, step: Instruction)
+  if step.target === "bl_target_word"
+    loadInto(mut m, step.args[m.image.target.darwin ? 0 : 1], 0)
+    save(mut m, step.result, 0)
+
+    return
+  end
+
   for (let i = 8; i < step.args.length; i += 1)
     const src = read(mut m, step.args[i], 8)
 
@@ -695,7 +702,11 @@ func call(mut m: Machine, step: Instruction)
       line(mut m, "blr x16")
     end
   else
-    const name = systemSymbol(step.target, m.image.target.darwin)
+    const name = systemSymbol(step.target, m.image.target.darwin, true)
+
+    if step.target === "open" && m.image.target.darwin
+      memory(mut m, false, 2, 31, 0)
+    end
 
     reference(mut m, "call", name)
     emit(mut m, 0x94000000)
@@ -710,6 +721,12 @@ func call(mut m: Machine, step: Instruction)
 
     if m.listing
       line(mut m, "fmov x0, d0")
+    end
+  else if returnsInt?(step.target)
+    emit(mut m, 0x93407c00)
+
+    if m.listing
+      line(mut m, "sxtw x0, w0")
     end
   end
 

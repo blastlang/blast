@@ -44,7 +44,6 @@ extern Word bl_source(void);
 extern Word bl_data(Word);
 extern Word bl_len(Word);
 extern Word bl_put(Word, Word, Word);
-extern Word bl_push(SITE, Word, Word);
 
 // Implemented in library/storage.blast.
 extern Word bl_reserve(Word, Word);
@@ -62,9 +61,8 @@ extern Word bl_send(Word, Word, Word);
 // Implemented in library/validation.blast.
 extern Word bl_valid_utf8(Word, Word);
 
-// Implemented in library/descriptors.blast and library/input.blast.
+// Implemented in library/descriptors.blast.
 extern Word bl_checked_open(SITE, Word, Word);
-extern Word bl_input(SITE, Word, Word, Word);
 
 // Implemented in library/cancellation.blast.
 extern Word rt_monotonicNanos(SITE);
@@ -76,7 +74,6 @@ extern Word bl_diagnostic(SITE, Word, Word, Word);
 
 // Implemented in library/core.blast.
 extern Word bl_worker_count(SITE, Word, Word);
-extern Word bl_kind(SITE, Word);
 
 // Implemented in library/groups.blast.
 extern Word bl_run_lane(Word, Word);
@@ -96,7 +93,6 @@ static inline Buffer *buffer(Word value) {
 }
 
 #include "control.h"
-#include "files.h"
 #include "terminal.h"
 #include "threads.h"
 #include "streams.h"

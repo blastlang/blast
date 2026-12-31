@@ -63,6 +63,29 @@ true
 "ok"' big large
 
 mkdir invalid
+mkdir names
+printf old > names/.file
+touch names/..x names/.x names/other
+expect_output 'directory
+directory
+missing
+["..x",".file",".x","other"]' paths names
+chmod 604 names/.file
+expect_output 'false
+true
+"saved"' rewrite names/.file
+test "$(LC_ALL=C ls -ld names/.file | cut -c1-10)" = '-rw----r--'
+printf saved | cmp - names/.file
+ln -s .file names/reference
+reject BLAST_IO rewrite names/reference
+reject BLAST_IO rewrite missing
+test ! -e missing
+test -L names/reference
+printf saved | cmp - names/.file
+expect_output 'directory
+directory
+missing
+["..x",".file",".x","other","reference"]' paths names
 reject BLAST_IO read invalid
 reject BLAST_IO increment missing/file 1
 ln -s counter link

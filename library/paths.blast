@@ -1,0 +1,195 @@
+import "std:bits" { bitAnd, bitOr }
+import "std:internal" {
+  callerFailure, newBuffer, releaseWord, readWord, readOctet, writeWord, clearBytes,
+  targetWord, wordSum, wordDifference, wordBelow, scratchWords, literalValue, freeBytes,
+  inspectPath, resolvePath, makeDirectory, openDirectory, readDirectory,
+  closeDirectory, stringSize, errorAddress, closeDescriptor
+}
+
+import "./buffers" { bl_from_memory }
+import "./descriptors" { bl_errno, bl_try_open, bl_path_text, bl_read_chunk }
+import "./input" { bl_input }
+import "./metadata" { bl_file_mode, bl_regular_size, regularFile, typeMask }
+import "./slots" { bl_push, bl_data }
+import "./validation" { bl_valid_utf8 }
+
+const missing = 2
+const notDirectory = 20
+
+export func rt_pathKind(path: int): int
+  const info = scratchWords(18)
+  const name = bl_path_text(path, 7)
+
+  if inspectPath(name, info) !== 0
+    const error = bl_errno()
+
+    return error === missing || error === notDirectory ? literalValue("missing") : callerFailure(7)
+  end
+
+  const kind = bitAnd(bl_file_mode(info), typeMask)
+
+  if kind === regularFile
+    return literalValue("file")
+  else if kind === 16384
+    return literalValue("directory")
+  else if kind === 40960
+    return literalValue("link")
+  end
+
+  return literalValue("other")
+end
+
+export func rt_canonicalPath(path: int): int
+  const name = resolvePath(bl_path_text(path, 7), 0)
+
+  if name === 0
+    return callerFailure(7)
+  end
+
+  const n = stringSize(name)
+  const result = bl_valid_utf8(name, n) ? bl_from_memory(name, n) : 0
+
+  freeBytes(name)
+
+  return result === 0 ? callerFailure(5) : result
+end
+
+export func rt_createDir(path: int): int
+  return makeDirectory(bl_path_text(path, 7), 448) === 0 ? 0 : callerFailure(8)
+end
+
+// Skip only the two navigation entries. Copy each name while the
+// directory stream still owns its storage, before the next read.
+export func bl_directory_entry(entry: int, offset: int): int
+  const name = wordSum(entry, offset)
+  const n = stringSize(name)
+
+  if n <= 2 && readOctet(name, 0) === 46 && (n === 1 || readOctet(name, 1) === 46)
+    return 0
+  end
+
+  return bl_valid_utf8(name, n) ? bl_from_memory(name, n) : -1
+end
+
+export func rt_listDir(path: int): int
+  const dir = openDirectory(bl_path_text(path, 7))
+
+  if dir === 0
+    return callerFailure(7)
+  end
+
+  const slot = scratchWords(1)
+  const offset = targetWord(21, 19, 19)
+
+  writeWord(slot, 0, newBuffer(1, 0))
+
+  let error = 0
+
+  while true
+    // A null result can mean either EOF or a read error.
+    clearBytes(errorAddress(), 4)
+
+    const entry = readDirectory(dir)
+
+    if entry === 0
+      error = bl_errno() === 0 ? 0 : 7
+
+      break
+    end
+
+    const name = bl_directory_entry(entry, offset)
+
+    if name < 0
+      error = 5
+
+      break
+    end
+
+    if name !== 0
+      bl_push(slot, name)
+      releaseWord(name)
+    end
+  end
+
+  if closeDirectory(dir) !== 0
+    error = 7
+  end
+
+  const result = readWord(slot, 0)
+
+  if error !== 0
+    releaseWord(result)
+
+    return callerFailure(error)
+  end
+
+  return result
+end
+
+// A snapshot must never follow the last link or block on a pipe.
+export func bl_open_snapshot(name: int, writing: int): int
+  const noFollow = targetWord(256, 32768, 131072)
+  const nonBlocking = targetWord(4, 2048, 2048)
+  const options = bitOr(noFollow, nonBlocking)
+  const fd = bl_try_open(name, writing === 0 ? options : bitOr(options, 2), 0)
+
+  if fd < 0 && bl_errno() !== missing
+    return callerFailure(writing === 0 ? 7 : 8)
+  end
+
+  return fd
+end
+
+export func rt_readTextIfPresent(path: int): int
+  const fd = bl_open_snapshot(bl_path_text(path, 7), 0)
+
+  if fd < 0
+    return 0
+  end
+
+  if bl_regular_size(fd) < 0
+    closeDescriptor(fd)
+
+    return callerFailure(7)
+  end
+
+  return bl_input(fd, 1, -1)
+end
+
+export func bl_document_bytes(path: int): int
+  const nonBlocking = targetWord(4, 2048, 2048)
+  const fd = bl_try_open(bl_path_text(path, 7), nonBlocking, 0)
+
+  if fd < 0
+    return callerFailure(7)
+  end
+
+  const n = bl_regular_size(fd)
+
+  if wordBelow(134217728, n)
+    closeDescriptor(fd)
+
+    return callerFailure(35)
+  end
+
+  const result = newBuffer(-2, n)
+
+  let pos = 0
+
+  while pos < n
+    const got = bl_read_chunk(fd, wordSum(bl_data(result), pos), wordDifference(n, pos), -1)
+
+    if got <= 0
+      closeDescriptor(fd)
+      releaseWord(result)
+
+      return callerFailure(7)
+    end
+
+    pos = wordSum(pos, got)
+  end
+
+  closeDescriptor(fd)
+
+  return result
+end

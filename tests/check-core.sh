@@ -128,7 +128,7 @@ done
 # A short write can stop in the middle of a scalar or leave just the
 # newline. Limit each write to three bytes in the private runtime.
 cp library/heap.blast library/sort.blast "$work/faults/library/"
-sed 's/writeChunk(fd, wordSum(data, at), n, line)/writeChunk(fd, wordSum(data, at), n > 3 ? 3 : n, n === 0 ? line : 0)/' \
+sed 's/bl_write_chunk(fd, wordSum(data, at), n, line)/bl_write_chunk(fd, wordSum(data, at), n > 3 ? 3 : n, n === 0 ? line : 0)/' \
   library/output.blast > "$work/faults/library/output.blast"
 if cmp -s library/output.blast "$work/faults/library/output.blast"; then
   printf '%s\n' 'The short write test did not change the output routine.' >&2

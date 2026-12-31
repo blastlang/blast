@@ -1,0 +1,37 @@
+import "std:bits" { bitAnd, shiftRight }
+import "std:internal" {
+  callerFailure, scratchWords, literalData, newBuffer, nextWord, wordSum, targetWord,
+  readOctet, writeOctet, digestBytes
+}
+
+import "./slots" { bl_data, bl_len }
+
+// CommonCrypto takes a 32-bit byte count. OpenSSL takes size_t.
+// The provider writes the digest into four stack words.
+export func rt_sha256(input: int): int
+  const digest = scratchWords(4)
+  const n = bl_len(input)
+  const limit = targetWord(4294967295, 9223372036854775807, 9223372036854775807)
+
+  if n > limit || digestBytes(bl_data(input), n, digest) === 0
+    return callerFailure(21)
+  end
+
+  const hex = literalData("0123456789abcdef")
+  const result = newBuffer(-1, 64)
+  const dest = bl_data(result)
+
+  let i = 0
+
+  while i < 32
+    const byte = readOctet(digest, i)
+    const at = wordSum(i, i)
+
+    writeOctet(dest, at, readOctet(hex, shiftRight(byte, 4)))
+    writeOctet(dest, nextWord(at), readOctet(hex, bitAnd(byte, 15)))
+
+    i = nextWord(i)
+  end
+
+  return result
+end

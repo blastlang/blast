@@ -6,8 +6,8 @@ import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
 import "../ir/platform" { platformMath? }
-import "./system" { systemSymbol }
 import "../ir/verify" { immediate }
+import "./system" { systemSymbol, returnsInt? }
 import "./allocation" {
   intrinsic,
   fuses,
@@ -665,6 +665,12 @@ func inlineCall(mut m: Machine, step: Instruction)
 end
 
 func call(mut m: Machine, step: Instruction)
+  if step.target === "bl_target_word"
+    loadInto(mut m, step.args[m.image.target.darwin ? 0 : 2], 0)
+
+    return
+  end
+
   const params = inputs()
 
   for (let i = params.length; i < step.args.length; i += 1)
@@ -712,9 +718,18 @@ func call(mut m: Machine, step: Instruction)
       line(mut m, "callq *%rax")
     end
   else
-    byte(mut m, 0xe8)
+    const name = systemSymbol(step.target, m.image.target.darwin, false)
 
-    const name = systemSymbol(step.target, m.image.target.darwin)
+    // No vector arguments are used in this variadic call.
+    if step.target === "open"
+      bytesOf(mut m, [0x31, 0xc0])
+
+      if m.listing
+        line(mut m, "xorl %eax, %eax")
+      end
+    end
+
+    byte(mut m, 0xe8)
 
     reference(mut m, "call", name)
     word(mut m.image.code, 0)
@@ -729,6 +744,12 @@ func call(mut m: Machine, step: Instruction)
 
     if m.listing
       line(mut m, "movq %xmm0, %rax")
+    end
+  else if returnsInt?(step.target)
+    bytesOf(mut m, [0x48, 0x98])
+
+    if m.listing
+      line(mut m, "cltq")
     end
   end
 end
