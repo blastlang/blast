@@ -2,6 +2,7 @@ import "std:math" { min, max }
 import "std:process" { envOr }
 import "std:text" { byteLength, byteAt }
 import "std:internal" {
+  makeThreadKey, deleteThreadKey,
   runtimeState, readWord, writeWord, wordAddress, wordProduct, nextWord,
   acquireWord, allocateCleared, freeBytes, targetWord, systemValue, lostSynchronization,
   initializeLock, destroyLock, takeLock, leaveLock, initializeCondition, destroyCondition,
@@ -9,6 +10,7 @@ import "std:internal" {
 }
 
 import "./groups" { bl_run_lane }
+import "./lanes" { keySlot, poolSlot, bl_attach_worker }
 import "./console" { bl_block_terminal }
 
 // Only the caller can start a group or grow the pool. A nested group
@@ -16,7 +18,6 @@ import "./console" { bl_block_terminal }
 const capacity = 64
 const limitSlot = 8
 const countSlot = 9
-const poolSlot = 10
 
 // Each slot has a mutex (up to 64 bytes) and condition (up to 48),
 // followed by the native handle, lane, borrowed group and stop flag.
@@ -27,6 +28,8 @@ const threadSlot = 14
 const laneSlot = 15
 const groupSlot = 16
 const stopSlot = 17
+const localSlot = 18
+const readySlot = 22
 
 export func bl_worker_count(available: int, size: int): int
   const configured = envOr("BLAST_THREADS", "auto")
@@ -140,9 +143,15 @@ end
 
 export func bl_serve_worker(worker: int): int
   const signal = wordAddress(worker, changed)
+  const ready = bl_attach_worker(wordAddress(worker, localSlot)) === 0 && bl_block_terminal(0) === 0
 
-  bl_sync(bl_block_terminal(0))
   bl_sync(takeLock(worker))
+  writeWord(worker, readySlot, ready ? 1 : -1)
+  bl_sync(signalCondition(signal))
+
+  if !ready
+    return bl_sync(leaveLock(worker))
+  end
 
   while true
     while readWord(worker, groupSlot) === 0 && readWord(worker, stopSlot) === 0
@@ -171,7 +180,29 @@ export func bl_start_worker(worker: int): int
     return 0
   end
 
+  writeWord(worker, readySlot, 0)
+
   if startHelper(wordAddress(worker, threadSlot), 0, helperEntry(), worker) !== 0
+    bl_destroy_pair(worker)
+
+    return 0
+  end
+
+  // A created thread can still fail to install its private state or
+  // signal mask. Wait for it to publish the setup result before lending
+  // it a caller frame. A failed helper owns no work and can be joined.
+  bl_sync(takeLock(worker))
+
+  while readWord(worker, readySlot) === 0
+    bl_sync(waitCondition(wordAddress(worker, changed), worker))
+  end
+
+  const ready = readWord(worker, readySlot)
+
+  bl_sync(leaveLock(worker))
+
+  if ready < 0
+    bl_sync(joinHelper(readWord(worker, threadSlot), 0))
     bl_destroy_pair(worker)
 
     return 0
@@ -200,6 +231,13 @@ export func bl_start_workers(count: int): int
     end
 
     if bl_init_pair(pool) === 0
+      freeBytes(pool)
+
+      return 0
+    end
+
+    if makeThreadKey(wordAddress(state, keySlot), 0) !== 0
+      bl_destroy_pair(pool)
       freeBytes(pool)
 
       return 0
@@ -307,6 +345,8 @@ export func bl_stop_workers(): int
   freeBytes(pool)
   writeWord(state, poolSlot, 0)
   writeWord(state, countSlot, 0)
+  bl_sync(deleteThreadKey(readWord(state, keySlot)))
+  writeWord(state, keySlot, 0)
 
   return 0
 end

@@ -610,7 +610,7 @@ Choose a new directory. The first command builds one optimized executable and ru
 
 ### Native measurements
 
-One run of the eight-seed sweep used an Apple M4 Max on macOS 27.2.1 arm64. Blast generated the machine code. Apple Clang 21 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. The [monotonic clock](../library/native/control.h) reported 42 ns resolution. The seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Each seed ran 16 times.
+One run of the eight-seed sweep used an Apple M4 Max on macOS 27.2.1 arm64. Blast generated the machine code. Apple Clang 21 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. The [monotonic clock](../library/clocks.blast) reported 42 ns resolution. The seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Each seed ran 16 times.
 
 | Measurement | Samples | Mean | p95 | Slowest | Below resolution |
 |---|---:|---:|---:|---:|---:|
@@ -625,7 +625,7 @@ Individual means include every zero. A zero indicates that the two clock reads w
 
 ### Earlier observations
 
-For the previous backend on macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/native/control.h), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
+For the previous backend on macOS arm64 with Apple Clang 21, `-O2` and the [Darwin monotonic clock](../library/clocks.blast), 16 runs of each seed produced the following observations. Seeds were 1, 17, 42, 8192, 12345, 87654321, 90000003 and 2147483646. Timings include all interruptions during the interval. Apple’s [nanosecond clock API](https://github.com/apple-oss-distributions/Libc/blob/main/gen/clock_gettime.c) avoids splitting and recombining seconds and nanoseconds. This machine often reports increments of 41 or 42 ns.
 
 Each row covers **1,048,576 individual calls** and as many controls. All four sets had a 42 ns classifier p99. The last two used the same executable digest. The requested limit only affects how a result is judged.
 
@@ -689,7 +689,7 @@ The [replay workload](../bench/replay.blast) updates velocity and position for 1
 
 Each process keeps all four warmups and 51 samples per input. The [report checker](../tests/oracles/replay.blast) verifies the dimensions and memory counters and [recomputes the statistics](../tests/oracles/series.blast). Times include coordination and the updates themselves. They exclude setup, validation and reporting. A zero clock reading could be below resolution.
 
-This comparison used one native program object and the same core library with three builds of the [runtime](../library/native/threads.h). The original started and joined helpers for every group. The first revision reused them and read the thread limit once. The current revision also keeps the bounds and stride local while running the callbacks.
+This comparison used one native program object and the same core library with three builds of the [worker pool](../library/workers.blast). The original started and joined helpers for every group. The first revision reused them and read the thread limit once. The third revision also kept the bounds and stride local while running the callbacks.
 
 The host was an Apple M4 Max, macOS 27.2.1 arm64, Apple Clang 21.0.0, `-std=c11 -O2 -fno-strict-aliasing`, reported clock resolution 42 ns. Linux emulation ran on the same host. Four processes per build ran in interleaved order, giving **204 measured batches per cell**. Every cell shows **mean / slowest**, in microseconds per batch of 32 updates. No measured samples were removed.
 

@@ -13,8 +13,9 @@ typedef struct Guard {
 static _Thread_local Guard *active_guard;
 static _Thread_local bool rendering;
 
-static Word protect(Callback run, Word frame, Word site, Word captures, Word out, Word input,
-                    Word *status) {
+Word bl_protect_item(SITE, Word captures, Word out, Word input, Word body, Word result) {
+  Callback run = (Callback)(intptr_t)body;
+  Word *status = PTR(result);
   Guard *previous = active_guard;
   Guard guard = {.boundary = frame, .error = 0};
 
@@ -31,8 +32,9 @@ static Word protect(Callback run, Word frame, Word site, Word captures, Word out
   return guard.error;
 }
 
-Word bl_attempt(SITE, Word body, Word captures, Word escape, Word error) {
-  return protect((Callback)(intptr_t)body, frame, site, captures, escape + 8, error, PTR(escape));
+Word bl_sync_failure(void) {
+  active_guard = NULL;
+  bl_error(0, 0, 25, 0);
 }
 
 static _Noreturn void fatal(Word error) {
@@ -74,7 +76,7 @@ _Noreturn Word bl_error(SITE, Word kind, Word message) {
 
   rendering = true;
   static const Word empty[] = {-1, 0, 0, -1, 0};
-  Word error = bl_capture_error(0, 0, frame, site, kind, message ? message : WORD(empty), item_index);
+  Word error = bl_capture_error(0, 0, frame, site, kind, message ? message : WORD(empty), bl_worker_index());
 
   // A failed assertion, missing test or attempted test exit cannot be caught.
   if (!active_guard || kind == 13 || kind == 14 || kind == 24) fatal(error);

@@ -63,7 +63,7 @@ extern Word bl_capture_error(SITE, Word, Word, Word, Word, Word);
 extern Word bl_diagnostic(SITE, Word, Word, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
-static _Thread_local Word item_index = -1;
+extern Word bl_worker_index(void);
 
 // Operating system resources use byte storage with a dedicated finalizer.
 enum { TLS_LAYOUT = -4, HTTP_LAYOUT = -5 };
@@ -77,7 +77,6 @@ static inline Buffer *buffer(Word value) {
 }
 
 #include "control.h"
-#include "threads.h"
 
 #ifdef BLAST_TLS
 #include "tls.h"

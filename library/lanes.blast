@@ -1,0 +1,86 @@
+import "std:internal" {
+  runtimeState, wordAddress, scratchWords, readWord, writeWord, nextWord,
+  getThreadData, setThreadData, callItem, protectItem, releaseWord
+}
+
+// Only the caller publishes or releases a pool, before starting any
+// helpers and after joining all of them. Until then a single thread
+// can address its state directly, without a thread-specific key.
+export const poolSlot = 10
+export const keySlot = 11
+export const mainSlot = 12
+
+export func bl_thread_state(): int
+  const state = runtimeState()
+
+  if readWord(state, poolSlot) !== 0
+    const local = getThreadData(readWord(state, keySlot))
+
+    if local !== 0
+      return local
+    end
+  end
+
+  return wordAddress(state, mainSlot)
+end
+
+export func bl_attach_worker(local: int): int
+  writeWord(local, 0, -1)
+
+  return setThreadData(readWord(runtimeState(), keySlot), local)
+end
+
+export func bl_worker_index(): int
+  return readWord(bl_thread_state(), 0)
+end
+
+export func bl_attempt(
+  frame: int, site: int, body: int, captures: int, escape: int, error: int
+): int
+  return protectItem(frame, site, captures, wordAddress(escape, 1), error, body, escape)
+end
+
+// Hold a single address for the entire interval. A nested interval
+// borrows this same word and restores it before the next outer item.
+// Guarded items finish independently. Only the earliest error escapes.
+export func bl_run_items(
+  frame: int,
+  site: int,
+  body: int,
+  captures: int,
+  data: int,
+  first: int,
+  stop: int,
+  guarded: int
+): int
+  const local = bl_thread_state()
+  const previous = readWord(local, 0)
+  const status = scratchWords(1)
+
+  let failure = 0
+  let i = first
+
+  while i < stop
+    writeWord(local, 0, i)
+
+    const out = data === 0 ? 0 : wordAddress(data, i)
+
+    if guarded !== 0
+      const error = protectItem(frame, site, captures, out, i, body, status)
+
+      if failure === 0
+        failure = error
+      else if error !== 0
+        releaseWord(error)
+      end
+    else
+      callItem(frame, site, captures, out, i, body)
+    end
+
+    i = nextWord(i)
+  end
+
+  writeWord(local, 0, previous)
+
+  return failure
+end
