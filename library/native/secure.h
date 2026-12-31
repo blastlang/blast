@@ -7,7 +7,7 @@ static void tls_flush(SITE, HTTPPeer *peer, Word until) {
 
     if (count <= 0) FAIL(40);
 
-    local_write(HERE, peer->fd, data, count, until);
+    bl_local_write(HERE, peer->fd, WORD(data), count, until);
     if (BIO_nread(peer->network, &data, count) != count) FAIL(40);
   }
 }
@@ -18,7 +18,7 @@ static void tls_fill(SITE, HTTPPeer *peer, Word until) {
 
   if (size <= 0) FAIL(40);
 
-  int count = (int)local_read(HERE, peer->fd, data, (size_t)size, until);
+  int count = (int)bl_local_read(HERE, peer->fd, WORD(data), (size_t)size, until);
 
   if (count <= 0 || BIO_nwrite(peer->network, &data, count) != count) FAIL(40);
 }

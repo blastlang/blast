@@ -217,21 +217,27 @@ module() {
   fi
   core_format=$format
   if [ "$format" = debug ]; then core_format=obj; fi
-  if [ ! -f "$dir/$library.$core_format" ]; then
-    (cd "$base"; "$compiler" --core "library/$library.blast" "$dir/$library" "$core_format" "$machine") > "$dir/$library.$core_format"
+  runtime="$dir/$library"
+  set --
+  if [ "$http" = yes ]; then
+    runtime="$runtime-http"
+    set -- "$@" --http
+  fi
+  if [ ! -f "$runtime.$core_format" ]; then
+    (cd "$base"; "$compiler" --core "library/$library.blast" "$runtime" "$core_format" "$machine" "$@") > "$runtime.$core_format"
   fi
   case "$format" in
     obj|debug)
-      core="$dir/$library.o"
+      core="$runtime.o"
       if [ ! -s "$core" ] || [ ! -s "$unit" ]; then tool_error 'Missing native object. Rebuild the compiler with blast bootstrap.'; fi ;;
-    asm) cat "$dir/$library.asm" "$dir/body" > "$dir/export" ;;
+    asm) cat "$runtime.asm" "$dir/body" > "$dir/export" ;;
     c)
       {
         if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
         if [ "$http" = yes ]; then printf '%s\n' '#define BLAST_HTTP 1'; fi
         if [ "$tls" = yes ]; then printf '%s\n' '#define BLAST_TLS 1'; fi
         printf '%s\n' '#include "runtime.c"'
-        cat "$dir/$library.c" "$dir/body"
+        cat "$runtime.c" "$dir/body"
       } > "$dir/export" ;;
   esac
 }

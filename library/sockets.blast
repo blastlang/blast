@@ -1,0 +1,217 @@
+import "std:bits" { bitAnd, bitOr }
+import "std:internal" {
+  scratchWords, targetWord, writeWord, writeOctet, readOctet, wordSum, wordDifference,
+  wordQuotient, wordProduct, nextWord, previousWord, wordFlag, wordBelow, callerFailure,
+  descriptorFlags, makeSocket, socketOption, bindAddress, listenSocket, socketAddress,
+  acceptSocket, waitSocket, receiveSocket, sendSocket, closeDescriptor
+}
+
+import "./cancellation" { rt_monotonicNanos }
+import "./descriptors" { bl_errno }
+
+const socketError = 40
+const timeout = 41
+const interrupted = 4
+const readable = 1
+const writable = 4
+const invalid = 32
+const setDescriptor = 2
+const closeOnExec = 1
+const readFlags = 3
+const writeFlags = 4
+
+export func bl_socket_option(fd: int, option: int): int
+  const enabled = scratchWords(1)
+
+  writeWord(enabled, 0, 1)
+
+  return socketOption(fd, targetWord(65535, 1, 1), option, enabled, 4)
+end
+
+export func bl_socket_client(fd: int): int
+  if descriptorFlags(fd, setDescriptor, closeOnExec) < 0
+    return -1
+  end
+
+  const flags = descriptorFlags(fd, readFlags, 0)
+  const nonblocking = targetWord(4, 2048, 2048)
+
+  if flags < 0 || descriptorFlags(fd, writeFlags, bitOr(flags, nonblocking)) < 0
+    return -1
+  end
+
+  const noSignal = targetWord(4130, 0, 0)
+
+  return noSignal === 0 ? 0 : bl_socket_option(fd, noSignal)
+end
+
+// The address is always 127.0.0.1. Darwin puts a length byte before
+// the family. The port and IPv4 address are in network byte order.
+export func bl_socket_address(local: int, port: int): int
+  writeWord(local, 0, targetWord(16, 2, 2))
+  writeWord(local, 1, 0)
+  writeOctet(local, 1, targetWord(2, 0, 0))
+  writeOctet(local, 2, wordQuotient(port, 256))
+  writeOctet(local, 3, bitAnd(port, 255))
+  writeOctet(local, 4, 127)
+  writeOctet(local, 7, 1)
+
+  return 0
+end
+
+export func bl_http_listen(port: int): int
+  if wordBelow(65535, port)
+    return callerFailure(socketError)
+  end
+
+  const fd = makeSocket(2, 1, 0)
+
+  if fd < 0
+    return callerFailure(socketError)
+  end
+
+  const local = scratchWords(2)
+  const reuseAddress = targetWord(4, 2, 2)
+
+  bl_socket_address(local, port)
+
+  if descriptorFlags(fd, setDescriptor, closeOnExec) < 0 ||
+    bl_socket_option(fd, reuseAddress) !== 0 ||
+    bindAddress(fd, local, 16) !== 0 ||
+    listenSocket(fd, 32) !== 0
+    closeDescriptor(fd)
+
+    return callerFailure(socketError)
+  end
+
+  return fd
+end
+
+export func bl_http_port(listener: int): int
+  const local = scratchWords(2)
+  const size = scratchWords(1)
+
+  writeWord(size, 0, 16)
+
+  if socketAddress(listener, local, size) !== 0
+    return callerFailure(socketError)
+  end
+
+  return wordSum(wordProduct(readOctet(local, 2), 256), readOctet(local, 3))
+end
+
+export func bl_accept_socket(listener: int): int
+  const aborted = targetWord(53, 103, 103)
+
+  while true
+    const fd = acceptSocket(listener, 0, 0)
+
+    if fd >= 0
+      if bl_socket_client(fd) < 0
+        closeDescriptor(fd)
+
+        return callerFailure(socketError)
+      end
+
+      return fd
+    end
+
+    const code = bl_errno()
+
+    if code !== interrupted && code !== aborted
+      return callerFailure(socketError)
+    end
+  end
+
+  return -1
+end
+
+export func bl_http_close(listener: int): int
+  closeDescriptor(listener)
+
+  return 0
+end
+
+// Partial transfers and interrupted waits share one absolute deadline.
+// Round a fractional millisecond up for poll, then check the clock again
+// before returning a descriptor to the caller.
+export func bl_socket_ready(fd: int, events: int, until: int): int
+  const entry = scratchWords(1)
+
+  writeWord(entry, 0, fd)
+  writeOctet(entry, 4, events)
+
+  while true
+    const now = rt_monotonicNanos()
+
+    if until <= now
+      return callerFailure(timeout)
+    end
+
+    const remaining = wordDifference(until, now)
+    const ms = nextWord(wordQuotient(previousWord(remaining), 1000000))
+    const status = waitSocket(entry, 1, ms > 2147483647 ? 2147483647 : ms)
+
+    if status < 0 && bl_errno() === interrupted
+      continue
+    end
+
+    if status < 0 || bitAnd(readOctet(entry, 6), invalid) !== 0
+      return callerFailure(socketError)
+    end
+
+    if status > 0
+      return rt_monotonicNanos() >= until ? callerFailure(timeout) : 0
+    end
+  end
+
+  return -1
+end
+
+export func bl_socket_retry(code: int): int
+  return wordFlag(code === interrupted || code === targetWord(35, 11, 11))
+end
+
+export func bl_local_read(fd: int, data: int, size: int, until: int): int
+  while true
+    bl_socket_ready(fd, readable, until)
+
+    const n = receiveSocket(fd, data, size, 0)
+
+    if n >= 0
+      return n
+    end
+
+    if bl_socket_retry(bl_errno()) === 0
+      return callerFailure(socketError)
+    end
+  end
+
+  return -1
+end
+
+export func bl_local_write(fd: int, data: int, size: int, until: int): int
+  const noSignal = targetWord(524288, 16384, 16384)
+
+  let at = 0
+
+  while at < size
+    bl_socket_ready(fd, writable, until)
+
+    const remaining = wordDifference(size, at)
+    const n = remaining > 1073741824 ? 1073741824 : remaining
+    const sent = sendSocket(fd, wordSum(data, at), n, noSignal)
+
+    if sent < 0 && bl_socket_retry(bl_errno()) !== 0
+      continue
+    end
+
+    if sent <= 0
+      return callerFailure(socketError)
+    end
+
+    at = wordSum(at, sent)
+  end
+
+  return 0
+end

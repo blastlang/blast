@@ -20,7 +20,11 @@ instrument() {
     compiler=$(blast_require_compiler "$PWD")
     {
       printf '%s\n' '#include "runtime.c"'
-      "$compiler" --core "library/${4:-core}.blast"
+      if [ "$2" = tests/compiler/http.blast ]; then
+        "$compiler" --core "library/${4:-core}.blast" "$source-provider" c "$blast_host" --http
+      else
+        "$compiler" --core "library/${4:-core}.blast"
+      fi
       BLAST_LIBRARY="$PWD/library" "$compiler" --test "$2"
     } > "$source"
   else

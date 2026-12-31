@@ -409,6 +409,14 @@ if grep -q 'bl_invoke' "$work/asm" "$work/c"; then
   exit 1
 fi
 grep -Fq '__ATOMIC_ACQ_REL' "$work/c"
+if grep -q 'bl_http_listen' "$work/asm" "$work/c"; then
+  printf '%s\n' 'A program without HTTP pulled in a listener.' >&2
+  exit 1
+fi
+./blast build --emit asm tests/runtime/http.blast -o "$work/server.s" > /dev/null
+for symbol in bl_http_listen bl_accept_socket bl_local_read bl_local_write; do
+  grep -Eq "^_?${symbol}:" "$work/server.s"
+done
 grep -Eq '^\.comm _?bl_runtime_state,192,(6|64)$' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
