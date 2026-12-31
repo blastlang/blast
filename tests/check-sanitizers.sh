@@ -90,7 +90,8 @@ for sanitizer in address thread; do
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/iteration.blast tests/compiler/blocks.blast tests/compiler/block-fields.blast \
     tests/compiler/query-blocks.blast tests/compiler/type-defaults.blast \
-    tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/roots.blast tests/compiler/frames.blast tests/compiler/buffer-views.blast \
+    tests/compiler/case-bindings.blast tests/compiler/fractions.blast tests/compiler/fraction-order.blast \
+    tests/compiler/roots.blast tests/compiler/frames.blast tests/compiler/buffer-views.blast \
     tests/compiler/slots.blast tests/compiler/temporary-numbers.blast tests/compiler/parse-integer.blast \
     tests/compiler/grouping.blast tests/compiler/optional-paths.blast \
     tests/compiler/unit-defaults.blast tests/compiler/terminal.blast tests/compiler/projections.blast \

@@ -1,0 +1,134 @@
+import "std:internal" {
+  highProduct, unsignedQuotient, wordBelow, wordFlag, wordProduct, wordDifference,
+  wordSum, nextWord, writeWord, writeOctet, newBuffer, scratchWords, callerFailure
+}
+
+import "./slots" { bl_data, bl_get, bl_put }
+import "./buffers" { bl_from_memory }
+import "./digits" { bl_int_text, bl_integer_width, bl_write_integer }
+
+const decimalScale = 1_000_000_000_000_000_000
+
+// A caller-owned number has the same six words as a heap number.
+// The negative owner count keeps it out of reference counting.
+export func bl_make_fraction(numerator: int, denominator: int, destination: int): int
+  let result = destination
+
+  if result === 0
+    result = newBuffer(0, 2)
+  else
+    writeWord(result, 0, -1)
+    writeWord(result, 1, 2)
+    writeWord(result, 2, 2)
+    writeWord(result, 3, 0)
+  end
+
+  bl_put(result, 0, numerator)
+  bl_put(result, 1, denominator)
+
+  return result
+end
+
+export func bl_fraction(numerator: int, denominator: int): int
+  return bl_make_fraction(numerator, denominator, 0)
+end
+
+export func bl_fraction_into(numerator: int, denominator: int, destination: int): int
+  return bl_make_fraction(numerator, denominator, destination)
+end
+
+export func bl_negate(value: int, destination: int): int
+  const numerator = bl_get(value, 0)
+
+  if numerator === -9223372036854775808
+    return callerFailure(2)
+  end
+
+  return bl_make_fraction(wordDifference(0, numerator), bl_get(value, 1), destination)
+end
+
+export func bl_neg(value: int): int
+  return bl_negate(value, 0)
+end
+
+export func bl_neg_into(value: int, destination: int): int
+  return bl_negate(value, destination)
+end
+
+// Denominators are positive. For a negative numerator, subtract the
+// divisor from the high word to recover the signed cross product.
+export func bl_compare(left: int, right: int): int
+  const a = bl_get(left, 0)
+  const b = bl_get(left, 1)
+  const c = bl_get(right, 0)
+  const d = bl_get(right, 1)
+
+  if b === d
+    return a === c ? 0 : (a < c ? -1 : 1)
+  end
+
+  const top = highProduct(a, d)
+  const other = highProduct(c, b)
+  const highLeft = a < 0 ? wordDifference(top, d) : top
+  const highRight = c < 0 ? wordDifference(other, b) : other
+
+  if highLeft !== highRight
+    return highLeft < highRight ? -1 : 1
+  end
+
+  const lowLeft = wordProduct(a, d)
+  const lowRight = wordProduct(c, b)
+
+  return lowLeft === lowRight ? 0 : (wordBelow(lowLeft, lowRight) ? -1 : 1)
+end
+
+export func bl_decimal_text(value: int): int
+  const n = bl_get(value, 0)
+  const d = bl_get(value, 1)
+
+  if d === 1
+    return bl_int_text(n)
+  end
+
+  if wordProduct(unsignedQuotient(decimalScale, d), d) !== decimalScale
+    const split = bl_integer_width(n)
+    const width = wordSum(nextWord(split), bl_integer_width(d))
+    const result = newBuffer(-1, width)
+    const data = bl_data(result)
+
+    bl_write_integer(data, split, n)
+    writeOctet(data, split, 47)
+    bl_write_integer(data, width, d)
+
+    return result
+  end
+
+  // The magnitude of the minimum integer needs all 64 unsigned bits.
+  // Each remainder is below 10^18, so the next digit also fits.
+  const magnitude = n < 0 ? wordDifference(0, n) : n
+  const whole = unsignedQuotient(magnitude, d)
+  const digits = scratchWords(5)
+  const split = wordSum(wordFlag(n < 0), bl_integer_width(whole))
+
+  if n < 0
+    writeOctet(digits, 0, 45)
+  end
+
+  bl_write_integer(digits, split, whole)
+  writeOctet(digits, split, 46)
+
+  let remainder = wordDifference(magnitude, wordProduct(whole, d))
+  let size = nextWord(split)
+
+  while remainder !== 0
+    const next = wordProduct(remainder, 10)
+    const digit = unsignedQuotient(next, d)
+
+    writeOctet(digits, size, wordSum(48, digit))
+
+    size = nextWord(size)
+    remainder = wordDifference(next, wordProduct(digit, d))
+  end
+
+  return bl_from_memory(digits, size)
+end

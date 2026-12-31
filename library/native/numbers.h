@@ -1,39 +1,3 @@
-// A local result lives in six caller-owned words. Use the immutable
-// buffer layout, so all readers see the usual numerator and denominator.
-_Static_assert(sizeof(Buffer) == 4 * sizeof(Word), "Unexpected number header size");
-
-Word bl_fraction_into(Word numerator, Word denominator, Word result) {
-  if (result) *buffer(result) = (Buffer){-1, 2, 2, 0};
-  else result = bl_new(0, 2);
-
-  bl_put(result, 0, numerator);
-  bl_put(result, 1, denominator);
-  return result;
-}
-
-Word bl_fraction(Word numerator, Word denominator) {
-  return bl_fraction_into(numerator, denominator, 0);
-}
-
-Word bl_neg_into(SITE, Word value, Word result) {
-  Word numerator = bl_get(value, 0);
-
-  if (numerator == INT64_MIN) FAIL(2);
-
-  return bl_fraction_into(-numerator, bl_get(value, 1), result);
-}
-
-Word bl_neg(SITE, Word value) {
-  return bl_neg_into(HERE, value, 0);
-}
-
-Word bl_compare(Word x, Word y) {
-  Wide a = (Wide)bl_get(x, 0) * bl_get(y, 1);
-  Wide b = (Wide)bl_get(x, 1) * bl_get(y, 0);
-
-  return (a > b) - (a < b);
-}
-
 #define DECIMAL_SCALE INT64_C(1000000000000000000)
 
 static Wide magnitude(Wide n) { return n < 0 ? -n : n; }
@@ -140,29 +104,4 @@ Word bl_round_into(SITE, Word x, Word y, Word places, Word mode, Word result) {
 
 Word bl_round(SITE, Word x, Word y, Word places, Word mode) {
   return bl_round_into(HERE, x, y, places, mode, 0);
-}
-
-Word bl_decimal_text(Word x) {
-  Word n = bl_get(x, 0), d = bl_get(x, 1);
-  char digits[64];
-
-  if (d == 1) return bl_int_text(n);
-
-  if (DECIMAL_SCALE % d) {
-    int size = snprintf(digits, sizeof(digits), "%" PRId64 "/%" PRId64, n, d);
-
-    return bl_from_memory(WORD(digits), size);
-  }
-
-  UWord value = n < 0 ? -(UWord)n : (UWord)n;
-  UWord rem = value % d;
-  int size = snprintf(digits, sizeof(digits), "%s%" PRIu64 ".", n < 0 ? "-" : "", value / d);
-
-  while (rem) {
-    rem *= 10;
-    digits[size++] = '0' + rem / d;
-    rem %= d;
-  }
-
-  return bl_from_memory(WORD(digits), size);
 }

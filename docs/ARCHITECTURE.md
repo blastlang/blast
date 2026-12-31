@@ -141,7 +141,9 @@ An identity such as `value * 0` can replace the result once the operands have ru
 
 A duration, price or other exact number can be a short-lived operand. The [compiler](../compiler/src/ir/temporaries.blast) can place it in the current stack frame if every reader is in the same basic block and no reader can retain it. Returning it, saving it in a collection or passing it to an unknown consumer preserves ordinary ownership.
 
-Each slot has a four-word header and two words for the fraction. The [runtime](../library/native/numbers.h) writes the same reduced result and checks the same errors in either location. Four slots cap extra space at 192 bytes per function. A slot can serve another calculation after its last read. The [verifier](../compiler/src/ir/number_slots.blast) checks the finished instructions for overwritten operands, escaping references and mismatched destinations. The [tests](../tests/compiler/temporary-numbers.blast) cover allocations, rounding, errors and values that must survive the call.
+[Comparing two fractions](../library/fractions.blast) uses both halves of each cross product. Compare the signed upper halves first, then compare the lower halves as unsigned words if the upper halves agree. The [ordering tests](../tests/compiler/fraction-order.blast) cover adjacent ratios near the limits of a signed word. Printing uses integer digits throughout. A denominator that divides 10^18 gives a finite decimal. Other ratios keep both integers.
+
+Each slot has a four-word header and two words for the fraction. The [fraction writer](../library/fractions.blast) uses the same header and component order in either location. Four slots cap extra space at 192 bytes per function. A slot can serve another calculation after its last read. The [verifier](../compiler/src/ir/number_slots.blast) checks the finished instructions for overwritten operands, escaping references and mismatched destinations. The [tests](../tests/compiler/temporary-numbers.blast) cover allocations, rounding, errors and values that must survive the call.
 
 ### Local scalar optionals
 

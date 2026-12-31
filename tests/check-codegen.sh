@@ -132,6 +132,10 @@ done
 ./blast test tests/compiler/folding.blast
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
+./blast test --mutate --json tests/compiler/fraction-order.blast > "$work/fraction-order.json"
+for value in true false; do
+  grep -Fq '"name":"before?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/fraction-order.json"
+done
 ./blast test --mutate --json compiler/src/ir/temporaries_tests.blast > "$work/temporaries.json"
 for name in 'producer?' 'ownership?' 'localWriter?' 'readsNumber?'; do
   for value in true false; do
@@ -399,6 +403,8 @@ grep -Fq '__ATOMIC_ACQ_REL' "$work/c"
 grep -Eq '^\.comm _?bl_runtime_state,64,(6|64)$' "$work/asm"
 case "$(uname -m)" in
   arm64|aarch64)
+    grep -Eq '^[[:space:]]+umulh x' "$work/asm"
+    grep -Eq '^[[:space:]]+udiv x' "$work/asm"
     grep -Eq 'ldrh w[0-9]+, \[x16, x[0-9]+\]' "$work/asm"
     grep -Eq 'rev16 w[0-9]+, w[0-9]+' "$work/asm"
     grep -Eq 'rev w[0-9]+, w[0-9]+' "$work/asm"
@@ -428,6 +434,8 @@ case "$(uname -m)" in
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
   x86_64)
+    grep -Eq '^[[:space:]]+mulq %r' "$work/asm"
+    grep -Eq '^[[:space:]]+divq %r' "$work/asm"
     grep -Fq 'lock xaddq %rax, (%rcx)' "$work/asm"
     grep -Fq 'lock cmpxchgq %rdx, (%rcx)' "$work/asm"
     grep -Fq 'callq *%rax' "$work/asm"

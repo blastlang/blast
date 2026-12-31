@@ -728,6 +728,36 @@ func negate(mut m: Machine)
   end
 end
 
+// RAX holds the numerator or left factor. RDX is reserved by the
+// instruction selector. Match ARM's zero result on an unsigned divide
+// by zero without executing a trapping instruction.
+func wideWord(mut m: Machine, b: int, divide: bool)
+  const done = "__wide" + text(m.image.code.length)
+
+  if divide
+    pair(mut m, 0x31, "xorq", 2, 2)
+    pair(mut m, 0x85, "testq", b, b)
+    condition(mut m, 5, done + "_divide")
+    move(mut m, 0, 2)
+    jump(mut m, done)
+    mark(mut m, done + "_divide")
+  end
+
+  rex(mut m, 0, 0, b)
+  byte(mut m, 0xf7)
+  byte(mut m, (divide ? 0xf0 : 0xe0) + b % 8)
+
+  if m.listing
+    line(mut m, (divide ? "divq " : "mulq ") + reg(b))
+  end
+
+  if divide
+    mark(mut m, done)
+  else
+    move(mut m, 0, 2)
+  end
+end
+
 func signedDivision(mut m: Machine, step: Instruction, b: int)
   const divide = step.op === "quotient"
   const zero = divide ? step.otherwise : step.target
@@ -1246,6 +1276,8 @@ func binary(mut m: Machine, step: Instruction, b: int)
     end
 
     condition(mut m, 0, failure === "" ? "__overflow" : failure)
+  else if op === "highProduct" || op === "unsignedQuotient"
+    wideWord(mut m, b, op === "unsignedQuotient")
   else if op === "remainder" || op === "quotient"
     signedDivision(mut m, step, b)
   else

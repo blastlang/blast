@@ -1,0 +1,64 @@
+import "std:perf" { blackBox, liveObjects, managedBytes }
+
+func ratio(n: int, d: int): Duration
+  return blackBox(n).s / blackBox(d)
+end
+
+func before?(left: Duration, right: Duration)
+  return left < right
+end
+
+test "compare the full signed products before the low unsigned words" do
+  const max = 9223372036854775807
+  const min = -9223372036854775808
+
+  const values = [
+    ratio(min, 1),
+    ratio(-max, 1),
+    ratio(min, 3),
+    ratio(-max, 3),
+    ratio(min, max),
+    ratio(-1, 1),
+    ratio(-max + 1, max),
+    ratio(-1, max - 1),
+    ratio(-1, max),
+    ratio(0, 1),
+    ratio(1, max),
+    ratio(1, max - 1),
+    ratio(max - 2, max - 1),
+    ratio(max - 1, max),
+    ratio(1, 1),
+    ratio(max, max - 1),
+    ratio(max - 1, max - 2),
+    ratio(max - 1, 3),
+    ratio(max, 3),
+    ratio(max - 1, 1),
+    ratio(max, 1)
+  ]
+
+  for i in values
+    for j in values
+      expect(before?(values[i], values[j])).toEqual(i < j)
+      expect(values[i] > values[j]).toEqual(i > j)
+      expect(values[i] === values[j]).toEqual(i === j)
+    end
+  end
+end
+
+test "print an exact magnitude even when ten times the remainder exceeds a signed word" do
+  const max = 9223372036854775807
+  const scale = 1_000_000_000_000_000_000
+  const count = liveObjects()
+  const size = managedBytes()
+
+  expect(text(ratio(scale - 1, scale))).toEqual("0.999999999999999999 s")
+  expect(text(ratio(1 - scale, scale))).toEqual("-0.999999999999999999 s")
+  expect(text(ratio(-1, scale))).toEqual("-0.000000000000000001 s")
+  expect(text(ratio(-9223372036854775808, 5))).toEqual("-1844674407370955161.6 s")
+  expect(text(ratio(-9223372036854775808, max))).toEqual("-9223372036854775808/9223372036854775807 s")
+  expect(text(ratio(max, 1))).toEqual("9223372036854775807 s")
+  expect(text(-ratio(max, 1))).toEqual("-9223372036854775807 s")
+  expect(text(-ratio(-1, 20))).toEqual("0.05 s")
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end
