@@ -126,7 +126,9 @@ test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 ./blast test bench/optionals.blast
 ./blast test bench/records.blast
 ./blast test compiler/src/ir/simplify.blast
-./blast test compiler/src/ir/verify_tests.blast
+# The path oracle exercises every graph once. It imports verify_tests,
+# which also supplies the smaller cases repeated for every mutation.
+./blast test compiler/src/ir/flow_tests.blast
 ./blast test compiler/src/ir/reader_tests.blast
 ./blast test compiler/src/codegen/masks.blast
 ./blast test tests/compiler/masks.blast

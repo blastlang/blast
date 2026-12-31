@@ -1,0 +1,73 @@
+import "./program" { Slot, routine }
+import "./flow" { reachableEnds }
+import "./verify_tests" { problem, label, edge, define, finish, write, read, badRead, badValue }
+
+test "every path to a use must pass through the definition" do
+  // In this graph a path avoiding 'write' reaches 'use' directly or
+  // through 'skip'. Self edges and outgoing edges of 'write' cannot
+  // change the answer. Exercise all 7 x 7 x 7 combinations twice.
+  const edges: text[][] = [
+    [],
+    ["write"],
+    ["skip"],
+    ["use"],
+    ["write", "skip"],
+    ["write", "use"],
+    ["skip", "use"]
+  ]
+
+  let count = 0
+  let bad = 0
+
+  for start of edges
+    for assigned of edges
+      for other of edges
+        const direct = start.contains?("use")
+        const indirect = start.contains?("skip") && other.contains?("use")
+        const missing = direct || indirect
+
+        let fn = routine("example", ["flag"])
+
+        fn.steps = [
+          edge(start), label("write"), define(), edge(assigned),
+          label("skip"), edge(other), label("use"), finish()
+        ]
+
+        // A simple path through these four blocks visits write and skip
+        // at most once each, even if either has a back edge.
+        const writeReached = start.contains?("write") ||
+          (start.contains?("skip") && other.contains?("write"))
+
+        const skipReached = start.contains?("skip") ||
+          (start.contains?("write") && assigned.contains?("skip"))
+
+        const useReached = direct || (writeReached && assigned.contains?("use")) ||
+          (skipReached && other.contains?("use"))
+
+        const ends = reachableEnds(fn)
+
+        expect(ends.contains?(0)).toEqual(true)
+        expect(ends.contains?(3)).toEqual(writeReached)
+        expect(ends.contains?(5)).toEqual(skipReached)
+        expect(ends.contains?(7)).toEqual(useReached)
+        expect(problem(fn)).toEqual(missing ? badValue() : "")
+
+        fn.slots = [Slot(name: "slot", words: 1)]
+        fn.steps[2] = write("12")
+        fn.steps[7] = read()
+
+        mut fn.steps.push(finish())
+        expect(problem(fn)).toEqual(missing ? badRead() : "")
+
+        count += 1
+
+        if missing
+          bad += 1
+        end
+      end
+    end
+  end
+
+  expect(count).toEqual(343)
+  expect(bad).toEqual(189)
+end
