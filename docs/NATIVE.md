@@ -29,7 +29,7 @@ The sweep measures 1,048,576 individual sensor classifications across eight seed
 
 ## Requirements
 
-Use a 64-bit macOS or Linux host with a POSIX shell, a C11 toolchain, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) also need zlib. Once those prerequisites are available, the build works offline.
+Use a 64-bit macOS or Linux host with a POSIX shell, a C11 toolchain, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
 
 The compiler has bootstrapped on Apple silicon running macOS and in two Alpine Linux guests, virtualized AArch64 and emulated x86-64. These tests leave physical Linux machines and Intel macOS unverified.
 

@@ -1,0 +1,145 @@
+import "std:bits" { bitAnd, shiftLeft, shiftRight, swapBytes }
+import "std:internal" { readWord, readOctet, read32, writeWord }
+
+import "../slots" { bl_data, bl_len }
+import "./blocks" { bl_inflate_blocks }
+import "./checksums" { bl_crc_span, bl_adler_span }
+
+export func bl_zlib_member(state: int, tables: int): int
+  const data = readWord(state, 0)
+  const size = shiftRight(readWord(state, 2), 3)
+
+  if size < 6
+    return -1
+  end
+
+  const method = readOctet(data, 0)
+  const flags = readOctet(data, 1)
+  const window = shiftRight(method, 4)
+
+  if bitAnd(method, 15) !== 8 || window > 7 || bitAnd(flags, 32) !== 0 ||
+    (method * 256 + flags) % 31 !== 0
+    return -1
+  end
+
+  writeWord(state, 1, 16)
+  writeWord(state, 6, shiftLeft(1, window + 8))
+
+  const at = bl_inflate_blocks(state, tables)
+
+  if at < 0 || size - at < 4
+    return -1
+  end
+
+  const out = readWord(state, 3)
+  const expected = shiftRight(swapBytes(read32(data, at)), 32)
+
+  return bl_adler_span(bl_data(out), bl_len(out)) === expected ? at + 4 : -1
+end
+
+// A member may have extra fields, a name, a comment and a header
+// checksum. The name is metadata and is never treated as a local path.
+export func bl_gzip_header(state: int, start: int): int
+  const data = readWord(state, 0)
+  const size = shiftRight(readWord(state, 2), 3)
+
+  if size - start < 10 || readOctet(data, start) !== 31 || readOctet(data, start + 1) !== 139 ||
+    readOctet(data, start + 2) !== 8
+    return -1
+  end
+
+  const flags = readOctet(data, start + 3)
+
+  if bitAnd(flags, 224) !== 0
+    return -1
+  end
+
+  let pos = start + 10
+
+  if bitAnd(flags, 4) !== 0
+    if size - pos < 2
+      return -1
+    end
+
+    pos += 2 + readOctet(data, pos) + 256 * readOctet(data, pos + 1)
+
+    if pos > size
+      return -1
+    end
+  end
+
+  let field = 8
+
+  while field <= 16
+    if bitAnd(flags, field) !== 0
+      while pos < size && readOctet(data, pos) !== 0
+        pos += 1
+      end
+
+      if pos === size
+        return -1
+      end
+
+      pos += 1
+    end
+
+    field *= 2
+  end
+
+  if bitAnd(flags, 2) !== 0
+    if size - pos < 2
+      return -1
+    end
+
+    const expected = readOctet(data, pos) + 256 * readOctet(data, pos + 1)
+
+    if bitAnd(bl_crc_span(data + start, pos - start), 65535) !== expected
+      return -1
+    end
+
+    pos += 2
+  end
+
+  return pos
+end
+
+// Separate members share the output limit but never share history.
+export func bl_gzip_members(state: int, tables: int): int
+  const data = readWord(state, 0)
+  const size = shiftRight(readWord(state, 2), 3)
+
+  let start = 0
+
+  while true
+    const header = bl_gzip_header(state, start)
+
+    if header < 0
+      return -1
+    end
+
+    const before = bl_len(readWord(state, 3))
+
+    writeWord(state, 1, 8 * header)
+    writeWord(state, 5, before)
+
+    const at = bl_inflate_blocks(state, tables)
+
+    if at < 0 || size - at < 8
+      return -1
+    end
+
+    const out = readWord(state, 3)
+    const n = bl_len(out) - before
+
+    if bitAnd(n, 0xffffffff) !== read32(data, at + 4) ||
+      bl_crc_span(bl_data(out) + before, n) !== read32(data, at)
+      return -1
+    end
+
+    start = at + 8
+
+    if start === size
+      return size
+    end
+  end
+end

@@ -258,6 +258,22 @@ Use `readBytes(path)` for any binary format. `packet[i]` returns a byte. `slice(
 
 Reads check bounds, including unaligned offsets. Non-finite bit patterns fail. `std:fs` provides `readRange(path, offset, count)` when you need a small section of a large file.
 
+## Compressed data
+
+```blast
+import "std:bytes" { pack }
+import "std:compression" { decompress }
+
+const data = pack([120, 156, 203, 72, 205, 201, 201, 7, 0, 6, 44, 2, 21])
+const message = decompress(data, .zlib, limit: 1024)
+
+print(message.text())
+```
+
+This prints `hello`. Use `decompress(readBytes(path))` for [gzip](https://www.rfc-editor.org/rfc/rfc1952.html). The second argument accepts `.gzip`, [`.zlib`](https://www.rfc-editor.org/rfc/rfc1950.html) or raw [`.deflate`](https://www.rfc-editor.org/rfc/rfc1951.html). The result is always `bytes`. Call `.text()` only when you expect UTF-8.
+
+The default output limit is 64 MiB. A limit of zero accepts empty output. Each gzip member starts a new history and contributes to the same limit. The decoder checks each gzip checksum and byte count and the zlib Adler checksum. Raw DEFLATE has no checksum. A preset dictionary, a truncated stream, trailing data or a format mismatch raises `BLAST_COMPRESSION`. An invalid or exceeded output limit raises `BLAST_COMPRESSION_LIMIT`. See the [reference streams and error tests](../tests/compiler/compression.blast).
+
 ## Extraction limits
 
 These are in-memory readers for common inputs. The current APIs extract values and text. They do not edit documents, reproduce page layout or perform OCR.
@@ -267,4 +283,4 @@ These are in-memory readers for common inputs. The current APIs extract values a
 - The [PDF reader](../library/formats/pdf.blast) follows classic cross-reference tables and page content streams. It handles plain, Flate, ASCII85 and ASCIIHex streams, common single-byte fonts and fixed-width Unicode maps. Text positioning is approximate. An image-only document can yield empty text. Incremental updates, cross-reference streams, inline images, custom encodings without a Unicode map and text inside form objects are outside this reader's scope. Unmapped glyphs can cause an error or appear as `�`.
 - [DOC](../library/formats/doc.blast) and [XLS](../library/formats/xls.blast) target Word 97–2003 and Excel BIFF8 compound files. [DOCX](../library/formats/docx.blast) and [XLSX](../library/formats/xlsx.blast) use conventional Office package paths. A [ZIP index](../library/formats/zip.blast) reads stored or DEFLATE parts in memory. The readers do not open external relationships, run macros or extract attachments. Encrypted inputs are unsupported.
 - Binary documents must be regular files of at most 128 MiB. Office ZIP packages allow up to 16,384 parts, 64 MiB per expanded part and 256 MiB in total. Workbooks limit output to 1,024 sheets, 1,048,576 rows, 1,048,576 cells including gaps and 64 MiB of cell values. PDFs limit individual streams to 16 MiB and account for compressed and expanded streams within 64 MiB.
-- Document readers use the system zlib library. Ordinary text, JSON, YAML, TOML, XML, CSV and TSV reads through their specific imports do not link it. Inspect the [implementation](../library/files.blast) and run `/bin/sh tests/check-documents.sh` to exercise synthetic input files and malformed cases.
+- The document readers share the [DEFLATE decoder](../library/formats/inflate.blast) with `std:compression`. Reading only text or structured data does not include the decoder. Inspect the [implementation](../library/files.blast) and run `/bin/sh tests/check-documents.sh` to exercise synthetic input files and malformed cases.

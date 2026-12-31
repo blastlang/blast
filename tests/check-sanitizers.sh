@@ -16,7 +16,6 @@ instrument() {
   extra=${5:-}
   source=$(mktemp "$work/input.XXXXXXXX")
   if [ "${3:-}" = test ]; then
-    if [ "${4:-}" = files ]; then extra="-DBLAST_DOCUMENTS -lz"; fi
     if [ "$2" = tests/compiler/http.blast ]; then extra="-DBLAST_HTTP"; fi
     compiler=$(blast_require_compiler "$PWD")
     {
@@ -157,6 +156,10 @@ instrument address examples/workspace/apps/time-trial
 
 instrument address compiler/src/main.blast
 BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh
+
+instrument address tests/compiler/compression.blast test codecs
+"$work/instrumented"
+printf '%s\n' 'Checked compression, output limits and rejected data under address and undefined behavior sanitizers.'
 
 ./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" >/dev/null
 instrument address tests/compiler/documents.blast test files

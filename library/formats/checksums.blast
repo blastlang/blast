@@ -1,0 +1,69 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+import "std:internal" { scratchWords, readWord, writeWord, readOctet }
+
+import "../slots" { bl_data, bl_len }
+
+// Build sixteen remainders on the stack. Both nibbles use the same
+// reflected polynomial, with the low nibble consumed first.
+export func bl_crc_span(data: int, length: int): int
+  const table = scratchWords(16)
+
+  let i = 0
+
+  while i < 16
+    let entry = i
+    let count = 0
+
+    while count < 4
+      const feedback = bitAnd(entry, 1) === 0 ? 0 : 0xedb88320
+
+      entry = bitXor(shiftRight(entry, 1), feedback)
+      count += 1
+    end
+
+    writeWord(table, i, entry)
+
+    i += 1
+  end
+
+  let crc = 0xffffffff
+
+  i = 0
+
+  while i < length
+    const word = bitXor(crc, readOctet(data, i))
+    const rest = bitXor(shiftRight(word, 4), readWord(table, bitAnd(word, 15)))
+
+    crc = bitXor(shiftRight(rest, 4), readWord(table, bitAnd(rest, 15)))
+    i += 1
+  end
+
+  return bitXor(crc, 0xffffffff)
+end
+
+export func bl_crc32(input: int): int
+  return bl_crc_span(bl_data(input), bl_len(input))
+end
+
+// Reduce in groups. Even with every byte set to 255 the running
+// sum of sums stays below 2^40 between reductions.
+export func bl_adler_span(data: int, length: int): int
+  let low = 1
+  let high = 0
+  let i = 0
+
+  while i < length
+    const stop = length - i > 65536 ? i + 65536 : length
+
+    while i < stop
+      low += readOctet(data, i)
+      high += low
+      i += 1
+    end
+
+    low = low % 65521
+    high = high % 65521
+  end
+
+  return bitOr(shiftLeft(high, 16), low)
+end

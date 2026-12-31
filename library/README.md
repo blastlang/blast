@@ -19,6 +19,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 |---|---|---|
 | `std:async` | `Outcome<T>`, `Completion`, `attempt`, `Cancellation`, `cancellation`, `deadline` | Inspect [results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
 | `std:collections` | `Stack`, `Queue`, `Set`, `BitSet`, `stack`, `queue`, `set`, `bitSet` | Keep values in [removal order](#stacks-and-queues), keep [distinct keys](#sets) or track [integer IDs](#bit-sets). |
+| `std:compression` | `decompress`, `Compression` | Expand [gzip, zlib or raw DEFLATE](../docs/FILES.md#compressed-data) with an output limit. |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines` | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |
 | `std:store` | `Store<T>`, `store` | Read and update a [typed local snapshot](../docs/APPS.md#store-a-value). |
@@ -333,7 +334,7 @@ The [word tests](../tests/compiler/words.blast) use powers of two to check each 
 
 The [compiler catalog](../compiler/src/project/builtins.blast) maps public names to parameter types, results and runtime symbols. [Core](core.blast) loads the [text](text.blast), [binary](binary.blast) and [range](range.blast) operations. The driver selects [JSON](json.blast), [structured text](structured.blast) or [documents](files.blast) when the program needs them.
 
-Blast handles [startup](start.blast), [value storage](heap.blast), [ownership](owners.blast) and [numeric operations](math.blast). [File reads](input.blast) and [snapshots](snapshots.blast) use [descriptor operations](descriptors.blast). [Paths](paths.blast), [metadata](metadata.blast) and [file updates](publication.blast) use the same operating system calls in scripts and compiled programs. The [platform runtime](native/runtime.c) supplies [compression](native/documents.h) and [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
+Blast handles [startup](start.blast), [value storage](heap.blast), [ownership](owners.blast) and [numeric operations](math.blast). [File reads](input.blast) and [snapshots](snapshots.blast) use [descriptor operations](descriptors.blast). [Paths](paths.blast), [metadata](metadata.blast) and [file updates](publication.blast) use the same operating system calls in scripts and compiled programs. The [DEFLATE decoder](formats/inflate.blast) serves both [compression](compression.blast) and [documents](files.blast). The [platform runtime](native/runtime.c) supplies [thread scheduling](native/threads.h). The [driver](../bootstrap/driver.sh) links that runtime with the program.
 
 ```sh
 /bin/sh tests/check-core.sh

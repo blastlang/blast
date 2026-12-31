@@ -1,0 +1,292 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft, shiftRight, reverseBits }
+import "std:internal" {
+  readOctet, writeOctet, read32, readWord, writeWord, scratchWords, clearBytes, literalData
+}
+
+// The first three words of the decoder are the address, bit position
+// and end bit. Look ahead without reading padding or the next ZIP part.
+export func bl_peek_deflate(state: int): int
+  const data = readWord(state, 0)
+  const pos = readWord(state, 1)
+  const start = shiftRight(pos, 3)
+  const left = shiftRight(readWord(state, 2), 3) - start
+
+  let bits = 0
+
+  if left >= 4
+    bits = read32(data, start)
+  else
+    let i = left
+
+    while i > 0
+      i -= 1
+      bits = bitOr(shiftLeft(bits, 8), readOctet(data, start + i))
+    end
+  end
+
+  return shiftRight(bits, bitAnd(pos, 7))
+end
+
+// A field has at most 16 bits. A negative result signals truncation.
+export func bl_take_bits(state: int, width: int): int
+  const next = readWord(state, 1) + width
+
+  if next > readWord(state, 2)
+    return -1
+  end
+
+  const bits = bl_peek_deflate(state)
+
+  writeWord(state, 1, next)
+
+  return bitAnd(bits, shiftLeft(1, width) - 1)
+end
+
+// Nine bits select a leaf or a pair of children for a longer code.
+// A leaf holds a symbol and its width. Negative entries point to pairs.
+// Count the available prefixes before writing any table entries.
+export func bl_decode_tree(tree: int, widths: int, n: int, kind: int): int
+  const counts = scratchWords(16)
+  const next = scratchWords(16)
+
+  clearBytes(counts, 128)
+
+  let widest = 0
+  let i = 0
+
+  while i < n
+    const width = readOctet(widths, i)
+
+    if width > 15
+      return 0
+    end
+
+    if width !== 0
+      writeWord(counts, width, readWord(counts, width) + 1)
+
+      if width > widest
+        widest = width
+      end
+    end
+
+    i += 1
+  end
+
+  let available = 1
+  let code = 0
+  let width = 1
+
+  while width <= widest
+    const count = readWord(counts, width)
+
+    available = 2 * available - count
+
+    if available < 0
+      return 0
+    end
+
+    writeWord(next, width, code)
+
+    code = 2 * (code + count)
+    width += 1
+  end
+
+  // The code-length alphabet must be complete. A single used symbol
+  // still takes one bit. Literal-only blocks may omit distances.
+  if available > 0 && (kind === 0 || widest > 1 || (widest === 0 && kind !== 2))
+    return 0
+  end
+
+  clearBytes(tree, 4096)
+
+  let free = 512
+
+  i = 0
+
+  while i < n
+    width = readOctet(widths, i)
+
+    if width > 0
+      const ordinal = readWord(next, width)
+      const bits = shiftRight(reverseBits(ordinal), 64 - width)
+      const leaf = bitOr(shiftLeft(i, 4), width)
+
+      writeWord(next, width, ordinal + 1)
+
+      if width <= 9
+        const step = shiftLeft(1, width)
+
+        let at = bits
+
+        while at < 512
+          writeWord(tree, at, leaf)
+
+          at += step
+        end
+      else
+        let at = bitAnd(bits, 511)
+        let depth = 9
+
+        while depth < width
+          let node = readWord(tree, at)
+
+          if node === 0
+            // A full binary tree of n symbols uses fewer than n pairs.
+            if free >= 512 + 2 * n
+              return 0
+            end
+
+            node = -free
+
+            writeWord(tree, at, node)
+            writeWord(tree, free, 0)
+            writeWord(tree, free + 1, 0)
+
+            free += 2
+          else if node > 0
+            return 0
+          end
+
+          at = -node + bitAnd(shiftRight(bits, depth), 1)
+          depth += 1
+        end
+
+        writeWord(tree, at, leaf)
+      end
+    end
+
+    i += 1
+  end
+
+  return 1
+end
+
+export func bl_read_symbol(state: int, tree: int): int
+  const bits = bl_peek_deflate(state)
+
+  let entry = readWord(tree, bitAnd(bits, 511))
+  let suffix = shiftRight(bits, 9)
+
+  while entry < 0
+    entry = readWord(tree, -entry + bitAnd(suffix, 1))
+    suffix = shiftRight(suffix, 1)
+  end
+
+  const next = readWord(state, 1) + bitAnd(entry, 15)
+
+  if entry === 0 || next > readWord(state, 2)
+    return -1
+  end
+
+  writeWord(state, 1, next)
+
+  return shiftRight(entry, 4)
+end
+
+export func bl_fixed_trees(literals: int, distances: int): int
+  const widths = scratchWords(36)
+
+  let i = 0
+
+  while i < 288
+    const n = i < 144 ? 8 : (i < 256 ? 9 : (i < 280 ? 7 : 8))
+
+    writeOctet(widths, i, n)
+
+    i += 1
+  end
+
+  if bl_decode_tree(literals, widths, 288, 1) === 0
+    return 0
+  end
+
+  i = 0
+
+  while i < 32
+    writeOctet(widths, i, 5)
+
+    i += 1
+  end
+
+  return bl_decode_tree(distances, widths, 32, 2)
+end
+
+export func bl_dynamic_trees(state: int, literals: int, distances: int): int
+  const header = bl_take_bits(state, 14)
+
+  if header < 0
+    return 0
+  end
+
+  const letters = 257 + bitAnd(header, 31)
+  const offsets = 1 + bitAnd(shiftRight(header, 5), 31)
+  const lengths = 4 + shiftRight(header, 10)
+
+  if letters > 286 || offsets > 30
+    return 0
+  end
+
+  const order = literalData("\u0010\u0011\u0012\u0000\u0008\u0007\u0009\u0006\u000a\u0005\u000b\u0004\u000c\u0003\u000d\u0002\u000e\u0001\u000f")
+  const widths = scratchWords(40)
+
+  clearBytes(widths, 19)
+
+  let i = 0
+
+  while i < lengths
+    const width = bl_take_bits(state, 3)
+
+    if width < 0
+      return 0
+    end
+
+    writeOctet(widths, readOctet(order, i), width)
+
+    i += 1
+  end
+
+  // Reuse the literal table to read the temporary code-length alphabet.
+  if bl_decode_tree(literals, widths, 19, 0) === 0
+    return 0
+  end
+
+  const total = letters + offsets
+
+  i = 0
+
+  while i < total
+    const value = bl_read_symbol(state, literals)
+
+    if value < 0 || (value === 16 && i === 0)
+      return 0
+    end
+
+    if value < 16
+      writeOctet(widths, i, value)
+
+      i += 1
+    else
+      const extra = value === 16 ? 2 : (value === 17 ? 3 : 7)
+      const more = bl_take_bits(state, extra)
+      const endAt = i + (value === 18 ? 11 : 3) + more
+
+      if more < 0 || endAt > total
+        return 0
+      end
+
+      const repeat = value === 16 ? readOctet(widths, i - 1) : 0
+
+      while i < endAt
+        writeOctet(widths, i, repeat)
+
+        i += 1
+      end
+    end
+  end
+
+  if readOctet(widths, 256) === 0 || bl_decode_tree(literals, widths, letters, 1) === 0
+    return 0
+  end
+
+  return bl_decode_tree(distances, widths + letters, offsets, 2)
+end

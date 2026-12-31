@@ -209,7 +209,7 @@ module() {
   fi
   if [ -s "$2.library" ]; then
     library=$(cat "$2.library")
-    case "$library" in json|structured|files) ;; *) tool_error 'Unknown standard library module.' ;; esac
+    case "$library" in json|structured|files|codecs|json_codecs|structured_codecs) ;; *) tool_error 'Unknown standard library module.' ;; esac
   fi
   if [ -s "$2.crypto" ]; then
     crypto=yes
@@ -227,7 +227,6 @@ module() {
     asm) cat "$dir/$library.asm" "$dir/body" > "$dir/export" ;;
     c)
       {
-        if [ "$library" = files ]; then printf '%s\n' '#define BLAST_DOCUMENTS 1'; fi
         if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
         if [ "$http" = yes ]; then printf '%s\n' '#define BLAST_HTTP 1'; fi
         if [ "$tls" = yes ]; then printf '%s\n' '#define BLAST_TLS 1'; fi
@@ -237,7 +236,6 @@ module() {
   esac
 }
 compile_runtime() {
-  if [ "$library" = files ]; then set -- -DBLAST_DOCUMENTS "$@"; fi
   if [ "$http" = yes ]; then set -- -DBLAST_HTTP "$@"; fi
   if [ "$crypto" = yes ]; then set -- -DBLAST_CRYPTO "$@"; fi
   if [ "$tls" = yes ]; then set -- -DBLAST_TLS "$@"; fi
@@ -247,9 +245,6 @@ compile_runtime() {
   cc -std=c11 -O2 -fno-strict-aliasing -I"$base/library/native" "$base/library/native/runtime.c" "$@"
 }
 link_program() {
-  if [ "$library" = files ]; then
-    set -- "$@" -lz
-  fi
   if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
     . "$base/bootstrap/openssl.sh"
     if [ "$tls" = yes ]; then

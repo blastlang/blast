@@ -127,6 +127,7 @@ test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 ./blast test bench/records.blast
 ./blast test compiler/src/ir/simplify.blast
 ./blast test compiler/src/ir/verify_tests.blast
+./blast test compiler/src/ir/reader_tests.blast
 ./blast test compiler/src/codegen/masks.blast
 ./blast test tests/compiler/masks.blast
 ./blast test --mutate --json compiler/src/ir/folding.blast > "$work/folding.json"

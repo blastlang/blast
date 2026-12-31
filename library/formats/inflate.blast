@@ -1,0 +1,92 @@
+import "std:internal" {
+  allocateBytes, allocationFailure, freeBytes, newBuffer, releaseWord, scratchWords,
+  readWord, writeWord, writeOctet, callerFailure
+}
+
+import "../slots" { bl_data, bl_len }
+import "./blocks" { bl_inflate_blocks }
+import "./wrappers" { bl_zlib_member, bl_gzip_members }
+
+// One set of decoding tables serves all blocks and all gzip members.
+// Input length, available history and output capacity are independent.
+export func bl_unpack(
+  input: int,
+  start: int,
+  length: int,
+  mode: int,
+  limit: int,
+  exact: int,
+  error: int
+): int
+  if start < 0 || start > bl_len(input) || length < 0 || length > bl_len(input) - start
+    return callerFailure(error)
+  end
+
+  const tables = allocateBytes(13312)
+
+  if tables === 0
+    return allocationFailure()
+  end
+
+  const state = scratchWords(8)
+
+  writeWord(state, 0, bl_data(input) + start)
+  writeWord(state, 1, 0)
+  writeWord(state, 2, 8 * length)
+  writeWord(state, 3, newBuffer(-2, 0))
+  writeWord(state, 4, limit)
+  writeWord(state, 5, 0)
+  writeWord(state, 6, 32768)
+  writeWord(state, 7, 0)
+
+  let endAt = -1
+
+  if mode === 0
+    endAt = bl_inflate_blocks(state, tables)
+  else if mode === 1
+    endAt = bl_zlib_member(state, tables)
+  else if mode === 2
+    endAt = bl_gzip_members(state, tables)
+  end
+
+  freeBytes(tables)
+
+  const output = readWord(state, 3)
+  const size = bl_len(output)
+
+  // A PDF filter may finish before its enclosing stream does. A ZIP
+  // part must consume the declared input and produce the declared size.
+  if endAt < 0 || (error !== 36 && endAt !== length) || (exact !== 0 && size !== limit)
+    releaseWord(output)
+
+    return callerFailure(error === 54 && readWord(state, 7) !== 0 ? 55 : error)
+  end
+
+  writeOctet(bl_data(output), size, 0)
+
+  return output
+end
+
+export func bl_inflate_zip(input: int, start: int, length: int, expected: int): int
+  if expected < 0 || expected > 67108864
+    return callerFailure(34)
+  end
+
+  return bl_unpack(input, start, length, 0, expected, 1, 34)
+end
+
+export func bl_inflate_pdf(input: int, limit: int): int
+  if limit < 0 || limit > 16777216
+    return callerFailure(36)
+  end
+
+  return bl_unpack(input, 0, bl_len(input), 1, limit, 0, 36)
+end
+
+export func bl_decode_stream(input: int, mode: int, limit: int): int
+  if limit < 0 || limit > 1152921504606846971
+    return callerFailure(55)
+  end
+
+  return bl_unpack(input, 0, bl_len(input), mode, limit, 0, 54)
+end

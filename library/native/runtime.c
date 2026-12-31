@@ -45,9 +45,6 @@ extern Word bl_data(Word);
 extern Word bl_len(Word);
 extern Word bl_put(Word, Word, Word);
 
-// Implemented in library/storage.blast.
-extern Word bl_reserve(Word, Word);
-
 // Implemented in library/owners.blast.
 extern Word bl_keep(Word);
 extern Word bl_drop(Word);
@@ -100,10 +97,6 @@ static inline Buffer *buffer(Word value) {
 
 #ifdef BLAST_CRYPTO
 #include "crypto.h"
-#endif
-
-#ifdef BLAST_DOCUMENTS
-#include "documents.h"
 #endif
 
 Word bl_close_resource(Word value) {

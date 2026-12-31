@@ -1,0 +1,108 @@
+import "std:bytes" { pack, joinBytes, fromText }
+import "std:compression" { Compression, decompress }
+import "std:perf" { liveObjects, managedBytes }
+
+// Reference streams produced outside Blast exercise each block type.
+func dynamicBlock(): bytes
+  return pack([
+    237, 194, 65, 17, 0, 0, 12, 2, 160, 218, 106, 250, 213, 216, 3, 142, 116, 81, 85, 85, 127, 63
+  ])
+end
+
+func hello(): bytes
+  return pack([
+    31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 243, 72, 205, 201, 201, 7, 0, 130, 137, 209, 247, 5, 0, 0, 0
+  ])
+end
+
+func metadata(): bytes
+  return pack([
+    31, 139, 8, 31, 0, 0, 0, 0, 0, 255, 6, 0, 70, 66, 2, 0, 72, 105, 104, 101, 108, 108, 111,
+    46, 100, 97, 116, 0, 102, 114, 111, 109, 32, 66, 108, 97, 115, 116, 46, 0, 139, 0, 203,
+    200, 4, 0, 172, 42, 147, 216, 2, 0, 0, 0
+  ])
+end
+
+func failure(data: bytes, format: Compression = .gzip, limit: int = 8192): text
+  try
+    return text(decompress(data, format, limit).length)
+  catch error
+    return error.code
+  end
+end
+
+func change(data: bytes, at: int): bytes
+  return joinBytes([data.slice(0, at), pack([255 - data[at]]), data.slice(at + 1, data.length)])
+end
+
+test "raw DEFLATE keeps binary data through stored, fixed and dynamic blocks" do
+  const mixed = pack([0, 2, 0, 253, 255, 0, 255, 203, 72, 205, 201, 201, 7, 0])
+
+  expect(decompress(mixed, .deflate)).toEqual(pack([0, 255, 104, 101, 108, 108, 111]))
+  expect(decompress(pack([75, 76, 196, 4, 0]), .deflate).text()).toEqual("a".repeat(20))
+  expect(decompress(dynamicBlock(), .deflate, 3000).text()).toEqual("xyz".repeat(1000))
+end
+
+test "zlib checks the header and the Adler checksum" do
+  const data = pack([120, 156, 203, 72, 205, 201, 201, 7, 0, 6, 44, 2, 21])
+
+  expect(decompress(data, .zlib)).toEqual(fromText("hello"))
+  expect(failure(data)).toEqual("BLAST_COMPRESSION")
+  expect(failure(change(data, 1), .zlib)).toEqual("BLAST_COMPRESSION")
+  expect(failure(change(data, 12), .zlib)).toEqual("BLAST_COMPRESSION")
+  expect(failure(pack([120, 32, 0, 0, 0, 1, 3, 0, 0, 0, 0, 1]), .zlib)).toEqual("BLAST_COMPRESSION")
+end
+
+test "gzip checks optional fields, header checksum, member checksums and sizes" do
+  const first = metadata()
+  const data = joinBytes([first, hello()])
+
+  expect(decompress(first).text()).toEqual("hi")
+  expect(decompress(data, limit: 7).text()).toEqual("hiHello")
+
+  for at of [0, 2, 3, 11, 16, 40, 46, 50, 54, 71, 75]
+    expect(failure(change(data, at))).toEqual("BLAST_COMPRESSION")
+  end
+
+  for at of 0..<first.length
+    expect(failure(first.slice(0, at))).toEqual("BLAST_COMPRESSION")
+  end
+end
+
+test "a limit counts all members and does not charge empty output" do
+  expect(decompress(pack([3, 0]), .deflate, 0).length).toEqual(0)
+  expect(failure(hello(), limit: 5)).toEqual("5")
+  expect(failure(hello(), limit: -1)).toEqual("BLAST_COMPRESSION_LIMIT")
+  expect(failure(hello(), limit: 0)).toEqual("BLAST_COMPRESSION_LIMIT")
+  expect(failure(joinBytes([hello(), metadata()]), limit: 6)).toEqual("BLAST_COMPRESSION_LIMIT")
+  expect(failure(dynamicBlock(), .deflate, 2999)).toEqual("BLAST_COMPRESSION_LIMIT")
+end
+
+test "stored lengths, block types, back references and trailing data are checked" do
+  for data of [
+    pack([1, 0, 0, 1, 255]),
+    pack([7]),
+    pack([3, 2, 0]),
+    pack([5, 0, 0, 0]),
+    pack([3, 0, 0])
+  ]
+    expect(failure(data, .deflate)).toEqual("BLAST_COMPRESSION")
+  end
+
+  expect(failure(joinBytes([hello(), pack([0])]))).toEqual("BLAST_COMPRESSION")
+end
+
+test "failed expansions discard their partial output" do
+  const short = dynamicBlock()
+  const invalid = change(hello(), 17)
+  const live = liveObjects()
+  const used = managedBytes()
+
+  for i of 0..<64
+    expect(failure(short, .deflate, 2700)).toEqual("BLAST_COMPRESSION_LIMIT")
+    expect(failure(invalid)).toEqual("BLAST_COMPRESSION")
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(used)
+end

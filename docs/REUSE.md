@@ -29,7 +29,7 @@ On macOS, run `otool -L` on the executable to inspect its dynamic dependencies. 
 
 | Artifact | Inputs reviewed | Finding |
 |---|---|---|
-| Native compiler and runtime | [Compiler](../compiler) and [library](../library) sources, the bootstrap seed and the host C toolchain | The inspected Mac Hello World binary depends on libSystem. The [document reader](../examples/read.blast) also links the system zlib. The optional verifier links libcrypto. Review each target and distribution independently. |
+| Native compiler and runtime | [Compiler](../compiler) and [library](../library) sources, the bootstrap seed and the host C toolchain | The inspected Mac Hello World binary depends on libSystem. The [document reader](../examples/read.blast) uses Blast’s [DEFLATE decoder](../library/formats/inflate.blast). The optional verifier links libcrypto. Review each target and distribution independently. |
 | Test environment | Blast, POSIX shell, a C toolchain and host utilities | The standard tests run offline. Check separately installed providers independently. |
 
 These findings describe this build only. A list of dynamic libraries alone cannot detect copied source or every static dependency. Each release still needs a review of the files and dependencies it ships.
