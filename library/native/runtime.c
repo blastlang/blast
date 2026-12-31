@@ -102,7 +102,6 @@ static inline Buffer *buffer(Word value) {
 }
 
 #include "control.h"
-#include "floats.h"
 #include "files.h"
 #include "terminal.h"
 #include "threads.h"

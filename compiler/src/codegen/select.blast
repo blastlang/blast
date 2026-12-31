@@ -1,7 +1,7 @@
 import "std:text" { startsWith }
 
 import "../ir/program" { Instruction, Routine, routine }
-import "../ir/verify" { immediate }
+import "../ir/verify" { floatOperation, immediate }
 import "./division" { smallDivisor }
 import "./limits" { prove }
 
@@ -44,20 +44,6 @@ func byteWidth(name: text): text
     "rt_i64LE", "rt_i64BE" => "8"
     _ => ""
   end
-end
-
-func floatOperation(code: text): text
-  if code === "43"
-    return "floatAdd"
-  else if code === "45"
-    return "floatSub"
-  else if code === "42"
-    return "floatMul"
-  else if code === "47"
-    return "floatDiv"
-  end
-
-  return ""
 end
 
 func onFailure(mut failures: Instruction[], step: Instruction, kind: text): text
@@ -193,28 +179,22 @@ export func selectInstructions(fn: Routine, portable: bool = false): Routine
       continue
     end
 
-    if !portable && step.op === "call" && step.target === "bl_float_op" && step.args.length === 5 &&
-      step.args[0] === "frame" && startsWith(step.args[1], "&")
+    if step.op === "call" && step.target === "bl_float_op"
       const op = floatOperation(step.args[2])
+      const overflow = onFailure(mut failures, step, "2")
 
-      if op !== ""
-        const overflow = onFailure(mut failures, step, "2")
+      let zero = ""
 
-        let zero = ""
-
-        if op === "floatDiv"
-          const target = onFailure(mut failures, step, "3")
-
-          zero = target
-        end
-
-        mut out.steps.push(Instruction(
-          op: op, result: step.result, args: [step.args[3], step.args[4]],
-          target: overflow, otherwise: zero, line: step.line
-        ))
-
-        continue
+      if op === "floatDiv"
+        zero = onFailure(mut failures, step, "3")
       end
+
+      mut out.steps.push(Instruction(
+        op, result: step.result, args: [step.args[3], step.args[4]],
+        target: overflow, otherwise: zero, line: step.line
+      ))
+
+      continue
     end
 
     if step.op === "call" && step.args.length === 4 && step.args[0] === "frame" &&

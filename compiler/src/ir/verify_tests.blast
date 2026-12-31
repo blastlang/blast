@@ -211,6 +211,44 @@ test "long control flow uses an explicit traversal stack" do
   expect(problem(fn)).toEqual("")
 end
 
+func floatIssue(frame: text, site: text, operation: text): text
+  const file = Data(kind: "text", name: "file", text: "math.blast")
+  const location = Data(kind: "site", name: "at", text: "&file", line: 1, column: 2)
+  const args = [frame, site, operation, "x", "y"]
+
+  let fn = routine("example", ["frame", "x", "y"])
+
+  fn.steps = [Instruction(op: "call", target: "bl_float_op", args, result: "partial"), finish()]
+
+  try
+    verify(Unit(data: [file, location], routines: [fn]))
+  catch error
+    return error.message
+  end
+
+  return ""
+end
+
+test "the scalar float selector requires static error metadata and a known operation" do
+  for operation of ["43", "45", "42", "47"]
+    expect(floatIssue("frame", "&at", operation)).toEqual("")
+  end
+
+  const reason = "BLAST_IR Invalid instruction stream in example. " +
+    "Float arithmetic needs a frame, a static source location and a known operator."
+
+  expect(floatIssue("x", "&at", "47")).toEqual(reason)
+  expect(floatIssue("frame", "x", "47")).toEqual(reason)
+  expect(floatIssue("frame", "&file", "47")).toEqual(reason)
+  expect(floatIssue("frame", "&at", "37")).toEqual(reason)
+  expect(floatIssue("frame", "&at", "x")).toEqual(reason)
+
+  expect(callIssue("sin", ["0"])).toEqual("")
+  expect(callIssue("pow", ["0", "1"])).toEqual("")
+  expect(callIssue("sin", ["0", "1"])).toEqual("BLAST_IR Invalid instruction stream in example. Argument count mismatch for sin.")
+  expect(callIssue("pow", ["0"])).toEqual("BLAST_IR Invalid instruction stream in example. Argument count mismatch for pow.")
+end
+
 test "storage operations accept raw words without a frame or source site" do
   expect(callIssue("bl_no_memory", [])).toEqual("")
   expect(callIssue("bl_stop_workers", [])).toEqual("")

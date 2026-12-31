@@ -15,7 +15,7 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
   done
 done
 ./blast test --mutate --json compiler/src/ir/platform_tests.blast > "$work/platform.json"
-for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?'; do
+for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?' 'platformMath?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/platform.json"
   done
@@ -133,6 +133,7 @@ done
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
 ./blast test tests/compiler/wide-numbers.blast
+./blast test tests/compiler/float-errors.blast
 ./blast test --mutate --json tests/compiler/fraction-order.blast > "$work/fraction-order.json"
 for value in true false; do
   grep -Fq '"name":"before?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/fraction-order.json"
@@ -431,6 +432,8 @@ case "$(uname -m)" in
     grep -Fq 'stlxr w17, x2, [x0]' "$work/asm"
     grep -Fq 'clrex' "$work/asm"
     grep -Fq 'blr x16' "$work/asm"
+    grep -Fq 'fsqrt d0, d0' "$work/asm"
+    grep -Fq 'fmov d1, x1' "$work/asm"
     grep -Fq 'stlxr w17, x16, [x0]' "$work/asm"
     grep -Eq 'str x[0-9]+, \[x[0-9]+, x[0-9]+, lsl #3\]' "$work/asm"
     grep -Eq 'cmp x[0-9]+, x[0-9]+, asr #62' "$work/asm" ;;
@@ -440,6 +443,8 @@ case "$(uname -m)" in
     grep -Fq 'lock xaddq %rax, (%rcx)' "$work/asm"
     grep -Fq 'lock cmpxchgq %rdx, (%rcx)' "$work/asm"
     grep -Fq 'callq *%rax' "$work/asm"
+    grep -Fq 'sqrtsd %xmm0, %xmm0' "$work/asm"
+    grep -Fq 'movq %rsi, %xmm1' "$work/asm"
     grep -Fq 'pmovmskb %xmm15, %eax' "$work/asm"
     grep -Fq 'pmovmskb %xmm0, %eax' "$work/asm"
     grep -Fq 'movzwl 32(%rax), %eax' "$work/asm"
@@ -457,8 +462,9 @@ case "$(uname -m)" in
     grep -Eq 'movq %r[a-z0-9]+, (0)?\(%r[a-z0-9]+, ?%r[a-z0-9]+, ?8\)' "$work/asm"
     grep -Fq 'imulq $-2147483648,' "$work/asm" ;;
 esac
-if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?bl_float_(op|compare)([[:space:]]|$)' "$work/asm"; then
-  printf '%s\n' 'Basic float arithmetic unexpectedly used the portable fallback.' >&2
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?(sqrt|bl_float_(op|compare))([[:space:]]|$)' "$work/asm" ||
+   grep -Fq 'bl_float_op(' "$work/c"; then
+  printf '%s\n' 'Expected direct float instructions in the generated code.' >&2
   exit 1
 fi
 if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_(shift|rotate|countOnes|bitNot|leadingZeros|trailingZeros|swapBytes|reverseBits|quotient|abs)' "$work/asm"; then

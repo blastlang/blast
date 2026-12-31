@@ -5,6 +5,7 @@ import "std:io" { fail }
 import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
+import "../ir/platform" { platformMath? }
 import "../ir/verify" { immediate }
 import "./allocation" {
   intrinsic,
@@ -675,7 +676,31 @@ func call(mut m: Machine, step: Instruction)
     loadInto(mut m, step.args[i], params[i])
   end
 
-  if step.target === "bl_invoke"
+  const math = platformMath?(step.target)
+
+  if math
+    bytesOf(mut m, [0x66, 0x48, 0x0f, 0x6e, 0xc7])
+
+    if m.listing
+      line(mut m, "movq %rdi, %xmm0")
+    end
+
+    if step.args.length === 2
+      bytesOf(mut m, [0x66, 0x48, 0x0f, 0x6e, 0xce])
+
+      if m.listing
+        line(mut m, "movq %rsi, %xmm1")
+      end
+    end
+  end
+
+  if step.target === "sqrt"
+    bytesOf(mut m, [0xf2, 0x0f, 0x51, 0xc0])
+
+    if m.listing
+      line(mut m, "sqrtsd %xmm0, %xmm0")
+    end
+  else if step.target === "bl_invoke"
     // The closure entry takes its captured environment in place of
     // the handle in the third argument register.
     memory(mut m, 0x8b, 0, 2, -1, 32)
@@ -692,6 +717,14 @@ func call(mut m: Machine, step: Instruction)
 
     if m.listing
       line(mut m, "callq " + symbol(m.image.target, step.target))
+    end
+  end
+
+  if math
+    bytesOf(mut m, [0x66, 0x48, 0x0f, 0x7e, 0xc0])
+
+    if m.listing
+      line(mut m, "movq %xmm0, %rax")
     end
   end
 end

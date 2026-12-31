@@ -4,6 +4,7 @@ import "std:io" { fail }
 import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Routine, Instruction, Data }
+import "../ir/platform" { platformMath? }
 import "./select" { selectInstructions }
 
 func operand(name: text): text
@@ -94,7 +95,7 @@ func declarations(unit: Unit): text
     end
 
     for step of fn.steps
-      if step.op === "call" && !memoryFunction?(step.target) &&
+      if step.op === "call" && !memoryFunction?(step.target) && !platformMath?(step.target) &&
         step.target !== "bl_invoke" && step.target !== "rt_blackBox" && step.target !== "_Exit"
         mut functions.setAt(step.target, step.args.length)
       else if step.op === "runtimeState"
@@ -104,6 +105,10 @@ func declarations(unit: Unit): text
   end
 
   let out = "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\ntypedef int64_t W;\n"
+
+  out += "#include <float.h>\n#include <math.h>\n"
+  out += "_Static_assert(sizeof(double) == 8 && FLT_RADIX == 2 && DBL_MANT_DIG == 53 && "
+  out += "DBL_MAX_EXP == 1024 && DBL_MIN_EXP == -1021, \"Blast requires binary64\");\n"
 
   if state
     out += "_Alignas(64) W bl_runtime_state[8];\n"
@@ -177,12 +182,57 @@ func division(step: Instruction, lhs: text, a: text, b: text): text
   return code + `${lhs}x_ / y_; }`
 end
 
+// Copy the representation so instrumented builds never alias a double
+// through a word pointer. Only fixed math names reach this renderer.
+func unpack(name: text, bits: text): text
+  return `W ${name}bits = ${bits}; double ${name}; __builtin_memcpy(&${name}, &${name}bits, 8); `
+end
+
+func floating(step: Instruction): text
+  let code = "{ " + unpack("a_", operand(step.args[0]))
+
+  if step.args.length === 2
+    code += unpack("b_", operand(step.args[1]))
+  end
+
+  if step.op === "call"
+    const args = step.args.length === 2 ? "a_, b_" : "a_"
+
+    code += `double result_ = ${step.target}(${args}); `
+  else
+    const sign = match step.op
+      "floatAdd" => "+"
+      "floatSub" => "-"
+      "floatMul" => "*"
+      _ => "/"
+    end
+
+    if step.op === "floatDiv"
+      code += `if (b_ == 0) goto L_${step.otherwise}; `
+    end
+
+    code += `double result_ = a_ ${sign} b_; if (!isfinite(result_)) goto L_${step.target}; `
+    code += "if (result_ == 0) result_ = 0; "
+  end
+
+  if !step.result.empty?
+    code += `__builtin_memcpy(&${step.result}, &result_, 8); `
+  end
+
+  return code + "}"
+end
+
 func statement(step: Instruction): text
   const op = step.op
   const dest = step.result
   const lhs = dest === "" ? "" : dest + " = "
   const target = step.target
   const args = step.args
+
+  if (op === "call" && platformMath?(target)) || op === "floatAdd" || op === "floatSub" ||
+    op === "floatDiv" || op === "floatMul"
+    return floating(step)
+  end
 
   if op === "call"
     let inputs: text[] = []

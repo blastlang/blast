@@ -114,6 +114,16 @@ func arguments(fn: Routine, step: Instruction, locals: int[by text], symbols: in
   end
 end
 
+export func floatOperation(code: text): text
+  return match code
+    "43" => "floatAdd"
+    "45" => "floatSub"
+    "42" => "floatMul"
+    "47" => "floatDiv"
+    _ => ""
+  end
+end
+
 func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: int[by text])
   const op = step.op
   const name = step.target
@@ -132,6 +142,19 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
 
     if arity !== count
       invalid(fn.name, "Argument count mismatch for " + name + ".")
+    end
+
+    if name === "bl_float_op"
+      const site = step.args[1]
+
+      if step.args[0] !== "frame" || !site.startsWith?("&") ||
+        symbols.getOr(sliceBytes(site, 1, site.byteLength), 0) !== -4 ||
+        floatOperation(step.args[2]).empty?
+        invalid(
+          fn.name,
+          "Float arithmetic needs a frame, a static source location and a known operator."
+        )
+      end
     end
 
     if name === "_Exit" && !step.result.empty?
@@ -430,7 +453,9 @@ export func verify(unit: Unit)
       continue
     end
 
-    bind(mut symbols, item.name, item.kind === "text" ? -1 : -2)
+    const tag = item.kind === "text" ? -1 : (item.kind === "site" ? -4 : -2)
+
+    bind(mut symbols, item.name, tag)
 
     if item.kind === "site" || item.kind === "case"
       const refersToText = startsWith(item.text, "&") && symbols.getOr(

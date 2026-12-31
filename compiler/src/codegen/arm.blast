@@ -6,6 +6,7 @@ import "std:math" { quotient }
 import "std:text" { byteLength, sliceBytes, startsWith }
 
 import "../ir/program" { Instruction, Routine }
+import "../ir/platform" { platformMath? }
 import "../ir/relations" { wordTest? }
 import "../ir/verify" { immediate }
 import "./allocation" {
@@ -658,7 +659,31 @@ func call(mut m: Machine, step: Instruction)
     loadInto(mut m, step.args[i], i)
   end
 
-  if step.target === "bl_invoke"
+  const math = platformMath?(step.target)
+
+  if math
+    emit(mut m, 0x9e670000)
+
+    if m.listing
+      line(mut m, "fmov d0, x0")
+    end
+
+    if step.args.length === 2
+      emit(mut m, 0x9e670021)
+
+      if m.listing
+        line(mut m, "fmov d1, x1")
+      end
+    end
+  end
+
+  if step.target === "sqrt"
+    emit(mut m, 0x1e61c000)
+
+    if m.listing
+      line(mut m, "fsqrt d0, d0")
+    end
+  else if step.target === "bl_invoke"
     // Keep the frame, site and inputs. Replace the handle with its
     // environment and branch to the first field after the header.
     memory(mut m, true, 16, 2, 32)
@@ -674,6 +699,14 @@ func call(mut m: Machine, step: Instruction)
 
     if m.listing
       line(mut m, "bl " + symbol(m.image.target, step.target))
+    end
+  end
+
+  if math
+    emit(mut m, 0x9e660000)
+
+    if m.listing
+      line(mut m, "fmov x0, d0")
     end
   end
 
