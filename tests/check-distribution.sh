@@ -248,11 +248,13 @@ native build tests/oracles/floats.blast -o "$work/verify-floats" > /dev/null
 verify="$work/verify-floats"
 "$verify" < "$work/series"
 reject_series 's/"rows":8191/"rows":8190/' 'Unexpected float workload length'
-reject_series 's/"name":"long"/"name":"price"/' 'Unexpected float conversion'
+reject_series 's/"name":"long"/"name":"price"/' 'Unexpected float workload'
+reject_series 's/"name":"difference"/"name":"dot"/' 'Unexpected float workload'
 reject_series 's/"allocations":0/"allocations":1/' 'Unexpected float allocation count'
 reject_series 's/"allocations":417741/"allocations":0/' 'Unexpected float allocation count'
-reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'float conversion copied'
-reject_series 's/"resultBytes":0/"resultBytes":1/' 'float conversion copied'
+reject_series 's/"allocations":0/"allocations":1/6' 'Unexpected float allocation count'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'float workload copied'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'float workload copied'
 
 native bench streams --json > "$work/series"
 native build tests/oracles/streams.blast -o "$work/verify-streams" > /dev/null

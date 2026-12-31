@@ -11,6 +11,7 @@ import "./system" { systemSymbol, returnsInt? }
 import "./allocation" {
   variadicSystem?,
   intrinsic,
+  carriesProduct?,
   fuses,
   indexedWrite,
   dynamicWrite,
@@ -18,6 +19,7 @@ import "./allocation" {
   wordTransform
 }
 import "./division" { Division, division, smallDivisor }
+import "./products" { runningTotals }
 import "./select" { factors }
 import "./encoding" { wide, word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
@@ -987,6 +989,16 @@ func fixedDivision(mut m: Machine, step: Instruction, plan: Division)
   pair(mut m, 0x29, "subq", 0, 2)
 end
 
+func loadFloat(mut m: Machine, side: int, source: int)
+  byte(mut m, 0x66)
+  rex(mut m, side, 0, source)
+  bytesOf(mut m, [0x0f, 0x6e, 0xc0 + side * 8 + source % 8])
+
+  if m.listing
+    line(mut m, `movq ${reg(source)}, %xmm${side}`)
+  end
+end
+
 // Use scalar SSE2 with the same word inputs and result as the portable
 // renderer. Test the divisor before executing the division instruction.
 func floating(mut m: Machine, step: Instruction, b: int)
@@ -997,15 +1009,8 @@ func floating(mut m: Machine, step: Instruction, b: int)
     condition(mut m, 4, step.otherwise)
   end
 
-  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x6e, 0xc0])
-  byte(mut m, 0x66)
-  rex(mut m, 1, 0, b)
-  bytesOf(mut m, [0x0f, 0x6e, 0xc8 + b % 8])
-
-  if m.listing
-    line(mut m, "movq %rax, %xmm0")
-    line(mut m, `movq ${reg(b)}, %xmm1`)
-  end
+  loadFloat(mut m, 0, 0)
+  loadFloat(mut m, 1, b)
 
   if op === "floatOrder"
     bytesOf(mut m, [0x66, 0x0f, 0x2e, 0xc1])
@@ -1023,6 +1028,13 @@ func floating(mut m: Machine, step: Instruction, b: int)
     return
   end
 
+  floatResult(mut m, step)
+end
+
+func floatResult(mut m: Machine, step: Instruction, running: bool = false)
+  const op = step.op
+  const left = running ? 2 : 0
+
   let opcode = 0
 
   if op === "floatAdd"
@@ -1037,14 +1049,14 @@ func floating(mut m: Machine, step: Instruction, b: int)
     fail("BLAST_CODEGEN Unknown x86-64 float instruction.")
   end
 
-  bytesOf(mut m, [0xf2, 0x0f, opcode, 0xc1, 0x66, 0x48, 0x0f, 0x7e, 0xc0])
+  bytesOf(mut m, [0xf2, 0x0f, opcode, 0xc1 + left * 8, 0x66, 0x48, 0x0f, 0x7e, 0xc0 + left * 8])
 
   if m.listing
     const name = op === "floatAdd" ? "addsd" : op === "floatSub" ? "subsd" :
       op === "floatMul" ? "mulsd" : "divsd"
 
-    line(mut m, name + " %xmm1, %xmm0")
-    line(mut m, "movq %xmm0, %rax")
+    line(mut m, `${name} %xmm1, %xmm${left}`)
+    line(mut m, `movq %xmm${left}, %rax`)
   end
 
   // Shift off the sign bit, clear negative zero and test all exponent bits.
@@ -1060,6 +1072,45 @@ func floating(mut m: Machine, step: Instruction, b: int)
   end
 
   condition(mut m, 4, step.target)
+end
+
+// Choose the product's register to preserve subtraction order. Check
+// overflow at the multiply and leave zero normalization to the sum.
+func productSum(mut m: Machine, product: Instruction, sum: Instruction, running: bool = false)
+  const side = sum.args[0] === product.result ? 0 : 1
+
+  loadInto(mut m, product.args[0], 0)
+
+  const b = read(mut m, product.args[1], 1)
+
+  loadFloat(mut m, 0, 0)
+  loadFloat(mut m, 1, b)
+  bytesOf(mut m, [0xf2, 0x0f, 0x59, side === 0 ? 0xc1 : 0xc8])
+  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x7e, 0xc0 + side * 8])
+
+  if m.listing
+    line(mut m, `mulsd %xmm${1 - side}, %xmm${side}`)
+    line(mut m, `movq %xmm${side}, %rax`)
+  end
+
+  pair(mut m, 0x01, "addq", 0, 0)
+  bytesOf(mut m, [0x48, 0xc1, 0xe8, 53, 0x48, 0x3d, 0xff, 0x07, 0, 0])
+
+  if m.listing
+    line(mut m, "shrq $53, %rax")
+    line(mut m, "cmpq $2047, %rax")
+  end
+
+  condition(mut m, 4, product.target)
+
+  if !running
+    const other = read(mut m, sum.args[1 - side], 0)
+
+    loadFloat(mut m, 1 - side, other)
+  end
+
+  floatResult(mut m, sum, running)
+  save(mut m, sum.result, 0)
 end
 
 // A shift by CL silently masks all but six bits. Compare the full
@@ -1679,13 +1730,23 @@ end
 export func x64(mut m: Machine, fn: Routine)
   prologue(mut m, fn)
 
+  const totals = runningTotals(fn, m.frame)
+
   let shared: Instruction[] = []
   let i = 0
 
   while i < fn.steps.length
+    if !totals.seeds.empty?
+      if const cell = totals.seeds.get(i)
+        loadFloat(mut m, 2, cell)
+      end
+    end
+
     const fused = fuses(m.frame, fn.steps, i)
     const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
-    const after = i + (fused || write ? 2 : 1)
+
+    let after = i + (fused || write ? 2 : 1)
+
     const pc = m.image.code.length
 
     let next = ""
@@ -1696,6 +1757,18 @@ export func x64(mut m: Machine, fn: Routine)
 
     if fused
       decide(mut m, fn.steps[i], fn.steps[i + 1], next)
+    else if fn.steps[i].op === "floatMul" && totals.sums.has?(i)
+      const sum = totals.sums[i]
+
+      productSum(mut m, fn.steps[i], fn.steps[sum], running: true)
+
+      after = sum + 1
+    else if fn.steps[i].op === "floatMul" &&
+      fn.source === "" &&
+      carriesProduct?(m.frame, fn.steps, i)
+      productSum(mut m, fn.steps[i], fn.steps[i + 1])
+
+      after += 1
     else if fn.source === "" && !fn.bounded && singleReservation?(fn.steps[i])
       reserveOne(mut m, fn.steps[i])
       mut shared.push(fn.steps[i])

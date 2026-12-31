@@ -1,0 +1,123 @@
+import "../ir/program" { Instruction, Slot, Routine, routine }
+import "./allocation" { allocate }
+import "./products" { Totals, runningTotals }
+
+func jump(target: text): Instruction
+  return Instruction(op: "jump", target, args: [])
+end
+
+func branch(target: text): Instruction
+  return Instruction(op: "branch", target, otherwise: "exit", args: ["more"])
+end
+
+func label(target: text): Instruction
+  return Instruction(op: "label", target, args: [])
+end
+
+func store(value: text): Instruction
+  return Instruction(op: "store", args: ["total", value])
+end
+
+export func reduction(query: bool): Routine
+  const load = Instruction(op: "load", result: "old", args: ["total"])
+  const product = Instruction(op: "floatMul", result: "p", args: ["x", "y"])
+  const update = Instruction(op: "floatAdd", result: "next", args: ["old", "p"])
+  const finish = Instruction(op: "return", args: ["answer"])
+
+  let fn = routine("example", ["more", "x", "y"])
+
+  fn.slots = [Slot(name: "total", words: 1)]
+
+  if query
+    fn.steps = [
+      jump("init"), label("head"), branch("body"),
+      label("body"), product, load, update, store("next"), jump("head"),
+      label("init"), store("0"), jump("head"),
+      label("exit"), load.with(result: "answer"), finish
+    ]
+  else
+    fn.steps = [
+      store("x"), branch("head"),
+      label("head"), load, product, update.with(op: "floatSub"), store("next"),
+      jump("step"), label("step"), branch("head"),
+      label("exit"), load.with(result: "answer"), finish
+    ]
+  end
+
+  return fn
+end
+
+func plan(fn: Routine, arm: bool): Totals
+  return runningTotals(fn, allocate(fn, arm))
+end
+
+test "a query can keep a private total from the initialization edge" do
+  const query = reduction(true)
+
+  for arm of [true, false]
+    const totals = plan(query, arm)
+
+    expect(totals.seeds).toEqual([11: allocate(query, arm).cells["total"]])
+    expect(totals.sums).toEqual([4: 6])
+
+    let extra = query
+
+    extra.steps[0] = jump("body")
+
+    expect(plan(extra, arm).sums.empty?).toEqual(true)
+
+    extra = query
+    extra.steps[0] = jump("head")
+
+    expect(plan(extra, arm).sums.empty?).toEqual(true)
+
+    extra = query
+    extra.steps[10] = label("other")
+
+    expect(plan(extra, arm).sums.empty?).toEqual(true)
+
+    for result of ["old", "p"]
+      extra = query
+      extra.steps[14].args = [result]
+
+      expect(plan(extra, arm).sums.empty?).toEqual(true)
+    end
+  end
+end
+
+test "a running total needs one update and an unbroken register lifetime" do
+  const fn = reduction(false)
+
+  for arm of [true, false]
+    const totals = plan(fn, arm)
+
+    expect(totals.seeds).toEqual([2: allocate(fn, arm).cells["total"]])
+    expect(totals.sums).toEqual([4: 5])
+    expect(plan(fn.with(source: "debug.blast"), arm).seeds.empty?).toEqual(true)
+    expect(plan(fn.with(bounded: true), arm).sums.empty?).toEqual(true)
+
+    for step of [
+      store("y"), Instruction(op: "call", args: ["total"], target: "escape"),
+      Instruction(op: "call", args: [], target: "other"),
+      Instruction(op: "window16", args: ["x", "y"], result: "vector"),
+      fn.steps[4].with(result: "extra"), jump("exit")
+    ]
+      let other = fn
+
+      other.steps = fn.steps[0..<4] + [step] + fn.steps[4..<fn.steps.length]
+
+      expect(plan(other, arm).sums.empty?).toEqual(true)
+    end
+
+    let changed = fn
+
+    changed.steps[5].args = ["p", "old"]
+
+    expect(plan(changed, arm).sums.empty?).toEqual(true)
+
+    changed = fn
+    changed.steps[6] = store("x")
+
+    expect(plan(changed, arm).sums.empty?).toEqual(true)
+  end
+end

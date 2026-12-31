@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -143,6 +143,25 @@ done
 ./blast test tests/compiler/fractions.blast
 ./blast test tests/compiler/wide-numbers.blast
 ./blast test tests/compiler/float-errors.blast
+example=tests/compiler/float-products.blast
+./blast test "$example"
+./blast "$example" > "$work/products"
+printf '%s\n' '[1,1,-13,13]' '[13,-6,-12,1]' 'BLAST_OVERFLOW 23' 'BLAST_OVERFLOW 19' \
+  '[18,2]' '[2,-6,18]' 'BLAST_INDEX' | cmp - "$work/products"
+./blast build --emit asm "$example" -o "$work/products.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'fmul d1, d0, d1' "$work/products.s"
+    grep -Fq 'fsub d2, d2, d1' "$work/products.s"
+    grep -Fq 'fadd d2, d2, d1' "$work/products.s" ;;
+  x86_64)
+    grep -Fq 'mulsd %xmm0, %xmm1' "$work/products.s"
+    grep -Fq 'subsd %xmm1, %xmm2' "$work/products.s"
+    grep -Fq 'addsd %xmm1, %xmm2' "$work/products.s" ;;
+esac
+cc -x assembler -c "$work/products.s" -o "$work/products.o"
+cc "$work/products.o" $blast_link -o "$work/assembled-products"
+"$work/assembled-products" | cmp - "$work/products"
 ./blast test --mutate --json tests/compiler/fraction-order.blast > "$work/fraction-order.json"
 for value in true false; do
   grep -Fq '"name":"before?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/fraction-order.json"

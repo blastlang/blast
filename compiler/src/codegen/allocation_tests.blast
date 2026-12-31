@@ -3,6 +3,7 @@ import "../ir/verify_tests" { problem }
 import "./allocation" {
   variadicSystem?,
   allocate,
+  carriesProduct?,
   fuses,
   indexedWrite,
   dynamicWrite,
@@ -14,6 +15,7 @@ import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
 import "./inlining_tests" { twoProducts }
 import "./invariants_tests" { loop as literalLoop }
+import "./products_tests" { reduction }
 import "./select" { selectInstructions }
 
 func write(cell: text, value: text): Instruction
@@ -465,6 +467,53 @@ test "a logical bound covers all possible bits and never follows a mutable slot"
   expect(steps[6].op).toEqual("checkedAdd")
   expect(steps[8].op).toEqual("mul")
   expect(steps[10].op).toEqual("checkedMul")
+end
+
+test "only the next sum may consume a product still in a floating register" do
+  const product = Instruction(op: "floatMul", args: ["a", "b"], result: "p", target: "overflow")
+  const sum = Instruction(op: "floatAdd", args: ["p", "c"], result: "v", target: "overflow")
+  const finish = Instruction(op: "return", args: ["v"])
+
+  for arm of [true, false]
+    let fn = routine("weighted", ["a", "b", "c"])
+
+    for op of ["floatAdd", "floatSub"]
+      for args of [["p", "c"], ["c", "p"]]
+        fn.steps = [product, sum.with(op, args), finish]
+
+        expect(carriesProduct?(allocate(fn, arm), fn.steps, 0)).toEqual(true)
+      end
+    end
+
+    for next of [
+      sum.with(op: "floatMul"), sum.with(op: "floatDiv"),
+      sum.with(args: ["p", "p"]), sum.with(args: ["a", "c"])
+    ]
+      fn.steps = [product, next, finish]
+
+      expect(carriesProduct?(allocate(fn, arm), fn.steps, 0)).toEqual(false)
+    end
+
+    fn.steps = [product, sum, finish.with(args: ["p"])]
+
+    expect(carriesProduct?(allocate(fn, arm), fn.steps, 0)).toEqual(false)
+
+    fn.steps = [product.with(op: "floatAdd"), sum, finish]
+
+    expect(carriesProduct?(allocate(fn, arm), fn.steps, 0)).toEqual(false)
+
+    fn.steps = [product]
+
+    expect(carriesProduct?(allocate(fn, arm), fn.steps, 0)).toEqual(false)
+  end
+end
+
+test "both loop layouts assign the private total a word register" do
+  for arm of [true, false]
+    for query of [true, false]
+      expect(allocate(reduction(query), arm).cells.has?("total")).toEqual(true)
+    end
+  end
 end
 
 test "float arithmetic shares failure sites and checks the divisor before division" do

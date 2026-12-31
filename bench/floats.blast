@@ -1,5 +1,6 @@
 import "std:bits" { bitAnd, floatBits, shiftRight }
 import "std:perf" { blackBox }
+import "std:tensor" { dot }
 
 import "./series" { Series, reportSeries, sample }
 
@@ -53,6 +54,16 @@ func display(n: int, values: float[], expected: text[]): int
   return n
 end
 
+func difference(a: float[], b: float[]): float
+  let value = 1f
+
+  for item, i of a
+    value -= item * b[i]
+  end
+
+  return value
+end
+
 func measure(n: int): Series[]
   const usual = [
     "-3.141592653589793",
@@ -88,17 +99,23 @@ func measure(n: int): Series[]
   ]
 
   const values = labels.map { |input| float(input) }
+  const left = (0..<n).map { |i| float(i % 23 - 11) * 0.25f }
+  const right = (0..<n).map { |i| float(i % 11 - 5) * 0.5f }
   const a = { || read(n, usual) }
   const b = { || read(n, range) }
   const c = { || prices(n) }
   const d = { || longPrices(n) }
   const e = { || display(n, values, labels) }
+  const product = { || floatBits(dot(left, right)) }
+  const subtract = { || floatBits(difference(left, right)) }
 
   let short = Series(name: "fixed")
   let big = Series(name: "powers")
   let price = Series(name: "price")
   let extended = Series(name: "long")
   let output = Series(name: "print")
+  let sum = Series(name: "dot")
+  let minus = Series(name: "difference")
 
   // Each checksum adds the two unsigned halves of every binary64 word.
   // The display loop compares every string with the original spelling.
@@ -108,9 +125,13 @@ func measure(n: int): Series[]
     sample(mut price, c, 25_714_728_660_011)
     sample(mut extended, d, 37_647_616_316_371)
     sample(mut output, e, n)
+
+    // The integer products sum to 156. Each pair is scaled by 1/8.
+    sample(mut sum, product, floatBits(19.5f))
+    sample(mut minus, subtract, floatBits(-18.5f))
   end
 
-  return [short, big, price, extended, output]
+  return [short, big, price, extended, output, sum, minus]
 end
 
 reportSeries(args, 8_191, measure(blackBox(8_191)))

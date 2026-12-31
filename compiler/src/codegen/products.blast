@@ -1,0 +1,138 @@
+import "../ir/program" { Instruction, Routine }
+import "./allocation" { Frame }
+import "./predicates" { enters?, incoming }
+
+// A loop may hold a second copy of a private running total in D2 or
+// XMM2. Keep the ordinary word up to date for every exit, including exits
+// that never run the body. No other operation in the loop may use that
+// floating-point register or change the total.
+export type Totals
+  seeds: int[by int]
+  sums: int[by int]
+end
+
+func straight?(step: Instruction)
+  return match step.op
+    "load", "loadIndex", "checkedItem", "offset", "store", "add", "sub",
+      "checkedAdd", "checkedSub", "checkedMul", "mul", "eq", "ne", "ult", "slt", "sle", "sgt", "sge", "ugt" => true
+
+    "call" => step.target === "bl_slot" || step.target === "bl_len" || step.target === "bl_data"
+    _ => false
+  end
+end
+
+// A counted loop enters by falling through to its label. A query can
+// have a separate initialization block after the loop instead. Both
+// layouts have exactly one initial edge and one back edge.
+func seed(steps: Instruction[], head: int, last: int, cell: text): int
+  const label = steps[head].target
+
+  if enters?(steps[head - 1], label)
+    return head
+  end
+
+  if last + 3 < steps.length && steps[last + 1].op === "label" &&
+    steps[last + 2].op === "store" && steps[last + 2].args[0] === cell &&
+    steps[last + 3].op === "jump" && steps[last + 3].target === label
+    return last + 3
+  end
+
+  return -1
+end
+
+func inspect(
+  mut plan: Totals, frame: Frame, steps: Instruction[], edges: int[by text], head: int
+)
+  const label = steps[head].target
+
+  let product = -1
+  let sum = -1
+  let last = head + 1
+
+  while last < steps.length && last - head <= 48
+    const step = steps[last]
+
+    if step.op === "branch" || step.op === "jump"
+      if enters?(step, label)
+        break
+      end
+
+      if last + 1 >= steps.length || steps[last + 1].op !== "label" ||
+        !enters?(step, steps[last + 1].target) || edges.getOr(steps[last + 1].target, 0) !== 1
+        return
+      end
+
+      last += 1
+    else if step.op === "floatMul" && product < 0
+      product = last
+    else if (step.op === "floatAdd" || step.op === "floatSub") && sum < 0
+      sum = last
+    else if !straight?(step)
+      return
+    end
+
+    last += 1
+  end
+
+  if last >= steps.length || last - head > 48 || product < 0 || sum < product + 1 ||
+    sum > product + 2 || sum + 1 >= last
+    return
+  end
+
+  const update = steps[sum]
+  const store = steps[sum + 1]
+
+  if update.args[1] !== steps[product].result || frame.last.getOr(update.args[1], -1) !== sum ||
+    store.op !== "store" || store.args[1] !== update.result || !frame.cells.has?(store.args[0])
+    return
+  end
+
+  const cell = store.args[0]
+
+  let read = -1
+
+  for i of (head + 1)..<last
+    const step = steps[i]
+
+    if step.op === "load" && step.result === update.args[0] && step.args[0] === cell
+      read = i
+    else if step.op === "store" && step.args[0] === cell && i !== sum + 1
+      return
+    end
+  end
+
+  // A query can read the total between the product and the sum. That
+  // read is elided only if there is no other consumer of its result.
+  if read < 0 || read >= sum || (sum === product + 2 &&
+    (read !== product + 1 || frame.last.getOr(update.args[0], -1) !== sum))
+    return
+  end
+
+  const start = seed(steps, head, last, cell)
+
+  if start >= 0
+    mut plan.seeds.setAt(start, frame.cells[cell])
+    mut plan.sums.setAt(product, sum)
+  end
+end
+
+export func runningTotals(fn: Routine, frame: Frame): Totals
+  let plan = Totals(seeds: [], sums: [])
+
+  if fn.bounded || fn.source !== "" || frame.cells.empty? ||
+    !fn.steps.any? { |step| step.op === "floatMul" }
+    return plan
+  end
+
+  const edges = incoming(fn.steps)
+
+  for i of 1..<fn.steps.length
+    const step = fn.steps[i]
+
+    if step.op === "label" && edges.getOr(step.target, 0) === 2
+      inspect(mut plan, frame, fn.steps, edges, i)
+    end
+  end
+
+  return plan
+end

@@ -1,0 +1,95 @@
+import "std:bits" { floatBits }
+import "std:tensor" { dot }
+
+func products(a: float, b: float, c: float): float[]
+  return [a * b + c, c + a * b, a * b - c, c - a * b]
+end
+
+func reused(a: float, b: float, c: float): float[]
+  const p = a * b
+
+  return [c - p, p, p + p, p + c]
+end
+
+func errorSite(a: float, b: float, c: float): text
+  try
+    return text(c + a * b)
+  catch error
+    return `${error.code} ${error.column}`
+  end
+end
+
+test "product and sum round separately and preserve the order of both differences" do
+  expect(products(2f, 3f, 1f)).toEqual([7f, 7f, 5f, -5f])
+  expect(products(1.0000000000000002f, 0.9999999999999998f, 1f)).toEqual([2f, 2f, 0f, 0f])
+  expect(reused(2f, 3f, 1f)).toEqual([-5f, 6f, 12f, 7f])
+
+  for value of products(-5e-324f, 0.5f, 0f)
+    expect(floatBits(value)).toEqual(0)
+  end
+end
+
+test "overflow points to the operation that first failed" do
+  expect(errorSite(1e308f, 2f, -1e308f)).toEqual("BLAST_OVERFLOW 23")
+  expect(errorSite(1e308f, 1f, 1e308f)).toEqual("BLAST_OVERFLOW 19")
+end
+
+func subtract(a: float[], b: float[], initial: float): float
+  let result = initial
+
+  for value, i of a
+    result -= value * b[i]
+  end
+
+  return result
+end
+
+func partial(a: float[], b: float[]): float[]
+  let result = 0f
+  let sums: float[] = []
+
+  for value, i of a
+    result += value * b[i]
+
+    mut sums.push(result)
+  end
+
+  return sums
+end
+
+func stopped(a: float[], b: float[]): text
+  try
+    return text(subtract(a, b, 1e308f))
+  catch error
+    return error.code
+  end
+end
+
+test "a running total starts at the entry edge and rounds each operation" do
+  expect(dot([1e18f, 1f, -1e18f], [1f, 1f, 1f])).toEqual(0f)
+  expect(subtract([], [], 3f)).toEqual(3f)
+  expect(subtract([1.0000000000000002f], [0.9999999999999998f], 1f)).toEqual(0f)
+
+  const a = [1f, -2f, 3f]
+  const b = [2f, 4f, 8f]
+
+  expect(dot(a, b)).toEqual(18f)
+  expect(subtract(a, b, 20f)).toEqual(2f)
+  expect(partial(a, b)).toEqual([2f, -6f, 18f])
+  expect(floatBits(dot([-5e-324f], [0.5f]))).toEqual(0)
+  expect(stopped([1e308f], [2f])).toEqual("BLAST_OVERFLOW")
+  expect(stopped([-1e308f], [1f])).toEqual("BLAST_OVERFLOW")
+  expect(stopped([1f], [])).toEqual("BLAST_INDEX")
+end
+
+printJSON(products(-2f, 3f, 7f))
+printJSON(reused(-2f, 3f, 7f))
+print(errorSite(1e308f, 2f, -1e308f))
+print(errorSite(1e308f, 1f, 1e308f))
+
+const a = [1f, -2f, 3f]
+const b = [2f, 4f, 8f]
+
+printJSON([dot(a, b), subtract(a, b, 20f)])
+printJSON(partial(a, b))
+print(stopped([1f], []))
