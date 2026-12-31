@@ -1,0 +1,110 @@
+import "std:io" { fail }
+
+export func providerStatus?(name: text)
+  return match name
+    "i2d_PUBKEY", "EVP_PKEY_is_a", "EVP_PKEY_get_size", "EVP_DigestVerifyInit_ex",
+      "EVP_DigestVerify", "EVP_PKEY_keygen_init", "EVP_PKEY_keygen", "EVP_PKEY_encapsulate_init",
+      "EVP_PKEY_decapsulate_init", "EVP_PKEY_encapsulate", "EVP_PKEY_decapsulate", "CRYPTO_memcmp" => true
+
+    _ => false
+  end
+end
+
+export func providerCall?(name: text)
+  return match name
+    "OpenSSL_version", "CRYPTO_free", "OPENSSL_cleanse", "EVP_SIGNATURE_fetch", "EVP_SIGNATURE_free",
+      "EVP_MD_CTX_new", "EVP_MD_CTX_free", "d2i_PUBKEY", "EVP_PKEY_free", "EVP_PKEY_CTX_new_from_name",
+      "EVP_PKEY_CTX_new_from_pkey", "EVP_PKEY_CTX_free" => true
+
+    _ => providerStatus?(name)
+  end
+end
+
+func pointer(kind: text, value: text): text
+  return `(${kind} *)(intptr_t)${value}`
+end
+
+export func portableProvider(name: text, inputs: text[]): text
+  if name === "EVP_MD_CTX_new"
+    return "(W)(intptr_t)EVP_MD_CTX_new()"
+  end
+
+  const first = inputs[0]
+  const key = pointer("EVP_PKEY", first)
+  const context = pointer("EVP_PKEY_CTX", first)
+  const verifier = pointer("EVP_MD_CTX", first)
+  const pointerResult = "(W)(intptr_t)" + name
+
+  if name === "OpenSSL_version"
+    return `${pointerResult}((int)${first})`
+  else if name === "CRYPTO_free"
+    return `(CRYPTO_free((void *)(intptr_t)${first}, (const char *)(intptr_t)${inputs[1]}, (int)${inputs[2]}), 0)`
+  else if name === "OPENSSL_cleanse"
+    return `(OPENSSL_cleanse((void *)(intptr_t)${first}, (size_t)${inputs[1]}), 0)`
+  else if name === "CRYPTO_memcmp"
+    return `CRYPTO_memcmp((const void *)(intptr_t)${first}, (const void *)(intptr_t)${inputs[1]}, (size_t)${inputs[2]})`
+  else if name === "EVP_PKEY_free"
+    return `(EVP_PKEY_free(${key}), 0)`
+  else if name === "EVP_PKEY_CTX_free"
+    return `(EVP_PKEY_CTX_free(${context}), 0)`
+  else if name === "EVP_SIGNATURE_free"
+    return `(EVP_SIGNATURE_free((EVP_SIGNATURE *)(intptr_t)${first}), 0)`
+  else if name === "EVP_MD_CTX_free"
+    return `(EVP_MD_CTX_free(${verifier}), 0)`
+  else if name === "EVP_SIGNATURE_fetch" || name === "EVP_PKEY_CTX_new_from_name" ||
+    name === "EVP_PKEY_CTX_new_from_pkey"
+    const library = pointer("OSSL_LIB_CTX", first)
+
+    const subject = pointer(
+      name === "EVP_PKEY_CTX_new_from_pkey" ? "EVP_PKEY" : "const char",
+      inputs[1]
+    )
+
+    return `${pointerResult}(${library}, ${subject}, (const char *)(intptr_t)${inputs[2]})`
+  else if name === "d2i_PUBKEY"
+    const out = pointer("EVP_PKEY *", first)
+    const bytes = pointer("const unsigned char *", inputs[1])
+
+    return `${pointerResult}(${out}, ${bytes}, (long)${inputs[2]})`
+  else if name === "i2d_PUBKEY"
+    return `i2d_PUBKEY(${key}, (unsigned char **)(intptr_t)${inputs[1]})`
+  else if name === "EVP_PKEY_is_a"
+    return `EVP_PKEY_is_a(${key}, (const char *)(intptr_t)${inputs[1]})`
+  else if name === "EVP_PKEY_get_size"
+    return `EVP_PKEY_get_size(${key})`
+  else if name === "EVP_DigestVerifyInit_ex"
+    const operation = pointer("EVP_PKEY_CTX *", inputs[1])
+    const digest = pointer("const char", inputs[2])
+    const library = pointer("OSSL_LIB_CTX", inputs[3])
+    const properties = pointer("const char", inputs[4])
+    const publicKey = pointer("EVP_PKEY", inputs[5])
+    const params = pointer("const OSSL_PARAM", inputs[6])
+
+    return `${name}(${verifier}, ${operation}, ${digest}, ${library}, ${properties}, ${publicKey}, ${params})`
+  else if name === "EVP_DigestVerify"
+    const signature = pointer("const unsigned char", inputs[1])
+    const message = pointer("const unsigned char", inputs[3])
+
+    return `${name}(${verifier}, ${signature}, (size_t)${inputs[2]}, ${message}, (size_t)${inputs[4]})`
+  else if name === "EVP_PKEY_keygen_init"
+    return `${name}(${context})`
+  else if name === "EVP_PKEY_keygen"
+    return `${name}(${context}, (EVP_PKEY **)(intptr_t)${inputs[1]})`
+  else if name === "EVP_PKEY_encapsulate_init" || name === "EVP_PKEY_decapsulate_init"
+    return `${name}(${context}, (const OSSL_PARAM *)(intptr_t)${inputs[1]})`
+  else if name === "EVP_PKEY_encapsulate" || name === "EVP_PKEY_decapsulate"
+    const output = pointer("unsigned char", inputs[1])
+    const length = pointer("size_t", inputs[2])
+    const other = pointer("unsigned char", inputs[3])
+
+    if name === "EVP_PKEY_decapsulate"
+      return `${name}(${context}, ${output}, ${length}, ${other}, (size_t)${inputs[4]})`
+    end
+
+    return `${name}(${context}, ${output}, ${length}, ${other}, (size_t *)(intptr_t)${inputs[4]})`
+  end
+
+  fail("Unknown provider operation " + name)
+
+  return ""
+end

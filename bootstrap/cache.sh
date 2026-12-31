@@ -25,7 +25,7 @@ prepare_cache() {
   key=$(
     {
       printf '%s\0' "$generator" "$machine" "$blast_link" "$library" "$http" '-O2' "${SDKROOT:-}" "${MACOSX_DEPLOYMENT_TARGET:-}" "${DEVELOPER_DIR:-}" "${LIBRARY_PATH:-}"
-      cat "$unit" "$core" "$base/library/native/"*.c "$base/library/native/"*.h
+      cat "$unit" "$core" "$base/library/native/runtime.c"
     } | blast_digest
   ) || return 1
 }

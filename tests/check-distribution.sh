@@ -14,7 +14,7 @@ grep -Fxq 'MIT License' "$toolchain/LICENSE"
 grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
-for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c library/native/*.h \
+for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast library/native/runtime.c \
               bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
@@ -35,7 +35,7 @@ while IFS= read -r file; do
   case "$file" in
     ./bootstrap/seed/darwin-arm64.s.gz|./bootstrap/seed/darwin-x86_64.s.gz) ;;
     ./bootstrap/seed/linux-aarch64.s.gz|./bootstrap/seed/linux-x86_64.s.gz) ;;
-    ./blast|./LICENSE|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|./library/native/runtime.c|./library/native/*.h|*.sh|*.md|*.toml|*.lock|*.txt) ;;
+    ./blast|./LICENSE|./bootstrap/seed/sha256|./tests/ui/*/*.stderr|*.blast|./library/native/runtime.c|*.sh|*.md|*.toml|*.lock|*.txt) ;;
     *) printf 'Unexpected distribution file %s\n' "$file" >&2; exit 1 ;;
   esac
 done < "$work/files"

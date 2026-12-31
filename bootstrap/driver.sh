@@ -227,6 +227,10 @@ module() {
     runtime="$runtime-tls"
     set -- "$@" --tls
   fi
+  if [ "$crypto" = yes ]; then
+    runtime="$runtime-crypto"
+    set -- "$@" --crypto
+  fi
   if [ ! -f "$runtime.$core_format" ]; then
     (cd "$base"; "$compiler" --core "library/$library.blast" "$runtime" "$core_format" "$machine" "$@") > "$runtime.$core_format"
   fi
@@ -237,17 +241,12 @@ module() {
     asm) cat "$runtime.asm" "$dir/body" > "$dir/export" ;;
     c)
       {
-        if [ "$crypto" = yes ]; then printf '%s\n' '#define BLAST_CRYPTO 1'; fi
         printf '%s\n' '#include "runtime.c"'
         cat "$runtime.c" "$dir/body"
       } > "$dir/export" ;;
   esac
 }
 compile_runtime() {
-  if [ "$crypto" = yes ]; then set -- -DBLAST_CRYPTO "$@"; fi
-  if [ "$crypto" = yes ] || [ "$tls" = yes ]; then
-    if [ -n "$crypto_folder" ]; then set -- -I"$crypto_folder/include" "$@"; fi
-  fi
   cc -std=c11 -O2 -fno-strict-aliasing -I"$base/library/native" "$base/library/native/runtime.c" "$@"
 }
 link_program() {

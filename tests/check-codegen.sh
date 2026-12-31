@@ -427,6 +427,14 @@ for symbol in bl_open_session bl_close_session bl_session_io bl_close_peer bl_tl
 done
 ./blast build --emit asm tests/runtime/identity.blast -o "$work/identity.s" > /dev/null
 grep -Eq '^_?bl_close_identity:' "$work/identity.s"
+./blast build --emit asm tools/crypto.blast -o "$work/provider.s" > /dev/null
+for symbol in bl_verify_message bl_key_exchange rt_cryptoVersion; do
+  grep -Eq "^_?${symbol}:" "$work/provider.s"
+done
+if grep -Eq 'EVP_DigestVerify|EVP_PKEY_encapsulate' "$work/asm" "$work/identity.s"; then
+  printf '%s\n' 'A program without signature verification pulled in the optional provider.' >&2
+  exit 1
+fi
 if grep -Eq 'bl_http_listen|bl_open_session|SSL_accept' "$work/identity.s"; then
   printf '%s\n' 'Loading an identity pulled in the HTTP server.' >&2
   exit 1

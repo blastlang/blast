@@ -1,0 +1,225 @@
+import "std:internal" {
+  callerFailure, scratchWords, literalData, readWord, writeWord, wordAddress, wordSum,
+  wordFlag, stringSize, compareBytes, allocateBytes, freeBytes, clearProviderErrors,
+  platformVersion, freeProviderBytes, sameProviderBytes, clearSecretBytes, fetchSignature,
+  freeSignature, newVerifier, freeVerifier, readPublicKey, writePublicKey, keyFamily,
+  keySize, freeKey, startVerification, checkSignature, newGenerator, keyOperation,
+  freeOperation, startGeneration, generateKey, startEncapsulation, startDecapsulation,
+  encapsulate, decapsulate
+}
+
+import "./buffers" { bl_from_memory }
+import "./slots" { bl_data, bl_len }
+
+// OpenSSL owns the keys, algorithms and all cryptographic operations.
+export func rt_cryptoVersion(): int
+  const version = platformVersion(0)
+
+  return bl_from_memory(version, stringSize(version))
+end
+
+// Require one complete public key. Do not ignore a trailing suffix.
+export func bl_read_public(start: int, length: int): int
+  const cursor = scratchWords(1)
+
+  writeWord(cursor, 0, start)
+
+  const key = readPublicKey(0, cursor, length)
+
+  if readWord(cursor, 0) !== wordSum(start, length)
+    freeKey(key)
+
+    return 0
+  end
+
+  return key
+end
+
+export func bl_matches_key(key: int, input: int): int
+  const encoded = scratchWords(1)
+
+  writeWord(encoded, 0, 0)
+
+  const n = writePublicKey(key, encoded)
+  const data = readWord(encoded, 0)
+  const matches = data !== 0 && n === bl_len(input) && compareBytes(data, bl_data(input), n) === 0
+
+  freeProviderBytes(data, literalData("provider.blast"), 0)
+
+  return wordFlag(matches)
+end
+
+// A negative provider status is distinct from a rejected signature.
+export func bl_verify_message(key: int, message: int, signature: int): int
+  const verifier = newVerifier()
+
+  let result = -1
+
+  if verifier !== 0 && startVerification(verifier, 0, 0, 0, 0, key, 0) === 1
+    result = checkSignature(
+      verifier, bl_data(signature), bl_len(signature), bl_data(message), bl_len(message)
+    )
+  end
+
+  freeVerifier(verifier)
+
+  return result
+end
+
+export func bl_check_signature(algorithm: int, input: int, message: int, signature: int): int
+  const length = bl_len(input)
+
+  if length === 0 || length > 4096
+    return 0
+  end
+
+  const key = bl_read_public(bl_data(input), length)
+
+  let result = 0
+
+  if key !== 0 && keyFamily(key, algorithm) === 1 &&
+    keySize(key) === bl_len(signature) && bl_matches_key(key, input) === 1
+    result = bl_verify_message(key, message, signature)
+  end
+
+  freeKey(key)
+
+  return result
+end
+
+export func bl_verify_signature(algorithm: int, input: int, message: int, signature: int): int
+  clearProviderErrors()
+
+  const implementation = fetchSignature(0, algorithm, 0)
+
+  let result = -1
+
+  if implementation !== 0
+    result = bl_check_signature(algorithm, input, message, signature)
+
+    freeSignature(implementation)
+  end
+
+  clearProviderErrors()
+
+  return result < 0 ? callerFailure(27) : wordFlag(result === 1)
+end
+
+export func rt_verifyMlDsa65(key: int, message: int, signature: int): int
+  return bl_verify_signature(literalData("ML-DSA-65"), key, message, signature)
+end
+
+export func rt_verifySlhDsaSha2_128s(key: int, message: int, signature: int): int
+  return bl_verify_signature(literalData("SLH-DSA-SHA2-128s"), key, message, signature)
+end
+
+// The self-test transfers only the encoded public part of the fresh
+// key to the sender. Keep each provider allocation paired with its free.
+export func bl_public_copy(key: int): int
+  const encoded = scratchWords(1)
+
+  writeWord(encoded, 0, 0)
+
+  const size = writePublicKey(key, encoded)
+  const data = readWord(encoded, 0)
+  const copy = data !== 0 && size > 0 ? bl_read_public(data, size) : 0
+
+  freeProviderBytes(data, literalData("provider.blast"), 0)
+
+  return copy
+end
+
+const secretSize = 32
+const wrappedSize = 1088
+
+export func bl_transfer_key(sender: int, wrapped: int, secret: int, sizes: int): int
+  const secretLength = wordAddress(sizes, 1)
+
+  writeWord(sizes, 0, 0)
+  writeWord(sizes, 1, 0)
+
+  if encapsulate(sender, 0, sizes, 0, secretLength) <= 0 ||
+    readWord(sizes, 0) !== wrappedSize || readWord(sizes, 1) !== secretSize
+    return 0
+  end
+
+  return wordFlag(encapsulate(sender, wrapped, sizes, secret, secretLength) > 0 &&
+    readWord(sizes, 0) === wrappedSize && readWord(sizes, 1) === secretSize)
+end
+
+export func bl_agree(sender: int, receiver: int, wrapped: int): int
+  const left = scratchWords(4)
+  const right = scratchWords(4)
+  const sizes = scratchWords(2)
+  const length = scratchWords(1)
+
+  writeWord(length, 0, secretSize)
+
+  const ok = bl_transfer_key(sender, wrapped, left, sizes) === 1 &&
+    decapsulate(receiver, right, length, wrapped, wrappedSize) > 0 &&
+    readWord(length, 0) === secretSize &&
+    sameProviderBytes(left, right, secretSize) === 0
+
+  clearSecretBytes(left, secretSize)
+  clearSecretBytes(right, secretSize)
+
+  return wordFlag(ok)
+end
+
+export func bl_key_exchange(privateKey: int, publicKey: int): int
+  const sender = keyOperation(0, publicKey, 0)
+  const receiver = keyOperation(0, privateKey, 0)
+
+  let ok = 0
+
+  if sender !== 0 && receiver !== 0 &&
+    startEncapsulation(sender, 0) > 0 && startDecapsulation(receiver, 0) > 0
+    const wrapped = allocateBytes(wrappedSize)
+
+    if wrapped !== 0
+      ok = bl_agree(sender, receiver, wrapped)
+
+      freeBytes(wrapped)
+    end
+  end
+
+  freeOperation(sender)
+  freeOperation(receiver)
+
+  return ok
+end
+
+export func bl_provider_agreement(generator: int): int
+  const output = scratchWords(1)
+
+  writeWord(output, 0, 0)
+
+  let ok = 0
+
+  if startGeneration(generator) > 0 && generateKey(generator, output) > 0
+    const privateKey = readWord(output, 0)
+    const publicKey = bl_public_copy(privateKey)
+
+    if publicKey !== 0
+      ok = bl_key_exchange(privateKey, publicKey)
+
+      freeKey(publicKey)
+    end
+  end
+
+  freeKey(readWord(output, 0))
+
+  return ok
+end
+
+export func rt_mlKem768SelfTest(): int
+  clearProviderErrors()
+
+  const generator = newGenerator(0, literalData("ML-KEM-768"), 0)
+  const ok = generator === 0 ? 0 : bl_provider_agreement(generator)
+
+  freeOperation(generator)
+  clearProviderErrors()
+
+  return ok
+end

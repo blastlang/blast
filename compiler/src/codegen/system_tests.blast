@@ -1,5 +1,42 @@
 import "./system" { systemSymbol, systemCall?, portableSystemCall, returnsInt? }
 import "./transport" { tlsCall?, tlsStatus? }
+import "./provider" { providerCall?, providerStatus? }
+
+test "TLS and verification use separate entry points" do
+  expect(tlsCall?("EVP_PKEY_get_size")).toEqual(false)
+  expect(providerCall?("SSL_get_error")).toEqual(false)
+  expect(tlsStatus?("EVP_DigestVerify")).toEqual(false)
+  expect(providerStatus?("SSL_read")).toEqual(false)
+end
+
+test "provider calls distinguish pointer results from integer statuses" do
+  expect(providerCall?("bl_errno_address")).toEqual(false)
+  expect(providerStatus?("EVP_MD_CTX_new")).toEqual(false)
+  expect(providerCall?("EVP_MD_CTX_new")).toEqual(true)
+  expect(providerStatus?("EVP_DigestVerify")).toEqual(true)
+
+  for name of [
+    "CRYPTO_memcmp", "i2d_PUBKEY", "EVP_PKEY_is_a", "EVP_PKEY_get_size", "EVP_DigestVerifyInit_ex",
+    "EVP_DigestVerify", "EVP_PKEY_keygen_init", "EVP_PKEY_keygen", "EVP_PKEY_encapsulate_init",
+    "EVP_PKEY_decapsulate_init", "EVP_PKEY_encapsulate", "EVP_PKEY_decapsulate"
+  ]
+    expect(systemCall?(name)).toEqual(true)
+    expect(returnsInt?(name)).toEqual(true)
+  end
+
+  for name of [
+    "EVP_PKEY_free", "EVP_SIGNATURE_free", "EVP_MD_CTX_free", "EVP_PKEY_CTX_free",
+    "CRYPTO_free", "OPENSSL_cleanse", "OpenSSL_version", "d2i_PUBKEY", "EVP_MD_CTX_new",
+    "EVP_PKEY_CTX_new_from_name", "EVP_PKEY_CTX_new_from_pkey", "EVP_SIGNATURE_fetch"
+  ]
+    expect(systemCall?(name)).toEqual(true)
+    expect(returnsInt?(name)).toEqual(false)
+  end
+
+  expect(portableSystemCall("EVP_PKEY_get_size", ["key"])).toEqual(
+    "EVP_PKEY_get_size((EVP_PKEY *)(intptr_t)key)"
+  )
+end
 
 test "only TLS names select a session call" do
   expect(tlsCall?("bl_errno_address")).toEqual(false)
