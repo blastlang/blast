@@ -81,7 +81,7 @@ static _Noreturn void fatal(Word error) {
   bool json = mode && !strcmp(mode, "json");
   Word text = bl_diagnostic(0, 0, json, source_id, error, bl_get(error, 7));
 
-  send_all(2, text);
+  bl_send(2, text, 0);
   _Exit(1);
 }
 

@@ -1,0 +1,60 @@
+import "std:internal" {
+  callerFailure, scratchWords, wordSum, wordDifference, nextWord, writeChunk, writeOctet
+}
+
+import "./digits" { bl_integer_width, bl_write_integer }
+import "./slots" { bl_data, bl_len }
+
+// Give the host both parts of a line at once. A short write can stop
+// inside the text or exactly before the newline. Retry only the suffix.
+export func bl_send_bytes(fd: int, data: int, length: int, newline: int): int
+  const total = wordSum(length, newline)
+
+  let at = 0
+
+  while at < total
+    const remaining = wordDifference(length, at)
+    const n = remaining > 1073741824 ? 1073741824 : remaining
+    const line = n === remaining ? newline : 0
+    const sent = writeChunk(fd, wordSum(data, at), n, line)
+
+    if sent <= 0
+      return 0
+    end
+
+    at = wordSum(at, sent)
+  end
+
+  return 1
+end
+
+export func bl_send(fd: int, input: int, newline: int): int
+  return bl_send_bytes(fd, bl_data(input), bl_len(input), newline)
+end
+
+export func bl_output(fd: int, input: int, newline: int): int
+  return bl_send(fd, input, newline) === 0 ? callerFailure(8) : 0
+end
+
+export func rt_write(input: int): int
+  return bl_output(1, input, 0)
+end
+
+export func rt_warn(input: int): int
+  return bl_output(2, input, 1)
+end
+
+export func bl_print(input: int): int
+  return bl_output(1, input, 1)
+end
+
+// A sign, nineteen digits and the newline fit in three words.
+export func bl_print_int(value: int): int
+  const data = scratchWords(3)
+  const width = bl_integer_width(value)
+
+  bl_write_integer(data, width, value)
+  writeOctet(data, width, 10)
+
+  return bl_send_bytes(1, data, nextWord(width), 0) === 0 ? callerFailure(8) : 0
+end

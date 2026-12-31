@@ -1,4 +1,5 @@
 #include <sys/file.h>
+#include <sys/uio.h>
 
 #if defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
@@ -71,42 +72,21 @@ static int open_file(SITE, Word path, bool output) {
 
 static size_t chunk(Word n) { return n > 1073741824 ? 1073741824 : (size_t)n; }
 
-static bool send_all(int fd, Word data) {
-  for (Word at = 0; at < bl_len(data);) {
-    ssize_t sent = write(fd, TEXT(data) + at, chunk(bl_len(data) - at));
+Word bl_write_chunk(Word fd, Word address, Word size, Word newline) {
+  void *data = (void *)(intptr_t)address;
+  struct iovec parts[] = {{data, (size_t)size}, {"\n", 1}};
+  ssize_t sent;
 
-    if (sent < 0 && errno == EINTR) continue;
-    if (sent <= 0) return false;
+  do {
+    sent = newline ? writev((int)fd, parts, 2) : write((int)fd, data, (size_t)size);
+  } while (sent < 0 && errno == EINTR);
 
-    at += sent;
-  }
-
-  return true;
+  return sent;
 }
-
-Word rt_write(SITE, Word text) {
-  if (!send_all(1, text)) FAIL(8);
-  return 0;
-}
-
-static Word write_line(SITE, int fd, Word text) {
-  static const Word newline[] = {-1, 1, 1, -1, 10};
-  Word line = bl_concat(text, WORD(newline));
-  bool sent = send_all(fd, line);
-
-  bl_drop(line);
-
-  if (!sent) FAIL(8);
-
-  return 0;
-}
-
-Word bl_print(SITE, Word text) { return write_line(HERE, 1, text); }
-Word rt_warn(SITE, Word text) { return write_line(HERE, 2, text); }
 
 Word rt_writeText(SITE, Word path, Word text) {
   int fd = open_file(HERE, path, true);
-  bool done = send_all(fd, text);
+  bool done = bl_send(fd, text, 0);
 
   if (close(fd) || !done) FAIL(8);
 
@@ -353,7 +333,7 @@ static int publish_file(const char *name, Word contents, const struct stat *prev
   int status = -1;
 
   if (fd >= 0) {
-    bool ok = send_all(fd, contents) && (!previous || !fchmod(fd, previous->st_mode & 0777)) && !fsync(fd);
+    bool ok = bl_send(fd, contents, 0) && (!previous || !fchmod(fd, previous->st_mode & 0777)) && !fsync(fd);
 
     if (close(fd)) ok = false;
 

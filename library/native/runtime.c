@@ -56,8 +56,10 @@ extern Word bl_drop(Word);
 
 // Implemented in library/buffers.blast and library/digits.blast.
 extern Word bl_from_memory(Word, Word);
-extern Word bl_concat(Word, Word);
 extern Word bl_int_text(Word);
+
+// Implemented in library/output.blast.
+extern Word bl_send(Word, Word, Word);
 
 // Implemented in library/validation.blast.
 extern Word bl_valid_utf8(Word, Word);
@@ -82,7 +84,6 @@ extern Word bl_kind(SITE, Word);
 
 _Noreturn Word bl_error(SITE, Word kind, Word message);
 static void stop_workers(void);
-static bool send_all(int fd, Word data);
 extern Word bl_runtime_state[8];
 static bool testing;
 static Word source_id;

@@ -78,6 +78,41 @@ for length in 1152921504606846971 1152921504606846972 -1 -9223372036854775808; d
   fi
 done
 
+# A short write can stop in the middle of a scalar or leave just the
+# newline. Limit each write to three bytes in the private runtime.
+cp library/heap.blast library/sort.blast "$work/faults/library/"
+sed 's/writeChunk(fd, wordSum(data, at), n, line)/writeChunk(fd, wordSum(data, at), n > 3 ? 3 : n, n === 0 ? line : 0)/' \
+  library/output.blast > "$work/faults/library/output.blast"
+if cmp -s library/output.blast "$work/faults/library/output.blast"; then
+  printf '%s\n' 'The short write test did not change the output routine.' >&2
+  exit 1
+fi
+
+./blast build tests/compiler/output.blast -o "$work/lines" >/dev/null
+BLASTC="$compiler" "$work/faults/blast" build tests/compiler/output.blast -o "$work/short" >/dev/null
+printf '\nstart:-9223372036854775808\n0\n9223372036854775807\nzero\000🚀\n0\n' > "$work/expected"
+for program in "$work/lines" "$work/short"; do
+  "$program" > "$work/output" 2> "$work/error"
+  cmp "$work/expected" "$work/output"
+  printf 'first\n\n' | cmp - "$work/error"
+
+  for kind in integer text write json warn; do
+    case "$kind" in
+      integer) line=7 ;;
+      text) line=9 ;;
+      write) line=11 ;;
+      json) line=13 ;;
+      warn) line=15 ;;
+    esac
+    if [ "$kind" = warn ]; then
+      "$program" "$kind" 2</dev/null > "$work/failure"
+    else
+      "$program" "$kind" 1</dev/null 2> "$work/failure"
+    fi
+    printf 'BLAST_IO %s 7\n' "$line" | cmp - "$work/failure"
+  done
+done
+
 ./blast test tests/compiler/constants.blast
 ./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
 for value in true false; do
