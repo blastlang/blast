@@ -42,6 +42,9 @@ check '0' chunks empty 1
 reject BLAST_CHUNK chunks empty 0
 reject BLAST_CHUNK lines empty -1
 reject BLAST_IO first missing
+awk 'BEGIN { for (i = 0; i < 150; i++) print i }' > cursor-lines
+check '{"message":"66","task":66}
+"128"' parallel cursor-lines
 printf 'first\r\n\r\r\n🚀\rbye' > mixed
 check '"first"
 ""

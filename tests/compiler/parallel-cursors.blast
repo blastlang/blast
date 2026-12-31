@@ -1,0 +1,174 @@
+import "std:perf" { liveObjects, managedBytes }
+import "std:sequence" { Source }
+import "std:thread" { threadId }
+
+type Row
+  number: int
+  fields: text[]
+end
+
+type Readings
+  size: int
+  failAt: int = -1
+  cursor: int = 0
+
+  mut func next(): Row?
+    if this.cursor === this.failAt
+      throw "Source failed"
+    end
+
+    if this.cursor >= this.size
+      return nil
+    end
+
+    const number = this.cursor
+
+    this.cursor += 1
+
+    return Row(number, fields: [text(number), text(number + 7)])
+  end
+end
+
+func inspect(input: Readings, goal: int): Error?
+  try
+    parallel for { number, fields }, i of input
+      if number !== i || fields !== [text(i), text(i + 7)]
+        throw "The item and its position diverged"
+      end
+
+      if i < goal
+        continue
+      end
+
+      throw fields[0]
+    end
+  catch error
+    return error
+  end
+
+  return nil
+end
+
+test "a batch joins before the next read and failures use the full position" do
+  for size of [0, 1, 2, 63, 64, 65, 127, 128, 129, 256, 257]
+    const readings = Readings(size)
+
+    expect(inspect(readings, size)).toEqual(nil)
+
+    if size > 0
+      const error = inspect(readings, size - 1)
+
+      expect(error?.message).toEqual(text(size - 1))
+      expect(error?.task).toEqual(size - 1)
+    end
+
+    expect(readings.cursor).toEqual(0)
+  end
+
+  const failed = inspect(Readings(size: 500, failAt: 128), 79)
+
+  expect(failed?.task).toEqual(79)
+  expect(failed?.message).toEqual("79")
+end
+
+test "a partial batch with a read failure never reaches a worker" do
+  const input = Readings(size: 500, failAt: 130)
+  const error = inspect(input, 129)
+
+  expect(error?.task).toEqual(nil)
+  expect(error?.message).toEqual("Source failed")
+  expect(inspect(Readings(size: 100), 85)?.task).toEqual(85)
+end
+
+func earlyFailure<T, S: Source<T>>(input: S, goal: int): Error?
+  try
+    parallel for item, i of input
+      if i === goal
+        throw text(i)
+      end
+    end
+  catch error
+    return error
+  end
+
+  return nil
+end
+
+func optionalValue(n: int): int?
+  return n.even? ? nil : n
+end
+
+test "optional steps keep their position in a generic source" do
+  const data = (0..240).lazy.map(optionalValue)
+
+  parallel for n, i of data
+    if n !== optionalValue(i)
+      throw "Missing value changed the next index"
+    end
+  end
+
+  const error = earlyFailure(data, 192)
+
+  expect(error?.task).toEqual(192)
+  expect(error?.message).toEqual("192")
+end
+
+test "nested groups restore the cursor position and enclosing task" do
+  let outer: int? = nil
+
+  try
+    parallel for job of [0, 1, 2]
+      if job !== 1
+        continue
+      end
+
+      const owner = threadId()
+
+      try
+        parallel for n, i of (200..<360).lazy
+          if n !== 200 + i || threadId() !== owner
+            throw "Unexpected worker"
+          end
+
+          parallel for v of (0..<2).lazy
+            if threadId() !== owner
+              throw "Nested work moved"
+            end
+          end
+
+          if n === 330
+            throw "Row failure"
+          end
+        end
+      catch error
+        if error.message === "Row failure" && error.task === 130
+          throw "Parent failure"
+        end
+
+        throw error
+      end
+    end
+  catch error
+    expect(error.message).toEqual("Parent failure")
+
+    outer = error.task
+  end
+
+  expect(outer).toEqual(1)
+end
+
+test "joining releases managed fields and partially filled batches" do
+  expect(inspect(Readings(size: 65), 63)?.task).toEqual(63)
+
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  for size of [2, 63, 64, 65, 128, 195]
+    expect(inspect(Readings(size), size)).toEqual(nil)
+    expect(inspect(Readings(size), size - 1)?.task).toEqual(size - 1)
+    expect(inspect(Readings(size, failAt: size - 1), size)?.message).toEqual("Source failed")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -1,7 +1,8 @@
 import "std:text" { split, sliceBytes }
 
-import "../check/collections" { concatenate?, element, keyType }
+import "../check/collections" { checkContainer, concatenate?, element, keyType }
 import "../check/constraints" { numberParameter }
+import "../check/members" { cursorItem }
 import "../check/numbers" { exact }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName }
@@ -1397,11 +1398,33 @@ func parallelLoop(mut s: State)
 
   const sequence = s.result
   const range = sequence.kind === "Range"
-  const kind = range ? "int" : element(sequence.kind)
   const key = keyType(sequence.kind)
+  const tag = text(s.serial)
+
+  s.serial += 1
+
+  let kind = range ? "int" : element(sequence.kind)
+  let batches = Batches(at: item, source: sequence, size: "64", tag)
 
   if kind === ""
-    complain(item, "BLAST_TYPE A parallel loop needs a list, table or range.")
+    const method = findDecl(s.decls, baseName(sequence.kind) + ".next")
+
+    if method < 0
+      complain(item, "BLAST_TYPE A parallel loop needs a list, table, range or cursor.")
+    end
+
+    if mode === "mut"
+      complain(item, "BLAST_MUT A parallel cursor yields read-only items. Remove mut.")
+    end
+
+    const resolved = resolveCursor(mut s, item, sequence, method)
+
+    kind = cursorItem(s.decls[resolved].result)
+
+    checkContainer(item, kind)
+
+    batches.method = resolved
+    batches.chunkType = kind + "[]"
   end
 
   if range && names.fields.present?
@@ -1431,6 +1454,19 @@ func parallelLoop(mut s: State)
 
     count = s.reg
     shared = walk.first
+  else if batches.method >= 0
+    beginBatches(mut s, mut batches, "#items" + tag, "#batch" + tag)
+    instruction(mut s, "load", [batches.chunk])
+
+    data = s.reg
+
+    // The batch size is a power of two. If the first position fits,
+    // adding any index in this batch cannot overflow a signed word.
+    site(mut s, siteToken)
+    instruction(mut s, "load", [batches.number])
+    invoke(mut s, "bl_mul", ["frame", s.location, s.reg, batches.size])
+
+    shared = s.reg
   else if mode === "mut"
     root = split(sequence.place, ".")[0]
 
@@ -1443,10 +1479,6 @@ func parallelLoop(mut s: State)
     data = s.reg
   end
 
-  const tag = text(s.serial)
-
-  s.serial += 1
-
   const fn = s.prefix + "worker" + tag
 
   let worker = state(s.src, s.decls, fn + "_", s.options)
@@ -1458,6 +1490,14 @@ func parallelLoop(mut s: State)
   stringConstant(mut worker, "parallel for " + names.first)
   perform(mut worker, "bl_enter", ["frame", "parent", "from", worker.reg])
   shareBindings(s, mut worker, item, root)
+
+  let position = "index"
+
+  if batches.method >= 0
+    invoke(mut worker, "bl_batch_position", [sharedInput, "index"])
+
+    position = worker.reg
+  end
 
   if range
     // The count was checked before dispatch. Adding an in-bounds index
@@ -1479,7 +1519,7 @@ func parallelLoop(mut s: State)
   if const marker = names.second
     if key === ""
       slot(mut worker)
-      store(mut worker, worker.reg, "index")
+      store(mut worker, worker.reg, position)
       bind(mut worker, marker, marker.raw, "int", false, false, worker.reg)
     else
       invoke(mut worker, "bl_slot", [sharedInput, "index"])
@@ -1510,7 +1550,12 @@ func parallelLoop(mut s: State)
     perform(mut s, "bl_dispatch", ["frame", s.location, "&" + fn, captures, "0", count, "0"])
   else
     perform(mut s, "bl_parallel", ["frame", s.location, "&" + fn, captures, data])
-    drop(mut s, sequence)
+
+    if batches.method >= 0
+      endBatches(mut s, batches)
+    else
+      drop(mut s, sequence)
+    end
   end
 
   s.threaded = true

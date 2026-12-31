@@ -27,18 +27,21 @@ check_groups() {
   awk -v workers="$1" -v limit="$2" -v size="$3" '
     NR == 1 { if (NF != 1 || $1 <= 0) exit 1; parent=$1; next }
     {
-      if (NF != 2 || $2 <= 0) exit 1
+      if ($1 == "cursor") {
+        if (NF != 3 || $3 !~ /^[0-9]+$/ || $3 >= size || positions[$3]++) exit 1
+      } else if (NF != 2) exit 1
+      if ($2 <= 0) exit 1
       rows[$1]++
       if (!seen[$1,$2]++) ids[$1]++
     }
     END {
-      if (NR != 7+size*3) exit 1
-      split("mapped settled fixed bindings after", groups)
+      if (NR != 7+size*4) exit 1
+      split("mapped settled fixed bindings after cursor", groups)
       for (g in groups) {
         name=groups[g]
         expected=(name=="fixed" || name=="bindings") ? 3 : size
         active=workers < expected ? workers : expected
-        if (name!="after" && limit < active) active=limit
+        if (name!="after" && name!="cursor" && limit < active) active=limit
         if (rows[name]+0 != expected || ids[name]+0 != active) exit 1
         if (active && !seen[name,parent]) exit 1
       }
@@ -56,6 +59,7 @@ check_groups 64 11 129
 for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/iteration.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cursors.blast
+  BLAST_THREADS=$workers ./blast test tests/compiler/parallel-cursors.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/ownership.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/cancellation.blast
   BLAST_THREADS=$workers ./blast test tests/compiler/settled.blast
