@@ -4,15 +4,37 @@ import "std:text" { byteAt }
 import "std:time" { unixSeconds }
 
 import "./calendar/gregorian" {
-  dayNumber, january, leapYear?, monthDays, weekday as isoDay, wholeDays, yearOf
+  checkDate, dayNumber, january, leapYear?, monthDays, weekday as isoDay, wholeDays, yearOf
 }
 import "./calendar/rules" { Offset }
 import "./calendar/tzif" { Zone, decode, fixed }
+
+const numerals = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+func appendPair(mut output: text, n: int)
+  output += numerals[quotient(n, 10)]
+  output += numerals[n % 10]
+end
 
 func digits(n: int, width: int): text
   const value = text(n)
 
   return "0".repeat(width - value.length) + value
+end
+
+func appendDate(mut out: text, input: Date)
+  checkDate(input.year, input.month, input.day)
+
+  appendPair(mut out, quotient(input.year, 100))
+  appendPair(mut out, input.year % 100)
+
+  out += "-"
+
+  appendPair(mut out, input.month)
+
+  out += "-"
+
+  appendPair(mut out, input.day)
 end
 
 export type Date
@@ -25,9 +47,11 @@ export type Date
   end
 
   func iso(): text
-    this.serial()
+    let out = ""
 
-    return `${digits(this.year, 4)}-${digits(this.month, 2)}-${digits(this.day, 2)}`
+    appendDate(mut out, this)
+
+    return out
   end
 
   func leapYear?
@@ -78,7 +102,7 @@ export type Date
 end
 
 export func date(year: int, month: int, day: int): Date
-  dayNumber(year, month, day)
+  checkDate(year, month, day)
 
   return Date(year, month, day)
 end
@@ -161,19 +185,37 @@ export type DateTime
   minute: int = 0
   second: int = 0
 
-  private func seconds(): int
+  private func checkTime()
     if this.hour < 0 || this.hour >= 24 || this.minute < 0 || this.minute >= 60 ||
       this.second < 0 || this.second >= 60
       throw "Expected a time from 00:00:00 through 23:59:59."
     end
+  end
+
+  private func seconds(): int
+    this.checkTime()
 
     return this.date.serial() * 86_400 + this.hour * 3600 + this.minute * 60 + this.second
   end
 
   func iso(): text
-    this.seconds()
+    this.checkTime()
 
-    return `${this.date.iso()}T${digits(this.hour, 2)}:${digits(this.minute, 2)}:${digits(this.second, 2)}`
+    let out = this.date.iso()
+
+    out += "T"
+
+    appendPair(mut out, this.hour)
+
+    out += ":"
+
+    appendPair(mut out, this.minute)
+
+    out += ":"
+
+    appendPair(mut out, this.second)
+
+    return out
   end
 
   func plusDays(count: int): DateTime

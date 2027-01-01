@@ -442,6 +442,23 @@ cp library/writers.blast "$work/faults/library/"
 BLASTC="$compiler" "$work/faults/blast" check --json "$work/export.blast" > "$work/report"
 grep -Fq '"ok":true' "$work/report"
 
+# Date formatting may write only to the destination. Keep the ordinary
+# library calls valid and change only the compiler-facing entry point.
+printf '%s\n' 'import "std:calendar" { Date, date }' 'import "std:files" { writeData }' \
+  'type Row' '  paid: Date' 'end' 'writeData("paid.csv", [Row(paid: date(2024, 2, 29))])' > "$work/paid.blast"
+for signature in 'out: text, input: Date' 'out: text, mut input: Date' 'mut out: text, mut input: Date'; do
+  sed 's/appendDate/formatDate/g' library/calendar.blast > "$work/faults/library/calendar.blast"
+  printf '\nfunc appendDate(%s)\nend\n' "$signature" >> "$work/faults/library/calendar.blast"
+  result=0
+  BLASTC="$compiler" "$work/faults/blast" check --json "$work/paid.blast" > "$work/report" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+  grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+  grep -Fq 'The calendar library does not match this compiler.' "$work/error"
+done
+cp library/calendar.blast "$work/faults/library/"
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/paid.blast" > "$work/report"
+grep -Fq '"ok":true' "$work/report"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do

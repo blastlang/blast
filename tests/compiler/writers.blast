@@ -195,6 +195,24 @@ test "typed dates use ISO cells only in delimited output" do
   )
 end
 
+test "date columns grow one output buffer without allocating per row" do
+  const issued = Day(year: 1999, month: 12, day: 31)
+  const leap = Day(year: 2000, month: 2, day: 29)
+  const rows = (1..1024).map { |n| Payment(posted: issued, cleared: n % 2 === 0 ? leap : nil) }
+  const before = heapAllocs()
+  const copied = bufferCopies()
+
+  writeData("many-dates.csv", rows)
+
+  const allocations = heapAllocs() - before
+  const copies = bufferCopies() - copied
+  const body = "1999-12-31,\n1999-12-31,2000-02-29\n".repeat(512)
+
+  expect(readText("many-dates.csv")).toEqual("posted,cleared\n" + body)
+  expect(allocations > 0 && allocations < 64).toEqual(true)
+  expect(copies <= 1).toEqual(true)
+end
+
 test "blank optional scalars stay distinct from false, zero and empty text" do
   const large = bigInt(9223372036854775807) + 1
 
