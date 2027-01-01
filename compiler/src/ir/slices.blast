@@ -4,7 +4,7 @@ import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, invoke, effect, op, branchTo, mark, unreachable, site, take, drop, requireType
 }
-import "./ranges" { Walk, rangeBounds }
+import "./ranges" { Walk }
 
 export func checkIndex(at: Token, kind: text)
   if kind === "int?" || kind === "Range?"
@@ -61,12 +61,10 @@ export func requireIndex(mut s: State, result: text)
 end
 
 export func slice(
-  mut s: State, at: Token, input: Value, index: Value, required: bool, literal: Walk? = nil
+  mut s: State, at: Token, input: Value, span: Walk, required: bool, literal: Walk? = nil
 )
-  let span = Walk()
   let source = input
 
-  rangeBounds(mut s, mut span, index)
   site(mut s, at)
 
   // The index expression decides between one value and a subrange.
@@ -78,7 +76,16 @@ export func slice(
     source = s.result
   end
 
-  if source.kind === "text" || source.kind === "Range"
+  if span.stop.empty?
+    if source.kind === "text" || source.kind === "Range"
+      const fn = source.kind === "text" ? "rt_textSuffix" : "rt_rangeSuffix"
+
+      invoke(mut s, fn, ["frame", s.location, source.code, span.first])
+    else
+      invoke(mut s, "bl_len", [source.code])
+      invoke(mut s, "bl_slice", [source.code, span.first, s.reg])
+    end
+  else if source.kind === "text" || source.kind === "Range"
     const fn = source.kind === "text" ? "rt_textSlice" : "rt_rangeSlice"
 
     invoke(mut s, fn, ["frame", s.location, source.code, span.first, span.stop, span.inclusive])

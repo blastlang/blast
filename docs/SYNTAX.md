@@ -1872,6 +1872,20 @@ Text positions count Unicode scalars, including combining marks. Byte positions 
 
 Both boundaries must be valid. A start or an exclusive stop can be just past the last item. An inclusive stop must name an item. Negative positions are invalid. With valid bounds, a reversed range or a half-open range with equal ends selects an empty sequence. For example, `stops.get(4..<4)` is present and empty. An invalid slice raises `BLAST_INDEX` with brackets or returns `nil` with `get`.
 
+Omit the start to begin at position zero. Omit the end after `..` to take the rest.
+
+```blast
+const path = ["docs", "language", "types", "lists"]
+
+print(path[..1].join("/"))
+print(path[..<2].join("/"))
+print(path[2..].join("/"))
+printJSON(path.get(4..))
+printJSON(path.get(5..))
+```
+
+The first two lines both print `docs/language`. The remaining lines print `types/lists`, `[]` and `null`. Use `path[..]` for the whole list. Omitted bounds work in brackets and `get` on lists, text, bytes and ranges. A stored `Range` still needs both bounds. For a count that may exceed the input length, use [take or drop](#taking-and-dropping-items).
+
 A slice is a value. Bind it to a `let` before editing it. Later changes to either list leave the other one intact. See the [slice tests](../tests/compiler/slices.blast) for examples with nested lists, optional items and integer limits.
 
 ### Reducing a collection

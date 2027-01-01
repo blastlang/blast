@@ -3841,6 +3841,8 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
       mut s.references.push(variable(t, symbol.declaration, s.result.kind, shorthand: shorthand))
     end
+  else if t.raw === ".." || t.raw === "..<"
+    missingBound(t)
   else
     complain(t, "BLAST_SYNTAX Expected an expression.")
   end
@@ -4084,6 +4086,70 @@ func singleInput(mut s: State, at: Token, name: text)
   end
 end
 
+func missingBound(at: Token)
+  complain(
+    at,
+    "BLAST_RANGE Only a slice can omit a bound. Use items[1..] or items.get(..<n)."
+  )
+end
+
+// Leave a scalar index in s.result. Only a subscript can omit a bound,
+// so an open slice never escapes as a Range with an invented endpoint.
+func subscript(mut s: State, close: text): Walk?
+  const start = token(s.src.cursor)
+
+  let first = "0"
+
+  if start.raw !== ".." && start.raw !== "..<"
+    parseExpression(mut s, 1, "int", sliceEnd: close)
+    promote(mut s, "int")
+
+    if peek(s.src.cursor) !== ".." && peek(s.src.cursor) !== "..<"
+      need(mut s.src.cursor, close)
+
+      if s.result.kind !== "Range"
+        return nil
+      end
+
+      let span = Walk()
+
+      rangeBounds(mut s, mut span, s.result)
+
+      return span
+    end
+
+    requireType(start, s.result.kind, "int")
+
+    first = s.result.code
+  end
+
+  const op = token(s.src.cursor)
+
+  if s.options.bounded
+    complain(op, "BLAST_BOUNDED Use an integer range only as a match pattern.")
+  end
+
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === close
+    if op.raw === "..<"
+      complain(op, "BLAST_RANGE Give ..< an end position or use .. to take the rest.")
+    end
+
+    advance(mut s.src.cursor)
+
+    return Walk(first: first)
+  end
+
+  const at = token(s.src.cursor)
+
+  expression(mut s, 1, "int")
+  requireType(at, s.result.kind, "int")
+  need(mut s.src.cursor, close)
+
+  return Walk(first: first, stop: s.result.code, inclusive: op.raw === ".." ? "1" : "0")
+end
+
 func getItem(mut s: State, base: Value, at: Token, required: bool = false)
   if !required
     if requested(s.src)
@@ -4099,16 +4165,13 @@ func getItem(mut s: State, base: Value, at: Token, required: bool = false)
     literalBounds(mut s, mut bounds, base)
   end
 
-  expression(mut s, 1, "int")
-  need(mut s.src.cursor, required ? "]" : ")")
-
-  const index = s.result
-
-  if index.kind === "Range"
-    slice(mut s, at, base, index, required, bounds.first.empty? ? nil : bounds)
+  if const span = subscript(mut s, required ? "]" : ")")
+    slice(mut s, at, base, span, required, bounds.first.empty? ? nil : bounds)
 
     return
   end
+
+  const index = s.result
 
   checkIndex(at, index.kind)
 
@@ -5506,22 +5569,24 @@ func member(mut s: State, hint: text, chained: bool)
     end
 
     advance(mut s.src.cursor)
-    expression(mut s, 1, key)
-
-    if key === "int" && s.result.kind === "Range"
-      need(mut s.src.cursor, "]")
-      slice(mut s, t, base, s.result, true)
-
-      return
-    end
 
     if key === "int"
-      checkIndex(t, s.result.kind)
-    else if s.result.kind !== "int"
-      requireType(t, s.result.kind, key)
-    end
+      if const span = subscript(mut s, "]")
+        slice(mut s, t, base, span, true)
 
-    need(mut s.src.cursor, "]")
+        return
+      end
+
+      checkIndex(t, s.result.kind)
+    else
+      expression(mut s, 1, key)
+
+      if s.result.kind !== "int"
+        requireType(t, s.result.kind, key)
+      end
+
+      need(mut s.src.cursor, "]")
+    end
 
     const index = s.result
 
@@ -6940,7 +7005,8 @@ func parseExpression(
   hint: text,
   data: text = "",
   direct: bool = false,
-  actions: bool = false
+  actions: bool = false,
+  sliceEnd: text = ""
 )
   if s.depth - s.grouped > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
@@ -6978,7 +7044,7 @@ func parseExpression(
     prefix(mut s, hint, data, direct, actions, level)
   end
 
-  expressionTail(mut s, start, level, hint, data, calls)
+  expressionTail(mut s, start, level, hint, data, calls, sliceEnd)
 
   s.depth -= 1
 end
@@ -6988,11 +7054,25 @@ export func directValue(mut s: State, hint: text, actions: bool = false)
   promote(mut s, hint)
 end
 
-func expressionTail(mut s: State, start: int, level: int, hint: text, data: text, calls: int)
+func expressionTail(
+  mut s: State, start: int, level: int, hint: text, data: text, calls: int, sliceEnd: text = ""
+)
   postfix(mut s, hint)
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)
+
+    if op.raw === ".." || op.raw === "..<"
+      const next = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+      if !sliceEnd.empty? && next.raw === sliceEnd
+        break
+      end
+
+      if next.raw === "]" || next.raw === ")" || next.raw === "," || next.kind === "eof"
+        missingBound(op)
+      end
+    end
 
     if s.initializerGroups === s.grouped && separateValue(s.src.cursor.tokens, s.src.cursor.pos)
       break
