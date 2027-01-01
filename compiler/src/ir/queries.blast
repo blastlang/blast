@@ -371,7 +371,9 @@ end
 
 // An optional scalar is boxed. Test the address before unwrapping so
 // zero and false are as present as every other value.
-func appendPresent(mut s: State, q: Query, item: Value): text
+func collectPresent(
+  mut s: State, q: Query, item: Value, property: Token?, flags: text
+): text
   if !optional(item.kind)
     if q.name === "compact"
       if q.method >= 0
@@ -392,11 +394,29 @@ func appendPresent(mut s: State, q: Query, item: Value): text
   checkContainer(q.at, kind)
   branchTo(mut s, item.code, "present" + q.tag, "advance" + q.tag)
   mark(mut s, "present" + q.tag)
-  unwrap(mut s, item)
-  appendSelected(mut s, q, s.result.code)
-  jump(mut s, "advance" + q.tag)
+
+  if property !== nil && property.raw !== "sum"
+    // This is still an eager transform. Even an emptiness check must
+    // observe a later callback failure after the first present value.
+    matched(mut s, q, true, "")
+  else
+    unwrap(mut s, item)
+
+    if property === nil
+      appendSelected(mut s, q, s.result.code)
+    else
+      sumLater(mut s, q.result, flags, s.result.code)
+    end
+
+    jump(mut s, "advance" + q.tag)
+  end
+
   mark(mut s, "advance" + q.tag)
   drop(mut s, item)
+
+  if property !== nil
+    return "int"
+  end
 
   if q.name === "compact" && q.key !== ""
     return tableType(kind, keyType(q.source.kind))
@@ -1115,7 +1135,8 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil, grouped: 
   let denominator = ""
 
   if grouped?.property.raw === "sum" ||
-    (total && (q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item)))
+    (total && (q.name === "filterMap" || q.name === "compact" ||
+      q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item)))
     slot(mut s)
 
     flags = s.reg
@@ -1222,7 +1243,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil, grouped: 
     stopQuery(mut s, q)
     mark(mut s, "advance" + q.tag)
   else if q.name === "compact" || q.name === "filterMap"
-    const presentItems = appendPresent(mut s, q, item)
+    const presentItems = collectPresent(mut s, q, item, property, flags)
 
     kind = presentItems
   else if q.name === "flatMap"

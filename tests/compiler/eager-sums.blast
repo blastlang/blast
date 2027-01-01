@@ -96,6 +96,90 @@ test "nested sums, another block and stored results retain their own order" do
   expect([0.5, 0.75].select { |n| n > 0.5 }.sum).toEqual(0.75)
 end
 
+func amount(n: int): int?
+  return n < 0 ? nil : n
+end
+
+func price(n: int, index: int): int?
+  return charge(n, index)
+end
+
+func optionalName(n: int): text?
+  if n < 0
+    throw Error("Invalid name.", code: "item.name")
+  end
+
+  return n === 0 ? nil : "Name " + text(n)
+end
+
+test "presence distinguishes false, zero and empty text from nil" do
+  const numbers: int?[] = [nil, 0, 7, nil, -3]
+  const flags: bool?[] = [nil, false]
+  const names: text?[] = ["", nil, "A"]
+  const missing: int?[] = [nil, nil]
+  const empty: int[] = []
+
+  expect(numbers.compact.sum).toEqual(4)
+  expect(numbers.compact.length).toEqual(3)
+  expect(flags.compact.empty?).toEqual(false)
+  expect(names.filterMap { |name| name }.length).toEqual(2)
+  expect(missing.compact.sum).toEqual(0)
+  expect(missing.compact.empty?).toEqual(true)
+  expect(empty.filterMap(amount).sum).toEqual(0)
+  expect(empty.filterMap(amount).length).toEqual(0)
+  expect([-1, 0].filterMap(amount).empty?).toEqual(false)
+  expect([-1, -3].filterMap(amount).empty?).toEqual(true)
+end
+
+test "sums skip nil and keep the first overflow even if later items cancel it" do
+  const large: int?[] = [high, nil, 1, -1]
+  const small: int?[] = [low, -1, nil, 1]
+  const table: int?[by text] = ["a": 9, "b": nil, "c": 0, "d": 13]
+
+  expect { large.compact.sum }.toThrow(code: "BLAST_OVERFLOW")
+  expect { small.filterMap { |n| n }.sum }.toThrow(code: "BLAST_OVERFLOW")
+  expect { [high, 1].filterMap(price).sum }.toThrow(code: "BLAST_OVERFLOW")
+  expect(table.compact.sum).toEqual(22)
+  expect(table.compact.length).toEqual(3)
+  expect(table.filterMap { |n, key| key === "d" ? nil : n }.sum).toEqual(9)
+  expect(table.compact.sum { |n, key| n + key.length }).toEqual(25)
+end
+
+test "a failed transform wins over overflow or an already known length test" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    expect { [high, 1, -1].filterMap(price).sum }.toThrow(code: "price.currency")
+    expect { [1, 2, -1].filterMap(optionalName).empty? }.toThrow(code: "item.name")
+    expect { [1, 2, -1].filterMap(optionalName).length }.toThrow(code: "item.name")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "reading the length, emptiness or total never builds the intermediate lists" do
+  const nums = (-512..512).map { |n| n }
+  const lookup: int?[by text] = ["x": nil, "y": 0, "z": 42]
+  const before = heapAllocs()
+  const total = nums.filterMap(amount).sum
+  const count = nums.filterMap(amount).length
+  const absent = nums.filterMap(amount).empty?
+  const balance = lookup.compact.sum
+  const size = lookup.compact.length
+  const none = lookup.compact.empty?
+  const used = heapAllocs() - before
+
+  expect(total).toEqual(131328)
+  expect(count).toEqual(513)
+  expect(absent).toEqual(false)
+  expect(balance).toEqual(42)
+  expect(size).toEqual(2)
+  expect(none).toEqual(false)
+  expect(used).toEqual(0)
+end
+
 func totals(items: int[], limit: int): int[]
   return [
     items.select { |n| n < limit }.sum,
