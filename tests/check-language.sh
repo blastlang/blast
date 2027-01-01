@@ -230,7 +230,10 @@ check_method_edit() {
   ./blast check --json "$work/method.blast" > "$work/out" 2> "$work/error" || result=$?
   test "$result" = 1
   test ! -s "$work/out"
-  grep -Fq '"code":"BLAST_FIELD"' "$work/error"
+  grep -Fq '"code":"'"${3:-BLAST_FIELD}"'"' "$work/error"
+  if [ "${3:-}" = BLAST_TYPE ]; then
+    grep -Fq '"message":"Expected a printable value' "$work/error"
+  fi
   if [ -n "$2" ]; then
     grep -Fq '"text":"'"$2"'","verified":"types"' "$work/error"
   elif grep -Eq '"fix":|Call \.' "$work/error"; then
@@ -242,15 +245,16 @@ check_method_edit 'print(row.scale)' 'scale()'
 check_method_edit 'print(stack([1, 2]).length)' 'length()'
 check_method_edit 'print(set([2, 2]).length)' 'length()'
 check_method_edit 'printJSON(queue([1]).peek)' 'peek()'
-check_method_edit 'print(row.offset)' ''
+check_method_edit 'print(row.offset)' '' BLAST_TYPE
 check_method_edit 'print(row.secret)' ''
 check_method_edit 'print(row.increment)' ''
 check_method_edit 'print(row.fetch)' ''
 check_method_edit 'const { scale } = row' ''
 
-printf '%s\n' 'import "./sample" { Sample }' 'print(Sample(value: 7).scale())' > "$work/method.blast"
+printf '%s\n' 'import "./sample" { Sample }' 'print(Sample(value: 7).scale())' \
+  'const offset = Sample(value: 7).offset' 'print(offset(3))' > "$work/method.blast"
 ./blast "$work/method.blast" > "$work/out"
-printf '21\n' | cmp - "$work/out"
+printf '21\n10\n' | cmp - "$work/out"
 
 check_bad_label() {
   result=0

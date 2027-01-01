@@ -3,36 +3,62 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, bind, drop, effect, exitCode, finish, invoke, keep, op, site,
-  stack, store, stringConstant, take, target
+  stack, state, store, stringConstant, take, target, requireNonzero
 }
 import "./callbacks" { joinWorker, shareBindings, usedInputs }
-import "./program" { Data, Instruction, routine }
+import "./program" { Data, Instruction, routine, callbackParameters }
+
+export func checkSize(mut s: State, rule: text, word: text, frame: text = "frame")
+  const count = rule === "count"
+
+  op(mut s, count ? "sge" : "sgt", [word, "0"])
+  requireNonzero(mut s, s.reg, count ? "56" : "57", frame)
+end
 
 // Arguments live in the caller until the function returns. All adapters
 // use the same four words, regardless of the source function's arity.
-export func namedFunction(mut s: State, index: int)
+export func namedFunction(mut s: State, index: int, receiver: Value?, rule: text)
   const decl = s.decls[index]
   const name = s.prefix + "adapter" + text(s.serial)
 
   s.serial += 1
 
-  let adapter = routine(name, ["parent", "from", "environment", "inputs"])
+  let adapter = state(s.src, s.decls, name, s.options)
+
+  adapter.body = routine(name, callbackParameters)
+  adapter.location = "from"
+
   let args = ["parent", "from"]
+  let environment = "0"
+  let inputs = decl.types
 
-  for i in decl.types
-    const slot = "slot" + text(i)
-    const arg = "arg" + text(i)
+  // A method only captures its receiver. The handle owns that value
+  // directly, just as it owns the environment of an ordinary block.
+  if receiver !== nil
+    keep(mut s, receiver)
 
-    mut adapter.steps.push(Instruction(op: "offset", result: slot, args: ["inputs", text(i)]))
-    mut adapter.steps.push(Instruction(op: "load", result: arg, args: [slot]))
-    mut args.push(arg)
+    environment = receiver.code
+    inputs = inputs[1..]
+
+    mut args.push("environment")
   end
 
-  mut adapter.steps.push(Instruction(op: "call", result: "answer", target: target(s, index), args))
-  mut adapter.steps.push(Instruction(op: "return", args: ["answer"]))
-  mut s.unit.routines.push(adapter)
-  invoke(mut s, "bl_function", ["&" + name, "0"])
-  take(mut s, signature(decl.types, decl.result), s.reg)
+  for i in inputs
+    op(mut adapter, "offset", ["inputs", text(i)])
+    op(mut adapter, "load", [adapter.reg])
+
+    mut args.push(adapter.reg)
+
+    if !rule.empty?
+      checkSize(mut adapter, rule, adapter.reg, "parent")
+    end
+  end
+
+  invoke(mut adapter, target(s, index), args)
+  mut adapter.body.steps.push(Instruction(op: "return", args: [adapter.reg]))
+  mut s.unit.routines.push(adapter.body)
+  invoke(mut s, "bl_function", ["&" + name, environment])
+  take(mut s, signature(inputs, decl.result), s.reg)
 end
 
 // A trailing query block runs to completion before the next item.
@@ -89,7 +115,7 @@ export func invokeQueryBlock(mut s: State, mut body: State, at: Token)
 end
 
 export func beginClosure(outer: State, mut body: State, at: Token, name: text)
-  body.body = routine(name, ["parent", "from", "environment", "inputs"])
+  body.body = routine(name, callbackParameters)
   body.known = outer.known
   body.depth = outer.depth
   body.grouped = outer.grouped

@@ -668,8 +668,10 @@ for value in true false; do
   grep -Fq '"name":"overlap?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json tests/compiler/functions.blast > "$work/report"
-for value in true false; do
-  grep -Fq '"name":"positive?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+for name in 'positive?' 'Labels.accepts?' 'Labels.ready?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
 done
 ./blast test --mutate --json examples/invoices.blast > "$work/report"
 for value in true false; do

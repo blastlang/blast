@@ -334,3 +334,121 @@ test "an implicit block can keep its inputs and return a record or JSON value" d
   expect(data).toEqual(JSON({ready: true, item: 42}))
   expect(batches[1].name).toEqual("plain")
 end
+
+type Labels
+  prefix: text
+  words: text[]
+
+  func accepts?(word: text)
+    return word.startsWith?(this.prefix)
+  end
+
+  func title(): text
+    return this.prefix + "!"
+  end
+
+  func ready?
+    return !this.words.empty?
+  end
+
+  func at(index: int): text
+    if index < 0
+      throw Error("Negative index.", code: "label.index")
+    end
+
+    return this.prefix + this.words[index]
+  end
+
+  func add<T = text>(item: T): T[]
+    return [item, item]
+  end
+end
+
+func savedLabel(prefix: text): (int) => text
+  return Labels(prefix, words: ["east", "west"]).at
+end
+
+test "a saved method keeps the receiver as it was at binding time" do
+  let names = Labels(prefix: "A", words: ["nt", "pe"])
+
+  const pick = names.at
+  const title: () => text = names.title
+
+  names.prefix = "B"
+  names.words[0] = "ee"
+
+  expect(title()).toEqual("A!")
+  expect([1, 0].map(pick)).toEqual(["Ape", "Ant"])
+  expect(names.at(0)).toEqual("Bee")
+  expect(pick === names.at).toEqual(false)
+  expect(["Ant", "Bee", "Air"].select(names.accepts?)).toEqual(["Bee"])
+end
+
+test "method references can outlive a temporary receiver and travel to workers" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    const label = savedLabel("go ")
+    const rows = await parallel.settled([1, -1, 0]) { |n| label(n) }
+
+    expect(rows[0].value()).toEqual("go west")
+    expect(rows[1].error()?.code).toEqual("label.index")
+    expect(rows[2].value()).toEqual("go east")
+    expect { [1, -1].map(savedLabel("to ")) }.toThrow(code: "label.index")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "an optional receiver produces an optional function" do
+  const present: Labels? = Labels(prefix: "A", words: ["nt"])
+  const missing: Labels? = nil
+  const yes = present?.at
+  const no = missing?.at
+
+  expect(yes?.(0)).toEqual("Ant")
+  expect(no?.(-1)).toEqual(nil)
+end
+
+test "a callback result type leaves its conditional predicate a bool" do
+  const ready = Labels(prefix: "A", words: ["nt"])
+  const waiting = Labels(prefix: "", words: [])
+  const loaded: () => bool = waiting.ready?
+  const yes: (int) => int = ready.ready? ? double : identity<int>
+  const no: (int) => int = (waiting.ready?) ? double : identity<int>
+
+  expect(loaded()).toEqual(false)
+  expect(yes(3)).toEqual(6)
+  expect(no(3)).toEqual(3)
+end
+
+test "saved methods take type defaults and an explicit function context" do
+  const labels = Labels(prefix: "A", words: [])
+  const repeat = labels.add
+  const numbers: (int) => int[] = labels.add
+  const flags = labels.add<bool>
+
+  expect(repeat("hi")).toEqual(["hi", "hi"])
+  expect(numbers(5)).toEqual([5, 5])
+  expect(flags(true)).toEqual([true, true])
+end
+
+test "a saved sequence method checks each argument on every call" do
+  const sequence = [2, 4, 6].lazy
+  const skip = sequence.drop
+  const first = sequence.limit
+  const pairs = sequence.windows
+
+  expect(skip(0).toList()).toEqual([2, 4, 6])
+  expect(skip(2).toList()).toEqual([6])
+  expect(first(0).toList()).toEqual([])
+  expect(first(2).toList()).toEqual([2, 4])
+  expect(pairs(2, 1).toList()).toEqual([[2, 4], [4, 6]])
+  expect { skip(-1) }.toThrow(code: "BLAST_RANGE")
+  expect { first(-1) }.toThrow(code: "BLAST_RANGE")
+  expect { pairs(0, 1) }.toThrow(code: "BLAST_RANGE")
+  expect { pairs(1, 0) }.toThrow(code: "BLAST_RANGE")
+  expect { pairs(2, -1) }.toThrow(code: "BLAST_RANGE")
+end

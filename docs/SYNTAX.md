@@ -405,6 +405,35 @@ The first line is `["Oak"]`. A closure keeps a read-only snapshot of the values 
 
 A brace block contains one expression. Function values take ordinary parameters and run synchronously. A result of `void` means there is no value to use. For an optional function or a list of functions, group the whole signature as `((int) => text)?` or `((int) => text)[]`. Function equality checks whether two values refer to the same function object. See [the tests](../tests/compiler/functions.blast).
 
+### Pass a method
+
+Write `printer.format` to pass a method that needs an argument. It remembers the printer as it was when you selected the method.
+
+```blast
+type Printer
+  prefix: text
+
+  func format(id: int): text
+    return this.prefix + text(id)
+  end
+end
+
+let printer = Printer(prefix: "A-")
+
+const label = printer.format
+
+printer.prefix = "B-"
+
+printJSON([2, 7].map(label))
+printJSON([2, 7].map(printer.format))
+```
+
+The saved function prints `["A-2","A-7"]`. The second call uses the updated printer and prints `["B-2","B-7"]`. This also works with predicates such as `names.select(rule.accepts?)`.
+
+When a method can run without arguments, use a function type to save it, as in `const title: () => text = book.title`. A bare `book.ready?` still asks the question. An optional receiver such as `printer?.format` gives you an optional function.
+
+Saved methods take all their arguments in order. Supply required type arguments when saving a [generic method](../tests/compiler/methods.blast). Call async and mutating methods directly. Methods with `mut` inputs also require a direct call.
+
 ### Blocks with statements
 
 Pass a function directly when it already does what you need. `int.parse` returns `nil` for invalid input, so `filterMap` skips those entries and keeps zero.

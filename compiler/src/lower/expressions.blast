@@ -42,6 +42,7 @@ import "../check/members" {
   jsonQuestions,
   members,
   numericQuestions,
+  onlyReceiver?,
   rangeProperties,
   textMethods
 }
@@ -68,7 +69,7 @@ import "../check/queries" {
 }
 import "../check/sequences" {
   listTarget, listWindows, pairTarget, positionCall, positionInput?, positionTarget,
-  sequenceProperty?, sequenceTarget, withPosition
+  sequenceProperty?, sequenceTarget, sizeRule, withPosition
 }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
@@ -170,7 +171,7 @@ import "../ir/batches" { Batches, batchable, collectBatches }
 import "../ir/cursors" { resolveCursor }
 import "../ir/groups" { Group, openGroup, closeGroup }
 import "../ir/functions" {
-  beginClosure, endClosure, namedFunction, invokeFunction, beginQueryBlock, invokeQueryBlock
+  beginClosure, endClosure, namedFunction, checkSize, invokeFunction, beginQueryBlock, invokeQueryBlock
 }
 import "../project/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../project/modules" { qualify }
@@ -1469,8 +1470,7 @@ end
 
 func checkCount(mut s: State, name: Token, count: text)
   site(mut s, name)
-  instruction(mut s, "sge", [count, "0"])
-  requireNonzero(mut s, s.reg, "56")
+  checkSize(mut s, "count", count)
 end
 
 func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
@@ -1487,24 +1487,13 @@ func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Valu
   functionInputs(mut s, t, hint, receiver, mut actual, mut values)
 
   const decl = s.decls[actual]
+  const rule = sizeRule(t, receiver.kind, decl)
 
-  if (t.raw === "limit" || t.raw === "drop") && baseName(receiver.kind) === "std:sequence::Sequence"
-    if decl.types.length !== 2 || decl.types[1] !== "int" || decl.modes[1]
-      complain(t, "BLAST_PROVIDER The sequence library does not match this compiler.")
-    end
-
-    checkCount(mut s, t, values[1].code)
-  else if t.raw === "windows" && (baseName(receiver.kind) === "std:sequence::Sequence" ||
-    receiver.kind.endsWith?("[]"))
-    if decl.types !== [receiver.kind, "int", "int"] || decl.modes !== [false, false, false]
-      complain(t, "BLAST_PROVIDER The sequence library does not match this compiler.")
-    end
-
+  if !rule.empty?
     site(mut s, t)
 
-    for i of 1..2
-      instruction(mut s, "sgt", [values[i].code, "0"])
-      requireNonzero(mut s, s.reg, "57")
+    for i of 1..<values.length
+      checkSize(mut s, rule, values[i].code)
     end
   end
 
@@ -1986,18 +1975,32 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
   finishJSON(mut s, buffer, kind)
 end
 
-func defaultIndex(mut s: State, t: Token, index: int, hint: text = ""): int
+func defaultIndex(
+  mut s: State, t: Token, index: int, hint: text = "", receiver: text = ""
+): int
   const decl = s.decls[index]
   const params = decl.params
 
-  if params === nil || params.origin >= 0 || params.required() > 0
+  if params === nil || params.origin >= 0
+    return index
+  end
+
+  const inherited = typeInputs(receiver)
+
+  if params.required() > inherited.length
     return index
   end
 
   let args = unsolved(params)
 
+  for i in inherited
+    args[i] = inherited[i]
+  end
+
   if decl.role === "func" && callable(payload(hint))
-    infer(signature(decl.types, decl.result), payload(hint), params, mut args)
+    const inputs = receiver.empty? ? decl.types : decl.types[1..]
+
+    infer(signature(inputs, decl.result), payload(hint), params, mut args)
   end
 
   finishInference(s.decls, t, params, mut args)
@@ -2006,8 +2009,8 @@ func defaultIndex(mut s: State, t: Token, index: int, hint: text = ""): int
   return s.lookup(applied(decl.key, args))
 end
 
-func reference(mut s: State, t: Token, base: int, hint: text)
-  const index = defaultIndex(mut s, t, base, hint)
+func reference(mut s: State, t: Token, base: int, hint: text, receiver: Value? = nil)
+  const index = defaultIndex(mut s, t, base, hint, receiver?.kind ?? "")
   const decl = s.decls[index]
 
   if s.options.bounded
@@ -2015,6 +2018,10 @@ func reference(mut s: State, t: Token, base: int, hint: text)
   end
 
   if generic(decl)
+    if receiver !== nil
+      complain(t, "BLAST_FUNCTION Supply the type arguments before saving a generic method.")
+    end
+
     complain(t, "BLAST_FUNCTION Supply the type arguments before taking a generic function.")
   end
 
@@ -2023,7 +2030,15 @@ func reference(mut s: State, t: Token, base: int, hint: text)
   end
 
   if decl.asynchronous
+    if receiver !== nil
+      complain(t, "BLAST_FUNCTION Call the async method with await.")
+    end
+
     complain(t, "BLAST_FUNCTION Call the async function with await.")
+  end
+
+  if receiver !== nil && decl.modes[0]
+    complain(t, "BLAST_FUNCTION Call the mutating method directly with mut.")
   end
 
   if decl.modes.contains?(true)
@@ -2034,7 +2049,69 @@ func reference(mut s: State, t: Token, base: int, hint: text)
     mut s.references.push(declaration(t, decl))
   end
 
-  namedFunction(mut s, index)
+  if receiver !== nil
+    requireType(t, receiver.kind, decl.types[0])
+  end
+
+  const rule = receiver === nil ? "" : sizeRule(t, receiver.kind, decl)
+
+  namedFunction(mut s, index, receiver, rule)
+end
+
+// Keep a bare zero-input predicate a question and preserve the missing
+// parentheses diagnostic for a call that needs no arguments. A function
+// annotation explicitly requests the method itself in either case.
+func methodReference?(
+  mut s: State, receiver: Value, at: Token, index: int, hint: text
+)
+  const decl = s.decls[index]
+  const next = s.src.cursor.pos + 1
+  const tokenAfter = s.src.cursor.tokens[next].raw
+
+  if tokenAfter === "(" || trailingBlock(s, next) || decl.names.empty? ||
+    decl.names[0] !== "this" || !decl.callable?
+    return false
+  end
+
+  const explicit = tokenAfter === "<" && generic(decl)
+
+  let stop = next
+
+  if explicit
+    let probe = s.src
+    let args: text[] = []
+
+    advance(mut probe.cursor)
+    readTypeArguments(mut probe, mut args)
+
+    if peek(probe.cursor) === "(" || trailingBlock(s, probe.cursor.pos)
+      return false
+    end
+
+    stop = probe.cursor.pos
+  end
+
+  const context = hint.empty? ? "" : hintAfter(s, hint, "", stop)
+
+  if !explicit && !callable(payload(context)) && onlyReceiver?(decl)
+    return false
+  end
+
+  if decl.hidden && decl.token.file !== s.src.file
+    complain(at, "BLAST_PRIVATE The method " + at.raw + " is private to its module.")
+  end
+
+  advance(mut s.src.cursor)
+
+  let target = index
+
+  if explicit
+    explicitTypes(mut s, at, mut target, typeInputs(receiver.kind))
+  end
+
+  reference(mut s, at, target, context, receiver)
+
+  return true
 end
 
 func commandOptions(mut s: State, t: Token)
@@ -4604,6 +4681,14 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
     complain(t, "BLAST_PRIVATE The method " + name + " is private to its module.")
   end
 
+  if !changes
+    const bound = methodReference?(mut s, base, t, idx, hint)
+
+    if bound
+      return
+    end
+  end
+
   if decl.modes[0] !== changes
     if changes
       complain(t, "BLAST_MUT Remove mut before this read-only method.")
@@ -5992,6 +6077,20 @@ func member(mut s: State, hint: text, chained: bool)
 
     const field = identifier(s.src.cursor)
     const idx = s.lookup(base.kind)
+    const position = idx < 0 ? -1 : indexOf(s.decls[idx].names, field)
+
+    if idx >= 0 && position < 0
+      const method = s.lookup(baseName(base.kind) + "." + field)
+
+      if method >= 0
+        const at = token(s.src.cursor)
+        const bound = methodReference?(mut s, base, at, method, hint)
+
+        if bound
+          return
+        end
+      end
+    end
 
     if idx >= 0 && tagged(s.decls[idx])
       complain(
@@ -6005,7 +6104,10 @@ func member(mut s: State, hint: text, chained: bool)
     end
 
     const decl = s.decls[idx]
-    const slot = fieldIndex(mut s, decl, token(s.src.cursor), base.code, expression: true)
+
+    const slot = fieldIndex(
+      mut s, decl, token(s.src.cursor), base.code, expression: true, position: position
+    )
 
     advance(mut s.src.cursor)
     invoke(mut s, "bl_get", [base.code, text(slot)])
