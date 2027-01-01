@@ -235,15 +235,15 @@ func reversePrefixes(part: text): int[]
 end
 
 // Valid UTF-8 can only match a complete nonempty needle at a scalar
-// boundary. Count the preceding scalars just once, after the last hit.
-export func rt_textLastIndexOf(s: text, part: text): int?
+// boundary. Keep the byte offset for callers that only need to slice.
+func lastOffset(s: text, part: text): int
   const size = byteLength(s)
   const width = byteLength(part)
 
   if width === 0
-    return rt_textLength(s)
+    return size
   else if width > size
-    return nil
+    return -1
   end
 
   if width <= 8
@@ -257,13 +257,13 @@ export func rt_textLastIndexOf(s: text, part: text): int?
       end
 
       if i === width
-        return countScalars(s, 0, at)
+        return at
       end
 
       at -= 1
     end
 
-    return nil
+    return -1
   end
 
   const lengths = reversePrefixes(part)
@@ -285,12 +285,43 @@ export func rt_textLastIndexOf(s: text, part: text): int?
       matched += 1
 
       if matched === width
-        return countScalars(s, 0, pos)
+        return pos
       end
     end
   end
 
-  return nil
+  return -1
+end
+
+export func rt_textLastIndexOf(s: text, part: text): int?
+  const offset = lastOffset(s, part)
+
+  if offset < 0
+    return nil
+  end
+
+  return countScalars(s, 0, offset)
+end
+
+func splitAt(s: text, separator: text, offset: int): text[]?
+  if offset < 0
+    return nil
+  end
+
+  const next = offset + byteLength(separator)
+  const stop = byteLength(s)
+  const before = offset === 0 ? "" : sliceBytes(s, 0, offset)
+  const after = next === stop ? "" : sliceBytes(s, next, stop)
+
+  return [before, after]
+end
+
+export func rt_splitOnce(s: text, separator: text): text[]?
+  return splitAt(s, separator, findText(s, separator, 0))
+end
+
+export func rt_splitLast(s: text, separator: text): text[]?
+  return splitAt(s, separator, lastOffset(s, separator))
 end
 
 // Every scalar occupies at least one byte. Advancing by the remaining

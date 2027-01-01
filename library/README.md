@@ -327,13 +327,14 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `s.graphemes()`, `s.graphemeCount()` | Split at extended grapheme boundaries or count the groups in one pass without storing the pieces. |
 | `s.chars()`, `s.lines()` | Split into scalars or lines. LF, CRLF and CR are accepted. A final line break adds no phantom line. |
 | `s.split()`, `s.split(separator)` | Split on runs of whitespace or a nonempty literal separator. The latter preserves empty fields. |
+| `s.splitOnce(separator)`, `s.splitLast(separator)` | Return the two fields around the first or last occurrence, or `nil` if absent. A separator must be nonempty. |
 | `parts.join()`, `parts.join(separator)` | Join a list of text values with an optional separator. |
 
 `std:text` also exports `byteLength`, `byteAt`, `sliceBytes`, `findText`, `codePoint`, `codePoints`, `scalarAtByte`, `countScalars`, `startsWith`, `endsWith`, `contains`, `blank`, `trim`, `split`, `join`, `replaceAll`, `textLength`, `charAt`, `lastChar`, `chars`, `words` and `lines`. Byte slices exclude the end and must begin and end at UTF-8 boundaries. `findText` returns a byte position or −1. `scalarAtByte(s, i)` reads the integer code point at a UTF-8 byte boundary. `countScalars(s, first, stop)` counts scalars between two byte boundaries without creating a substring. `codePoint(n)` converts it back into text.
 
 The [Unicode functions](unicode.blast) follow the [default case algorithms](https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-3/#G33992). They use no locale-specific rules. Folding preserves distinctions such as a precomposed `é` and an `e` followed by a combining acute accent. See [examples and edge cases](../tests/compiler/unicode.blast) and the [Unicode data notice](../docs/REUSE.md#unicode-data).
 
-The `repeat`, `lowerASCII` and `upperASCII` methods are also available as functions in `std:text`.
+The `repeat`, `lowerASCII`, `upperASCII`, `splitOnce` and `splitLast` methods are also available as functions in `std:text`. The [split examples](../docs/SYNTAX.md#text-and-numbers) show how to bind two fields.
 
 ## Regular expressions
 

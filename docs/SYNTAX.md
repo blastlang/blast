@@ -508,6 +508,22 @@ print("🚀".byteLength)
 
 `text` holds UTF-8. Indexes and `length` count Unicode scalar values, so a combining sequence can occupy more than one position. `byteLength` counts encoded bytes. The last two lines print 1 and 4. `split()` collapses whitespace. `split(",")` keeps empty fields. See [text operations](../library/README.md#text).
 
+Use `splitOnce` to separate a name from a value that may itself contain the separator. Use `splitLast` to separate a file extension from a name that may contain other dots.
+
+```blast
+const line = "query=page=2"
+
+if const [key, value] = line.splitOnce("=")
+  printJSON({key, value})
+end
+
+if const [stem, extension] = "notes.v2.blast".splitLast(".")
+  printJSON({stem, extension})
+end
+```
+
+This prints `{"key":"query","value":"page=2"}` and `{"stem":"notes.v2","extension":"blast"}`. Both methods return `text[]?`. A missing separator returns `nil` and skips the [list binding](#bind-list-items). An empty field still counts as a field, so `"x=".splitOnce("=")` gives `["x", ""]`. An empty separator raises `BLAST_SEPARATOR`.
+
 Use `for ch of word` for Unicode scalars or `for byte of data` for unsigned bytes. Both forms accept `in` to visit positions. The second parameter of `each` has the same meaning.
 
 Use `lower()` or `upper()` to change how a label looks. Use `caseFold()` to compare names while keeping the first spelling.

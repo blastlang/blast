@@ -1,5 +1,5 @@
-import "std:text" { codePoint, countScalars, scalarAtByte, trim }
-import "std:perf" { heapAllocs }
+import "std:text" { codePoint, countScalars, scalarAtByte, splitLast, splitOnce, trim }
+import "std:perf" { heapAllocs, liveObjects }
 
 type Cart
   items: text[]
@@ -73,6 +73,74 @@ test "lines and literal separators preserve meaningful blank fields" do
   expect("中文".endsWith?("文")).toEqual(true)
   expect("  🚀 ".trim().contains?("🚀")).toEqual(true)
   expect("".contains?("")).toEqual(true)
+end
+
+func assignment(line: text): text?
+  if const [name, value] = line.splitOnce("=")
+    return name.trim() + ":" + value.trim()
+  end
+
+  return nil
+end
+
+test "split just one separator and preserve the rest verbatim" do
+  expect(assignment(" name = a=b ")).toEqual("name:a=b")
+  expect(assignment("name=")).toEqual("name:")
+  expect(assignment("missing")).toEqual(nil)
+  expect("".splitOnce("=")).toEqual(nil)
+  expect("🌈".splitLast("🌈.")).toEqual(nil)
+  expect("=".splitOnce("=")).toEqual(["", ""])
+  expect("==".splitLast(separator: "=")).toEqual(["=", ""])
+  expect("==".splitOnce(separator: "=")).toEqual(["", "="])
+  expect("a.b.c".splitLast(".")).toEqual(["a.b", "c"])
+  expect("ababa".splitOnce("aba")).toEqual(["", "ba"])
+  expect("ababa".splitLast("aba")).toEqual(["ab", ""])
+  expect("e\u0301".splitLast("é")).toEqual(nil)
+  expect(splitOnce(text: "☕⁂a⁂b", separator: "⁂")).toEqual(["☕", "a⁂b"])
+  expect(splitLast(separator: "\u0000", text: "a\u0000🚀\u0000b")).toEqual(["a\u0000🚀", "b"])
+
+  const word = "🟢a🟢"
+
+  expect((word + word + "x").splitLast(word)).toEqual([word, "x"])
+  expect("ab".repeat(800).splitLast("ababababab")).toEqual(["ab".repeat(795), ""])
+end
+
+test "a missing separator differs from an empty one" do
+  const missing: text? = nil
+  const present: text? = "key=value"
+
+  expect(missing?.splitOnce("")).toEqual(nil)
+  expect(present?.splitLast("=")).toEqual(["key", "value"])
+  expect { "abc".splitOnce("") }.toThrow(code: "BLAST_SEPARATOR")
+  expect { "".splitLast("") }.toThrow(code: "BLAST_SEPARATOR")
+  expect { splitLast("a.b", "") }.toThrow(code: "BLAST_SEPARATOR")
+
+  const line = "name".repeat(8192)
+  const before = heapAllocs()
+  const first = line.splitOnce("=")
+  const last = line.splitLast("::")
+  const used = heapAllocs() - before
+
+  expect(first).toEqual(nil)
+  expect(last).toEqual(nil)
+  expect(used).toEqual(0)
+end
+
+test "split fields outlive a temporary input and release their owners" do
+  const before = liveObjects()
+
+  for i of 1..100
+    const number = text(i)
+
+    if const [prefix, name] = ("path/" + number + "/file" + number).splitLast("/")
+      expect(prefix).toEqual("path/" + number)
+      expect(name).toEqual("file" + number)
+    else
+      throw "missing fields"
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
 end
 
 test "ASCII case changes preserve other scalars and punctuation" do
