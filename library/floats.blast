@@ -25,6 +25,75 @@ export func rt_floatFromBits(bits: int): int
   return magnitude === 0 ? 0 : bits
 end
 
+// The leading bit of a subnormal is below the usual hidden bit.
+// Its least significant bit has exponent -1074.
+export func rt_ilogb(bits: int): int
+  const magnitude = bitAnd(bits, magnitudeMask)
+
+  if magnitude === 0
+    return callerFailure(33)
+  end
+
+  if magnitude < hiddenBit
+    return wordDifference(wordDifference(63, leadingZeros(magnitude)), 1074)
+  end
+
+  return wordDifference(shiftRight(magnitude, 52), 1023)
+end
+
+export func rt_ldexp(bits: int, exponent: int): int
+  const magnitude = bitAnd(bits, magnitudeMask)
+
+  if magnitude === 0 || exponent === 0
+    return bits
+  end
+
+  // No two nonzero finite exponents are farther than 2097 apart.
+  // Keep one extra step below that range for the tie at half a unit.
+  if exponent > 2097
+    return callerFailure(2)
+  else if exponent < -2098
+    return 0
+  end
+
+  const negative = bitAnd(bits, sign)
+
+  let biased = shiftRight(magnitude, 52)
+  let digits = bitOr(hiddenBit, bitAnd(magnitude, fraction))
+
+  if biased === 0
+    const shift = wordDifference(leadingZeros(magnitude), 11)
+
+    digits = shiftLeft(magnitude, shift)
+    biased = wordDifference(1, shift)
+  end
+
+  const target = wordSum(biased, exponent)
+
+  if target >= 2047
+    return callerFailure(2)
+  else if target > 0
+    return bitOr(negative, bitOr(shiftLeft(target, 52), bitAnd(digits, fraction)))
+  else if target < -52
+    return 0
+  end
+
+  // Round once to the nearest subnormal, with ties going to even.
+  // A carry into the hidden bit produces the smallest normal value.
+  const shift = wordDifference(1, target)
+  const unit = shiftLeft(1, shift)
+  const half = shiftRight(unit, 1)
+  const tail = bitAnd(digits, previousWord(unit))
+
+  let rounded = shiftRight(digits, shift)
+
+  if tail > half || (tail === half && bitAnd(rounded, 1) !== 0)
+    rounded = wordSum(rounded, 1)
+  end
+
+  return rounded === 0 ? 0 : bitOr(negative, rounded)
+end
+
 // Every finite binary32 value is exact in binary64. Subnormals have
 // no hidden leading bit. Their integer significand is scaled by 2^-149.
 export func bl_float32(input: int): int

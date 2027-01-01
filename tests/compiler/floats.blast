@@ -3,7 +3,7 @@ import "std:bytes" { pack }
 import "std:perf" { blackBox, heapAllocs }
 import "std:text" { byteAt }
 import "std:math" {
-  atan2, ceil, cos, exp, floor, hypot, log, log2, log10, parseFloat, pow,
+  atan2, ceil, cos, exp, floor, hypot, ilogb, ldexp, log, log2, log10, parseFloat, pow,
   quotient, round, sin, sqrt, tan, trunc
 }
 
@@ -78,6 +78,48 @@ test "fractional literals remain exact unless given the float suffix" do
   expect(floatBits(-0.0f)).toEqual(0)
   expect(floatBits(tiny / 2f)).toEqual(0)
   expect(floatBits(1e-300f)).toEqual(0x01a56e1fc2f8f359)
+end
+
+test "binary scaling spans every finite exponent and preserves exact powers" do
+  const tiny = floatFromBits(1)
+  const largest = floatFromBits(0x7fefffffffffffff)
+  const normal = floatFromBits(0x0010000000000000)
+
+  expect(ilogb(-tiny)).toEqual(-1074)
+  expect(ilogb(normal - tiny)).toEqual(-1023)
+  expect(ilogb(normal)).toEqual(-1022)
+  expect(ilogb(-3.5f)).toEqual(1)
+  expect(ilogb(largest)).toEqual(1023)
+  expect(ldexp(-0.75f, exponent: 3)).toEqual(-6f)
+  expect(ldexp(tiny, 2097)).toEqual(floatFromBits(0x7fe0000000000000))
+  expect(ldexp(largest, -2098)).toEqual(tiny)
+  expect(ldexp(largest, -2099)).toEqual(0f)
+  expect(ldexp(-tiny, -9223372036854775808)).toEqual(0f)
+  expect(ldexp(0f, 9223372036854775807)).toEqual(0f)
+  expect { ldexp(tiny, 2098) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { ldexp(largest, 1) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { ldexp(-1f, 9223372036854775807) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { ilogb(0f) }.toThrow(code: "BLAST_DOMAIN")
+
+  const before = heapAllocs()
+
+  for exponent of -1074..1023
+    const value = ldexp(-1f, exponent)
+
+    expect(ilogb(value)).toEqual(exponent)
+    expect(ldexp(value, -exponent)).toEqual(-1f)
+  end
+
+  expect(heapAllocs()).toEqual(before)
+end
+
+test "binary scaling rounds subnormals once and clears negative zero" do
+  expect(floatBits(ldexp(-1f, -1075))).toEqual(0)
+  expect(floatBits(ldexp(1.0000000000000002f, -1075))).toEqual(1)
+  expect(floatBits(ldexp(floatFromBits(3), -1))).toEqual(2)
+  expect(floatBits(ldexp(floatFromBits(5), -1))).toEqual(2)
+  expect(floatBits(ldexp(floatFromBits(7), -1))).toEqual(4)
+  expect(floatBits(ldexp(floatFromBits(0x001fffffffffffff), -1))).toEqual(0x0010000000000000)
 end
 
 test "printing preserves integer and exponent conventions at decimal boundaries" do
