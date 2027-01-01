@@ -1231,6 +1231,9 @@ const stream = Stream(value: "hello")
   completeAt(uri, 52, "float.pa", 0, 8)
   completeAt(uri, 53, "decimal.", 0, 8)
   completeAt(uri, 54, "bool.p", 0, 6)
+  completeAt(uri, 55, "const n: int? = nil\nprint(n?.m)", 1, 10)
+  completeAt(uri, 56, "const n = 4\nprint(n.ms)", 1, 10)
+  hover(60, uri, 1, 9)
   close(uri)
   done()
 end
@@ -1246,7 +1249,7 @@ func edit(reply: JSON, name: text): JSON
 end
 
 func checkCompletions(rows: JSON[])
-  require(rows.length === 111, `Unexpected completion reply count ${rows.length}.`)
+  require(rows.length === 116, `Unexpected completion reply count ${rows.length}.`)
   initialized(rows[0])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
@@ -1259,7 +1262,7 @@ func checkCompletions(rows: JSON[])
 
   let choices: JSON[] = []
 
-  for i of 1..54
+  for i of 1..56
     const notification = rows[2 * i - 1]
 
     require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
@@ -1321,12 +1324,34 @@ func checkCompletions(rows: JSON[])
 
   const signs = ["zero?", "positive?", "negative?"]
 
+  const units = [
+    "mm",
+    "cm",
+    "m",
+    "km",
+    "ns",
+    "us",
+    "ms",
+    "s",
+    "min",
+    "h",
+    "hz",
+    "khz",
+    "mps",
+    "kmh"
+  ]
+
   require(
-    labels(choices[23]) === ["zero?", "positive?", "negative?", "even?", "odd?", "powerOfTwo?"],
-    "Missing integer predicates."
+    labels(choices[23]) === signs + ["even?", "odd?", "powerOfTwo?"] + units,
+    "Missing integer predicates or units."
   )
 
-  for i of 24..26
+  require(labels(choices[24]) === signs + units, "Missing decimal units.")
+  require(edit(choices[24], "km").detail.text() === "decimal.km: Length", "Wrong length type.")
+  require(edit(choices[23], "hz").detail.text() === "int.hz: Frequency", "Wrong rate type.")
+  require(edit(choices[23], "kmh").detail.text() === "int.kmh: Speed", "Wrong speed type.")
+
+  for i of 25..26
     require(labels(choices[i]) === signs, "Expected only sign predicates.")
   end
 
@@ -1404,8 +1429,15 @@ func checkCompletions(rows: JSON[])
     "Missing Boolean parser."
   )
 
-  diagnostics(rows[109], "untitled:Members", 54, 0)
-  finished(rows[110])
+  const time = edit(choices[54], "ms")
+
+  require(labels(choices[54]) === ["mm", "m", "ms", "min", "mps"], "Wrong optional units.")
+  require(time.kind.int() === 5 && time.textEdit.newText.text() === "ms", "Expected a field.")
+  require(time.textEdit.range === span(1, 9, 10), "Replaced the optional access.")
+  require(labels(choices[55]) === ["ms"], "Missing millisecond completion.")
+  require(result(rows[113], 60).contents.value.text() === "ms: Duration", "Missing unit hover.")
+  diagnostics(rows[114], "untitled:Members", 56, 0)
+  finished(rows[115])
 end
 
 type ImportCase

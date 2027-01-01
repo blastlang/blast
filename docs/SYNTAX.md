@@ -544,6 +544,15 @@ This prints `{"i":0,"ch":"🌍"}`, `{"i":1,"ch":"a"}`, `195` and `169`. A loop r
 | `float` | `1.25f`, `1e-9f` | Finite binary64 for approximate calculations. Use the suffix or an explicit conversion. |
 | Quantity | `108.kmh / 120.hz` | Dimensions are checked. The result is a `Length` of `0.25 m`. |
 
+Attach a unit to an integer or decimal. For example, with `const wait = 250`, `wait.ms` is a quarter of a second. An optional integer supports `wait?.ms` and keeps a missing value as `nil`.
+
+| Result | [Unit suffixes](../tests/compiler/quantities.blast) |
+|---|---|
+| `Length` | `mm`, `cm`, `m`, `km` |
+| `Duration` | `ns`, `us`, `ms`, `s`, `min`, `h` |
+| `Frequency` | `hz`, `khz` |
+| `Speed` | `mps`, `kmh` |
+
 Integer division with `/` produces an exact decimal. A nonterminating result needs a rounding policy. `decimal.divide(1, 3, places: 2, rounding: "halfEven")` yields `0.33`. Use `quotient` from `std:math` to get an integer rounded toward zero. Two durations work too. For example, `quotient(15.us, 4.us)` gives `3` and `15.us % 4.us` gives `3.us`. Microseconds and nanoseconds convert exactly, so `1.us === 1000.ns`.
 
 Mixing `float` with an exact number in arithmetic requires a conversion. `float(0.1)` rounds to binary64. Converting an integer with `float(n)` requires an exact representation. `int(x)` requires a whole, in-range float. See [numeric limits](../library/README.md#numbers) and [fit a line](../examples/fit.blast).

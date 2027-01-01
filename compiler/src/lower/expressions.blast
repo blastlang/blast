@@ -65,7 +65,7 @@ import "../check/signatures" {
   batches as batchCall, pairing, windowCall, callback, collection as collectionCall, constructor,
   declared as callSignature, indexed as indexCall, intrinsic, provided, requested
 }
-import "../check/numbers" { exact, literalRatio }
+import "../check/numbers" { exact, literalRatio, scale }
 import "../check/tensors" { tensorTarget }
 import "../check/symbols" {
   Decl,
@@ -5390,8 +5390,19 @@ func member(mut s: State, hint: text, chained: bool)
   end
 
   if t.raw !== "[" && (base.kind === "int" || base.kind === "decimal")
+    const previous = s.src.cursor.tokens[s.src.cursor.pos - 1]
+    const literal = previous.kind === "number" || previous.kind === "decimalLiteral"
+
     advance(mut s.src.cursor)
-    quantity(mut s, token(s.src.cursor), base)
+
+    const field = token(s.src.cursor)
+    const unit = scale(field, literal ? "" : base.kind)
+
+    if s.options.indexed
+      mut s.references.push(variable(field, nil, unit.kind))
+    end
+
+    quantity(mut s, field, base, unit)
     advance(mut s.src.cursor)
 
     return

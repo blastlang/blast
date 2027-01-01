@@ -76,41 +76,52 @@ export func suffix(kind: text): text
   return ""
 end
 
+const lengths = ["mm", "cm", "m", "km"]
+const submillisecond = ["ns", "us"]
+const durations = ["ms", "s", "min", "h"]
+const frequencies = ["hz", "khz"]
+const speeds = ["mps", "kmh"]
+
+export func metricUnits(): text[]
+  return lengths + submillisecond + durations + frequencies + speeds
+end
+
 export func unitScale(unit: text): Scale?
-  if unit === "m" || unit === "km" || unit === "mm" || unit === "cm"
+  if lengths.contains?(unit)
     const bottom = unit === "cm" ? 100 : unit === "mm" ? 1000 : 1
 
     return Scale(kind: "Length", top: unit === "km" ? 1000 : 1, bottom: bottom)
   end
 
-  if unit === "ns" || unit === "us"
+  if submillisecond.contains?(unit)
     return Scale(kind: "Duration", top: 1, bottom: unit === "ns" ? 1_000_000_000 : 1_000_000)
   end
 
-  if unit === "s" || unit === "ms" || unit === "h" || unit === "min"
+  if durations.contains?(unit)
     const top = unit === "h" ? 3600 : unit === "min" ? 60 : 1
 
     return Scale(kind: "Duration", top: top, bottom: unit === "ms" ? 1000 : 1)
   end
 
-  if unit === "hz" || unit === "khz"
+  if frequencies.contains?(unit)
     return Scale(kind: "Frequency", top: unit === "khz" ? 1000 : 1, bottom: 1)
   end
 
-  if unit === "kmh"
-    return Scale(kind: "Speed", top: 5, bottom: 18)
-  end
-
-  if unit === "mps"
-    return Scale(kind: "Speed", top: 1, bottom: 1)
+  if speeds.contains?(unit)
+    return unit === "kmh" ? Scale(kind: "Speed", top: 5, bottom: 18) :
+      Scale(kind: "Speed", top: 1, bottom: 1)
   end
 
   return nil
 end
 
-export func scale(t: Token): Scale
+export func scale(t: Token, receiver: text = ""): Scale
   if const factor = unitScale(t.raw)
     return factor
+  end
+
+  if receiver !== ""
+    complain(t, "BLAST_FIELD " + receiver + " has no field or unit named " + t.raw + ".")
   end
 
   complain(t, "BLAST_UNIT Unknown metric unit " + t.raw + ".")

@@ -7,7 +7,7 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 ## Try it
 
 1. Open [orders.blast](../examples/orders.blast). Hover over a name, jump to its definition or open the document outline.
-2. Type `.` after a value and ask for completion. Records offer accessible fields and methods. Optional values offer presence checks. Try `?.` to explore the wrapped value.
+2. Type `.` after a value and ask for completion. Records offer accessible fields and methods. Try `?.` to explore an optional value. On an integer or decimal, choose a [unit](SYNTAX.md#text-and-numbers) such as `ms`. Hover over the unit to see the resulting type.
 3. At the top of a script, type `import "std:files" readJ` and ask for completion. Choose `readJSON`. The result is `import "std:files" { readJSON }`. Inside braces, the list contains only named exports.
 4. Open [the board entry point](../examples/board/src/main.blast). Jump from `startServer` to the [default function](../examples/board/src/web.blast). After a path, completion suggests the default under its original name. You can [choose any available local name](SYNTAX.md#modules-and-comments).
 5. Change a field name and look at the diagnostic. A suggested replacement appears as a quick fix only when the compiler can check the corrected buffer. Undo the edit to clear the error.
