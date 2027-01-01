@@ -31,6 +31,20 @@ done
 if grep -Eq '^_?bl_account_growth:' "$work/plain.s"; then exit 1; fi
 grep -Eq '^_?bl_unreleased:' "$work/plain.s"
 
+# Inlining and instruction selection leave no caller for these helpers.
+# Another object may explicitly request the same entry more than once.
+if grep -Eq '^_?bl_(data|len|get|put|at|utf8_error|utf8_block):' "$work/hello.s"; then
+  printf '%s\n' 'Unreferenced runtime helper in the greeting.' >&2
+  exit 1
+fi
+compiler=$(blast_require_compiler "$PWD")
+printf '%s\n' bl_data bl_data bl_get bl_put bl_len bl_at @error:11 > "$work/requested"
+BLAST_LIBRARY="$PWD/library" "$compiler" --core library/core.blast "$work/helpers" asm "$blast_host" \
+  "--needs=$work/requested" > "$work/helpers.s"
+for symbol in bl_data bl_get bl_put bl_len bl_at; do
+  test "$(grep -Ec "^_?${symbol}:" "$work/helpers.s")" = 1
+done
+
 # A greeting checks its arguments and call depth. File, clock and table
 # diagnostics belong to programs that can actually raise those errors.
 ./blast build examples/hello.blast -o "$work/greeting" >/dev/null
@@ -469,7 +483,6 @@ BLAST_OVERFLOW'
 # which also supplies the smaller cases repeated for every mutation.
 ./blast test compiler/src/ir/flow_tests.blast
 ./blast test compiler/src/ir/reader_tests.blast
-compiler=$(blast_require_compiler "$PWD")
 BLAST_LIBRARY="$PWD/library" "$compiler" --core library/core.blast "$work/words" asm "$blast_host" > "$work/words.s"
 for symbol in bl_mix_key bl_binary_exponent bl_break_mask; do
   grep -Eq "^_?${symbol}:" "$work/words.s"

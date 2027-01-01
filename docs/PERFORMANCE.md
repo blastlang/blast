@@ -195,19 +195,24 @@ Only the generator uses the new arithmetic. The other means varied between build
 
 These are complete executable files in bytes on an Apple M4 Max running macOS 27.2.1 arm64. Each cell shows **linked / stripped** for one build. Byte counts use `stat -f %z`. No timing is involved. All executables linked only to the system's `libSystem.B.dylib`.
 
-| Program | Blast before selecting descriptions | Selected descriptions | Startup flags folded too | Blood 0.0.26 | Rust 1.100.1 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| No output | 80,776 / 70,824 | 57,496 / 54,344 | 39,912 / 36,856 | 85,427 / 85,480 | 390,104 / 286,024 |
-| [Hello, World!](../examples/hello.blast) | 80,920 / 70,904 | 57,768 / 54,424 | 40,184 / 36,936 | 85,651 / 85,688 | 392,072 / 286,040 |
-| [Checked integer workloads](../bench/kernels.blast) | 85,256 / 71,448 | 61,720 / 54,984 | 60,648 / 54,024 | 119,107 / 119,144 | 413,368 / 302,760 |
+| Build | No output | [Hello, World!](../examples/hello.blast) | [Checked integers](../bench/kernels.blast) |
+| --- | ---: | ---: | ---: |
+| Blast baseline | 80,776 / 70,824 | 80,920 / 70,904 | 85,256 / 71,448 |
+| Select error descriptions | 57,496 / 54,344 | 57,768 / 54,424 | 61,720 / 54,984 |
+| Fold startup flags | 39,912 / 36,856 | 40,184 / 36,936 | 60,648 / 54,024 |
+| Follow emitted references | 39,640 / 36,568 | 39,896 / 36,648 | 60,056 / 53,624 |
+| Blood 0.0.26 | 85,427 / 85,480 | 85,651 / 85,688 | 119,107 / 119,144 |
+| Rust 1.100.1 | 390,104 / 286,024 | 392,072 / 286,040 | 413,368 / 302,760 |
 
-Blast used `./blast build` with the native backend, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. Blood used `build --offline --release --opt z --lto full`. Rust used `--edition=2021 -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C overflow-checks=yes`. Each linked file went through `strip -x -S` into a separate file and an ad hoc signature was renewed if needed. This step made the already compact Blood files slightly larger.
+Blast changes are cumulative. Each used `./blast build` with the native backend, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. Blood used `build --offline --release --opt z --lto full`. Rust used `--edition=2021 -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C overflow-checks=yes`. Each linked file went through `strip -x -S` into a separate file and an ad hoc signature was renewed if needed. This step made the already compact Blood files slightly larger.
 
 The no-output case uses `const n = 0` in Blast and empty entry points in Rust and Blood. The greeting prints one line through each language's standard output. The integer programs use the [comparison fixtures](../bench/kernels.sh) and seed 12345. Both forms of every program ran. The text outputs and the four checksums in each of 18 benchmark rows matched. The size advantage here depends on these programs, compiler settings and the platform's segment alignment.
 
-Hello World's instruction section fell from 20,380 to 16,168 bytes. Its constant section fell from 17,976 to 5,160 bytes. The compiler keeps descriptions for errors that can arise in the selected runtime as well as those in the program. A separate check compared the complete text and JSON diagnostics for all 63 defined codes and four unknown codes across all three runtimes.
+Hello World's instruction section fell from 20,380 to 16,168 bytes. Its constant section fell from 17,976 to 5,160 bytes. The compiler keeps descriptions for errors that can arise in the selected runtime as well as those in the program. A separate check compared the complete text and JSON diagnostics for all 63 defined codes and four unknown codes across all four Blast runtimes.
 
 Using the entry point's startup flags removed worker shutdown and thread-local lookups from the greeting. Its 14,940 bytes of instructions and 180 bytes of import stubs fit into one 16 KiB text segment. The integer benchmark still needs two segments. Both programs retained their memory audits. The [runtime checks](../tests/check-core.sh) inject a nonzero object count and a nonzero byte count separately in sequential and parallel programs. Each must report `BLAST_MEMORY` and exit with status 70.
+
+Following [emitted references](ARCHITECTURE.md#small-native-calls) removed seven unused helper bodies from the greeting. The instruction section shrank by 564 bytes. The code still fit in the same segment. The file shrank by 288 bytes, all in `__LINKEDIT` where the linker records exports, function starts and symbols. The signature size stayed at 440 bytes.
 
 ## Starting the compiler
 

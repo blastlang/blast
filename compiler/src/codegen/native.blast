@@ -5,7 +5,7 @@ import "../ir/simplify" { includeChildren }
 import "./arm" { arm64 }
 import "./counts" { reduceWords }
 import "./elf" { elf }
-import "./error_kinds" { ErrorKinds, inspectErrors, selectErrors }
+import "./error_kinds" { ErrorKinds, Requirements, inspectErrors, selectErrors }
 import "./frames" { lowerEntry }
 import "./for_sums" { sumLoops }
 import "./image" { Target, Image, begin, complete, declare, finish, newImage }
@@ -18,7 +18,7 @@ import "./remainders" { foldRemainders }
 import "./select" { selectInstructions, shortTexts }
 import "./strides" { checkedStrides }
 import "./x64" { x64 }
-import "./windows" { byteWindows, useWindows }
+import "./windows" { Window, byteWindows, useWindows }
 
 export type Emission
   format: text = "c"
@@ -37,7 +37,7 @@ func machine(output: Emission): Target
   return Target(arm: arm, darwin: darwin, listing: output.format === "asm")
 end
 
-// Emit the catalog last so all selected runtime instructions have
+// Select the catalog last so all selected runtime instructions have
 // contributed their possible failure codes.
 func ordered(routines: Routine[], trim: bool): Routine[]
   if trim
@@ -65,12 +65,80 @@ func constants(image: Image, data: Data[]): Data[]
   return data.select { |item| used.has?("&" + item.name) }
 end
 
-func generate(unit: Unit, target: Target, mut errors: ErrorKinds, trim: bool): Image
+type Body
+  fn: Routine
+  filters: text[][by text]
+end
+
+func encode(mut image: Image, fn: Routine, windows: Window[by text], filters: text[][by text])
+  const target = image.target
+
+  let m = begin(image, fn)
+
+  m.windows = windows
+  m.sumFilters = filters
+  image = newImage(target)
+
+  declare(mut m, fn)
+
+  if target.arm
+    arm64(mut m, fn)
+  else
+    x64(mut m, fn)
+  end
+
+  finish(mut m, fn)
+
+  image = m.image
+end
+
+// Only a runtime built for one program has a complete list of external
+// callers. Follow both calls and addresses in the emitted code. A helper
+// replaced by machine instructions leaves no reference to its body.
+func runtime(
+  mut image: Image, bodies: Body[by text], entries: text[], windows: Window[by text]
+)
+  let pending: text[] = []
+  let seen: bool[by text] = []
+
+  for name of entries
+    if !bodies.has?(name)
+      fail("BLAST_RUNTIME Missing runtime body " + name + ".")
+    end
+
+    if !seen.has?(name)
+      mut seen.setAt(name, true)
+      mut pending.push(name)
+    end
+  end
+
+  for (let i = 0; i < pending.length; i += 1)
+    const body = bodies[pending[i]]
+    const first = image.calls.length
+
+    encode(mut image, body.fn, windows, body.filters)
+
+    for ref of first..<image.calls.length
+      const name = image.calls[ref].name
+
+      if bodies.has?(name) && !seen.has?(name)
+        mut seen.setAt(name, true)
+        mut pending.push(name)
+      end
+    end
+  end
+end
+
+func generate(
+  unit: Unit, target: Target, mut errors: ErrorKinds, entries: text[]?
+): Image
   const candidates = leaves(unit)
   const windows = byteWindows(unit)
   const literals = shortTexts(unit.data)
+  const trim = entries !== nil && !errors.all
 
   let image = newImage(target)
+  let bodies: Body[by text] = []
 
   for original of ordered(unit.routines, trim)
     if const candidate = candidates.get(original.name) when !candidate.raw
@@ -94,28 +162,22 @@ func generate(unit: Unit, target: Target, mut errors: ErrorKinds, trim: bool): I
 
     const fn = lowerEntry(body)
 
-    let m = begin(image, fn)
-
-    m.windows = windows
-    m.sumFilters = filters
-    image = newImage(target)
-
-    declare(mut m, fn)
-
-    if target.arm
-      arm64(mut m, fn)
+    if entries === nil
+      encode(mut image, fn, windows, filters)
     else
-      x64(mut m, fn)
+      mut bodies.setAt(fn.name, Body(fn, filters))
     end
-
-    finish(mut m, fn)
-
-    image = m.image
   end
 
-  const data = trim && !errors.all ? constants(image, unit.data) : unit.data
+  if const roots = entries
+    runtime(mut image, bodies, roots, windows)
 
-  complete(mut image, data)
+    const data = constants(image, unit.data)
+
+    complete(mut image, data)
+  else
+    complete(mut image, unit.data)
+  end
 
   return image
 end
@@ -148,7 +210,7 @@ end
 
 export func emit(
   unit: Unit, output: Emission, destination: text,
-  application: bool = false, requested: ErrorKinds? = nil, flags: text = ""
+  application: bool = false, requested: Requirements? = nil, flags: text = ""
 )
   if output.format === "c"
     write(portable(unit))
@@ -168,13 +230,12 @@ export func emit(
 
   const target = machine(output)
 
-  let errors = application ? ErrorKinds() : (requested ?? ErrorKinds(all: true))
+  let errors = application ? ErrorKinds() : (requested?.errors ?? ErrorKinds(all: true))
 
   // lowerEntry adds the depth check after instruction selection.
   mut errors.include("11")
 
-  const trim = !application && !errors.all
-  const image = generate(unit, target, mut errors, trim)
+  const image = generate(unit, target, mut errors, requested?.entries)
 
   if application && destination !== ""
     writeText(destination + ".needs", runtimeCalls(image, errors, flags))
