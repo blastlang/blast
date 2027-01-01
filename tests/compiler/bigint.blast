@@ -1,9 +1,88 @@
 import "std:bigint" { BigInt, bigInt, parseBigInt }
 import "std:json" { parseJSON }
+import "std:math" { abs, clamp, max, min }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 func number(input: text): BigInt
   return parseBigInt(input) ?? throw "Invalid test number"
+end
+
+func firstInOrder<T: Ordered>(items: T[]): T?
+  return items.sort.first
+end
+
+test "empty and signed totals keep every digit" do
+  const none: BigInt[] = []
+  const price = number("85070591730234615838173535747377725442")
+  const costs = [price, bigInt(2), -price, price]
+
+  expect(none.sum).toEqual(bigInt(0))
+  expect(none.max).toEqual(nil)
+  expect(firstInOrder(none)).toEqual(nil)
+  expect(costs.sum.toText()).toEqual("85070591730234615838173535747377725444")
+  expect(costs.sum { |n| 2 * n }.toText()).toEqual("170141183460469231676347071494755450888")
+  expect(costs.min).toEqual(-price)
+  expect(costs.max).toEqual(price)
+  expect(firstInOrder(costs)).toEqual(-price)
+  expect(costs.sort).toEqual([-price, bigInt(2), price, price])
+  expect(costs.sort(descending: true)).toEqual([price, price, bigInt(2), -price])
+end
+
+test "comparisons use numeric order and keep the first tied item" do
+  const counts = ["-2", "010", "2", "-10", "10"]
+
+  expect(counts.minBy(number)).toEqual("-10")
+  expect(counts.maxBy(number)).toEqual("010")
+  expect(counts.sortBy(number)).toEqual(["-10", "-2", "2", "010", "10"])
+
+  expect(counts.sortBy(descending: true) { |item| number(item) }).toEqual([
+    "010", "10", "2", "-2", "-10"
+  ])
+
+  const amounts = ["A": bigInt(73), "B": bigInt(71), "C": bigInt(73)]
+
+  expect(amounts.sort.keys()).toEqual(["B", "A", "C"])
+  expect(amounts.sum).toEqual(bigInt(217))
+  expect(amounts.max).toEqual(bigInt(73))
+end
+
+test "absolute values and bounds preserve the full signed magnitude" do
+  const tiny = number("-9223372036854775809")
+  const huge = number("9223372036854775809")
+  const zero = bigInt(0)
+
+  expect(abs(tiny)).toEqual(huge)
+  expect(abs(huge)).toEqual(huge)
+  expect(min(huge, tiny)).toEqual(tiny)
+  expect(max(tiny, huge)).toEqual(huge)
+  expect(clamp(zero, tiny, huge)).toEqual(zero)
+  expect(clamp(tiny, zero, huge)).toEqual(zero)
+  expect(clamp(huge, tiny, zero)).toEqual(zero)
+  expect { clamp(zero, huge, tiny) }.toThrow(code: "BLAST_BOUNDS")
+end
+
+func weight(n: int): BigInt
+  if n === 5
+    throw Error("Missing weight.", code: "weight.missing")
+  end
+
+  return bigInt(n) * 1000000000000
+end
+
+test "failed totals and temporary comparison keys release their working storage" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do |i|
+    expect { (0..8).sum(weight) }.toThrow(code: "weight.missing")
+    expect { (0..8).maxBy(weight) }.toThrow(code: "weight.missing")
+    expect { (0..8).sortBy(weight) }.toThrow(code: "weight.missing")
+    expect(abs(bigInt(-3))).toEqual(bigInt(3))
+    expect(max(bigInt(4), bigInt(6))).toEqual(bigInt(6))
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
 end
 
 test "signed decimal input is canonical and narrows only when it fits" do

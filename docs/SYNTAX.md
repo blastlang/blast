@@ -1094,7 +1094,7 @@ print(earlier("tea", "coffee"))
 print(["Tea", "coffee", "water"].minBy { |name| name.lowerASCII() } ?? "empty")
 ```
 
-This prints `0.75 s`, `coffee` and `coffee`. The two arguments must have the same type. Use integers, floats, decimals, quantities or text. An optional needs an explicit decision about missing values. For example, `prices.compact.min` ignores them. For records, choose a key with `minBy` or `maxBy`. Equal keys keep the first item.
+This prints `0.75 s`, `coffee` and `coffee`. The two arguments must have the same type. Use integers, [large integers](../library/README.md#large-integers), floats, decimals, quantities or text. An optional needs an explicit decision about missing values. For example, `prices.compact.min` ignores them. For records, choose a key with `minBy` or `maxBy`. Equal keys keep the first item.
 
 Text comparisons use [Unicode scalar order](https://www.rfc-editor.org/rfc/rfc3629#section-1). The shorter of two otherwise identical prefixes comes first. Case, combining marks and embedded zero bytes count. The result is independent of the machine's locale. See the [ordering tests](../tests/compiler/ordering.blast) for examples.
 

@@ -1,14 +1,21 @@
 import "../check/constraints" { keyParameter, orderedParameter }
+import "../project/standard" { largeInteger }
+import "../syntax/diagnostics" { Token }
 import "./builder" {
-  State, Value, value, take, keep, invoke, effect, op, slot, store,
+  State, Value, value, take, keep, invoke, effect, op, slot, store, target, largeTarget,
   mark, jump, branchTo, unreachable
 }
 
 // All inputs have a single concrete type. Keep the comparison separate
 // from the selection so the result preserves the original value and unit.
-export func compareWords(mut s: State, kind: text, test: text, left: text, right: text)
+export func compareWords(mut s: State, at: Token, kind: text, test: text, left: text, right: text)
   if kind === "int" || orderedParameter(kind) || keyParameter(kind)
     op(mut s, test, [left, right])
+  else if kind === largeInteger
+    const method = largeTarget(s, at, largeInteger + ".compare", [kind, kind], "int")
+
+    invoke(mut s, target(s, method), ["frame", s.location, left, right])
+    op(mut s, test, [s.reg, "0"])
   else
     const compare = kind === "float" ? "bl_float_compare" :
       kind === "text" ? "bl_text_compare" : "bl_compare"
@@ -18,12 +25,12 @@ export func compareWords(mut s: State, kind: text, test: text, left: text, right
   end
 end
 
-func pick(mut s: State, kind: text, test: text, left: text, right: text)
-  compareWords(mut s, kind, test, left, right)
+func pick(mut s: State, at: Token, kind: text, test: text, left: text, right: text)
+  compareWords(mut s, at, kind, test, left, right)
   op(mut s, "select", [s.reg, left, right])
 end
 
-func absolute(mut s: State, input: Value)
+func absolute(mut s: State, at: Token, input: Value)
   const kind = input.kind
 
   if kind === "int"
@@ -36,6 +43,10 @@ func absolute(mut s: State, input: Value)
 
     op(mut s, "xor", [input.code, mask])
     invoke(mut s, "bl_sub", ["frame", s.location, s.reg, mask])
+  else if kind === largeInteger
+    const method = largeTarget(s, at, largeInteger + ".abs", [kind], kind)
+
+    invoke(mut s, target(s, method), ["frame", s.location, input.code])
   else if kind === "float"
     // The sign is the high bit. Blast has one representation of zero.
     op(mut s, "slt", [input.code, "0"])
@@ -69,12 +80,12 @@ func absolute(mut s: State, input: Value)
   take(mut s, kind, s.reg)
 end
 
-export func orderedCall(mut s: State, name: text, inputs: Value[])
+export func orderedCall(mut s: State, at: Token, name: text, inputs: Value[])
   const first = inputs[0]
   const kind = first.kind
 
   if name === "#abs"
-    absolute(mut s, first)
+    absolute(mut s, at, first)
 
     return
   end
@@ -84,16 +95,16 @@ export func orderedCall(mut s: State, name: text, inputs: Value[])
     const high = inputs[2].code
     const tag = text(s.serial)
 
-    compareWords(mut s, kind, "sgt", low, high)
+    compareWords(mut s, at, kind, "sgt", low, high)
     branchTo(mut s, s.reg, "invalidBounds" + tag, "clamp" + tag)
     mark(mut s, "invalidBounds" + tag)
     effect(mut s, "bl_error", ["frame", s.location, "12", "0"])
     unreachable(mut s)
     mark(mut s, "clamp" + tag)
-    pick(mut s, kind, "sgt", first.code, low)
-    pick(mut s, kind, "slt", s.reg, high)
+    pick(mut s, at, kind, "sgt", first.code, low)
+    pick(mut s, at, kind, "slt", s.reg, high)
   else
-    pick(mut s, kind, name === "#min" ? "slt" : "sgt", first.code, inputs[1].code)
+    pick(mut s, at, kind, name === "#min" ? "slt" : "sgt", first.code, inputs[1].code)
   end
 
   const result = s.reg

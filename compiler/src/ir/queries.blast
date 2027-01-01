@@ -4,10 +4,12 @@ import "../check/optional" { maybe, optional, payload }
 import "../check/constraints" { numberParameter, opaque, validKey }
 import "../check/parameters" { ordered, requireKey, requireOrdered }
 import "../check/symbols" { managed }
+import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
-  op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore, requireNonzero
+  op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore, requireNonzero,
+  largeTarget, target
 }
 import "./cursors" { advancePosition, bindItem, nextItem, openCursor }
 import "./optional" { present, unwrap }
@@ -420,6 +422,12 @@ func sum(mut s: State, q: Query, item: Value)
 
   if item.kind === "int"
     invoke(mut s, "bl_add", ["frame", s.location, prior, item.code])
+  else if item.kind === largeInteger
+    const method = largeTarget(s, q.at, largeInteger + ".add", [item.kind, item.kind], item.kind)
+
+    invoke(mut s, target(s, method), ["frame", s.location, prior, item.code])
+    effect(mut s, "bl_drop", [prior])
+    drop(mut s, item)
   else if item.kind === "float"
     invoke(mut s, "bl_float_op", ["frame", s.location, "43", prior, item.code])
   else if exact(item.kind) || numberParameter(item.kind)
@@ -527,7 +535,7 @@ func bestItem(mut s: State, q: Query, score: Value)
   op(mut s, "load", [q.found])
   branchTo(mut s, s.reg, "compare" + q.tag, better)
   mark(mut s, "compare" + q.tag)
-  compareWords(mut s, score.kind, test, score.code, prior)
+  compareWords(mut s, q.at, score.kind, test, score.code, prior)
   branchTo(mut s, s.reg, better, next)
   mark(mut s, better)
 
@@ -617,6 +625,11 @@ func initialize(mut s: State, q: Query, kind: text)
     store(mut s, q.result, s.reg)
   else if element(kind) !== ""
     invoke(mut s, "bl_new", [managed(element(kind)) ? "1" : "0", "0"])
+    store(mut s, q.result, s.reg)
+  else if q.name === "sum" && kind === largeInteger
+    const zero = largeTarget(s, q.at, "std:bigint::bigInt", ["int"], kind)
+
+    invoke(mut s, target(s, zero), ["frame", s.location, "0"])
     store(mut s, q.result, s.reg)
   else if q.name === "sum" && (exact(kind) || numberParameter(kind))
     invoke(mut s, "bl_fraction", ["0", "1"])

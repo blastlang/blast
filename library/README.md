@@ -404,6 +404,19 @@ This prints `51090942171709440000` followed by `true` twice. `int` arithmetic ke
 - `a.add(b)`, `a.subtract(b)`, `a.multiply(b)` and `a.remainder(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ. `print`, `text` and interpolation display the full decimal value.
 - Use `negated()` and `abs()` to change the sign. The predicates `zero?`, `negative?`, `positive?`, `even?` and `odd?` have the same meaning as for `int`.
 
+Use `sum`, `min`, `max` and `sort` on collections of large integers. The sum of an empty list is `bigInt(0)`. Its minimum and maximum are `nil`.
+
+```blast
+import "std:bigint" { bigInt }
+
+const inventory = [bigInt(9223372036854775807), bigInt(1)]
+
+print(inventory.sum)
+printJSON(inventory.sort)
+```
+
+This prints `9223372036854775808` and `[1,9223372036854775807]`. Use a `BigInt` score in `sortBy`, `minBy` and `maxBy` to keep ties in input order. A `BigInt` satisfies [`Ordered`](../docs/SYNTAX.md#ordered-values). Use `BigInt` for every argument of the `std:math` functions `min`, `max`, `clamp` and `abs` when working with large integers.
+
 `divide` computes both parts of a whole-number division. The quotient rounds toward zero. A nonzero remainder has the sign of the dividend. A zero divisor raises `bigint.zero`.
 
 ```blast
