@@ -38,6 +38,14 @@ Kai · 260' examples/parallel.blast
 ./blast test examples/parallel.blast
 expect_lines '{"weeks":1000,"stock":48,"shortages":204,"p95":53}' examples/restock.blast
 ./blast test --mutate examples/restock.blast
+expect_lines '{"train":80,"validate":10,"heldOut":10,"ways":99026143582326261786805320}' examples/splits.blast
+expect_lines '{"train":2,"validate":2,"heldOut":2,"ways":90}' examples/splits.blast --samples 6 --train 2 --validate 2
+./blast test --mutate examples/splits.blast
+result=0
+./blast examples/splits.blast --train 94 > "$work/result" 2> "$work/stderr" || result=$?
+test "$result" = 2
+test ! -s "$work/result"
+grep -Fxq 'Use up to 1000 samples and disjoint, nonnegative group sizes.' "$work/stderr"
 expect_lines 'summary [--label <text>] [--percentile <int>...] [--json] [--] [inputs...]' examples/summary.blast --help
 expect_lines '{"label":"latency","count":5,"results":[{"percentile":50,"value":30},{"percentile":75,"value":40}]}' \
   examples/summary.blast --label latency --percentile 50 --percentile 75 --json 50 10 30 20 40

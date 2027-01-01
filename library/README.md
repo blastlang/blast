@@ -35,6 +35,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:bigint` | `BigInt`, `Division`, `bigInt`, `parseBigInt` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
+| `std:combinatorics` | `choose`, `permutations`, `factorial` | Count [selections and arrangements](#selections-and-arrangements) without enumerating them. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
 | `std:tensor` | `Tensor<T>`, `tensor`, `add`, `subtract`, `multiply`, `sum`, `mean`, `minimum`, `maximum`, `argmin`, `argmax`, `softmax`, `logSoftmax`, `crossEntropy`, `crossEntropyGradient`, `dot`, `matmul`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Reduce tensors, multiply matrices and run batched predictions](../docs/TENSORS.md) with an explicit budget for inference. |
 | `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
@@ -417,6 +418,31 @@ printJSON({boxes: quotient.toText(), loose: remainder.toInt()})
 This prints `{"boxes":"10000000000000000000","loose":3}`. A string keeps all the digits for readers with a smaller integer range.
 
 Storage grows with the digit count. Multiplication takes work proportional to the product of the two group counts, with nine digits per group. Limit the length of incoming data before starting a large calculation. See the [arithmetic tests](../tests/compiler/bigint.blast).
+
+### Selections and arrangements
+
+How many ways can you split 100 distinct samples into 80 for training, 10 for validation and 10 for evaluation? Choose the training group first, then choose the validation group from the remaining samples. The last ten form the evaluation group.
+
+```blast
+import "std:combinatorics" { choose }
+
+const ways = choose(100, 80) * choose(20, 10)
+
+print(ways)
+```
+
+This prints `99026143582326261786805320`. Try the [command-line example](../examples/splits.blast) on a smaller dataset.
+
+```sh
+./blast examples/splits.blast --samples 6 --train 2 --validate 2
+```
+
+It prints `{"train":2,"validate":2,"heldOut":2,"ways":90}`.
+
+- `choose(n, k)` counts unordered selections of `k` distinct items out of `n`. It takes the smaller of `k` and `n - k` steps.
+- `permutations(n, k)` counts ordered selections without replacement. `factorial(n)` counts arrangements of all `n` items.
+
+All three take `int` sizes and return a [`BigInt`](#large-integers). There is one empty selection. Selecting more items than exist gives zero. A negative size raises `combinatorics.negative`. For user input, bound the sizes before starting a large calculation as the example does.
 
 ## Reproducible sampling
 

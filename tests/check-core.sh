@@ -15,6 +15,7 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
+./blast test tests/compiler/combinatorics.blast
 ./blast test --mutate --json std:bigint > "$work/bigint.json"
 grep -Fq '"testCount":2' "$work/bigint.json"
 for name in 'zero?' 'negative?' 'positive?' 'even?' 'odd?'; do

@@ -1,0 +1,55 @@
+import "std:cli" { parseArgs }
+import "std:combinatorics" { choose }
+import "std:io" { warn }
+import "std:process" { exit }
+
+type Split
+  samples: int = 100
+  train: int = 80
+  validate: int = 10
+
+  func valid?
+    return this.samples >= 0 && this.samples <= 1000 &&
+      this.train >= 0 && this.train <= this.samples &&
+      this.validate >= 0 && this.validate <= this.samples - this.train
+  end
+end
+
+func count(split: Split)
+  if !split.valid?
+    throw "Use up to 1000 samples and disjoint, nonnegative group sizes."
+  end
+
+  const { samples, train, validate } = split
+  const remaining = samples - train
+  const ways = choose(samples, train) * choose(remaining, validate)
+
+  printJSON({train, validate, heldOut: remaining - validate, ways})
+end
+
+try
+  const { options, inputs } = parseArgs<Split>(args)
+
+  if !inputs.empty?
+    throw "Use --samples, --train and --validate."
+  end
+
+  count(options)
+catch error
+  warn(error.message)
+  exit(2)
+end
+
+test "each sample can belong to only one group" do
+  const all: Split = {samples: 1000, train: 1000, validate: 0}
+  const empty: Split = {samples: 0, train: 0, validate: 0}
+  const overlap: Split = {samples: 100, train: 90, validate: 11}
+  const invalid: Split = {samples: 10, train: -1, validate: 5}
+  const tooMany: Split = {samples: 1001}
+
+  expect(all.valid?).toEqual(true)
+  expect(empty.valid?).toEqual(true)
+  expect(overlap.valid?).toEqual(false)
+  expect(invalid.valid?).toEqual(false)
+  expect(tooMany.valid?).toEqual(false)
+end
