@@ -112,7 +112,8 @@ for sanitizer in address thread; do
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/iteration.blast tests/compiler/cursors.blast tests/compiler/blocks.blast tests/compiler/block-fields.blast \
     tests/compiler/query-blocks.blast tests/compiler/selected-keys.blast tests/compiler/find-map.blast \
-    tests/compiler/group-totals.blast tests/compiler/cursor-queries.blast tests/compiler/steps.blast \
+    tests/compiler/group-totals.blast tests/compiler/group-fractions.blast \
+    tests/compiler/cursor-queries.blast tests/compiler/steps.blast \
     tests/compiler/sequences.blast tests/compiler/pairs.blast tests/compiler/windows.blast \
     tests/compiler/parallel-cursors.blast tests/compiler/cursor-groups.blast \
     tests/compiler/parallel-buffers.blast tests/compiler/type-defaults.blast \

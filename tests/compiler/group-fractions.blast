@@ -1,0 +1,130 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Charge
+  account: text
+  price: decimal
+end
+
+const high = 9223372036854775807.0
+const low = -9223372036854775808.0
+
+func account(price: decimal): text
+  if price === 42.0
+    throw Error("Unknown account.", code: "charge.account")
+  end
+
+  return price === 0.0 ? "free" : "paid"
+end
+
+func outcome(prices: decimal[]): text
+  try
+    const totals = prices.groupBy(account).mapValues { |rows| rows.sum }
+
+    return toJSON(totals.values())
+  catch error
+    return error.code + "@" + text(error.line) + ":" + text(error.column)
+  end
+end
+
+func billed(charges: Charge[]): decimal[by text]
+  return charges
+    .reject { |row| account(row.price) === "free" }
+    .groupBy { |row| row.account }
+    .mapValues { |rows| rows.sum { |row| row.price } }
+end
+
+func elapsed(values: Duration[]): Duration[by text]
+  return values.groupBy { |v| v.negative? ? "back" : "forward" }.mapValues { |items| items.sum }
+end
+
+test "each account owns its subtotal when inputs and results are shared" do
+  const price = 0.10
+
+  let rows: Charge[] = [
+    {account: "A", price: 0.00},
+    {account: "B", price},
+    {account: "A", price},
+    {account: "B", price: 0.20},
+    {account: "A", price: -0.10},
+    {account: "", price: -0.05}
+  ]
+
+  const totals = billed(rows)
+
+  let copy = totals
+
+  mut copy.setAt("B", 15.25)
+
+  rows[1].price = 7.75
+
+  expect(totals.keys()).toEqual(["B", "A", ""])
+  expect(totals.values()).toEqual([0.30, 0.0, -0.05])
+  expect(copy["B"]).toEqual(15.25)
+  expect(rows[2].price).toEqual(0.1)
+  expect(billed(rows)).toEqual(["B": 7.95, "A": 0.0, "": -0.05])
+  expect(billed([])).toEqual([])
+  expect(outcome([high, low, 0.0])).toEqual("[-1,0]")
+  expect(outcome([0.0, -1.0, 0.000000000000000001])).toEqual("[0,-0.999999999999999999]")
+end
+
+test "the earliest eager failure wins even if a subtotal later cancels" do
+  expect(outcome([high, 1.0, -1.0, 42.0])).toEqual("charge.account@13:11")
+  expect(outcome([high, 1.0, -1.0])).toEqual("BLAST_OVERFLOW@21:68")
+  expect(outcome([low, -1.0, 1.0])).toEqual("BLAST_OVERFLOW@21:68")
+  expect(outcome([high, 0.5, 0.0])).toEqual("BLAST_OVERFLOW@21:68")
+  expect(outcome([low, -0.5])).toEqual("BLAST_OVERFLOW@21:68")
+
+  const charges = [Charge(account: "A", price: high), Charge(account: "A", price: 1.0)]
+
+  expect { billed(charges) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { billed(charges + [Charge(account: "B", price: 42.0)]) }.toThrow(code: "charge.account")
+end
+
+test "grouped quantities retain their dimension and reduce before narrowing" do
+  const tick = 1 / 120.hz
+  const step = 1 / 4_000_000_000.hz
+
+  expect(elapsed([tick, -2.ms, tick, tick, -3.ms])).toEqual(["forward": 25.ms, "back": -5.ms])
+  expect(elapsed([step, step, step, step])).toEqual(["forward": 1.ns])
+  expect { elapsed([step, 1 / 4_000_000_001.hz]) }.toThrow(code: "BLAST_OVERFLOW")
+
+  const lengths = [0.1.km, 25.cm, -2.mm]
+  const speeds = [36.kmh, 0.25.mps, -9.kmh]
+  const rates = [0.5.khz, 60.hz, -4.hz]
+  const areas = [1.m * 50.cm, 2.m * 3.m]
+  const accelerations = [5.mps / 2.s, 36.kmh / 4.s]
+
+  expect(lengths.groupBy { |n| 1 }.mapValues { |g| g.sum }).toEqual([1: 100248.mm])
+  expect(speeds.groupBy { |n| 1 }.mapValues { |g| g.sum }).toEqual([1: 7.75.mps])
+  expect(rates.groupBy { |n| 1 }.mapValues { |g| g.sum }).toEqual([1: 556.hz])
+  expect(areas.groupBy { |n| 1 }.mapValues { |g| g.sum }).toEqual([1: 6.5.m * 1.m])
+  expect(accelerations.groupBy { |n| 1 }.mapValues { |g| g.sum }).toEqual([1: 5.mps / 1.s])
+end
+
+test "failed subtotals release their keys and numbers" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    expect(outcome([low, -1.0, 0.0, 42.0])).toEqual("charge.account@13:11")
+    expect(outcome([high, 1.0, 0.0])).toEqual("BLAST_OVERFLOW@21:68")
+    expect(outcome([0.0, 0.125, 0.875])).toEqual("[0,1]")
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "storage follows the number of keys across a large batch" do
+  const rows = (0..<1024).map { |i| Charge(
+    account: i.even? ? "X" : "Y",
+    price: i % 4 === 0 ? -0.25 : 0.50
+  ) }
+
+  const start = heapAllocs()
+  const amounts = rows.groupBy { |r| r.account }.mapValues { |g| g.sum { |r| r.price } }
+  const after = heapAllocs()
+
+  expect(amounts).toEqual(["X": 64.0, "Y": 256.0])
+  expect(after - start <= 9).toEqual(true)
+end

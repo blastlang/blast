@@ -645,6 +645,12 @@ test "a checked sum may only skip later reads and comparisons" do
   end
 end
 
+func recordOverflow(mut s: State, flags: text, bits: text)
+  op(mut s, "load", [flags])
+  op(mut s, "or", [bits, s.reg])
+  store(mut s, flags, s.reg)
+end
+
 // An eager block must finish before its sum can raise an error. Track
 // overflow in the sign bit while adding machine words. The sign changes
 // from both operands exactly when a signed addition would overflow.
@@ -664,12 +670,7 @@ func sumLater(mut s: State, result: text, flags: text, item: text)
 
   op(mut s, "xor", [item, next])
   op(mut s, "and", [changed, s.reg])
-
-  const bits = s.reg
-
-  op(mut s, "load", [flags])
-  op(mut s, "or", [bits, s.reg])
-  store(mut s, flags, s.reg)
+  recordOverflow(mut s, flags, s.reg)
 end
 
 func matched(mut s: State, q: Query, counting: bool, flags: text)
@@ -1069,6 +1070,7 @@ export type GroupTotal
   property: Token
   stop: int
   field: int = -1
+  kind: text = "int"
 end
 
 // The table owns the only copy of each subtotal. Preserve the first
@@ -1082,10 +1084,16 @@ func addToGroup(mut s: State, q: Query, key: Value, total: GroupTotal, flags: te
     invoke(mut s, "bl_get", [s.reg, text(total.field)])
   end
 
-  sumLater(mut s, row, flags, s.reg)
+  if total.kind === "int"
+    sumLater(mut s, row, flags, s.reg)
+  else
+    invoke(mut s, "bl_add_subtotal", ["frame", s.location, row, s.reg])
+    recordOverflow(mut s, flags, s.reg)
+  end
+
   drop(mut s, key)
 
-  return tableType("int", key.kind)
+  return tableType(total.kind, key.kind)
 end
 
 func checkSum(mut s: State, property: Token, flags: text)

@@ -1,16 +1,27 @@
+import "std:bits" { bitOr }
 import "std:internal" {
-  callerFailure, readWord, scratchWords, unsignedQuotient, wordProduct, wordDifference
+  callerFailure, readWord, scratchWords, unsignedQuotient, wordProduct, wordDifference,
+  wordSum, wordFlag, wordBelow
 }
 
 import "./fractions" { bl_make_fraction }
+import "./slots" { bl_put }
 import "./wide" { bl_divide_wide }
 
 const scale = 1_000_000_000_000_000_000
-const minimum = -9223372036854775808
+const maximum = 9223372036854775807
+
+export const deferOverflow = 2
 
 // Only the negative range can hold the magnitude 2^63.
+export func bl_exceeds_word(low: int, high: int, negative: int): bool
+  const limit = wordSum(maximum, negative)
+
+  return bitOr(high, wordFlag(wordBelow(limit, low))) !== 0
+end
+
 export func bl_narrow(low: int, high: int, negative: int): int
-  if high !== 0 || (low < 0 && (low !== minimum || negative === 0))
+  if bl_exceeds_word(low, high, negative)
     return callerFailure(2)
   end
 
@@ -22,15 +33,26 @@ export func bl_save_ratio(
 ): int
   // The decimal contract is checked on the reduced denominator, even
   // if the numerator would also be outside the supported range.
-  if decimal !== 0 && (top !== 0 || wordProduct(unsignedQuotient(scale, d), d) !== scale)
+  if decimal === 1 &&
+    (top !== 0 || (d !== 1 && wordProduct(unsignedQuotient(scale, d), d) !== scale))
     return callerFailure(16)
   end
 
-  if top !== 0 || d <= 0
-    return callerFailure(2)
+  if top !== 0 || d <= 0 || bl_exceeds_word(n, high, negative)
+    return decimal === deferOverflow ? 0 : callerFailure(2)
   end
 
-  return bl_make_fraction(bl_narrow(n, high, negative), d, destination)
+  const value = negative !== 0 ? wordDifference(0, n) : n
+
+  // The subtotal already has a heap owner. Only replace its two values.
+  if decimal === deferOverflow
+    bl_put(destination, 0, value)
+    bl_put(destination, 1, d)
+
+    return destination
+  end
+
+  return bl_make_fraction(value, d, destination)
 end
 
 export func bl_reduce_wide(
@@ -82,11 +104,11 @@ export func bl_normalize(
   end
 
   if n === 0 && high === 0
-    return bl_make_fraction(0, 1, destination)
+    return bl_save_ratio(0, 0, 1, 0, 0, decimal, destination)
   end
 
   if d === 1 && top === 0
-    return bl_make_fraction(bl_narrow(n, high, negative), 1, destination)
+    return bl_save_ratio(n, high, 1, 0, negative, decimal, destination)
   end
 
   if high !== 0 || top !== 0

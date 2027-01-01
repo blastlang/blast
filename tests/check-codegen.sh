@@ -514,6 +514,7 @@ awk '
 ' "$work/captures" || { cat "$work/captures" >&2; exit 1; }
 test "$(./blast tests/compiler/captures.blast)" = '[17,13,43]'
 ./blast test tests/compiler/group-totals.blast
+./blast test tests/compiler/group-fractions.blast
 ./blast test --mutate=entry --json compiler/src/lower/query_totals.blast > "$work/grouping.json"
 ./blast test --mutate --json tests/compiler/selected-keys.blast > "$work/keys.json"
 ./blast test --mutate --json tests/compiler/query-blocks.blast > "$work/queries.json"
