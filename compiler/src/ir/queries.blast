@@ -9,7 +9,7 @@ import "../check/symbols" { managed }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
-  take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
+  take, watchSlot, forget, Local, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
   op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore, requireNonzero,
   numericTarget, recordLayout, target
 }
@@ -18,6 +18,7 @@ import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
 import "./program" { Instruction }
 import "./ranges" { Walk, rangeBounds, startRange, rangeHead, rangePosition, rangeStep }
+import "./relations" { wordTest? }
 import "./tables" { column, replaceValues }
 
 export type Query
@@ -84,6 +85,11 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   else if range
     rangeBounds(mut s, mut q.walk, base)
   else
+    if base.kind === "int[]" && (q.name === "count" || selectionQuery?(q.name)) &&
+      !s.options.bounded && s.options.debugRoot.empty?
+      q.loopStart = s.body.steps.length
+    end
+
     invoke(mut s, "bl_len", [items])
 
     q.size = s.reg
@@ -874,6 +880,128 @@ func zeroMap(mut s: State, q: Query, kind: text)
   take(mut s, kind, s.reg)
 end
 
+// A selection followed by a reduction, or a count, can read an outer
+// integer once. Require two plain reads and a comparison. Even on an empty
+// list the outer binding is live. An item or a position is not.
+func liftBound(mut steps: Instruction[], q: Query, stop: int, locals: Local[])
+  const start = q.bodyStart
+
+  if q.loopStart < 0 || start + 3 !== stop
+    return
+  end
+
+  const a = steps[start]
+  const b = steps[start + 1]
+  const compare = steps[start + 2]
+
+  if a.op !== "load" || b.op !== "load" || !wordTest?(compare.op) ||
+    compare.args !== [a.result, b.result]
+    return
+  end
+
+  const first = a.args === [q.item]
+  const index = first ? start + 1 : start
+  const read = steps[index]
+
+  if first === (b.args === [q.item]) || read.args.length !== 1
+    return
+  end
+
+  for i of 0..<q.scope
+    const binding = locals[i]
+
+    if binding.kind === "int" && binding.slot === read.args[0]
+      // Keep this read after all earlier statements, just before bl_len.
+      let at = index
+
+      while at > q.loopStart
+        const prev = steps[at - 1]
+
+        mut steps.setAt(at, prev)
+
+        at -= 1
+      end
+
+      mut steps.setAt(at, read)
+
+      return
+    end
+  end
+end
+
+test "only a comparison with a live outer integer may move its read before the loop" do
+  const at = Token(
+    kind: "name",
+    raw: "count",
+    leading: "",
+    file: "filter.blast",
+    line: 3,
+    column: 8
+  )
+
+  const base = queryState("count", "1", value("int[]", "xs"), at, -1, "int[]")
+  const q = base.with(loopStart: 1, item: "address", bodyStart: 3, scope: 1)
+
+  const bound = Local(
+    name: "limit", kind: "int", declaration: nil, slot: "cutoff", editable: true, release: false, original: "limit"
+  )
+
+  const index = bound.with(name: "i", slot: "position", editable: false, original: "i")
+  const locals = [bound, index]
+  const assign = Instruction(op: "store", args: ["cutoff", "3"])
+  const length = Instruction(op: "call", args: ["xs"], result: "n", target: "bl_len")
+  const head = Instruction(op: "load", args: ["address"], result: "value")
+  const item = head.with(result: "item")
+  const limit = Instruction(op: "load", args: ["cutoff"], result: "limit")
+  const less = Instruction(op: "slt", args: ["item", "limit"], result: "match")
+  const more = less.with(op: "sgt", args: ["limit", "item"])
+  const prefix = [assign, length, head]
+
+  let left = prefix + [item, limit, less]
+  let right = prefix + [limit, item, more]
+
+  liftBound(mut left, q, 6, locals)
+  liftBound(mut right, q, 6, locals)
+
+  expect(left).toEqual([assign, limit, length, head, item, less])
+  expect(right).toEqual([assign, limit, length, head, item, more])
+
+  for block of [
+    [limit, item, less],
+    [item, limit.with(args: ["position"]), less],
+    [item, limit.with(args: ["unknown"]), less],
+    [item, limit.with(op: "call"), less],
+    [limit, item.with(op: "store"), more],
+    [item, limit, less.with(op: "add")],
+    [item.with(args: ["other"]), limit, less],
+    [limit, item, more, assign]
+  ]
+    let steps = prefix + block
+
+    liftBound(mut steps, q, prefix.length + block.length, locals)
+
+    expect(steps[1].target).toEqual("bl_len")
+    expect(steps[2].args).toEqual(["address"])
+    expect(steps[3..<steps.length]).toEqual(block)
+  end
+
+  for other of [q.with(scope: 0), q.with(loopStart: -1)]
+    let steps = prefix + [item, limit, less]
+
+    liftBound(mut steps, other, 6, locals)
+
+    expect(steps[1].target).toEqual("bl_len")
+    expect(steps[4].args).toEqual(["cutoff"])
+  end
+
+  let words = prefix + [item, limit, less]
+
+  liftBound(mut words, q, 6, [bound.with(kind: "float")])
+
+  expect(words[1].target).toEqual("bl_len")
+  expect(words[4].args).toEqual(["cutoff"])
+end
+
 export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   const item = s.result
   const total = property?.raw === "sum"
@@ -1010,6 +1138,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     requireType(q.at, item.kind, "bool")
 
     const counting = q.name === "count" || (property !== nil && !total)
+    const stop = s.body.steps.length
 
     if counting || total
       kind = "int"
@@ -1040,6 +1169,10 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     end
 
     mark(mut s, no)
+
+    if counting || total
+      liftBound(mut s.body.steps, q, stop, s.locals)
+    end
   end
 
   restore(mut s, q.depth)

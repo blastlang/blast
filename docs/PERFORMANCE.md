@@ -426,7 +426,7 @@ A plain `.sum` after a list or table query can use the running total without cre
 
 `prices.map(charge).sum` must finish applying `charge` before reporting an overflow in `sum`. In `prices.sum(charge)`, addition happens after each charge and can fail before a later call. The [query emitter](../compiler/src/ir/queries.blast) remembers whether any signed addition overflowed and checks that flag after a successful traversal. A later cancellation cannot hide an overflow. The [tests](../tests/compiler/eager-sums.blast) also check the source location, keys and positions, nested sums and cleanup after failures.
 
-The last four [sum workloads](../bench/sums.blast) reuse the mixed input of 131,072 integers. Positive values total 2,147,450,880. Rejecting nonnegative entries gives −2,147,516,416. The last two workloads apply `3n + 17` to each input. The total is 131,072 × 17 − 3 × 65,536 = 2,031,616. One builds a projection then sums it. The control passes the same expression to `sum`.
+The next four [sum workloads](../bench/sums.blast) reuse the mixed input of 131,072 integers. Positive values total 2,147,450,880. Rejecting nonnegative entries gives −2,147,516,416. The last two workloads apply `3n + 17` to each input. The total is 131,072 × 17 − 3 × 65,536 = 2,031,616. One builds a projection then sums it. The control passes the same expression to `sum`.
 
 Two sets of 36 paired processes ran on a shared Apple M4 Max with macOS 27.2.1 Arm64. The previous compiler and the compiler with deferred overflow checks produced native objects with Apple Clang 21.0.0 as the linker driver. Both used `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Process order alternated and reversed in the repeat. Each cell shows **mean / slowest in microseconds** for 1,836 timed observations per build per set, keeping all 51 samples per process after four warmups.
 
@@ -488,6 +488,23 @@ The same benchmark ran before and after this change on an Apple M4 Max, macOS 27
 | Gaps | `[16,1,16,1,3]` | `[1,16,1,3,4]` | 111 | 367.88 / 641.17 | 319.97 / 356.00 |
 
 The wide product had a slower maximum despite its lower mean. Both builds used three managed allocations per product, copied no buffers and retained no managed bytes. The [report checker](../tests/oracles/matrices.blast) verifies these counts and recomputes the timing summaries from the observations.
+
+### Comparing with a captured integer
+
+The [query emitter](../compiler/src/ir/queries.blast) can read an outer integer just before visiting a list. This lets a count or sum in a `try` block use the same packed operations as a query with an ordinary parameter. An assignment between queries takes effect before the next read. An index changes on each visit. The [tests](../tests/compiler/query-bounds.blast) cover both, including an empty input and failures at the sum.
+
+The last two [workloads](../bench/sums.blast) run in a `try` block over the mixed input. Summing values above 4,095 gives 2,139,064,320. Summing those below −4,095 gives −2,139,129,856. The difference in magnitude comes from the extra negative value −65,536. The controls use zero as a constant outside the block.
+
+On a shared M4 Max with macOS 27.2.1 Arm64, both compilers produced native objects linked with Apple Clang 21.0.0. I used `BLAST_MEMORY_AUDIT=1`, `BLAST_NO_CACHE=1` and a 42 ns clock. Each cell gives **mean / slowest in microseconds** over 1,836 observations on 131,072 integers. I alternated the two builds for 36 pairs with four warmups and 51 measurements per process, then repeated in the opposite starting order.
+
+| Query | First before | First after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| Above 4,095 | 46.602 / 148.542 | 22.318 / 232.666 | 48.700 / 66.167 | 23.031 / 45.209 |
+| Below −4,095 | 46.178 / 142.208 | 22.342 / 322.500 | 48.244 / 71.042 | 22.963 / 46.583 |
+| Positive control | 22.176 / 77.125 | 22.271 / 52.667 | 23.199 / 39.000 | 23.023 / 86.625 |
+| Negative control | 22.192 / 56.959 | 22.264 / 82.166 | 23.182 / 36.583 | 22.970 / 40.291 |
+
+The two captured queries had a lower mean in all 72 pairs. Their slowest observations increased in the first set and decreased in the repeat. The controls had little change in mean time. Neither executable made managed allocations during the measured queries. Both were 84,520 bytes.
 
 ### Checking the final dot product
 

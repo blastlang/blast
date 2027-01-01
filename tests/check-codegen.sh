@@ -364,6 +364,24 @@ cc "$work/eager.o" $blast_link -o "$work/assembled-eager"
 "$work/assembled-eager" > "$work/eager-asm"
 cmp "$work/eager-expected" "$work/eager-asm"
 
+example=tests/compiler/query-bounds.blast
+./blast test "$example"
+printf '%s\n' '[-9,2,27,7,6]' '[-10,1,15,4,6]' '[0,0,0,0,0]' BLAST_OVERFLOW@6:49 0 > "$work/bounds-expected"
+./blast "$example" | cmp - "$work/bounds-expected"
+./blast build --emit asm "$example" -o "$work/bounds.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    test "$(grep -Fc 'and v0.16b, v0.16b, v7.16b' "$work/bounds.s")" -eq 3
+    grep -Fq 'cmeq v0.2d, v0.2d, v5.2d' "$work/bounds.s" ;;
+  x86_64)
+    test "$(grep -Fc 'movq %rax, %xmm10' "$work/bounds.s")" -eq 3
+    test "$(grep -Fc 'paddq %xmm0, %xmm4' "$work/bounds.s")" -eq 3
+    grep -Fq 'pcmpeqd %xmm0, %xmm3' "$work/bounds.s" ;;
+esac
+cc -x assembler -c "$work/bounds.s" -o "$work/bounds.o"
+cc "$work/bounds.o" $blast_link -o "$work/assembled-bounds"
+"$work/assembled-bounds" | cmp - "$work/bounds-expected"
+
 example=tests/compiler/for-sums.blast
 ./blast test "$example"
 ./blast "$example" > "$work/for-sums"
