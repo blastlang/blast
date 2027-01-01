@@ -8,8 +8,34 @@ trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
 
 if [ "$#" = 0 ]; then
+  ./blast test std:store
   ./blast build tests/runtime/store.blast -o "$work/store" > /dev/null
   program=$work/store
+  launcher="$PWD/blast"
+  (
+    # Challenge the library as a local module inside this test directory.
+    cp library/store.blast "$work"
+    cd "$work"
+    printf '7\n' > snapshot
+    cat > compare.blast <<'BLAST'
+import "std:fs" { rewriteTextFile }
+import "./store" { store }
+
+test "only an up-to-date expectation can publish a change" do
+  rewriteTextFile("snapshot", "7\n")
+
+  const value = store("snapshot", 0)
+
+  expect(value.compareAndSet(6, 12)).toEqual(false)
+  expect(value.compareAndSet(7, 8)).toEqual(true)
+  expect(value.read()).toEqual(8)
+end
+BLAST
+    "$launcher" test --mutate --json compare.blast > outcomes || { cat outcomes >&2; exit 1; }
+    for result in true false; do
+      grep -Fq '"name":"Store.compareAndSet","returns":'"$result"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' outcomes
+    done
+  )
 else
   program=$1
 fi
@@ -37,6 +63,8 @@ expect_output '{"count":0,"label":"☕"}' read counter
 test ! -e counter
 expect_output 'Stopped at 0.' fail counter
 test ! -e counter
+expect_output '{"count":41,"label":"winner"}' replay clash
+printf '%s\n' '{"count":41,"label":"winner"}' | cmp - clash
 "$program" increment counter 1
 test "$(LC_ALL=C ls -ld counter | cut -c1-10)" = '-rw-------'
 chmod 640 counter
@@ -114,6 +142,9 @@ for pid in $pids; do
   wait "$pid" || failed=1
 done
 test "$failed" = 0
+for output in worker-*; do
+  test ! -s "$output"
+done
 printf '%s\n' '{"count":320,"label":"☕"}' | cmp - shared/count
 test "$(ls -A shared)" = count
 printf '%s\n' 'File stores preserved failed edits and serialized 320 concurrent changes.'

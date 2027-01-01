@@ -1,6 +1,14 @@
+import "std:bits" { shiftLeft }
 import "std:fs" { readTextIfPresent, commitText }
 import "std:json" { parseJSON }
 import "std:time" { monotonicNanos, sleep }
+
+// Spread competing writers across a wider window as conflicts accumulate.
+func retryDelay(attempt: int, nanos: int): Duration
+  const window = attempt < 10 ? shiftLeft(50, attempt) : 50_000
+
+  return (window + nanos % window).us
+end
 
 export type Store<T: JSONData>
   private path: text
@@ -31,8 +39,6 @@ export type Store<T: JSONData>
   // A concurrent writer can win between reading and committing.
   // Reapply the caller's transformation to the new value in that case.
   func update(change: (T) => T): T
-    let delay = 50
-
     for attempt of 0..<64
       const source = readTextIfPresent(this.path)
       const replacement = change(this.decode(source))
@@ -42,11 +48,7 @@ export type Store<T: JSONData>
       end
 
       if attempt < 63
-        sleep((delay + monotonicNanos() % delay).us)
-
-        if delay < 5_000
-          delay *= 2
-        end
+        sleep(retryDelay(attempt, monotonicNanos()))
       end
     end
 
@@ -56,4 +58,12 @@ end
 
 export func store<T: JSONData>(path: text, initial: T): Store<T>
   return {path, initial}
+end
+
+test "conflicts start with a short wait and stay below a tenth of a second" do
+  expect(retryDelay(0, 100)).toEqual(50.us)
+  expect(retryDelay(0, 149)).toEqual(99.us)
+  expect(retryDelay(9, 0)).toEqual(25_600.us)
+  expect(retryDelay(10, 0)).toEqual(50.ms)
+  expect(retryDelay(62, 99_999)).toEqual(99_999.us)
 end

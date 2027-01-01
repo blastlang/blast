@@ -60,7 +60,9 @@ print(updated.count)
 
 The [store](../library/store.blast) infers `Store<Counter>` from the initial value. `read()` uses that value only when the file is absent. An unreadable file or a value that fails [typed decoding](FILES.md#read-a-typed-value) raises an error. A thrown update leaves the last committed snapshot in place.
 
-Two writers may read the same version. `update` retries a conflicting edit against the newer snapshot, with up to 64 attempts. Keep the transformation free of external effects. Send a receipt or print a confirmation after the call returns. For a browser form tied to a particular revision, use `compareAndSet(expected, replacement)`. It returns `false` on a conflict so the caller can ask the user to reload.
+Two writers may read the same version. `update` retries a conflicting edit against the newer snapshot, with up to 64 attempts. The first retry requests a pause of 50 to 99 microseconds. From the eleventh conflict on, each pause ranges from 50 to just under 100 milliseconds. This gives other writers time to finish. If all attempts conflict, the call raises an error.
+
+Keep the transformation free of external effects. Send a receipt or print a confirmation after the call returns. For a browser form tied to a particular revision, use `compareAndSet(expected, replacement)`. It returns `false` on a conflict so the caller can ask the user to reload.
 
 A store rewrites a complete JSON file. Cooperating writers on the same machine publish a finished replacement in the same directory. Use a directory you control and regular files on a local filesystem. Independent editors do not participate in the write protocol. Use [local transactions and migrations](DATABASE.md) to keep a schema and related records together. Cross-machine writes, large queries and transactions across multiple files require a database designed for those workloads.
 
