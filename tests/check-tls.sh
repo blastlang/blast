@@ -41,7 +41,7 @@ case "${1:-}" in
       test -x "$work/linked"
     fi
     ./blast build tests/runtime/identity.blast -o "$work/identity" > /dev/null
-    ./blast test tests/runtime/https.blast
+    ./blast test std:https
     ./blast build tests/runtime/https.blast -o "$work/https" > /dev/null
     BLAST_OPENSSL_PREFIX="$work/absent" ./blast build tests/runtime/http.blast -o "$work/plain" > /dev/null
     ./blast build tests/runtime/tls.blast -o "$program" > /dev/null ;;

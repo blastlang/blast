@@ -15,12 +15,54 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
-./blast test --mutate --json library/bigint.blast > "$work/bigint.json"
+./blast test --mutate --json std:bigint > "$work/bigint.json"
+grep -Fq '"testCount":2' "$work/bigint.json"
 for name in 'zero?' 'negative?' 'positive?' 'even?' 'odd?'; do
   for value in true false; do
     grep -Fq '"name":"BigInt.'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/bigint.json"
   done
 done
+for option in '--frozen' '--package example'; do
+  code=0
+  ./blast test --json $option std:bigint >"$work/out" 2>"$work/err" || code=$?
+  test "$code" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_MANIFEST"' "$work/err"
+done
+
+# Importing a library must never turn a missing test suite into a pass.
+cat > "$work/main.blast" <<'BLAST'
+import "std:bigint" { bigInt }
+import "std:random" { random }
+
+print(bigInt(10).toText())
+BLAST
+for action in test verify; do
+  code=0
+  ./blast "$action" --json "$work/main.blast" >"$work/out" 2>"$work/err" || code=$?
+  test "$code" = 2
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_NO_TESTS"' "$work/err"
+done
+
+cat >> "$work/main.blast" <<'BLAST'
+
+test "local count" do
+  expect(bigInt(3).multiply(bigInt(4)).toInt()).toEqual(12)
+end
+BLAST
+for action in test verify; do
+  ./blast "$action" --json "$work/main.blast" > "$work/out"
+  grep -Fq '"testCount":1,"tests":["local count"]' "$work/out"
+  grep -Fq '"mutations":[]' "$work/out"
+  code=0
+  ./blast "$action" --json --mutate "$work/main.blast" > "$work/out" || code=$?
+  test "$code" = 1
+  grep -Fq '"testCount":1,"tests":["local count"]' "$work/out"
+  grep -Fq '"mutations":[]' "$work/out"
+  grep -Fq '"code":"BLAST_NO_MUTATIONS"' "$work/out"
+done
+
 ./blast test tests/compiler/random.blast
 ./blast test --mutate --json library/random.blast > "$work/random.json"
 for value in true false; do
@@ -202,6 +244,9 @@ done
 
 ./blast test tests/compiler/constants.blast
 ./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
+for value in true false; do
+  grep -Fq '"name":"testSource?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/builtins.json"
+done
 for value in true false; do
   grep -Fq '"name":"builtinImport","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/builtins.json"
 done

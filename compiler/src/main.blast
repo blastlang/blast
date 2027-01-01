@@ -8,8 +8,9 @@ import "./driver/format" { formatFiles }
 import "./ir/builder" { Options }
 import "./lower/logging" { severity }
 import "./project/input" { readSource }
-import "./project/manifest" { child }
-import "./project/workspace" { projectAt, lock, newProject, standalone }
+import "./project/manifest" { child, problem }
+import "./project/standard" { standardFile }
+import "./project/workspace" { Project, projectAt, lock, newProject, standalone }
 import "./syntax/lexer" { scan }
 
 if args.length === 1 && args[0] === "--lsp"
@@ -44,7 +45,16 @@ else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0
       print("Created " + input)
     end
   else
-    const project = projectAt(input, member, action === "lock")
+    const testing = action === "test" || action === "challenge"
+    const library = testing && !input.contains?("/") && !standardFile(input).empty?
+
+    if library && (member !== "" || frozen)
+      problem(input, "BLAST_MANIFEST", "Choose a project path for workspace options.")
+    end
+
+    const project = library ?
+      Project(root: ".", entry: input, manifests: [], owner: -1, hash: "") :
+      projectAt(input, member, action === "lock")
 
     if action === "lock"
       const changed = lock(project, frozen)
@@ -59,8 +69,6 @@ else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0
       if frozen
         lock(project, true)
       end
-
-      const testing = action === "test" || action === "challenge"
 
       const config = Options(
         core: false,
