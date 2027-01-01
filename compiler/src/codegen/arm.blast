@@ -490,35 +490,15 @@ func countComparison(mut m: Machine, op: text, lane: int, sum: int)
   end
 end
 
-func countWords(mut m: Machine, step: Instruction, dst: int)
-  const loop = "__count" + step.result
-  const tail = "__tail" + step.result
-  const last = "__last" + step.result
-  const done = "__done" + step.result
-  const code = comparison(step.target)
-
-  loadInto(mut m, step.args[0], 0)
-  loadInto(mut m, step.args[1], 2)
-  memory(mut m, true, 1, 0, 8)
-  literal(mut m, 16, 0)
+func compareEight(mut m: Machine)
   emit(mut m, 0xf100203f)
 
   if m.listing
     line(mut m, "cmp x1, #8")
   end
+end
 
-  condition(mut m, 3, tail)
-  emit(mut m, 0x4e080c45)
-
-  if m.listing
-    line(mut m, "dup v5.2d, x2")
-  end
-
-  for sum of 16..19
-    splatByte(mut m, sum, 0)
-  end
-
-  mark(mut m, loop)
+func loadEight(mut m: Machine)
   emit(mut m, 0xad410400)
   emit(mut m, 0xad421003)
 
@@ -526,20 +506,9 @@ func countWords(mut m: Machine, step: Instruction, dst: int)
     line(mut m, "ldp q0, q1, [x0, #32]")
     line(mut m, "ldp q3, q4, [x0, #64]")
   end
+end
 
-  for lane, i of [0, 1, 3, 4]
-    countComparison(mut m, step.target, lane, 16 + i)
-  end
-
-  plus(mut m, 0, 0, 64, false)
-  plus(mut m, 1, 1, 8, true)
-  emit(mut m, 0xf100203f)
-
-  if m.listing
-    line(mut m, "cmp x1, #8")
-  end
-
-  condition(mut m, 2, loop)
+func combineEight(mut m: Machine)
   emit(mut m, 0x4ef18610)
   emit(mut m, 0x4ef38652)
   emit(mut m, 0x4ef28610)
@@ -553,6 +522,45 @@ func countWords(mut m: Machine, step: Instruction, dst: int)
     line(mut m, "addp d16, v16.2d")
     line(mut m, "fmov x16, d16")
   end
+end
+
+func countWords(mut m: Machine, step: Instruction, dst: int)
+  const loop = "__count" + step.result
+  const tail = "__tail" + step.result
+  const last = "__last" + step.result
+  const done = "__done" + step.result
+  const code = comparison(step.target)
+
+  loadInto(mut m, step.args[0], 0)
+  loadInto(mut m, step.args[1], 2)
+  memory(mut m, true, 1, 0, 8)
+  literal(mut m, 16, 0)
+  compareEight(mut m)
+
+  condition(mut m, 3, tail)
+  emit(mut m, 0x4e080c45)
+
+  if m.listing
+    line(mut m, "dup v5.2d, x2")
+  end
+
+  for sum of 16..19
+    splatByte(mut m, sum, 0)
+  end
+
+  mark(mut m, loop)
+  loadEight(mut m)
+
+  for lane, i of [0, 1, 3, 4]
+    countComparison(mut m, step.target, lane, 16 + i)
+  end
+
+  plus(mut m, 0, 0, 64, false)
+  plus(mut m, 1, 1, 8, true)
+  compareEight(mut m)
+
+  condition(mut m, 2, loop)
+  combineEight(mut m)
 
   mark(mut m, tail)
   testZero(mut m, 1, true, done)
@@ -574,6 +582,145 @@ func countWords(mut m: Machine, step: Instruction, dst: int)
   end
 
   condition(mut m, 1, last)
+  mark(mut m, done)
+  move(mut m, dst, 16)
+end
+
+// Every vector lane holds a sum and an unsigned upper bound on the
+// magnitudes that contributed to it. ABS keeps 2^63 for INT64_MIN.
+func addAndBound(mut m: Machine, lane: int, sum: int, bound: int)
+  emit(mut m, 0x4ee08400 + lane * 65536 + sum * 33)
+  emit(mut m, 0x4ee0b800 + lane * 33)
+  emit(mut m, 0x4ea01c00 + lane * 65536 + bound * 33)
+
+  if m.listing
+    line(mut m, `add v${sum}.2d, v${sum}.2d, v${lane}.2d`)
+    line(mut m, `abs v${lane}.2d, v${lane}.2d`)
+    line(mut m, `orr v${bound}.16b, v${bound}.16b, v${lane}.16b`)
+  end
+end
+
+// The bitwise union bounds every magnitude. Multiplying by the input
+// length bounds every partial sum, including those in source order.
+func checkSum(mut m: Machine, retry: text)
+  emit(mut m, 0x4eb51e94)
+  emit(mut m, 0x4eb71ed6)
+  emit(mut m, 0x4eb61e94)
+  emit(mut m, 0x6e144295)
+  emit(mut m, 0x4eb51e94)
+  emit(mut m, 0x9e660291)
+
+  if m.listing
+    line(mut m, "orr v20.16b, v20.16b, v21.16b")
+    line(mut m, "orr v22.16b, v22.16b, v23.16b")
+    line(mut m, "orr v20.16b, v20.16b, v22.16b")
+    line(mut m, "ext v21.16b, v20.16b, v20.16b, #8")
+    line(mut m, "orr v20.16b, v20.16b, v21.16b")
+    line(mut m, "fmov x17, d20")
+  end
+
+  three(mut m, 0x9bc07c00, "umulh", 16, 17, 2)
+  testZero(mut m, 16, false, retry)
+  three(mut m, 0x9b007c00, "mul", 16, 17, 2)
+  emit(mut m, 0xf100021f)
+
+  if m.listing
+    line(mut m, "cmp x16, #0")
+  end
+
+  condition(mut m, 4, retry)
+end
+
+// Preserve the position that produced the last proven prefix in d24.
+func savePosition(mut m: Machine)
+  emit(mut m, 0x9e670039)
+  emit(mut m, 0x9e67001a)
+
+  if m.listing
+    line(mut m, "fmov d25, x1")
+    line(mut m, "fmov d26, x0")
+  end
+end
+
+func savePrefix(mut m: Machine)
+  emit(mut m, 0x4ef18618)
+  emit(mut m, 0x4ef38659)
+  emit(mut m, 0x4ef98718)
+  emit(mut m, 0x5ef1bb18)
+
+  if m.listing
+    line(mut m, "add v24.2d, v16.2d, v17.2d")
+    line(mut m, "add v25.2d, v18.2d, v19.2d")
+    line(mut m, "add v24.2d, v24.2d, v25.2d")
+    line(mut m, "addp d24, v24.2d")
+  end
+
+  savePosition(mut m)
+end
+
+func sumWords(mut m: Machine, step: Instruction, dst: int)
+  const loop = "__sum" + step.result
+  const retry = "__retry" + step.result
+  const tail = "__tail" + step.result
+  const last = "__last" + step.result
+  const done = "__done" + step.result
+
+  loadInto(mut m, step.args[0], 0)
+  memory(mut m, true, 1, 0, 8)
+  literal(mut m, 16, 0)
+  compareEight(mut m)
+  condition(mut m, 3, tail)
+  move(mut m, 2, 1)
+
+  for lane of 16..24
+    splatByte(mut m, lane, 0)
+  end
+
+  savePosition(mut m)
+  mark(mut m, loop)
+  loadEight(mut m)
+
+  for lane, i of [0, 1, 3, 4]
+    addAndBound(mut m, lane, 16 + i, 20 + i)
+  end
+
+  plus(mut m, 0, 0, 64, false)
+  plus(mut m, 1, 1, 8, true)
+
+  // Check the cumulative bound at least every 1024 items. Testing the
+  // remaining full groups also covers the last group before a short tail.
+  emit(mut m, 0xf27d183f)
+
+  if m.listing
+    line(mut m, "tst x1, #1016")
+  end
+
+  condition(mut m, 1, loop)
+  checkSum(mut m, retry)
+  savePrefix(mut m)
+  compareEight(mut m)
+  condition(mut m, 2, loop)
+
+  mark(mut m, retry)
+  emit(mut m, 0x9e660310)
+  emit(mut m, 0x9e660321)
+  emit(mut m, 0x9e660340)
+
+  if m.listing
+    line(mut m, "fmov x16, d24")
+    line(mut m, "fmov x1, d25")
+    line(mut m, "fmov x0, d26")
+  end
+
+  mark(mut m, tail)
+  testZero(mut m, 1, true, done)
+  mark(mut m, last)
+  memory(mut m, true, 17, 0, 32)
+  three(mut m, 0xab000000, "adds", 16, 16, 17)
+  condition(mut m, 6, step.target)
+  plus(mut m, 0, 0, 8, false)
+  plus(mut m, 1, 1, 1, true)
+  testZero(mut m, 1, false, last)
   mark(mut m, done)
   move(mut m, dst, 16)
 end
@@ -1904,6 +2051,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     highBits64(mut m, src, dst)
   else if op === "countWords"
     countWords(mut m, step, dst)
+  else if op === "sumWords"
+    sumWords(mut m, step, dst)
   else if op === "window16"
     scanWindow(mut m, step, dst)
   else if op === "countBelowI8x64"

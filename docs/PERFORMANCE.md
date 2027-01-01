@@ -174,6 +174,26 @@ The comparison used an Apple M4 Max on macOS 27.2.1 Arm64. Both builds used nati
 
 All results matched. Every measured query ran without managed allocations, copies or retained bytes. The equality mean fell while its slowest observation rose. Long observations also affected the control. All samples are included. These timings cover this Arm64 host only.
 
+## Checked integer sums
+
+Run `./blast bench sums --json | ./blast tests/oracles/sums.blast`. The [benchmark](../bench/sums.blast) builds each list of 131,072 signed integers before timing. Each individual result must match an independently calculated total.
+
+- Mixed values use the permutation from the signed count benchmark. Opposite terms cancel except for −65,536.
+- Alternating the maximum and minimum integers gives −1 per pair and −65,536 in total. This input needs ordered addition from the first block.
+- The last pair consists of the minimum and maximum. The first element is 17 and the rest are zeros, giving 16. The first large value requires the loop to recover a nonzero sum near the end.
+- The indexed control adds the position to each mixed value before summing. Its result is 131,072 × 131,071 / 2 − 65,536 = 8,589,803,520.
+
+An Apple M4 Max on macOS 27.2.1 Arm64 ran both builds with native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Other builds and emulators were active. The first build alternated over 36 pairs of processes. Each process ran four warmups and 51 timed samples per workload. The table shows **mean / slowest in microseconds** over 1,836 measured samples per cell.
+
+| Input | Scalar loop | With [checked vector sums](ARCHITECTURE.md) | Pairs with lower mean |
+|---|---:|---:|---:|
+| Mixed | 48.96 / 1,080.08 | 15.50 / 178.71 | 36 of 36 |
+| Alternating extremes | 47.85 / 384.79 | 39.72 / 555.13 | 30 of 36 |
+| Large final pair | 47.94 / 872.63 | 15.61 / 75.29 | 36 of 36 |
+| Indexed control | 54.55 / 339.46 | 58.17 / 612.92 | 18 of 36 |
+
+The alternating input had a lower mean and a higher maximum. The indexed control had higher mean and maximum times, with each compiler ahead in half of the pairs. The table includes every timed observation. All workloads returned the expected results with zero managed allocations, copies or retained bytes per call. These measurements cover this Arm64 host only.
+
 ## Sample quantiles
 
 Run `./blast bench quantiles --json | ./blast tests/oracles/quantiles.blast`. The [driver](../bench/quantiles.blast) uses the 65,536 integers from 0 through 65,535 as floats. An odd stride permutes them for the single query and the distribution build. The ordered input keeps them increasing. A separate sample repeats 0, 1, 2 and 3. The benchmark checks the 87.5th percentile against 57,343.125, the median of the repeated values against 1.5 and the fraction at or below the percentile against 0.875.

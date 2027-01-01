@@ -1,0 +1,83 @@
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func total(input: int[]): int
+  return input.sum
+end
+
+func outcome(input: int[]): text
+  try
+    return text(input.sum)
+  catch error
+    return error.code + "@" + text(error.line)
+  end
+end
+
+func ordered(input: int[]): int
+  return input.sum do |n, i|
+    if i === 2
+      throw Error("Only the first two items were valid.", code: "sum.late")
+    end
+
+    return n
+  end
+end
+
+func shifted(input: int[], a: int, b: int, c: int, d: int, e: int, f: int, g: int): int
+  return input.sum + a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7
+end
+
+func late(size: int, first: int, last: int): int[]
+  let values = (0..<size).map { |i| 0 }
+
+  values[0] = first
+  values[size - 2] = last
+  values[size - 1] = last === low ? high : low
+
+  return values
+end
+
+test "the tail and each checkpoint start from the preceding sum" do
+  for base of [0, 8, 16, 1016, 1024, 1032, 2048, 3072]
+    for extra of 0..<8
+      const size = base + extra
+      const input = (0..<size).map { |i| i * 2 + 1 }
+
+      expect(total(input)).toEqual(size * size)
+      expect(input.sum { |n| n }).toEqual(size * size)
+      expect(shifted(input, 1, 2, 3, 4, 5, 6, 7)).toEqual(size * size + 140)
+    end
+  end
+end
+
+test "fallback accepts large values when every ordered addition fits" do
+  const alternating = (0..<8192).map { |i| i.even? ? high : low }
+
+  expect(total(alternating)).toEqual(-4096)
+  expect(total([low, 0, 0, 0, 0, 0, 0, high])).toEqual(-1)
+  expect([9: high, 7: low, 1: high, 2: low, 4: 1, 6: 2, 0: 3, 3: 4].sum).toEqual(8)
+
+  for size of [8, 9, 1023, 1024, 1025, 1032, 2047, 2048, 2049, 3079]
+    expect(total(late(size, 17, low))).toEqual(16)
+    expect(total(late(size, -17, high))).toEqual(-18)
+  end
+end
+
+test "a later cancellation cannot hide an earlier overflow" do
+  expect(outcome([high, 1, -1])).toEqual("BLAST_OVERFLOW@10")
+
+  for size of [8, 9, 10, 16, 1023, 1024, 1025, 1032, 2047, 2048, 2049, 3079]
+    expect(outcome(late(size, 1, high))).toEqual("BLAST_OVERFLOW@10")
+    expect(outcome(late(size, -1, low))).toEqual("BLAST_OVERFLOW@10")
+  end
+
+  expect { ordered([high, 1, -1, 0, 0, 0, 0, 0]) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { ordered([0, 1, high, 0, 0, 0, 0, 0]) }.toThrow(code: "sum.late")
+end
+
+const values = (0..<2051).map { |i| i * 2 + 1 }
+
+print(total(values))
+print(total(late(2048, 17, low)))
+print(outcome(late(2048, 1, high)))
+print(outcome(late(2049, -1, low)))

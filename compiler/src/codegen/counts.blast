@@ -33,14 +33,17 @@ func comparison(s: Instruction[]): Instruction?
   )
 end
 
-// Check all edges, including the initial jump over the loop and the
-// bypass around the increment. No operation in this body can throw.
-func countLoop?(s: Instruction[])
+// Entries, item loads and the loop counter must agree exactly. The
+// body either adds the item or increments a count on a comparison.
+func reductionLoop?(s: Instruction[])
+  const sum = s.length === 21
+
+  const middle = sum ? ["load", "checkedAdd", "store"] :
+    [s[10].op, "branch", "label", "load", "add", "store", "jump", "label"]
+
   const ops = [
-    "call", "store", "jump", "label", "load", "ult", "branch", "label",
-    "call", "load", s[10].op, "branch", "label", "load", "add", "store",
-    "jump", "label", "add", "store", "jump", "label", "store", "jump", "label", "load"
-  ]
+    "call", "store", "jump", "label", "load", "ult", "branch", "label", "call", "load"
+  ] + middle + ["add", "store", "jump", "label", "store", "jump", "label", "load"]
 
   for op, i of ops
     if s[i].op !== op
@@ -48,38 +51,61 @@ func countLoop?(s: Instruction[])
     end
   end
 
+  const advance = s.length - 8
+  const initial = advance + 4
+
   if s[0].target !== "bl_len" || s[8].target !== "bl_slot" ||
-    s[0].args.length !== 1 || s[1].args.length !== 2 || s[22].args.length !== 2
+    s[0].args.length !== 1 || s[1].args.length !== 2 || s[initial].args.length !== 2
     return false
   end
 
   const index = s[1].args[0]
-  const total = s[22].args[0]
+  const total = s[initial].args[0]
   const at = s[4].result
 
-  if index === total || s[1].args[1] !== "0" || s[22].args[1] !== "0" ||
-    s[2].target !== s[21].target || s[23].target !== s[3].target ||
+  if index === total || s[1].args[1] !== "0" || s[initial].args[1] !== "0" ||
+    s[2].target !== s[initial - 1].target || s[initial + 1].target !== s[3].target ||
     s[4].args !== [index] || s[5].args !== [at, s[0].result] ||
-    s[6].args !== [s[5].result] || s[6].target !== s[7].target || s[6].otherwise !== s[24].target
+    s[6].args !== [s[5].result] || s[6].target !== s[7].target || s[6].otherwise !== s[initial + 2].target
     return false
   end
 
   if s[8].args !== [s[0].args[0], at] || s[9].args !== [s[8].result] ||
-    s[11].args !== [s[10].result] || s[11].target !== s[12].target || s[11].otherwise !== s[17].target ||
-    s[13].args !== [total] || s[14].args !== [s[13].result, "1"] ||
-    s[15].args !== [total, s[14].result] || s[16].target !== s[17].target
+    s[advance].args !== [at, "1"] || s[advance + 1].args !== [index, s[advance].result] ||
+    s[advance + 2].target !== s[3].target || s[initial + 3].args !== [total]
     return false
   end
 
-  return s[18].args === [at, "1"] && s[19].args === [index, s[18].result] &&
-    s[20].target === s[3].target && s[25].args === [total]
+  if sum
+    return s[10].args === [total] && s[11].args === [s[10].result, s[9].result] &&
+      !s[11].target.empty? && s[12].args === [total, s[11].result]
+  end
+
+  return s[11].args === [s[10].result] && s[11].target === s[12].target &&
+    s[11].otherwise === s[17].target && s[13].args === [total] &&
+    s[14].args === [s[13].result, "1"] && s[15].args === [total, s[14].result] &&
+    s[16].target === s[17].target
+end
+
+func reduction(s: Instruction[]): Instruction?
+  if !reductionLoop?(s)
+    return nil
+  end
+
+  if s.length === 21
+    return Instruction(
+      op: "sumWords", args: s[0].args, result: s[20].result, target: s[11].target, line: s[11].line
+    )
+  end
+
+  return comparison(s)
 end
 
 // An incoming edge or use of a private word would make replacing the
-// region unsafe. Only the final count may escape.
-func isolated?(fn: Routine, start: int, result: Instruction)
+// region unsafe. Only the final result may escape.
+func isolated?(fn: Routine, start: int, endIndex: int, result: Instruction)
   const index = fn.steps[start + 1].args[0]
-  const total = fn.steps[start + 22].args[0]
+  const total = fn.steps[endIndex - 4].args[0]
 
   if !fn.slots.any? { |slot| slot.name === index && slot.words === 1 } ||
     !fn.slots.any? { |slot| slot.name === total && slot.words === 1 }
@@ -92,7 +118,7 @@ func isolated?(fn: Routine, start: int, result: Instruction)
   mut hidden.setAt(index, true)
   mut hidden.setAt(total, true)
 
-  for i of start..<(start + 25)
+  for i of start..<(endIndex - 1)
     const step = fn.steps[i]
 
     if step.op === "label"
@@ -102,12 +128,12 @@ func isolated?(fn: Routine, start: int, result: Instruction)
     end
   end
 
-  if hidden.has?(result.args[0]) || hidden.has?(result.args[1])
+  if labels.has?(result.target) || result.args.any? { |arg| hidden.has?(arg) }
     return false
   end
 
   for step, i of fn.steps
-    if i < start || i >= start + 26
+    if i < start || i >= endIndex
       if labels.has?(step.target) || labels.has?(step.otherwise)
         return false
       end
@@ -123,8 +149,8 @@ func isolated?(fn: Routine, start: int, result: Instruction)
   return true
 end
 
-export func countComparisons(fn: Routine): Routine
-  if fn.bounded || !fn.source.empty? || fn.steps.length < 26
+export func reduceWords(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 21
     return fn
   end
 
@@ -133,23 +159,23 @@ export func countComparisons(fn: Routine): Routine
   let first = 0
   let i = 0
 
-  while i + 26 <= fn.steps.length
+  while i + 21 <= fn.steps.length
     if fn.steps[i].op === "call" && fn.steps[i].target === "bl_len" &&
       fn.steps[i + 8].target === "bl_slot"
-      const s = fn.steps[i..<(i + 26)]
+      const stop = i + (fn.steps[i + 10].op === "load" ? 21 : 26)
 
-      if countLoop?(s)
-        if const replacement = comparison(s)
-          if isolated?(fn, i, replacement)
+      if stop <= fn.steps.length
+        if const replacement = reduction(fn.steps[i..<stop])
+          if isolated?(fn, i, stop, replacement)
             for j of first..<i
               mut out.push(fn.steps[j])
             end
 
             mut out.push(replacement)
-            mut removed.setAt(s[1].args[0], true)
-            mut removed.setAt(s[22].args[0], true)
+            mut removed.setAt(fn.steps[i + 1].args[0], true)
+            mut removed.setAt(fn.steps[stop - 4].args[0], true)
 
-            i += 26
+            i = stop
             first = i
 
             continue

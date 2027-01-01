@@ -1,5 +1,5 @@
 import "../ir/program" { Instruction, Slot, Routine, routine }
-import "./counts" { countComparisons }
+import "./counts" { reduceWords }
 
 func step(op: text, args: text[], result: text = "", target: text = ""): Instruction
   return Instruction(op, args, result, target)
@@ -61,8 +61,8 @@ test "only a complete comparison count becomes a single instruction" do
     const flipped = step("countWords", ["xs", "limit"], "answer", reversed[i])
     const compare = step(op, ["item", "limit"], "match")
     const swapped = step(op, ["limit", "item"], "match")
-    const forward = countComparisons(change(original, 10, compare))
-    const backward = countComparisons(change(original, 10, swapped))
+    const forward = reduceWords(change(original, 10, compare))
+    const backward = reduceWords(change(original, 10, swapped))
 
     expect(forward.steps).toEqual([normal, original.steps[26]])
     expect(backward.steps).toEqual([flipped, original.steps[26]])
@@ -79,26 +79,26 @@ test "a different calculation or path retains the original loop" do
     if i < 26
       const changed = change(source, i, step.with(op: "unexpected"))
 
-      expect(countComparisons(changed)).toEqual(changed)
+      expect(reduceWords(changed)).toEqual(changed)
     end
   end
 
   for i of [2, 6, 11, 16, 20, 23]
     const changed = change(source, i, source.steps[i].with(target: "elsewhere"))
 
-    expect(countComparisons(changed)).toEqual(changed)
+    expect(reduceWords(changed)).toEqual(changed)
   end
 
   for i of [6, 11]
     const changed = change(source, i, source.steps[i].with(otherwise: "elsewhere"))
 
-    expect(countComparisons(changed)).toEqual(changed)
+    expect(reduceWords(changed)).toEqual(changed)
   end
 
   for i of [0, 1, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 18, 19, 22, 25]
     const changed = change(source, i, source.steps[i].with(args: ["other", "2"]))
 
-    expect(countComparisons(changed)).toEqual(changed)
+    expect(reduceWords(changed)).toEqual(changed)
   end
 end
 
@@ -109,7 +109,7 @@ test "operands must stay invariant and no private state can escape" do
     const compare = step("eq", ["item", limit], "match")
     const changed = change(source, 10, compare)
 
-    expect(countComparisons(changed)).toEqual(changed)
+    expect(reduceWords(changed)).toEqual(changed)
   end
 
   for extra of [
@@ -121,14 +121,69 @@ test "operands must stay invariant and no private state can escape" do
   ]
     const changed = change(source, 26, extra)
 
-    expect(countComparisons(changed)).toEqual(changed)
+    expect(reduceWords(changed)).toEqual(changed)
   end
 
   const debug = source.with(source: "count.blast")
   const bounded = source.with(bounded: true)
   const missing = source.with(slots: [])
 
-  expect(countComparisons(debug)).toEqual(debug)
-  expect(countComparisons(bounded)).toEqual(bounded)
-  expect(countComparisons(missing)).toEqual(missing)
+  expect(reduceWords(debug)).toEqual(debug)
+  expect(reduceWords(bounded)).toEqual(bounded)
+  expect(reduceWords(missing)).toEqual(missing)
+end
+
+func sumQuery(): Routine
+  const source = query()
+
+  const body = [
+    step("load", ["total"], "prior"),
+    step("checkedAdd", ["prior", "item"], "updated", "failed").with(line: 47),
+    step("store", ["total", "updated"])
+  ]
+
+  return source.with(steps: source.steps[0..<10] + body + source.steps[18..<27])
+end
+
+test "a checked sum preserves the overflow edge and its location" do
+  const input = sumQuery()
+  const reduced = reduceWords(input)
+  const sum = step("sumWords", ["xs"], "answer", "failed").with(line: 47)
+
+  expect(reduced.steps).toEqual([sum, input.steps[21]])
+  expect(reduced.slots.empty?).toEqual(true)
+  expect(input.steps.length).toEqual(22)
+end
+
+test "checked addition must consume the current value and the previous total exactly once" do
+  const input = sumQuery()
+
+  for i of 0..<21
+    const changed = change(input, i, input.steps[i].with(op: "unexpected"))
+
+    expect(reduceWords(changed)).toEqual(changed)
+  end
+
+  for target of ["", "query", "done", "inspect"]
+    const changed = change(input, 11, input.steps[11].with(target))
+
+    expect(reduceWords(changed)).toEqual(changed)
+  end
+
+  for i of [0, 1, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 17, 20]
+    const changed = change(input, i, input.steps[i].with(args: ["other", "1"]))
+
+    expect(reduceWords(changed)).toEqual(changed)
+  end
+
+  for extra of [
+    step("return", ["prior"]),
+    step("return", ["updated"]),
+    step("load", ["total"], "alias"),
+    step("jump", [], target: "begin")
+  ]
+    const changed = change(input, 21, extra)
+
+    expect(reduceWords(changed)).toEqual(changed)
+  end
 end

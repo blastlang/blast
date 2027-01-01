@@ -79,7 +79,7 @@ cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
 "$work/assembled-registers" | cmp - "$work/registers"
 
 ./blast test --mutate --json compiler/src/codegen/counts_tests.blast > "$work/counts.json"
-for name in 'countLoop?' 'isolated?'; do
+for name in 'reductionLoop?' 'isolated?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/counts.json"
   done
@@ -102,6 +102,23 @@ esac
 cc -x assembler -c "$work/counts.s" -o "$work/counts.o"
 cc "$work/counts.o" $blast_link -o "$work/assembled-counts"
 "$work/assembled-counts" | cmp - "$work/counts"
+
+example=tests/compiler/sums.blast
+./blast test "$example"
+./blast "$example" > "$work/sums"
+printf '%s\n' 4206601 16 BLAST_OVERFLOW@10 BLAST_OVERFLOW@10 | cmp - "$work/sums"
+./blast build --emit asm "$example" -o "$work/sums.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'abs v0.2d, v0.2d' "$work/sums.s"
+    grep -Fq 'umulh x16, x17, x2' "$work/sums.s" ;;
+  x86_64)
+    grep -Fq 'por %xmm0, %xmm8' "$work/sums.s"
+    grep -Fq 'imulq %rcx, %rdx' "$work/sums.s" ;;
+esac
+cc -x assembler -c "$work/sums.s" -o "$work/sums.o"
+cc "$work/sums.o" $blast_link -o "$work/assembled-sums"
+"$work/assembled-sums" | cmp - "$work/sums"
 
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"
