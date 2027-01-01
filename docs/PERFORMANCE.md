@@ -156,6 +156,23 @@ The table compares the previous compiler and the [selection pass](../compiler/sr
 
 These results cover a choice between two constants. If either arm requires a calculation, read, write or call, the compiler preserves its control flow. Check the [generated instruction tests](../tests/check-codegen.sh) alongside timings.
 
+## Sample quantiles
+
+Run `./blast bench quantiles --json | ./blast tests/oracles/quantiles.blast`. The [driver](../bench/quantiles.blast) uses the 65,536 integers from 0 through 65,535 as floats. An odd stride permutes them for the single query and the distribution build. The ordered input keeps them increasing. A separate sample repeats 0, 1, 2 and 3. The benchmark checks the 87.5th percentile against 57,343.125, the median of the repeated values against 1.5 and the fraction at or below the percentile against 0.875.
+
+These two runs used an Apple M4 Max on macOS 27.2.1 Arm64. Both used the default native build, system linker, disabled build cache and managed memory accounting. Each row in each run had four warmups and 51 samples. The monotonic clock reported 42 ns resolution. All timings are nanoseconds.
+
+| Operation | First mean | First slowest | Repeat mean | Repeat slowest | Allocations per call | Buffer copies per call |
+|---|---:|---:|---:|---:|---:|---:|
+| Select one rank | 342,524.51 | 847,375 | 297,553.14 | 352,292 | 1 | 1 |
+| Select an ordered rank | 78,132.33 | 139,542 | 67,642.24 | 71,959 | 0 | 0 |
+| Median with ties | 254,809.61 | 1,582,625 | 187,240.22 | 205,875 | 1 | 1 |
+| Build a distribution and query it | 2,764,223.84 | 11,473,041 | 2,016,133.94 | 2,100,583 | 4 | 0 |
+| Reuse the distribution for one rank | 115.96 | 708 | 118.47 | 500 | 0 | 0 |
+| Reuse it for a cumulative frequency | 96.53 | 583 | 91.41 | 375 | 0 | 0 |
+
+The [report checker](../tests/oracles/quantiles.blast) verified all 612 measurements. Each timed operation left zero extra managed bytes. The two reuse rows start with the sorted snapshot already resident. The fastest lookups measured 41 ns, within one clock tick. The runs shared the machine with other work, and the first run had a much slower distribution build. Keep the raw reports when comparing machines or testing a change.
+
 ## Matrix products
 
 Run `./blast bench matrices --json | ./blast tests/oracles/matrices.blast`. Each [workload](../bench/matrices.blast) calls [matrix multiplication](TENSORS.md#multiply-vectors-and-matrices), adds up the 16,384 outputs and converts the exact integer sum back to `int`. The left input at flat index `i` is `float(i % 17 - 8)`. The right input uses `float(i % 11 - 5)`. Input construction, answer checks and reporting are outside the timer.

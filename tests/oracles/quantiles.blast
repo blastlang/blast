@@ -1,0 +1,33 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const labels = ["single", "ordered", "ties", "create", "lookup", "cdf"]
+const results = observations(summary, labels.length)
+
+if summary.rows.int() !== 65536
+  fail("Unexpected quantile workload length.")
+end
+
+for row, index of results
+  const name = labels[index]
+
+  if row.name.text() !== name
+    fail("Unexpected quantile operation.")
+  end
+
+  const scratch = name === "single" || name === "ties"
+  const allocationLimit = name === "create" ? 204 : scratch ? 51 : 0
+  const copyLimit = scratch ? 51 : 0
+  const allocations = row.allocations.int()
+  const copied = row.bufferCopies.int()
+
+  if allocations < 0 || allocations > allocationLimit || copied < 0 || copied > copyLimit ||
+    row.resultBytes.int() !== 0
+    fail("Unexpected quantile storage for " + name + ".")
+  end
+end
+
+print("Verified 306 quantile measurements and storage limits.")

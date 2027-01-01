@@ -1,0 +1,57 @@
+import "std:io" { fail }
+import "std:statistics" { distribution, median, quantile }
+
+import "./series" { Series, reportSeries, sample }
+
+// An odd stride permutes every integer modulo a power of two. The
+// sorted sample is 0 through 65535, so eight times rank 7/8 is 458745.
+func scattered(count: int): float[]
+  return (0..<count).map { |i| float((i * 32971 + 113) % count) }
+end
+
+test "the small permutation and its interpolated rank have exact answers" do
+  const rows = scattered(8)
+
+  expect(rows).toEqual([1f, 4f, 7f, 2f, 5f, 0f, 3f, 6f])
+  expect(quantile(rows, 0.875f)).toEqual(6.125f)
+  expect(distribution(rows).cdf(6.125f)).toEqual(0.875f)
+end
+
+func measure(count: int): Series[]
+  const values = scattered(count)
+  const ordered = (0..<count).map { |i| float(i) }
+  const ties = (0..<count).map { |i| float(i % 4) }
+  const reuse = distribution(values)
+  const once = { || int(quantile(values, 0.875f) * 8f) }
+  const sorted = { || int(quantile(ordered, 0.875f) * 8f) }
+  const middle = { || int(median(ties) * 8f) }
+  const create = { || int(distribution(values).quantile(0.875f) * 8f) }
+  const lookup = { || int(reuse.quantile(0.875f) * 8f) }
+  const frequency = { || int(reuse.cdf(57343.125f) * 65536f) }
+
+  let single = Series(name: "single")
+  let increasing = Series(name: "ordered")
+  let repeated = Series(name: "ties")
+  let build = Series(name: "create")
+  let rank = Series(name: "lookup")
+  let fraction = Series(name: "cdf")
+
+  55.times do |i|
+    sample(mut single, once, 458745)
+    sample(mut increasing, sorted, 458745)
+    sample(mut repeated, middle, 12)
+    sample(mut build, create, 458745)
+    sample(mut rank, lookup, 458745)
+    sample(mut fraction, frequency, 57344)
+  end
+
+  return [single, increasing, repeated, build, rank, fraction]
+end
+
+if args.length !== 3
+  fail("Use blast bench quantiles or blast bench quantiles --json.")
+end
+
+const count = 65536
+
+reportSeries(args, count, measure(count))

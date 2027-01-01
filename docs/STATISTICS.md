@@ -1,6 +1,6 @@
-# Fit a line to observations
+# Statistics and calibration
 
-Use `std:statistics` for the arithmetic mean, sample standard deviation and an ordinary least-squares line with an intercept. Inputs are finite binary64 values. The `f` suffix makes a literal a `float`.
+Use `std:statistics` for the arithmetic mean, [quantiles](#query-a-sample), sample standard deviation and an ordinary least-squares line with an intercept. Inputs are finite binary64 values. The `f` suffix makes a literal a `float`.
 
 ```blast
 import "std:statistics" { Observation, fitLine, mean, sampleDeviation }
@@ -18,6 +18,27 @@ printJSON(fit)
 The mean is 12. The line has intercept 9 and slope 2, so the prediction is 17. Use `predict` for new inputs. It centers the calculation to preserve precision for values near the original data.
 
 The separate [two-point example](../examples/fit.blast) shows the underlying arithmetic and returns an optional model without uncertainty estimates. Use `fitLine` for calibration with repeated observations.
+
+## Query a sample
+
+Use `median` or `quantile` to answer one question. Use `distribution` to sort a snapshot once for repeated queries. Editing the original list leaves the snapshot unchanged.
+
+```blast
+import "std:statistics" { distribution, median, quantile }
+
+const waits = [18f, 3f, 4f, 7f, 7f]
+const high = quantile(waits, p: 0.875f)
+const sample = distribution(waits)
+
+print(median(waits))
+printJSON({high, count: sample.count(), onTime: sample.cdf(7f)})
+```
+
+This prints `7` and `{"high":12.5,"count":5,"onTime":0.8}`. The empirical cumulative distribution `cdf(x)` counts every observation at or below `x`, including ties, then divides by the sample size.
+
+For `n` observations, `quantile(p)` uses the zero-based rank `p * (n - 1)` in ascending order. A fractional rank interpolates linearly between its two neighbors. In the example rank 3.5 lies halfway between 7 and 18. The median uses `p: 0.5f`. The endpoints `0f` and `1f` select the minimum and maximum. An empty sample or a probability outside the closed interval throws.
+
+Single queries scan ordered samples directly. Unordered samples use a [partition of a working copy](../library/statistics.blast) with a limit on the number of elements visited before switching to a full sort. A saved `Distribution` answers a quantile in constant time and uses binary search for a cumulative frequency. See the [measurement inputs and results](PERFORMANCE.md#sample-quantiles).
 
 ## Average interleaved measurements
 

@@ -1,5 +1,7 @@
 import "std:math" { abs, sqrt }
-import "std:statistics" { Observation, fitLine, mean, sampleDeviation, stridedMean }
+import "std:statistics" {
+  Observation, distribution, fitLine, mean, median, quantile, sampleDeviation, stridedMean
+}
 
 func near?(actual: float, expected: float)
   return abs(actual - expected) <= 1e-12f
@@ -104,4 +106,74 @@ test "prediction does not divide a distant point by a tiny training range" do
 
   expect(constant.predict(1e300f)).toEqual(42f)
   expect(line.predict(1e300f)).toEqual(2e300f)
+end
+
+test "ranks interpolate adjacent observations and count all ties at the threshold" do
+  let values = [7f, -1f, 7f, 19f, 3f]
+
+  const sample = distribution(values)
+
+  expect(sample.count()).toEqual(5)
+  expect(sample.median()).toEqual(7f)
+  expect(sample.quantile(0.125f)).toEqual(1f)
+  expect(sample.quantile(0.875f)).toEqual(13f)
+  expect(sample.cdf(-2f)).toEqual(0f)
+  expect(sample.cdf(-1f)).toEqual(0.2f)
+  expect(sample.cdf(6.99f)).toEqual(0.4f)
+  expect(sample.cdf(7f)).toEqual(0.8f)
+  expect(sample.cdf(20f)).toEqual(1f)
+
+  values[0] = 100f
+
+  expect(sample.quantile(1f)).toEqual(19f)
+  expect(quantile(values, 1f)).toEqual(100f)
+  expect(quantile(values, 0f)).toEqual(-1f)
+  expect(median([4f])).toEqual(4f)
+  expect(quantile([4f, 4f], 0.9f)).toEqual(4f)
+end
+
+test "an unsorted sample keeps its order and storage across rank selection" do
+  const input = (0..<257).map { |i| float((i * 53 + 11) % 257) }
+  const saved = input.map { |x| x }
+  const high = distribution(input)
+
+  expect(median(input)).toEqual(128f)
+  expect(quantile(input, p: 0.125f)).toEqual(32f)
+  expect(quantile(input, 0.998046875f)).toEqual(255.5f)
+  expect(input).toEqual(saved)
+  expect(high.cdf(63.5f)).toEqual(64f / 257f)
+
+  const ties = (0..<192).map { |i| float(i % 3) }
+  const ascending = [1f, 1f, 3f, 6f]
+  const descending = [6f, 3f, 1f, 1f]
+
+  expect(median(ties)).toEqual(1f)
+  expect(quantile(ties, 0.125f)).toEqual(0f)
+  expect(quantile(ties, 0.875f)).toEqual(2f)
+  expect(quantile(ascending, 0.75f)).toEqual(3.75f)
+  expect(quantile(descending, 0.75f)).toEqual(3.75f)
+  expect(median(descending)).toEqual(2f)
+end
+
+test "extreme ranks retain finite endpoints and subnormal midpoints" do
+  const limit = 1.7976931348623157e308f
+  const tiny = 5e-324f
+
+  expect(median([-limit, limit])).toEqual(0f)
+  expect(median([limit, limit])).toEqual(limit)
+  expect(median([tiny, tiny * 2f])).toEqual(tiny * 2f)
+  expect(median([-tiny * 2f, -tiny])).toEqual(-tiny * 2f)
+  expect(quantile([-1e308f, 1e308f], 0.25f)).toEqual(-5e307f)
+  expect(quantile([limit, 0f], 0.5f)).toEqual(limit / 2f)
+end
+
+test "empty samples and invalid probabilities fail before returning a result" do
+  const sample = distribution([9f])
+
+  expect(failure { || median([]) }).toEqual("BLAST_FAILURE")
+  expect(failure { || distribution([]).cdf(0f) }).toEqual("BLAST_FAILURE")
+  expect(failure { || quantile([2f], -0.1f) }).toEqual("BLAST_FAILURE")
+  expect(failure { || quantile([2f], 1.1f) }).toEqual("BLAST_FAILURE")
+  expect(failure { || sample.quantile(-1f) }).toEqual("BLAST_FAILURE")
+  expect(failure { || sample.quantile(2f) }).toEqual("BLAST_FAILURE")
 end
