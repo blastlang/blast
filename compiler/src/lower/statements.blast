@@ -272,24 +272,30 @@ func assign(mut s: State, start: Token)
 
   advance(mut s.src.cursor)
 
-  // Only a whole variable has a stable destination across a call.
-  // Updates and conditional fills also depend on the previous read.
-  const direct = op === "=" && !target.place.contains?(".")
+  // A simple replacement can discard the old value. All other writes
+  // depend on a value or path read before evaluating the right side.
+  const outer = s.heldOwner
   const destination = target.origin
 
+  if target.place.contains?(".")
+    s.heldOwner = split(target.place, ".")[0]
+  else if op !== "="
+    s.heldOwner = target.place
+  end
+
   if replace && destination !== nil
-    const present = optionalInput(mut s, target.kind, direct)
+    const present = optionalInput(mut s, target.kind)
 
     // A fallback can only run on the absent path. Ordinary assignment
     // replaces the previous value even if it was present.
     if present || op === "="
       replaceLocal(mut s, t, destination, present)
     end
-  else if direct
-    directValue(mut s, target.kind)
   else
-    expression(mut s, 1, target.kind)
+    directValue(mut s, target.kind)
   end
+
+  s.heldOwner = outer
 
   const tensor = !replace && baseName(target.kind) === "std:tensor::Tensor"
 

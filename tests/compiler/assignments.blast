@@ -132,6 +132,107 @@ func interrupted(mut source: text[], item: int): text[]
   throw "stop"
 end
 
+type Meter
+  total: int
+  note: text? = nil
+end
+
+test "an update can consume a separate input and fill an optional once" do
+  let pending = queue([10, 20])
+  let names = queue(["first", "second"])
+  let total = 2
+  let meter = Meter(total: 5)
+
+  const saved = meter
+
+  total += mut pending.dequeue() ?? 0
+  meter.total += mut pending.dequeue() ?? 0
+  meter.note ??= mut names.dequeue()
+  meter.note ??= mut names.dequeue()
+
+  expect(total).toEqual(12)
+  expect(meter.total).toEqual(25)
+  expect(meter.note).toEqual("first")
+  expect(saved).toEqual(Meter(total: 5))
+  expect(names.peek()).toEqual("second")
+  expect(pending.empty?).toEqual(true)
+end
+
+test "the destination index is read once and bounds checked before the call" do
+  let index = 1
+  let items = [2, 5, 8]
+
+  const snapshot = items
+
+  items[index] += next(mut index, step: 1)
+  items[index] = next(mut index, step: 1)
+
+  expect(items).toEqual([2, 7, 3])
+  expect(snapshot).toEqual([2, 5, 8])
+
+  let code = ""
+
+  try
+    items[index] += next(mut index, step: 1)
+  catch error
+    code = error.code
+  end
+
+  expect(code).toEqual("BLAST_INDEX")
+  expect(index).toEqual(3)
+end
+
+test "a call may edit a different owner sharing the same storage" do
+  const before = liveObjects()
+  const held = managedBytes()
+
+  60.times do |n|
+    let words = ["first", text(n)]
+    let other = words
+
+    words[0] += swap(mut other[0], "second")
+    words[1] = swap(mut other[1], "third")
+
+    expect(words).toEqual(["firstfirst", text(n)])
+    expect(other).toEqual(["second", "third"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(held)
+end
+
+test "a skipped fill cannot advance its input and a taken fill can establish presence" do
+  let nextItem: int? = 7
+  let value: int? = 0
+
+  value ??= clear(mut nextItem)
+
+  expect(value + 1).toEqual(1)
+  expect(nextItem).toEqual(7)
+
+  value = nil
+  value ??= clear(mut nextItem)
+
+  expect(value + 1).toEqual(8)
+  expect(nextItem.nil?).toEqual(true)
+end
+
+test "a failed update leaves the destination untouched" do
+  let words = ["before"]
+  let history: text[] = []
+  let issue = ""
+
+  try
+    words[0] += interrupted(mut history, 3)[0]
+  catch error
+    issue = error.message
+  end
+
+  expect(issue).toEqual("stop")
+  expect(history).toEqual(["3"])
+  expect(words).toEqual(["before"])
+end
+
 test "a thrown call keeps its own edits but skips the assignment" do
   const count = liveObjects()
   const bytes = managedBytes()

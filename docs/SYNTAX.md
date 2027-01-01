@@ -624,7 +624,7 @@ A local with the same name as a field supplies its value. `Player(name, score: 1
 
 Records, lists and tables have value semantics. Copies share storage until a write requires separation. Ordinary arguments observe their value at the call. In `move(mut p, p.x)` the old coordinate is saved before the change. Two independent writes can coexist in `swap(mut p.x, mut p.y)`. Passing both `mut p` and `mut p.x` to one call is an [overlapping write](../tests/ui/borrow/parent-and-field.blast).
 
-A mutating call can stand alone or start a binding, a [condition](#changing-a-value-in-a-condition), a `return` or a simple assignment. This example takes one job and then asks for another.
+A mutating call can stand alone or start a binding, a [condition](#changing-a-value-in-a-condition), a `return` or the right side of an assignment. This example takes one job and then asks for another.
 
 ```blast
 import "std:collections" { Queue, queue }
@@ -677,7 +677,27 @@ record(n, advance(mut n), n)
 
 This prints `{"before":7,"current":8,"after":8}`. [Named arguments](../tests/compiler/first-input.blast) also run in written order. Keep an edit separate when the [outer call takes a mutable argument](../tests/ui/borrow/input-outer-write.blast) or [already has a receiver](../tests/ui/borrow/input-receiver.blast). In a [test](TESTING.md#check-an-edit), `expect` can take the edit directly.
 
-Use a temporary variable for an [indexed destination](../tests/ui/borrow/assignment-index.blast), a [field](../tests/ui/borrow/assignment-field.blast) or a [compound update](../tests/ui/borrow/assignment-update.blast). A call could change the collection or the old value needed for the update. Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). After a read-only test, either result of `? :` or the fallback of `??` may start with a mutating call. Only the selected path runs.
+An update can take a value from a separate variable. For example, this queue supplies two prices and one optional label.
+
+```blast
+import "std:collections" { queue }
+
+let prices = queue([8, 5])
+let labels = queue(["tea", "coffee"])
+let total = 0
+let label: text? = nil
+
+2.times do
+  total += mut prices.dequeue() ?? 0
+  label ??= mut labels.dequeue()
+end
+
+printJSON({total, label, next: labels.peek()})
+```
+
+This prints `{"total":13,"label":"tea","next":"coffee"}`. The second `??=` skips its call. For an [indexed update](../tests/compiler/assignments.blast), Blast checks the index once before the call and writes the result only if the call succeeds.
+
+Save the result first when the call could change the same [collection](../tests/ui/borrow/assignment-index.blast), [record](../tests/ui/borrow/assignment-field.blast) or [value being updated](../tests/ui/borrow/assignment-update.blast). Use a separate statement for a [write after another operand](../tests/ui/borrow/mut-return-nested.blast) or a [second write](../tests/ui/borrow/assignment-two.blast). After a read-only test, either result of `? :` or the fallback of `??` may start with a mutating call. Only the selected path runs.
 
 ```blast
 import "std:collections" { queue }
