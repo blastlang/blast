@@ -1,0 +1,118 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Line
+  code: text
+  cents: int
+end
+
+const high = 9223372036854775807
+const low = -9223372036854775808
+
+func checked(n: int): int
+  if n === 42
+    throw Error("Unknown currency.", code: "line.currency")
+  end
+
+  return n === 0 ? 0 : 1
+end
+
+func report(values: int[]): text
+  try
+    const grouped = values.groupBy(checked).mapValues { |items| items.sum }
+
+    return toJSON(grouped.values())
+  catch error
+    return error.code + "@" + text(error.line) + ":" + text(error.column)
+  end
+end
+
+func amounts(lines: Line[]): int[by text]
+  return lines
+    .select { |line| checked(line.cents) > 0 }
+    .groupBy { |line| line.code }
+    .mapValues { |items| items.sum { |line| line.cents } }
+end
+
+test "counts and amounts follow the order of the first included row" do
+  let lines: Line[] = [
+    {code: "A", cents: 0},
+    {code: "B", cents: 10},
+    {code: "A", cents: 125},
+    {code: "B", cents: 20},
+    {code: "A", cents: -25},
+    {code: "", cents: -3}
+  ]
+
+  const counts = lines.groupBy { |line| line.code }.mapValues { |rows| rows.length }
+  const totals = amounts(lines)
+
+  lines[1].cents = 19
+
+  expect(counts.keys()).toEqual(["A", "B", ""])
+  expect(counts.values()).toEqual([3, 2, 1])
+  expect(totals.keys()).toEqual(["B", "A", ""])
+  expect(totals.values()).toEqual([30, 100, -3])
+  expect(amounts(lines)).toEqual(["B": 39, "A": 100, "": -3])
+  expect(amounts([])).toEqual([])
+end
+
+test "a key or predicate failure wins over an overflow in a pending group" do
+  expect(report([high, 1, -1, 42])).toEqual("line.currency@13:11")
+  expect(report([high, 1, -1])).toEqual("BLAST_OVERFLOW@21:71")
+  expect(report([low, -1, 1])).toEqual("BLAST_OVERFLOW@21:71")
+  expect(report([high, 1, 0])).toEqual("BLAST_OVERFLOW@21:71")
+  expect(report([low, -1, -1])).toEqual("BLAST_OVERFLOW@21:71")
+  expect(report([0, high, low, 2])).toEqual("[0,1]")
+  expect(report([low, high, 0])).toEqual("[-1,0]")
+
+  const paid = [Line(code: "A", cents: high), Line(code: "A", cents: 1)]
+
+  expect { amounts(paid) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { amounts(paid + [Line(code: "Z", cents: 42)]) }.toThrow(code: "line.currency")
+end
+
+test "positions, computed values and saved groups keep their usual meaning" do
+  const input = [3, 7, 2, 1, 8]
+  const groups = input.groupBy { |n| n % 2 }
+  const totals = input.groupBy { |n| n % 2 }.mapValues { |v| v.sum { |n, i| n * i } }
+  const scores = input.groupBy { |n| n % 2 }.mapValues { |rows, key| rows.sum + key }
+  const both = input.groupBy { |n| n % 2 }.mapValues { |xs| xs.sum }.sum
+
+  expect(totals).toEqual([1: 9, 0: 8])
+  expect(scores).toEqual([1: 12, 0: 10])
+  expect(both).toEqual(21)
+  expect(groups[1]).toEqual([3, 7, 1])
+  expect(groups[0]).toEqual([2, 8])
+end
+
+test "a table with two keys needs no group lists to count and total rows" do
+  const rows = (0..<1024).map { |i| Line(code: i.even? ? "X" : "Y", cents: i % 4 - 1) }
+  const before = heapAllocs()
+  const counts = rows.groupBy { |r| r.code }.mapValues { |v| v.length }
+  const middle = heapAllocs()
+  const totals = rows.groupBy { |r| r.code }.mapValues { |v| v.sum { |r| r.cents } }
+  const after = heapAllocs()
+
+  expect(counts).toEqual(["X": 512, "Y": 512])
+  expect(totals).toEqual(["X": 0, "Y": 512])
+  expect(middle - before <= 7).toEqual(true)
+  expect(after - middle <= 7).toEqual(true)
+end
+
+test "a failed group releases both keys and its private result table" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    expect(report([high, 1, 0, -1])).toEqual("BLAST_OVERFLOW@21:71")
+    expect(report([low, -1, 0, 42])).toEqual("line.currency@13:11")
+
+    expect { amounts([
+      Line(code: "A", cents: low),
+      Line(code: "A", cents: -1)
+    ]) }.toThrow(code: "BLAST_OVERFLOW")
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

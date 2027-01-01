@@ -1065,7 +1065,37 @@ test "only a comparison with a live outer integer may move its read before the l
   expect(words[4].args).toEqual(["cutoff"])
 end
 
-export func closeQuery(mut s: State, q: Query, property: Token? = nil)
+export type GroupTotal
+  property: Token
+  stop: int
+  field: int = -1
+end
+
+// The table owns the only copy of each subtotal. Preserve the first
+// overflow in any group until all key and predicate calls have run.
+func addToGroup(mut s: State, q: Query, key: Value, total: GroupTotal, flags: text): text
+  const row = groupSlot(mut s, q, key)
+
+  op(mut s, "load", [q.item])
+
+  if total.field >= 0
+    invoke(mut s, "bl_get", [s.reg, text(total.field)])
+  end
+
+  sumLater(mut s, row, flags, s.reg)
+  drop(mut s, key)
+
+  return tableType("int", key.kind)
+end
+
+func checkSum(mut s: State, property: Token, flags: text)
+  site(mut s, property)
+  op(mut s, "load", [flags])
+  op(mut s, "sge", [s.reg, "0"])
+  requireNonzero(mut s, s.reg, "2")
+end
+
+export func closeQuery(mut s: State, q: Query, property: Token? = nil, grouped: GroupTotal? = nil)
   const item = s.result
   const total = property?.raw === "sum"
 
@@ -1074,7 +1104,8 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   let flags = ""
   let denominator = ""
 
-  if total && (q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item))
+  if grouped?.property.raw === "sum" ||
+    (total && (q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item)))
     slot(mut s)
 
     flags = s.reg
@@ -1128,6 +1159,16 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
       addFraction(mut s, q, item, denominator)
     else
       sum(mut s, q, item)
+    end
+  else if const fold = grouped
+    if fold.property.raw === "length"
+      const counts = appendTally(mut s, q, item)
+
+      kind = counts
+    else
+      const amounts = addToGroup(mut s, q, item, fold, flags)
+
+      kind = amounts
     end
   else if q.name === "groupBy"
     const groups = appendGroup(mut s, q, item)
@@ -1272,14 +1313,14 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     watchSlot(mut s, q.seen)
   end
 
+  if flags !== ""
+    store(mut s, flags, "0")
+  end
+
   if !denominator.empty?
     store(mut s, q.result, "0")
     store(mut s, denominator, "1")
   else if total
-    if flags !== ""
-      store(mut s, flags, "0")
-    end
-
     store(mut s, q.result, "0")
   else
     initialize(mut s, q, kind, partition)
@@ -1302,6 +1343,10 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
 
   jump(mut s, "query" + q.tag)
   mark(mut s, "doneQuery" + q.tag)
+
+  if grouped !== nil && flags !== ""
+    checkSum(mut s, grouped.property, flags)
+  end
 
   if q.seen !== "" && q.seen !== q.result
     forget(mut s, q.seen)
@@ -1332,10 +1377,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   end
 
   if flags !== "" && property !== nil
-    site(mut s, property)
-    op(mut s, "load", [flags])
-    op(mut s, "sge", [s.reg, "0"])
-    requireNonzero(mut s, s.reg, "2")
+    checkSum(mut s, property, flags)
   end
 
   if !denominator.empty?

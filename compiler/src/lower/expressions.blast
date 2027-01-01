@@ -207,6 +207,7 @@ import "./blocks" {
 import "./cases" { bindFields, selectCase }
 import "./fields" { bindRecord, fieldIndex, readFields, recordCase, recordFields, selectRecord }
 import "./control" { destination, transfer }
+import "./query_totals" { groupedTotal, selectedKey }
 
 func predicate(op: text): text
   if op === "==="
@@ -4920,54 +4921,6 @@ func aggregateProperty(s: State, method: text, input: text): Token?
   return nil
 end
 
-// A selection finishes before the next block runs. Only move a key
-// read across that boundary when it cannot fail, observe a position
-// or call user code. Parse and type-check the block normally.
-func selectedKey(s: State, input: text): Token?
-  const tokens = s.src.cursor.tokens
-  const i = s.src.cursor.pos
-
-  if s.options.bounded || s.options.indexed || !s.options.debugRoot.empty? ||
-    s.src.memberOffset >= 0 || i + 2 >= tokens.length || tokens[i].raw !== "."
-    return nil
-  end
-
-  const at = tokens[i + 1]
-
-  if at.raw === "tally"
-    const next = tokens[i + 2].raw
-
-    return validKey(input) && next !== "(" && !blockOpening(next) ? at : nil
-  end
-
-  if (at.raw !== "groupBy" && at.raw !== "tallyBy") || i + 7 >= tokens.length ||
-    tokens[i + 2].raw !== "{" || tokens[i + 3].raw !== "|" || tokens[i + 4].kind !== "name" ||
-    tokens[i + 5].raw !== "|" || tokens[i + 6].kind !== "name" ||
-    tokens[i + 4].raw !== tokens[i + 6].raw
-    return nil
-  end
-
-  if tokens[i + 7].raw === "}"
-    return validKey(input) ? at : nil
-  end
-
-  if i + 9 >= tokens.length || tokens[i + 7].raw !== "." || tokens[i + 9].raw !== "}"
-    return nil
-  end
-
-  const index = s.lookup(input)
-  const field = tokens[i + 8].raw
-
-  if index < 0 || s.decls[index].role !== "type" || tagged(s.decls[index]) || endsWith(field, "?")
-    return nil
-  end
-
-  const record = s.decls[index]
-  const slot = indexOf(record.names, field)
-
-  return slot >= 0 && validKey(record.types[slot]) ? at : nil
-end
-
 func query(mut s: State, base: Value, hint: text, method: int, shape: text)
   advance(mut s.src.cursor)
 
@@ -5141,6 +5094,35 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
         expression(mut s, 1, "")
         need(mut s.src.cursor, "}")
       end
+    end
+  end
+
+  if q.name === "groupBy" && q.size !== ""
+    if const total = groupedTotal(s, q.input)
+      // Validate both blocks through the normal binder. Only substitute
+      // the folded form when the entire consumer is accounted for.
+      let checked = s
+
+      closeQuery(mut checked, q)
+      drop(mut checked, fn)
+
+      const groups = checked.result
+
+      query(mut checked, groups, hint, -1, groups.kind)
+
+      if checked.src.cursor.pos !== total.stop ||
+        checked.result.kind !== tableType("int", s.result.kind)
+        s = checked
+
+        return
+      end
+
+      s.src.cursor.pos = total.stop
+
+      closeQuery(mut s, q, grouped: total)
+      drop(mut s, fn)
+
+      return
     end
   end
 

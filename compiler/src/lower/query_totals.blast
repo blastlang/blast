@@ -1,0 +1,128 @@
+import "std:text" { endsWith }
+
+import "../check/constraints" { validKey }
+import "../check/symbols" { indexOf, tagged }
+import "../ir/builder" { State }
+import "../ir/queries" { GroupTotal }
+import "../syntax/cursor" { blockOpening }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { scan }
+
+// Recognize a single input and its use at the start of the body.
+// A second parameter can observe a position in the filtered result.
+func startsWithItem?(tokens: Token[], i: int)
+  return i + 5 < tokens.length && tokens[i].raw === "{" && tokens[i + 1].raw === "|" &&
+    tokens[i + 2].kind === "name" && tokens[i + 3].raw === "|" &&
+    tokens[i + 4].kind === "name" && tokens[i + 4].raw === tokens[i + 2].raw
+end
+
+test "a projected block must read its own input" do
+  expect(startsWithItem?(scan("{ |row| row }", "test"), 0)).toEqual(true)
+  expect(startsWithItem?(scan("items.groupBy { |sale| sale.sku }", "test"), 3)).toEqual(true)
+
+  for source of ["", "{", "{ || row }", "{ |a| b }", "{ |n, i| n }", "{ |row| call(row) }"]
+    expect(startsWithItem?(scan(source, "test"), 0)).toEqual(false)
+  end
+end
+
+type Projection
+  kind: text
+  stop: int
+  field: int = -1
+end
+
+// A directly stored field cannot throw or observe another callback.
+// A method, a computed expression or a nested read keeps its own loop.
+func projection(s: State, input: text, start: int): Projection?
+  const tokens = s.src.cursor.tokens
+
+  if !startsWithItem?(tokens, start)
+    return nil
+  end
+
+  const i = start + 5
+
+  if tokens[i].raw === "}"
+    return Projection(kind: input, stop: i + 1)
+  end
+
+  if i + 2 >= tokens.length || tokens[i].raw !== "." || tokens[i + 2].raw !== "}"
+    return nil
+  end
+
+  const index = s.lookup(input)
+  const name = tokens[i + 1].raw
+
+  if index < 0 || s.decls[index].role !== "type" || tagged(s.decls[index]) || endsWith(name, "?")
+    return nil
+  end
+
+  const record = s.decls[index]
+  const field = indexOf(record.names, name)
+
+  if field < 0
+    return nil
+  end
+
+  return Projection(kind: record.types[field], stop: i + 3, field)
+end
+
+func operation(s: State): Token?
+  const tokens = s.src.cursor.tokens
+  const i = s.src.cursor.pos
+
+  if s.options.bounded || s.options.indexed || !s.options.debugRoot.empty? ||
+    s.src.memberOffset >= 0 || s.src.callOffset >= 0 || i + 2 >= tokens.length || tokens[i].raw !== "."
+    return nil
+  end
+
+  return tokens[i + 1]
+end
+
+export func selectedKey(s: State, input: text): Token?
+  if const at = operation(s)
+    const start = s.src.cursor.pos + 2
+
+    if at.raw === "tally"
+      const next = s.src.cursor.tokens[start].raw
+
+      return validKey(input) && next !== "(" && !blockOpening(next) ? at : nil
+    end
+
+    if at.raw === "groupBy" || at.raw === "tallyBy"
+      if const key = projection(s, input, start)
+        return validKey(key.kind) ? at : nil
+      end
+    end
+  end
+
+  return nil
+end
+
+export func groupedTotal(s: State, input: text): GroupTotal?
+  const name = operation(s)
+  const tokens = s.src.cursor.tokens
+  const start = s.src.cursor.pos + 2
+
+  if name?.raw !== "mapValues" || !startsWithItem?(tokens, start) ||
+    start + 7 >= tokens.length || tokens[start + 5].raw !== "."
+    return nil
+  end
+
+  const property = tokens[start + 6]
+  const next = start + 7
+
+  if tokens[next].raw === "}"
+    if property.raw === "length" || (property.raw === "sum" && input === "int")
+      return GroupTotal(property, stop: next + 1)
+    end
+  else if property.raw === "sum"
+    if const item = projection(s, input, next)
+      if item.kind === "int" && item.stop < tokens.length && tokens[item.stop].raw === "}"
+        return GroupTotal(property, stop: item.stop + 1, field: item.field)
+      end
+    end
+  end
+
+  return nil
+end
