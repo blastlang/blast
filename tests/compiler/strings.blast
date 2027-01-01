@@ -1,4 +1,6 @@
-import "std:text" { codePoint, countScalars, scalarAtByte, splitLast, splitOnce, trim }
+import "std:text" {
+  codePoint, countScalars, scalarAtByte, splitLast, splitOnce, stripPrefix, stripSuffix, trim
+}
 import "std:perf" { heapAllocs, liveObjects }
 
 type Cart
@@ -174,6 +176,46 @@ test "check every mismatch position in a long prefix and suffix" do
     expect((part + word).startsWith?(part)).toEqual(true)
     expect((word + part).endsWith?(part)).toEqual(true)
   end
+end
+
+test "strip one exact prefix or suffix and keep an empty result distinct from a miss" do
+  const absent: text? = nil
+  const note: text? = "log: hello.blast"
+
+  expect("a/a/c".stripPrefix("a/")).toEqual("a/c")
+  expect("file.bak.bak".stripSuffix(".bak")).toEqual("file.bak")
+  expect("a".stripPrefix("a")).toEqual("")
+  expect("a".stripSuffix("a")).toEqual("")
+  expect("".stripPrefix("")).toEqual("")
+  expect("".stripSuffix("a")).toEqual(nil)
+  expect("".stripSuffix("")).toEqual("")
+  expect("x".stripPrefix("xx")).toEqual(nil)
+  expect("hi".stripPrefix("i")).toEqual(nil)
+  expect("hi".stripSuffix("h")).toEqual(nil)
+  expect(absent?.stripSuffix("")).toEqual(nil)
+  expect(note?.stripPrefix("log: ")?.stripSuffix(".blast")).toEqual("hello")
+  expect("🌏東".stripPrefix(prefix: "🌏")).toEqual("東")
+  expect("🌏東".stripSuffix(suffix: "東")).toEqual("🌏")
+  expect("x\u0000y".stripSuffix("\u0000y")).toEqual("x")
+  expect("e\u0301".stripPrefix("é")).toEqual(nil)
+  expect(stripPrefix(prefix: "a", text: "aa")).toEqual("a")
+  expect(stripSuffix(text: "hello", suffix: "lo")).toEqual("hel")
+end
+
+test "keep the original allocation on a miss or an empty pattern" do
+  const input = "阿".repeat(1000)
+  const before = heapAllocs()
+  const same = input.stripPrefix("")
+  const kept = input.stripSuffix("")
+  const absent = input.stripPrefix("b")
+  const missing = input.stripSuffix("c")
+  const used = heapAllocs() - before
+
+  expect(same).toEqual(input)
+  expect(kept).toEqual(input)
+  expect(absent).toEqual(nil)
+  expect(missing).toEqual(nil)
+  expect(used).toEqual(0)
 end
 
 test "ASCII case changes preserve other scalars and punctuation" do

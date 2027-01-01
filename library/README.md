@@ -322,6 +322,7 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `s.normalize()` | Use canonical composition (NFC). Pass `NormalForm.nfd`, `NormalForm.nfkc` or `NormalForm.nfkd` for the other [normalization forms](https://www.unicode.org/reports/tr15/). |
 | `s.lowerASCII()`, `s.upperASCII()` | Change only the letters A–Z or a–z. Other scalars are preserved. |
 | `s.contains?(part)`, `s.startsWith?(part)`, `s.endsWith?(part)` | Check exact text. |
+| `s.stripPrefix(prefix)`, `s.stripSuffix(suffix)` | Remove one exact prefix or suffix. Return `nil` on a miss and the original text for an empty pattern. |
 | `s.indexOf(needle)`, `s.lastIndexOf(needle)` | Find the first or last match in Unicode scalar positions. A miss returns `nil`. An empty needle matches at either end. |
 | `s.codePoints()` | Return Unicode scalar values as an integer list. `"A🚀".codePoints()` yields `[65, 128640]`. |
 | `s.graphemes()`, `s.graphemeCount()` | Split at extended grapheme boundaries or count the groups in one pass without storing the pieces. |
@@ -334,7 +335,7 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 
 The [Unicode functions](unicode.blast) follow the [default case algorithms](https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-3/#G33992). They use no locale-specific rules. Folding preserves distinctions such as a precomposed `é` and an `e` followed by a combining acute accent. See [examples and edge cases](../tests/compiler/unicode.blast) and the [Unicode data notice](../docs/REUSE.md#unicode-data).
 
-The `repeat`, `lowerASCII`, `upperASCII`, `splitOnce` and `splitLast` methods are also available as functions in `std:text`. The [split examples](../docs/SYNTAX.md#text-and-numbers) show how to bind two fields.
+The `repeat`, `lowerASCII`, `upperASCII`, `splitOnce`, `splitLast`, `stripPrefix` and `stripSuffix` methods are also available as functions in `std:text`. The [text examples](../docs/SYNTAX.md#text-and-numbers) show how to bind fields and handle a missing prefix.
 
 ## Regular expressions
 

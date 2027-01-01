@@ -524,6 +524,18 @@ end
 
 This prints `{"key":"query","value":"page=2"}` and `{"stem":"notes.v2","extension":"blast"}`. Both methods return `text[]?`. A missing separator returns `nil` and skips the [list binding](#bind-list-items). An empty field still counts as a field, so `"x=".splitOnce("=")` gives `["x", ""]`. An empty separator raises `BLAST_SEPARATOR`.
 
+When one end must match, use `stripPrefix` or `stripSuffix`. Each removes one exact occurrence and returns `nil` on a miss.
+
+```blast
+for flag of ["--name=Nova", "--name=", "--dry-run"]
+  if const name = flag.stripPrefix("--name=")
+    printJSON(name)
+  end
+end
+```
+
+This prints `"Nova"` and `""`. The empty name is present. The final flag has a different prefix, so the loop skips it. Use `path.stripSuffix(".blast") ?? path` to keep the original path on a miss. An empty prefix or suffix always matches and leaves the text intact.
+
 Use `for ch of word` for Unicode scalars or `for byte of data` for unsigned bytes. Both forms accept `in` to visit positions. The second parameter of `each` has the same meaning.
 
 Use `lower()` or `upper()` to change how a label looks. Use `caseFold()` to compare names while keeping the first spelling.
