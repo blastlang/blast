@@ -8,17 +8,18 @@ import "./parameters" { applied, baseName, callable, signature, substitute, type
 import "./signatures" { Alternative, Call, declared }
 import "./symbols" { Decl, findDecl }
 
-// Only the standard sequence methods accept a second callback input.
+// Only the standard sequence methods accept a trailing position.
 // Leave all other function arguments and user methods invariant.
-export func positionInput?(receiver: text, argument: text): bool
+export func positionInput?(receiver: text, argument: text, method: text = ""): bool
   return callable(argument) && baseName(receiver) === "std:sequence::Sequence" &&
-    typeInputs(argument).length === 2
+    typeInputs(argument).length === (method === "scan" ? 3 : 2)
 end
 
 export func withPosition(pattern: text): text
   const parts = typeInputs(pattern)
+  const last = parts.length - 1
 
-  return signature([parts[0], "int"], parts[1])
+  return signature(parts[0..<last] + ["int"], parts[last])
 end
 
 export func positionCall(decls: Decl[], at: Token, method: Decl): Call
@@ -50,8 +51,9 @@ end
 
 export func positionTarget(mut decls: Decl[], at: Token, plain: int, callback: text): int
   const decl = decls[plain]
+  const last = decl.types.length - 1
 
-  if !positionInput?(decl.types[0], decl.types[1]) || callback === decl.types[1]
+  if !positionInput?(decl.types[0], decl.types[last], at.raw) || callback === decl.types[last]
     return plain
   end
 
@@ -61,7 +63,7 @@ export func positionTarget(mut decls: Decl[], at: Token, plain: int, callback: t
   const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
 
   if method < 0 || !decls[method].callable? || !decls[method].hidden ||
-    callback !== withPosition(decl.types[1])
+    callback !== withPosition(decl.types[last])
     complain(at, problem)
   end
 
@@ -69,8 +71,8 @@ export func positionTarget(mut decls: Decl[], at: Token, plain: int, callback: t
 
   const index = findDecl(decls, applied(base, args))
 
-  if index < 0 || decls[index].types !== [decl.types[0], callback] ||
-    decls[index].modes !== [false, false] || decls[index].asynchronous ||
+  if index < 0 || decls[index].types !== decl.types[0..<last] + [callback] ||
+    decls[index].modes !== decl.modes || decls[index].asynchronous ||
     baseName(decls[index].result) !== "std:sequence::Sequence" ||
     typeInputs(decls[index].result).first !== typeInputs(decl.result).first
     complain(at, problem)

@@ -1,0 +1,202 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func balance(total: int, entry: int): int
+  return total + entry
+end
+
+func positions(total: int, item: int, i: int): int
+  return total + item * i
+end
+
+func running<T, A>(items: T[], initial: A, combine: (A, T) => A): A[]
+  return items.scan(initial, combine)
+end
+
+func stop(total: int, entry: int): int
+  if entry === 0
+    throw "unexpected tail"
+  end
+
+  return total + entry
+end
+
+test "scan returns one value per item in encounter order" do
+  const entries = [4, -7, 8]
+  const empty: int[] = []
+  const expected = [14, 7, 15]
+
+  expect(entries.scan(10) { |sum, n| sum + n }).toEqual(expected)
+  expect(entries.scan(initial: 10, combine: balance)).toEqual(expected)
+  expect(running(entries, 10, balance)).toEqual(expected)
+  expect(empty.scan(4, stop)).toEqual([])
+  expect((5..3).scan(4, stop)).toEqual([])
+  expect((3..6).scan(0, positions)).toEqual([0, 4, 14, 32])
+  expect((3..6).scan(0) { |sum, n, i| sum + n * i }).toEqual([0, 4, 14, 32])
+  expect(entries.scan(0, { |sum, n, i| sum + i * n })).toEqual([0, -7, 9])
+
+  const named = ["x": 3, "z": 0, "a": 8]
+
+  const labels = named.scan("") do |prefix, n, key|
+    return prefix + key + text(n)
+  end
+
+  expect(labels).toEqual(["x3", "x3z0", "x3z0a8"])
+  expect([5: 2, -3: 7].scan(1) { |sum, n, k| sum + n * k }).toEqual([11, -10])
+end
+
+test "each retained accumulator survives later steps and edits" do
+  const labels = ["A", "B", "C"]
+  const saved: text[][] = labels.scan([]) { |list, label| list + [label] }
+  const inputs: int?[] = [4, nil, 7]
+  const sums: int?[] = inputs.scan(nil) { |sum, n| n === nil ? nil : (sum ?? 0) + (n ?? 0) }
+
+  let edited = saved
+
+  mut edited[1].push("D")
+
+  expect(saved).toEqual([["A"], ["A", "B"], ["A", "B", "C"]])
+  expect(edited[1]).toEqual(["A", "B", "D"])
+  expect(sums).toEqual([4, nil, 7])
+  expect([["A"], ["B"]].scan(["x"]) { |prior, row| row }).toEqual([["A"], ["B"]])
+end
+
+test "a lazy scan reads only the requested prefix and starts at the current position" do
+  const entries = [4, -7, 8, 0]
+  const values = entries.lazy.scan(10, stop)
+
+  expect(values.take(0)).toEqual([])
+  expect(values.take(3)).toEqual([14, 7, 15])
+  expect((3..6).lazy.scan(0, positions).toList()).toEqual([0, 4, 14, 32])
+  expect((3..6).lazy.scan(0) { |sum, n, i| sum + n * i }.take(3)).toEqual([0, 4, 14])
+  expect(entries.lazy.scan("") { |s, n| s + text(n) }.take(2)).toEqual(["4", "4-7"])
+end
+
+func recorded(prefix: text, n: int): text
+  if n === 3
+    throw prefix
+  end
+
+  return prefix + text(n)
+end
+
+func partial(entries: int[], initial: text, deferred: bool): text
+  try
+    if deferred
+      return entries.lazy.scan(initial, recorded).toList().join(",")
+    end
+
+    return entries.scan(initial, recorded).join(",")
+  catch error
+    return error.message
+  end
+end
+
+test "owned and borrowed results survive failure and reclamation" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do |i|
+    const start = "start" + text(i)
+    const expected = [start, start, start]
+
+    expect([1, 2, 3].scan(start) { |prior, n| prior }).toEqual(expected)
+    expect([1, 2, 3].lazy.scan(start) { |prior, n| prior }.toList()).toEqual(expected)
+    expect(partial([1, 2, 3, 4], start, false)).toEqual(start + "12")
+    expect(partial([1, 2, 3, 4], start, true)).toEqual(start + "12")
+    expect(partial([1, 2], start, false)).toEqual(start + "1," + start + "12")
+    expect(partial([], start, true)).toEqual("")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+type Count
+  index: int = 0
+
+  mut func next(): int?
+    if this.index === 3
+      return nil
+    end
+
+    this.index += 1
+
+    return this.index
+  end
+end
+
+test "cursor scans preserve positions and optional results" do
+  const input = Count()
+  const offset = 2
+  const start: int? = nil
+
+  const running = input.lazy.scan(start) do |previous, n, i|
+    if i === 1
+      return nil
+    end
+
+    return (previous ?? offset) + n
+  end
+
+  expect(input.scan(0, positions)).toEqual([0, 2, 8])
+  expect(input.scan("") { |str, n| str + text(n) }).toEqual(["1", "12", "123"])
+  expect(running.toList()).toEqual([3, nil, 5])
+  expect(running.compact.toList()).toEqual([3, 5])
+  expect(input.index).toEqual(0)
+end
+
+test "a known length needs only the result allocation" do
+  const input = (0..<256).map { |i| i }
+  const before = heapAllocs()
+  const totals = input.scan(0) { |total, n| total + n }
+  const after = heapAllocs()
+
+  expect(totals.length).toEqual(256)
+  expect(totals[255]).toEqual(32640)
+  expect(after - before).toEqual(1)
+
+  const high = 9223372036854775807
+
+  expect((high - 1..high).scan(0) { |n, item, i| n + i }).toEqual([0, 1])
+
+  try
+    printJSON((1..high).scan(high - 1, balance))
+    expect("overflow").toEqual("missing")
+  catch error
+    expect(error.code).toEqual("BLAST_OVERFLOW")
+  end
+end
+
+func append(previous: text, value: int, index: int): text
+  if value === 8
+    throw "skipped"
+  end
+
+  return previous + text(value) + "@" + text(index)
+end
+
+test "a failed lazy step consumes its item and preserves the last good value" do
+  let history = [7, 8, 9, 10].lazy.scan("#", append)
+
+  const first = mut history.next()
+
+  let message = ""
+
+  try
+    const second = mut history.next()
+
+    message = second?.value ?? "end"
+  catch error
+    message = error.message
+  end
+
+  const copy = history
+  const third = mut history.next()
+  const fourth = mut history.next()
+
+  expect(first?.value).toEqual("#7@0")
+  expect(message).toEqual("skipped")
+  expect(third?.value).toEqual("#7@09@2")
+  expect(fourth?.value).toEqual("#7@09@210@3")
+  expect(copy.toList()).toEqual(["#7@09@2", "#7@09@210@3"])
+end

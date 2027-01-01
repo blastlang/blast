@@ -82,7 +82,7 @@ for sanitizer in address thread; do
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
     tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
-    tests/compiler/reductions.blast tests/compiler/control.blast tests/compiler/catches.blast tests/compiler/search.blast \
+    tests/compiler/reductions.blast tests/compiler/scans.blast tests/compiler/control.blast tests/compiler/catches.blast tests/compiler/search.blast \
     tests/compiler/scalars.blast tests/compiler/products.blast tests/compiler/byte-arithmetic.blast \
     tests/compiler/loop-constants.blast tests/compiler/choices.blast tests/compiler/scalar-choices.blast \
     tests/compiler/fill.blast \

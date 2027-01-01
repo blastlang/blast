@@ -40,6 +40,40 @@ type Mapped<T, U, S: Source<T>>
   end
 end
 
+type Scanned<T, A, S: Source<T>>
+  source: S
+  total: A
+  combine: (A, T) => A
+
+  mut func next(): Step<A>?
+    if const item = mut this.source.next()
+      this.total = this.combine(this.total, item.value)
+
+      return Step(value: this.total)
+    end
+
+    return nil
+  end
+end
+
+type ScannedAt<T, A, S: Source<T>>
+  source: S
+  total: A
+  combine: (A, T, int) => A
+  position: int = -1
+
+  mut func next(): Step<A>?
+    if const item = mut this.source.next()
+      this.position += 1
+      this.total = this.combine(this.total, item.value, this.position)
+
+      return Step(value: this.total)
+    end
+
+    return nil
+  end
+end
+
 type Selected<T, S: Source<T>>
   source: S
   keep: (T) => bool
@@ -298,6 +332,10 @@ export type Sequence<T, S: Source<T>>
     return Sequence(source: Mapped(source: this.source, change))
   end
 
+  func scan<A>(initial: A, combine: (A, T) => A): Sequence<A, Scanned<T, A, S>>
+    return Sequence(source: Scanned(source: this.source, total: initial, combine))
+  end
+
   func select(keep: (T) => bool): Sequence<T, Selected<T, S>>
     return Sequence(source: Selected(source: this.source, keep))
   end
@@ -332,6 +370,10 @@ export type Sequence<T, S: Source<T>>
 
   private func mapAt<U>(change: (T, int) => U): Sequence<U, MappedAt<T, U, S>>
     return Sequence(source: MappedAt(source: this.source, change))
+  end
+
+  private func scanAt<A>(initial: A, combine: (A, T, int) => A): Sequence<A, ScannedAt<T, A, S>>
+    return Sequence(source: ScannedAt(source: this.source, total: initial, combine))
   end
 
   private func selectAt(keep: (T, int) => bool): Sequence<T, SelectedAt<T, S>>

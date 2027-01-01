@@ -41,6 +41,12 @@ reject BLAST_BATCH_SIZE batches empty 0
 check '0' chunks empty 1
 reject BLAST_CHUNK chunks empty 0
 reject BLAST_CHUNK lines empty -1
+printf '4\n-7\n8\n20\n10\n6\n3' > entries
+check '[]
+[14,7,15]
+20
+[0,6,12]
+null' scan entries
 printf '🚀\r\n\nlonger\rallowed\nabc\n12345' > limits
 check '[]
 ["🚀",""]

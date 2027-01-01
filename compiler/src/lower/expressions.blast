@@ -428,7 +428,7 @@ func sequenceInput(mut s: State, hint: text, pattern: text, direct: bool): text
     inputValue(mut s, false, hint, direct)
   end
 
-  if callable(s.result.kind) && typeInputs(s.result.kind).length === 3
+  if callable(s.result.kind) && typeInputs(s.result.kind).length === typeInputs(pattern).length + 1
     return withPosition(pattern)
   end
 
@@ -512,7 +512,8 @@ func callInputs(
   result: text = "void"
 )
   if requested(s.src)
-    if index >= 0 && types.length === 2 && positionInput?(receiver.kind, types[1])
+    if index >= 0 && types.length >= 2 &&
+      positionInput?(receiver.kind, types[types.length - 1], t.raw)
       const method = params === nil ? s.decls[index] : boundMethod(s.decls[index], receiver.kind)
 
       throw toJSON({call: positionCall(s.decls, t, method)})
@@ -622,7 +623,8 @@ func callInputs(
       advance(mut s.src.cursor)
     end
 
-    const positioned = i === 1 && !receiver.kind.empty? && positionInput?(receiver.kind, types[i])
+    const positioned = i === types.length - 1 && i > 0 && !receiver.kind.empty? &&
+      positionInput?(receiver.kind, types[i], t.raw)
 
     if params !== nil
       let context = expectedType(types[i], params, solved)
@@ -1064,8 +1066,8 @@ func functionInputs(
     index = findDecl(s.decls, applied(decl.key, solved))
   end
 
-  if values.length === 2 && baseName(receiver.kind) === "std:sequence::Sequence"
-    const selected = positionTarget(mut s.decls, t, index, values[1].kind)
+  if values.length >= 2 && baseName(receiver.kind) === "std:sequence::Sequence"
+    const selected = positionTarget(mut s.decls, t, index, values[values.length - 1].kind)
 
     index = selected
   end
@@ -3705,14 +3707,15 @@ func sortValues(mut s: State, at: Token, base: Value, computed: Value, descendin
 end
 
 func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
-  const example = ".reduce(0) { |total, n| total + n }"
-  const missing = "BLAST_QUERY Start reduce with a value, as in " + example + "."
+  const example = "." + at.raw + "(0) { |total, n| total + n }"
+  const missing = "BLAST_QUERY Start " + at.raw + " with a value, as in " + example + "."
 
   if peek(s.src.cursor) !== "("
     complain(at, missing)
   end
 
-  const expected = resultHint(s, hint)
+  const context = resultHint(s, hint)
+  const expected = at.raw === "scan" ? element(payload(context)) : context
   const names = ["initial", "combine"]
   const tokens = s.src.cursor.tokens
 
@@ -3738,7 +3741,7 @@ func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
     else if labelled
       complain(label, "BLAST_ARGUMENT Put positional arguments before named arguments.")
     else if i > 1
-      complain(label, "BLAST_ARGUMENT Too many arguments to reduce.")
+      complain(label, "BLAST_ARGUMENT Too many arguments to " + at.raw + ".")
     end
 
     reserveInput(mut values, i, label, names[i])
@@ -3769,7 +3772,7 @@ func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
       end
 
       if s.result.kind === "nil" || s.result.kind === "void"
-        complain(start, "BLAST_QUERY Give reduce a typed initial value.")
+        complain(start, "BLAST_QUERY Give " + at.raw + " a typed initial value.")
       end
     else if blockOpening(start.raw) && values[0].kind !== ""
       const seed = values[0].kind
@@ -3781,7 +3784,10 @@ func reductionInputs(mut s: State, at: Token, source: text, hint: text): Value[]
       expression(mut s, 1, "")
 
       if !callable(s.result.kind)
-        complain(at, "BLAST_QUERY Pass a function after the initial value or give reduce a block.")
+        complain(
+          at,
+          "BLAST_QUERY Pass a function after the initial value or give " + at.raw + " a block."
+        )
       end
     end
 
@@ -3819,7 +3825,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
   const initial = inputs[0]
   const fn = inputs[1]
 
-  let q = queryState("reduce", text(s.serial), base, at, method, shape)
+  let q = queryState(at.raw, text(s.serial), base, at, method, shape)
 
   s.serial += 1
   q.initial = initial
@@ -3828,7 +3834,10 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
     const statements = peek(s.src.cursor) === "do"
 
     if !statements && peek(s.src.cursor) !== "{"
-      complain(at, "BLAST_QUERY Give reduce a block or pass a function after the initial value.")
+      complain(
+        at,
+        "BLAST_QUERY Give " + at.raw + " a block or pass a function after the initial value."
+      )
     end
 
     const parameters = collectionInputs(mut s, shape, initial.kind, at)
@@ -3843,7 +3852,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
     end
   else
     if blockOpening(peek(s.src.cursor))
-      complain(at, "BLAST_QUERY Supply either a reduce function or a block.")
+      complain(at, "BLAST_QUERY Supply either a " + at.raw + " function or a block.")
     end
 
     const contract = typeInputs(fn.kind)
@@ -3851,7 +3860,8 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
     if contract.length !== 3 && contract.length !== 4
       complain(
         at,
-        "BLAST_FUNCTION A reduce function takes the accumulator, the item and optionally its index or key."
+        "BLAST_FUNCTION A " + at.raw +
+        " function takes the accumulator, the item and optionally its index or key."
       )
     end
 
@@ -3859,7 +3869,7 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
     requireType(at, initial.kind, contract[0])
     requireType(at, s.result.kind, contract[1])
     requireType(at, contract[contract.length - 1], initial.kind)
-    instruction(mut s, "load", [q.result])
+    instruction(mut s, "load", [q.accumulator])
 
     let args = [value(initial.kind, s.reg), s.result]
 
@@ -3884,7 +3894,7 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
 
   advance(mut s.src.cursor)
 
-  if at.raw === "reduce"
+  if at.raw === "reduce" || at.raw === "scan"
     reduction(mut s, at, base, hint, method, shape)
 
     return

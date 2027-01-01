@@ -150,7 +150,7 @@ For north with value 4 followed by west with value 7, the first result is the no
 - `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
 - [`take(n)`](#taking-and-dropping-items) reads up to `n` items. `drop(n)` skips that many and collects the rest. Both return lists.
 - `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
-- `select`, `map`, `flatMap`, `filterMap`, `groupBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
+- `select`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
 
 An explicit method or field on the receiver takes precedence. See the [cursor query tests](../tests/compiler/cursor-queries.blast) for typed callbacks, ownership and empty inputs.
 
@@ -180,6 +180,7 @@ printJSON(page)
 ```
 
 - `map`, `select`, `filterMap`, `flatMap` and `compact` process items on demand. `flatMap` finishes the current list before it asks for another.
+- [`scan`](#running-values) passes the last result to the next step. The lazy sequence keeps only the current result between steps.
 - `unique` and `uniqueBy` remember one key per distinct value seen. Their memory use grows with the number of keys.
 - `drop(n)` skips a prefix. `limit(n)` bounds the sequence without reading it. A negative count raises `BLAST_RANGE` immediately. `dropWhile` starts at the first item that fails its test. `takeWhile` reads and discards the first failing item, then stops.
 - `take(n)` returns up to `n` items as a list. `toList()` reads to the end. Loops, batches, searches and reductions work directly on a sequence. For an unbounded source, put a limit **before** a filter if you need to bound the number of input reads.
@@ -1410,6 +1411,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
 | `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
 | `items.reduce(start) { \|total, x\| nextValue }` | [Combine items in order](#reducing-a-collection). The result has the starting value's type. |
+| `items.scan(start) { \|total, x\| nextValue }` | Keep each [running value](#running-values) in order. |
 | `items.min`, `items.max` | Smallest or largest [ordered value](#ordered-values), or `nil`. A range can answer directly from its endpoints. |
 | `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest ordered key, or `nil` for an empty collection. |
 | `items.sort`, `items.sortBy { \|x\| x.price }` | Order by value or by a key. [Ties keep their input order](#stable-sorting). |
@@ -1545,6 +1547,27 @@ The first step combines `2` and `3` to get `23`. The next two steps give `230` a
 Use `.sum` for a sum. Use `.reduce` when the next step needs the previous result. The starting value can have a different type from the items. Every step must return its type. On empty input, the starting value is the result, and the block never runs. A thrown error stops the reduction.
 
 You can reuse a function as in `digits.reduce(2, appendDigit)` or name the arguments as in `digits.reduce(initial: 2, combine: appendDigit)`. Give an untyped `nil` or `[]` a type through a variable or a result annotation. The [reduction tests](../tests/compiler/reductions.blast) include nested collections and captured values.
+
+### Running values
+
+Use `scan` when you want the balance after each transaction. It takes the same inputs as `reduce`. The first result includes the first transaction. Empty input gives an empty list.
+
+```blast
+const changes = [4, -7, 8]
+const balances = changes.scan(10) { |balance, change| balance + change }
+
+printJSON(balances)
+```
+
+This prints `[14,7,15]`. Each step must return the starting value's type. A third block input receives the index, or the original key on a table. A table gives one result per entry in insertion order.
+
+```blast
+const totals = (1..1000000000).lazy.scan(0) { |sum, n| sum + n }
+
+printJSON(totals.take(4))
+```
+
+This prints `[1,3,6,10]` and reads four numbers. A lazy scan counts positions from zero. When you advance it with `mut totals.next()` on a `let` binding, a failed callback consumes its item and preserves the last successful value. The [scan tests](../tests/compiler/scans.blast) cover copied cursors, optional values and callbacks that throw.
 
 ### Counting occurrences
 

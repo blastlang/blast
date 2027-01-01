@@ -24,6 +24,7 @@ export type Query
   input: text
   method: int
   initial: Value? = nil
+  accumulator: text = ""
   result: text = ""
   size: text = ""
   score: text = ""
@@ -82,6 +83,14 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   slot(mut s)
 
   q.result = s.reg
+
+  if q.name === "scan"
+    slot(mut s)
+
+    q.accumulator = s.reg
+  else if q.initial !== nil
+    q.accumulator = q.result
+  end
 
   if q.name === "unique" && range
     // Every integer in a range already has a distinct value.
@@ -542,18 +551,28 @@ end
 func initialize(mut s: State, q: Query, kind: text)
   if const initial = q.initial
     keep(mut s, initial)
-    store(mut s, q.result, initial.code)
-  else if q.name === "take"
+    store(mut s, q.accumulator, initial.code)
+
+    if q.name !== "scan"
+      return
+    end
+
+    if managed(initial.kind)
+      watchSlot(mut s, q.accumulator)
+    end
+  end
+
+  if q.name === "take"
     op(mut s, "ult", [q.size, "8"])
     op(mut s, "select", [s.reg, q.size, "8"])
     invoke(mut s, "bl_map_range", [managed(q.input) ? "1" : "0", "0", s.reg, "0"])
     store(mut s, q.result, s.reg)
-  else if q.name === "map" && q.source.kind === "Range"
+  else if (q.name === "map" || q.name === "scan") && q.source.kind === "Range"
     const layout = managed(element(kind)) ? "1" : "0"
 
     invoke(mut s, "bl_map_range", [layout, q.walk.first, q.walk.stop, q.walk.inclusive])
     store(mut s, q.result, s.reg)
-  else if (q.name === "map" || q.name === "mapValues") && q.size !== ""
+  else if (q.name === "map" || q.name === "mapValues" || q.name === "scan") && q.size !== ""
     invoke(mut s, "bl_new", [managed(element(kind)) ? "1" : "0", q.size])
     store(mut s, q.result, s.reg)
   else if q.seen === q.result && q.name === "unique"
@@ -576,6 +595,29 @@ func initialize(mut s: State, q: Query, kind: text)
   end
 end
 
+func emitMappedItem(mut s: State, q: Query, item: Value)
+  keep(mut s, item)
+
+  if q.name === "take"
+    op(mut s, "load", [q.result])
+    invoke(mut s, "bl_len", [s.reg])
+    invoke(mut s, "bl_map_reserve", [q.result, s.reg, q.size, "0"])
+    appendReserved(mut s, s.reg, item.code)
+  else if q.method >= 0
+    invoke(mut s, "bl_reserve", [q.result, "1"])
+    appendReserved(mut s, s.reg, item.code)
+  else if q.size === ""
+    // A range might fail on an early item before its full count fits.
+    invoke(mut s, "bl_map_reserve", [q.result, q.walk.current, q.walk.stop, q.walk.inclusive])
+    appendReserved(mut s, s.reg, item.code)
+  else
+    // Known lengths need one allocation. Managed slots start at zero,
+    // so unwinding a partial map drops only the completed elements.
+    op(mut s, "load", [q.result])
+    effect(mut s, "bl_put", [s.reg, q.current, item.code])
+  end
+end
+
 export func closeQuery(mut s: State, q: Query)
   const item = s.result
 
@@ -592,10 +634,20 @@ export func closeQuery(mut s: State, q: Query)
     keep(mut s, item)
 
     if managed(kind)
-      releaseAt(mut s, q.result)
+      releaseAt(mut s, q.accumulator)
     end
 
-    store(mut s, q.result, item.code)
+    store(mut s, q.accumulator, item.code)
+
+    if q.name === "scan"
+      checkContainer(q.at, kind)
+
+      kind += "[]"
+
+      // The accumulator already owns the step. The list needs its
+      // own reference even if the block produced a temporary.
+      emitMappedItem(mut s, q, value(item.kind, item.code))
+    end
   else if q.score !== ""
     kind = maybe(q.input)
 
@@ -638,26 +690,7 @@ export func closeQuery(mut s: State, q: Query)
 
     kind = q.name === "mapValues" ? tableType(item.kind, keys) : item.kind + "[]"
 
-    keep(mut s, item)
-
-    if q.name === "take"
-      op(mut s, "load", [q.result])
-      invoke(mut s, "bl_len", [s.reg])
-      invoke(mut s, "bl_map_reserve", [q.result, s.reg, q.size, "0"])
-      appendReserved(mut s, s.reg, item.code)
-    else if q.method >= 0
-      invoke(mut s, "bl_reserve", [q.result, "1"])
-      appendReserved(mut s, s.reg, item.code)
-    else if q.size === ""
-      // A range might fail on an early item before its full count fits.
-      invoke(mut s, "bl_map_reserve", [q.result, q.walk.current, q.walk.stop, q.walk.inclusive])
-      appendReserved(mut s, s.reg, item.code)
-    else
-      // Known lengths need one allocation. Managed slots start at zero,
-      // so unwinding a partial map drops only the completed elements.
-      op(mut s, "load", [q.result])
-      effect(mut s, "bl_put", [s.reg, q.current, item.code])
-    end
+    emitMappedItem(mut s, q, item)
   else
     requireType(q.at, item.kind, "bool")
 
@@ -738,6 +771,11 @@ export func closeQuery(mut s: State, q: Query)
     finishBest(mut s, q, item.kind)
   else
     forget(mut s, q.result)
+  end
+
+  if q.name === "scan" && managed(item.kind)
+    forget(mut s, q.accumulator)
+    releaseAt(mut s, q.accumulator)
   end
 
   if q.name === "mapValues"
