@@ -8,8 +8,8 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_NO_CACHE=1 BLAST_MEMORY_AUDIT=1 BLAST_DIAGNOSTICS=text
 case "${1:-}" in
-  ''|--lldb) ;;
-  *) printf '%s\n' 'Use check-debug.sh [--lldb].' >&2; exit 2 ;;
+  ''|--lldb|--gdb) ;;
+  *) printf '%s\n' 'Use check-debug.sh [--lldb|--gdb].' >&2; exit 2 ;;
 esac
 
 folder="$work/steps 🚀"
@@ -97,13 +97,98 @@ else
   test "$(cat "$work/bad.dSYM/marker")" = preserve
 fi
 
-printf '%s\n' 'Debug line tables and normal success and failure paths passed.'
-if [ "${1:-}" != --lldb ]; then exit 0; fi
-if ! command -v lldb >/dev/null; then
-  printf '%s\n' 'LLDB is required for the debugger session.' >&2
+cat > "$folder/values.blast" <<'BLAST'
+func weigh(count: int, ratio: float, active: bool, mut amount: int): int
+  const extra = count + 7
+
+  amount += extra
+
+  if active && ratio > 1.0f
+    return amount * 3
+  end
+
+  return count
+end
+
+let total = 9
+
+print(weigh(-3, 1.25f, true, mut total))
+print(total)
+print(weigh(4294967297, -2.5f, false, mut total))
+print(total)
+BLAST
+
+./blast build --debug "$folder/values.blast" -o "$work/values" > /dev/null
+./blast build "$folder/values.blast" -o "$work/plain" > /dev/null
+for exe in values plain; do
+  "$work/$exe" > "$work/output"
+  printf '%s\n' 39 13 4294967297 4294967317 | cmp - "$work/output"
+done
+
+if [ "$os" = linux ]; then
+  readelf --debug-dump=info "$work/values" > "$work/types"
+  readelf --debug-dump=loc "$work/values" > "$work/locations"
+else
+  dwarfdump --verify "$work/values.dSYM" > "$work/verified"
+  dwarfdump --debug-info "$work/values.dSYM" > "$work/types"
+  dwarfdump --debug-loc "$work/values.dSYM" > "$work/locations"
+fi
+grep -Fq 'DW_TAG_formal_parameter' "$work/types"
+grep -Fq 'DW_ATE_boolean' "$work/types" || grep -Fq '(boolean)' "$work/types"
+grep -Fq 'DW_OP_deref' "$work/locations"
+case "$blast_host" in
+  *arm64|*aarch64) grep -Fq 'DW_OP_breg29' "$work/locations" ;;
+  *x86_64) grep -Fq 'DW_OP_breg6' "$work/locations" ;;
+  *) exit 1 ;;
+esac
+
+printf '%s\n' 'Debug line tables, arguments and normal success and failure paths passed.'
+if [ -z "${1:-}" ]; then exit 0; fi
+
+if ! command -v "${1#--}" > /dev/null; then
+  printf '%s\n' "Install ${1#--} to run this debugger session." >&2
   exit 2
 fi
+
 ulimit -c 0
+if [ "$1" = --gdb ]; then
+  gdb -nx -batch -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+    -ex 'break values.blast:2' -ex 'break values.blast:6' -ex run -ex 'info args' \
+    -ex continue -ex 'info args' -ex continue -ex 'info args' \
+    -ex continue -ex 'info args' -ex continue "$work/values" > "$work/args" 2>&1
+  grep -Fq 'exited normally' "$work/args"
+else
+  lldb --no-lldbinit -b -o 'breakpoint set -f values.blast -l 2' \
+    -o 'breakpoint set -f values.blast -l 6' -o run -o 'frame variable' \
+    -o continue -o 'frame variable' -o continue -o 'frame variable' \
+    -o continue -o 'frame variable' -o continue "$work/values" > "$work/args" 2>&1
+  grep -Fq 'exited with status = 0 ' "$work/args"
+fi
+
+# Compare the debugger's actual values at each stop. The mutable argument
+# follows the caller's slot through both updates, including a 64-bit value.
+sed -E 's/^\([^)]*\) //' "$work/args" | grep -E '^(count|ratio|active|amount) = ' > "$work/read"
+cat <<'EXPECTED' | cmp - "$work/read"
+count = -3
+ratio = 1.25
+active = true
+amount = 9
+count = -3
+ratio = 1.25
+active = true
+amount = 13
+count = 4294967297
+ratio = -2.5
+active = false
+amount = 13
+count = 4294967297
+ratio = -2.5
+active = false
+amount = 4294967317
+EXPECTED
+printf '%s\n' 'The debugger followed both updates and preserved all scalar arguments.'
+if [ "$1" = --gdb ]; then exit 0; fi
+
 session() {
   binary=$1
   shift
@@ -112,11 +197,11 @@ session() {
     exit 1
   }
   awk '
-    /frame #0: .*tile at frame.blast:2/ && n == 0 { n++ }
-    /frame #0: .*tile at frame.blast:3/ && n == 1 { n++ }
-    /frame #0: .*tile at frame.blast:5/ && n == 2 { n++ }
-    /frame #[1-9][0-9]*: .*tile at frame.blast:5/ && n == 3 { n++ }
-    /frame #[1-9][0-9]*: .*render at frame.blast:9/ && n == 4 { n++ }
+    /frame #0: .*tile\(width=0\) at frame.blast:2/ && n == 0 { n++ }
+    /frame #0: .*tile\(width=0\) at frame.blast:3/ && n == 1 { n++ }
+    /frame #0: .*tile\(width=0\) at frame.blast:5/ && n == 2 { n++ }
+    /frame #[1-9][0-9]*: .*tile\(width=0\) at frame.blast:5/ && n == 3 { n++ }
+    /frame #[1-9][0-9]*: .*render\(width=0\) at frame.blast:9/ && n == 4 { n++ }
     /frame #[1-9][0-9]*: .*<script> at main.blast:5/ && n == 5 { n++ }
     END { exit n != 6 }
   ' "$work/log" || { cat "$work/log" >&2; exit 1; }

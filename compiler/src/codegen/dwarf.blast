@@ -1,10 +1,11 @@
-// DWARF 4, sections 2.17, 6.2 and 7.5. Each routine owns a separate
+// DWARF 4, sections 2.6, 2.17, 6.2 and 7.5. Each routine owns a separate
 // sequence so linker placement never has to preserve distances between them.
 import "std:bits" { bitAnd }
 import "std:math" { quotient }
 
+import "../ir/program" { DebugBinding }
 import "./encoding" { appendBytes, chars, half, patchWord, wide, word }
-import "./image" { Image, Reference, Sequence }
+import "./image" { Image, Location, Reference, Sequence }
 
 export type DebugSection
   name: text
@@ -47,12 +48,12 @@ func address(mut section: DebugSection, fn: Sequence, darwin: bool)
   wide(mut section.data, darwin ? fn.start : 0)
 end
 
-func sectionOffset(mut info: DebugSection, target: text, darwin: bool)
+func sectionOffset(mut info: DebugSection, target: text, darwin: bool, addend: int = 0)
   if !darwin
-    mut info.refs.push(Reference(name: target, kind: "section", offset: info.data.length))
+    mut info.refs.push(Reference(name: target, kind: "section", offset: info.data.length, addend))
   end
 
-  word(mut info.data, 0)
+  word(mut info.data, darwin ? addend : 0)
 end
 
 func abbreviations(): DebugSection
@@ -63,10 +64,20 @@ func abbreviations(): DebugSection
     0x25, 8, 0x03, 8, 0x10, 0x17, 0x11, 1, 0x12, 6, 0, 0
   ]
 
-  // Subprogram without children. Name, declaration file and line, PC range.
+  // Subprogram with children. Name, declaration file and line, PC range.
   appendBytes(mut data, [
-    2, 0x2e, 0,
-    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 1, 0x12, 6, 0, 0, 0
+    2, 0x2e, 1,
+    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x11, 1, 0x12, 6, 0, 0
+  ])
+
+  // Base type. Name, encoding and storage size in bytes.
+  appendBytes(mut data, [3, 0x24, 0, 0x03, 8, 0x3e, 0x0b, 0x0b, 0x0b, 0, 0])
+
+  // Formal parameter. The type is a unit-relative reference and the
+  // location is an offset into the location list section.
+  appendBytes(mut data, [
+    4, 0x05, 0,
+    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x02, 0x17, 0, 0, 0
   ])
 
   return DebugSection(name: "debug_abbrev", data, refs: [])
@@ -122,6 +133,50 @@ func program(mut lines: DebugSection, fn: Sequence, file: int, darwin: bool)
   appendBytes(mut lines.data, [0, 1, 1])
 end
 
+func scalarTypes(mut info: DebugSection, functions: Sequence[]): int[by text]
+  let types: int[by text] = []
+
+  for fn of functions
+    for location of fn.locations
+      const kind = location.binding.kind
+
+      if !types.has?(kind)
+        mut types.setAt(kind, info.data.length)
+        mut info.data.push(3)
+        terminated(mut info.data, kind)
+
+        // Every supported target is little endian. A Boolean occupies a
+        // word but its canonical 0 or 1 lives entirely in the first byte.
+        mut info.data.push(kind === "int" ? 5 : kind === "float" ? 4 : 2)
+        mut info.data.push(kind === "bool" ? 1 : 8)
+      end
+    end
+  end
+
+  return types
+end
+
+func describe(mut loc: DebugSection, value: Location, base: int, arm: bool)
+  // DW_OP_breg29 on AArch64 and DW_OP_breg6 on x86-64. These are the
+  // architectural frame pointers, independent of outgoing arguments.
+  let expression = [arm ? 0x8d : 0x76]
+
+  leb(mut expression, value.displacement, true)
+
+  if value.binding.indirect
+    mut expression.push(0x06)
+  end
+
+  // DWARF 4 location lists use offsets from the compile unit's low PC.
+  // Exclude the prologue before the stores and the shared epilogue.
+  wide(mut loc.data, base + value.first)
+  wide(mut loc.data, base + value.stop)
+  half(mut loc.data, expression.length)
+  appendBytes(mut loc.data, expression)
+  wide(mut loc.data, 0)
+  wide(mut loc.data, 0)
+end
+
 export func dwarf(image: Image): DebugSection[]
   const functions = image.sequences
 
@@ -132,6 +187,7 @@ export func dwarf(image: Image): DebugSection[]
   let files: int[by text] = []
   let lines = DebugSection(name: "debug_line", data: [], refs: [])
   let info = DebugSection(name: "debug_info", data: [], refs: [])
+  let loc = DebugSection(name: "debug_loc", data: [], refs: [])
 
   word(mut lines.data, 0)
   half(mut lines.data, 4)
@@ -165,6 +221,8 @@ export func dwarf(image: Image): DebugSection[]
   address(mut info, first, image.target.darwin)
   word(mut info.data, last.start + last.size - first.start)
 
+  const types = scalarTypes(mut info, functions)
+
   for fn of functions
     const file = files[fn.source]
 
@@ -174,6 +232,20 @@ export func dwarf(image: Image): DebugSection[]
     leb(mut info.data, fn.declaration, false)
     address(mut info, fn, image.target.darwin)
     word(mut info.data, fn.size)
+
+    for value of fn.locations
+      const binding = value.binding
+
+      mut info.data.push(4)
+      terminated(mut info.data, binding.name)
+      leb(mut info.data, file, false)
+      leb(mut info.data, binding.line, false)
+      word(mut info.data, types[binding.kind])
+      sectionOffset(mut info, loc.name, image.target.darwin, loc.data.length)
+      describe(mut loc, value, fn.start - first.start, image.target.arm)
+    end
+
+    mut info.data.push(0)
     program(mut lines, fn, file, image.target.darwin)
   end
 
@@ -181,7 +253,11 @@ export func dwarf(image: Image): DebugSection[]
   patchWord(mut info.data, 0, info.data.length - 4)
   patchWord(mut lines.data, 0, lines.data.length - 4)
 
-  return [abbreviations(), info, lines]
+  if loc.data.empty?
+    return [abbreviations(), info, lines]
+  end
+
+  return [abbreviations(), info, lines, loc]
 end
 
 test "line advances distinguish unsigned offsets and signed changes" do
@@ -200,4 +276,26 @@ test "line advances distinguish unsigned offsets and signed changes" do
   end
 
   expect(bytes).toEqual([0, 63, 192, 0, 64, 191, 127, 155, 241, 89])
+end
+
+test "locations separate the two frame pointers and follow mutable arguments" do
+  const binding = DebugBinding(name: "amount", kind: "int", line: 2, indirect: true)
+  const at = Location(binding, displacement: -65, first: 16, stop: 72)
+
+  let loc = DebugSection(name: "debug_loc", data: [], refs: [])
+
+  describe(mut loc, at, 128, true)
+
+  expect(loc.data.length).toEqual(38)
+  expect(loc.data[0..<8]).toEqual([144, 0, 0, 0, 0, 0, 0, 0])
+  expect(loc.data[8..<16]).toEqual([200, 0, 0, 0, 0, 0, 0, 0])
+  expect(loc.data[16..<22]).toEqual([4, 0, 0x8d, 0xbf, 0x7f, 6])
+  expect(loc.data[22..<38].sum).toEqual(0)
+
+  loc.data = []
+
+  describe(mut loc, at.with(binding: binding.with(indirect: false), displacement: -8), 0, false)
+
+  expect(loc.data.length).toEqual(36)
+  expect(loc.data[16..<20]).toEqual([2, 0, 0x76, 0x78])
 end

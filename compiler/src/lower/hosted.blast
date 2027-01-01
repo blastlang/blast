@@ -15,7 +15,7 @@ import "../ir/enums" { emitCases }
 import "../ir/constants" { emitConstant }
 import "../ir/flow" { reachableEnds }
 import "../ir/platform" { borrowsFrame?, rawEntry? }
-import "../ir/program" { Data, Unit, emptyUnit, routine, merge }
+import "../ir/program" { Data, DebugBinding, Unit, emptyUnit, routine, merge }
 import "../project/manifest" { child }
 import "../project/modules" { Source }
 import "../project/standard" { standardFile, testSource? }
@@ -78,6 +78,27 @@ func mutation(mut s: State, idx: int)
   mark(mut s, "normal")
 end
 
+func parameterLocation(mut s: State, decl: Decl, i: int, arg: text)
+  const kind = decl.types[i]
+
+  if (kind !== "int" && kind !== "float" && kind !== "bool") || decl.names[i] === "_"
+    return
+  end
+
+  // A mutable parameter is an address in the caller. Keep that address
+  // available through later calls so the debugger always reads its owner.
+  const indirect = decl.modes[i]
+
+  if indirect
+    slot(mut s)
+    store(mut s, s.reg, arg)
+  end
+
+  s.body.slots[s.body.slots.length - 1].binding = DebugBinding(
+    name: decl.names[i], kind, line: decl.sites[i].line, indirect
+  )
+end
+
 func functionBody(mut s: State, idx: int)
   const decl = s.decls[idx]
   const params = decl.params
@@ -110,6 +131,10 @@ func functionBody(mut s: State, idx: int)
       slot(mut s)
       bind(mut s, decl.sites[i], decl.names[i], decl.types[i], false, false, s.reg)
       store(mut s, s.reg, arg)
+    end
+
+    if s.options.debugRoot !== ""
+      parameterLocation(mut s, decl, i, arg)
     end
   end
 

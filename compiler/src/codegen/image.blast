@@ -3,7 +3,7 @@ import "std:io" { fail }
 import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes, startsWith }
 
-import "../ir/program" { Data, Routine }
+import "../ir/program" { Data, DebugBinding, Routine }
 import "./allocation" { Frame, allocate }
 import "./windows" { Window }
 import "./encoding" { chars, pad, patchWord, wide, word }
@@ -26,6 +26,7 @@ export type Reference
   name: text
   kind: text
   offset: int
+  addend: int = 0
 end
 
 type Branch
@@ -40,6 +41,13 @@ export type Row
   line: int
 end
 
+export type Location
+  binding: DebugBinding
+  displacement: int
+  first: int
+  stop: int
+end
+
 export type Sequence
   symbol: text
   name: text
@@ -48,6 +56,7 @@ export type Sequence
   start: int
   size: int
   rows: Row[]
+  locations: Location[]
 end
 
 export type Image
@@ -160,6 +169,32 @@ export func reference(mut m: Machine, kind: text, name: text)
   mut m.image.calls.push(Reference(name: name, kind: kind, offset: m.image.code.length))
 end
 
+func locations(m: Machine, fn: Routine): Location[]
+  const first = m.rows[0].offset
+  const stop = m.labels.getOr("__return", m.image.code.length) - m.start
+
+  let values: Location[] = []
+
+  // An empty routine can have just a synthetic row at its entry.
+  if first === 0 || first >= stop
+    return values
+  end
+
+  // Both native prologues set the frame pointer before reserving storage.
+  // Frame slots use offsets from the stack pointer after that reservation.
+  for slot of fn.slots
+    if const binding = slot.binding
+      if m.frame.slots.has?(slot.name)
+        const displacement = m.frame.slots[slot.name] - m.frame.size
+
+        mut values.push(Location(binding, displacement, first, stop))
+      end
+    end
+  end
+
+  return values
+end
+
 export func finish(mut m: Machine, fn: Routine)
   if m.rows.empty? && fn.source !== "" && fn.declaration > 0
     mut m.rows.push(Row(offset: 0, line: fn.declaration))
@@ -169,7 +204,7 @@ export func finish(mut m: Machine, fn: Routine)
     mut m.image.sequences.push(Sequence(
       symbol: m.name, name: fn.display.empty? ? m.name : fn.display, source: fn.source,
       declaration: fn.declaration > 0 ? fn.declaration : m.rows[0].line,
-      start: m.start, size: m.image.code.length - m.start, rows: m.rows
+      start: m.start, size: m.image.code.length - m.start, rows: m.rows, locations: locations(m, fn)
     ))
   end
 
