@@ -79,18 +79,91 @@ export func encodeValue(mut s: State, at: Token, kind: text)
   finishJSON(mut s, buffer, kind)
 end
 
+// A leading spread may contribute no items. Until the first explicit
+// item, compare the current length with the position after the opening
+// bracket. Once an item is certain, the remaining commas are unconditional.
+export type Entries
+  started: bool = false
+  opening: text = ""
+end
+
+func separate(mut s: State, buffer: text, entries: Entries)
+  if entries.started
+    jsonText(mut s, buffer, ",")
+  else if entries.opening !== ""
+    const tag = text(s.serial)
+
+    op(mut s, "load", [buffer])
+    invoke(mut s, "bl_len", [s.reg])
+    op(mut s, "eq", [s.reg, entries.opening])
+    branchTo(mut s, s.reg, "entry" + tag, "separator" + tag)
+    mark(mut s, "separator" + tag)
+    jsonText(mut s, buffer, ",")
+    jump(mut s, "entry" + tag)
+    mark(mut s, "entry" + tag)
+  end
+end
+
+export func jsonEntry(mut s: State, buffer: text, mut entries: Entries)
+  separate(mut s, buffer, entries)
+
+  entries.started = true
+end
+
+export func jsonSpread(mut s: State, at: Token, buffer: text, mut entries: Entries, input: Value)
+  if !entries.started && entries.opening === ""
+    op(mut s, "load", [buffer])
+    invoke(mut s, "bl_len", [s.reg])
+
+    entries.opening = s.reg
+  end
+
+  invoke(mut s, "bl_len", [input.code])
+
+  const count = s.reg
+
+  slot(mut s)
+
+  const index = s.reg
+
+  store(mut s, index, "0")
+  jump(mut s, "spread" + index)
+  mark(mut s, "spread" + index)
+  op(mut s, "load", [index])
+
+  const i = s.reg
+
+  op(mut s, "eq", [i, count])
+  branchTo(mut s, s.reg, "end" + index, "item" + index)
+  mark(mut s, "item" + index)
+  separate(mut s, buffer, entries)
+  invoke(mut s, "bl_get", [input.code, i])
+  encode(mut s, at, buffer, value(element(input.kind), s.reg))
+  op(mut s, "add", [i, "1"])
+  store(mut s, index, s.reg)
+  jump(mut s, "spread" + index)
+  mark(mut s, "end" + index)
+end
+
 // Array elements have already been evaluated once, in source order.
-export func mixedArray(mut s: State, at: Token, items: Value[])
+export func mixedArray(mut s: State, at: Token, items: Value[], spreads: int[])
   const buffer = beginJSON(mut s)
 
   jsonText(mut s, buffer, "[")
 
+  let entries = Entries()
+  let next = 0
+
   for i in items
-    if i > 0
-      jsonText(mut s, buffer, ",")
+    if next < spreads.length && i === spreads[next]
+      jsonSpread(mut s, at, buffer, mut entries, items[i])
+
+      next += 1
+    else
+      jsonEntry(mut s, buffer, mut entries)
+      encode(mut s, at, buffer, items[i])
     end
 
-    encode(mut s, at, buffer, items[i])
     drop(mut s, items[i])
   end
 

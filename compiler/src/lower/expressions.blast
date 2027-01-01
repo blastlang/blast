@@ -1,7 +1,14 @@
 import "std:text" { startsWith, endsWith }
 
 import "../check/cli" { optionSchema }
-import "../check/collections" { checkContainer, concatenate?, element, keyType, tableType }
+import "../check/collections" {
+  checkContainer,
+  concatenate?,
+  element,
+  keyType,
+  spreadItem,
+  tableType
+}
 import "../check/constraints" { numberParameter, opaque, validKey }
 import "../check/inference" {
   blockHint,
@@ -135,7 +142,9 @@ import "../ir/builder" {
   recordLayout,
   includeReaders
 }
-import "../ir/json" { beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText }
+import "../ir/json" {
+  beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText, Entries, jsonEntry, jsonSpread
+}
 import "../ir/decoding" { decode }
 import "../ir/optional" {
   bindPayload,
@@ -150,6 +159,7 @@ import "../ir/optional" {
 }
 import "../ir/queries" { queryState, openQuery, closeQuery }
 import "../ir/ranges" { Walk, literalBounds, rangeBounds, searchRange, rangeItem, rangeProperty }
+import "../ir/lists" { spreadList }
 import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
@@ -175,6 +185,7 @@ import "../syntax/cursor" {
   signedArm,
   precedence,
   separateValue,
+  spreadSource,
   endsStatement,
   startsMatch
 }
@@ -1853,14 +1864,32 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
   jsonText(mut s, buffer, at.raw)
 
   let fields: text[] = []
-  let first = true
+  let entries = Entries()
 
   while peek(s.src.cursor) !== close
-    if !first
-      jsonText(mut s, buffer, ",")
+    if !object && peek(s.src.cursor) === "..."
+      if const spread = spreadSource(mut s.src.cursor)
+        expression(mut s, 1, "")
+        spreadItem(spread, s.result.kind)
+
+        const input = s.result
+
+        if checked
+          requireData(s.decls, input.kind, spread)
+        end
+
+        jsonSpread(mut s, spread, buffer, mut entries, input)
+        drop(mut s, input)
+      end
+
+      if peek(s.src.cursor) !== close
+        need(mut s.src.cursor, ",")
+      end
+
+      continue
     end
 
-    first = false
+    jsonEntry(mut s, buffer, mut entries)
 
     if object
       const field = token(s.src.cursor)
@@ -2558,10 +2587,49 @@ func collection(mut s: State, hint: text, data: text)
   let key = keyType(payload(hint))
   let table = ""
   let items: Value[] = []
+  let spreads: int[] = []
+  let sawSpread = false
   let mixed = false
 
   while peek(s.src.cursor) !== "]"
     const start = token(s.src.cursor)
+
+    if start.raw === "..."
+      if key !== ""
+        complain(start, "BLAST_TYPE Use ...items in a list. A table needs key and value pairs.")
+      end
+
+      sawSpread = true
+
+      if const input = spreadSource(mut s.src.cursor)
+        expression(mut s, 1, infer || kind === "" ? "" : kind + "[]")
+
+        const actual = spreadItem(input, s.result.kind)
+
+        if kind === ""
+          kind = actual
+        else if infer && actual !== kind
+          if !mixed
+            requireData(s.decls, kind, t)
+          end
+
+          requireData(s.decls, actual, input)
+
+          mixed = true
+        else
+          requireType(input, s.result.kind, kind + "[]")
+        end
+
+        mut spreads.push(items.length)
+        mut items.push(s.result)
+      end
+
+      if peek(s.src.cursor) !== "]"
+        need(mut s.src.cursor, ",")
+      end
+
+      continue
+    end
 
     let context = key === "" ? kind : key
 
@@ -2572,7 +2640,7 @@ func collection(mut s: State, hint: text, data: text)
     expression(mut s, 1, context, key === "" ? child : "")
 
     if key === "" && peek(s.src.cursor) === ":"
-      if kind !== ""
+      if kind !== "" || sawSpread
         complain(
           start,
           "BLAST_TYPE A list cannot contain keyed entries. Use a table for key and value pairs."
@@ -2646,8 +2714,14 @@ func collection(mut s: State, hint: text, data: text)
 
   advance(mut s.src.cursor)
 
+  if kind === ""
+    emptyCollection(mut s, t, hint === "" ? data : hint)
+
+    return
+  end
+
   if mixed
-    mixedArray(mut s, t, items)
+    mixedArray(mut s, t, items, spreads)
 
     return
   end
@@ -2658,6 +2732,12 @@ func collection(mut s: State, hint: text, data: text)
     forget(mut s, table)
     instruction(mut s, "load", [table])
     take(mut s, tableType(kind, key), s.reg)
+
+    return
+  end
+
+  if !spreads.empty?
+    spreadList(mut s, t, kind, items, spreads)
 
     return
   end

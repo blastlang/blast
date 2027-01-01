@@ -1,11 +1,11 @@
 import "../project/modules" { Binding, Source, qualify }
 import "../syntax/cursor" {
   Cursor, advance, endsStatement, fileDeclaration, need, peek, precedence,
-  separateValue, startsInterface, startsTestHelper, token
+  separateValue, spreadSource, startsInterface, startsTestHelper, token
 }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded, scan }
-import "./collections" { checkContainer, element }
+import "./collections" { checkContainer, element, spreadItem }
 import "./constant_values" { Literal, calculate }
 import "./numbers" {
   Fraction, literalFloat, literalRatio, numericKind, product, scale, unitScale
@@ -18,6 +18,7 @@ export type Earlier
   kind: text
   number: int
   denominator: int
+  items: int[] = []
 end
 
 // In the ambiguous group before a test, + can also concatenate data at
@@ -128,7 +129,7 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
         if rhs
           // A call or subscript belongs to the executable script.
           literal = literal &&
-            (["[", "(", ",", "="].contains?(previous.raw) || precedence(previous.raw) >= 5)
+            (["[", "(", ",", "=", "..."].contains?(previous.raw) || precedence(previous.raw) >= 5)
         end
 
         depth += 1
@@ -144,7 +145,7 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
         else if at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
-            at.kind !== "string" && at.raw !== "," && precedence(at.raw) < 5)
+            at.kind !== "string" && at.raw !== "," && at.raw !== "..." && precedence(at.raw) < 5)
           literal = false
         end
       end
@@ -241,7 +242,7 @@ func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
     end
 
     return Literal(
-      kind: prior.kind, items: [], reference: prior.index,
+      kind: prior.kind, items: prior.items, reference: prior.index,
       number: prior.number, denominator: prior.denominator
     )
   end
@@ -271,19 +272,44 @@ func list(
 
   while peek(src.cursor) !== "]"
     const start = token(src.cursor)
-    const entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
 
-    if entry.kind === "nil"
-      complain(start, "BLAST_OPTIONAL Give the collection a type such as int?[].")
+    if start.raw === "..."
+      if const input = spreadSource(mut src.cursor)
+        const context = kind === "" ? "" : kind + "[]"
+        const entry = calculation(mut src, known, mut parts, context, depth + 1, 5)
+
+        kind = spreadItem(input, entry.kind)
+
+        // A chain of doubled constants can grow exponentially. Bound the
+        // materialized entries before allocating any projected references.
+        if items.length + entry.items.length > 65_536
+          complain(
+            start,
+            "BLAST_LAYOUT A constant spread exceeds 65536 items. Build this list in a function."
+          )
+        end
+
+        for child of entry.items
+          if entry.reference < 0
+            mut items.push(child)
+          else
+            mut items.push(parts.length)
+            mut parts.push(Literal(kind, items: [], reference: entry.reference, part: child))
+          end
+        end
+      end
+    else
+      const entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
+
+      if entry.kind === "nil"
+        complain(start, "BLAST_OPTIONAL Give the collection a type such as int?[].")
+      end
+
+      kind = entry.kind
+
+      mut items.push(parts.length)
+      mut parts.push(entry)
     end
-
-    mut parts.push(entry)
-
-    const index = parts.length - 1
-
-    kind = entry.kind
-
-    mut items.push(index)
 
     if peek(src.cursor) !== ","
       break

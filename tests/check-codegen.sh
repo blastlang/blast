@@ -186,6 +186,15 @@ cc -x assembler -c "$work/list-literals.s" -o "$work/list-literals.o"
 cc "$work/list-literals.o" $blast_link -o "$work/assembled-literals"
 "$work/assembled-literals" | cmp - "$work/list-literals"
 
+example=tests/compiler/list-spread.blast
+./blast "$example" > "$work/list-spread"
+printf '%s\n' 1 2 3 '[1,0,2,3]' '["new","core","fast","last"]' \
+  '{"names":["red","blue","green","red","blue"]}' | cmp - "$work/list-spread"
+./blast build --emit asm "$example" -o "$work/list-spread.s" > /dev/null
+cc -x assembler -c "$work/list-spread.s" -o "$work/list-spread.o"
+cc "$work/list-spread.o" $blast_link -o "$work/assembled-spread"
+"$work/assembled-spread" | cmp - "$work/list-spread"
+
 example=tests/compiler/flat-equality.blast
 ./blast "$example" > "$work/flat-equality"
 printf '%s\n' false true 1 -1 true false 7 -1 | cmp - "$work/flat-equality"

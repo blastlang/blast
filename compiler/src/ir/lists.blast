@@ -1,0 +1,57 @@
+import "../check/symbols" { managed }
+import "../syntax/diagnostics" { Token }
+import "./builder" {
+  State, Value, invoke, op, effect, keep, snapshot, drop, take, site
+}
+
+// All expressions have been evaluated in source order. A lone spread
+// only needs a snapshot. Otherwise check the total before allocating.
+export func spreadList(mut s: State, at: Token, kind: text, items: Value[], spreads: int[])
+  if items.length === 1
+    const copy = snapshot(mut s, items[0])
+
+    s.result = copy
+
+    return
+  end
+
+  let length = text(items.length - spreads.length)
+
+  site(mut s, at)
+
+  for i of spreads
+    invoke(mut s, "bl_len", [items[i].code])
+    invoke(mut s, "bl_add", ["frame", s.location, length, s.reg])
+
+    length = s.reg
+  end
+
+  invoke(mut s, "bl_new", [managed(kind) ? "1" : "0", length])
+
+  const result = s.reg
+
+  let cursor = "0"
+  let next = 0
+
+  for item, i of items
+    if next < spreads.length && i === spreads[next]
+      invoke(mut s, "bl_place_list", [result, cursor, item.code])
+
+      cursor = s.reg
+      next += 1
+
+      drop(mut s, item)
+    else
+      keep(mut s, item)
+      effect(mut s, "bl_put", [result, cursor, item.code])
+
+      if i + 1 < items.length
+        op(mut s, "add", [cursor, "1"])
+
+        cursor = s.reg
+      end
+    end
+  end
+
+  take(mut s, kind + "[]", result)
+end

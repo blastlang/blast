@@ -1474,6 +1474,22 @@ Recursive functions and generated JSON writers share the 256-call limit. Use a l
 
 ## Collections and missing values
 
+Use `...` inside a list to insert the items of another list. This works at either end and between values. You can use it more than once.
+
+```blast
+const path = ["app", "lib", "io", "read"]
+const [root, ...dirs, file] = path
+const moved = [root, "src", ...dirs, file]
+
+printJSON({moved, lookup: ["find", ...dirs, "name", file]})
+```
+
+This prints `{"moved":["app","src","lib","io","read"],"lookup":["find","lib","io","name","read"]}`. In the [binding](#bind-list-items), `...dirs` collects the middle items. In the new lists it inserts them in order. An empty list adds nothing.
+
+Blast reads each expression once from left to right. Spreading removes one level of nesting. For a typed list, the item types must agree. Use `...(parts ?? [])` when a missing list should add nothing. For a table, choose `...rows.keys()` or `...rows.values()`. JSON arrays can mix types.
+
+A single `[...parts]` shares its storage until a write. Combining values and lists [allocates one result](../tests/compiler/list-spread.blast). A spread in a module constant can expand up to 65,536 items including earlier items in that list. Build larger lists in a function.
+
 Use `+` to combine two lists in order. Use `+=` to extend a mutable list. The element types must match. Earlier values keep their contents even when you append a list to itself.
 
 ```blast

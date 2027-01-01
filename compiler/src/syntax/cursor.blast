@@ -24,6 +24,48 @@ export func advance(mut c: Cursor)
   c.pos += 1
 end
 
+// Only a bare empty list contributes neither items nor a type. A suffix
+// such as + more still belongs to the spread expression.
+export func spreadSource(mut c: Cursor): Token?
+  const at = token(c)
+
+  need(mut c, "...")
+
+  const input = token(c)
+
+  if input.raw === "," || input.raw === "]" || input.raw === "..."
+    complain(at, "BLAST_SYNTAX Give ... a list to spread.")
+  end
+
+  if input.raw === "[" && c.tokens[c.pos + 1].raw === "]" &&
+    (c.tokens[c.pos + 2].raw === "," || c.tokens[c.pos + 2].raw === "]")
+    advance(mut c)
+    advance(mut c)
+
+    return nil
+  end
+
+  return input
+end
+
+test "only a whole empty spread can be skipped" do
+  for source of ["...[],", "...[]]"]
+    let c = Cursor(tokens: scan(source, "test"), pos: 0)
+
+    expect(spreadSource(mut c)).toEqual(nil)
+    expect(c.pos).toEqual(3)
+  end
+
+  for source of ["...[] + more]", "...[1],", "...items]"]
+    let c = Cursor(tokens: scan(source, "test"), pos: 0)
+
+    const item = spreadSource(mut c)
+
+    expect(c.pos).toEqual(1)
+    expect(item).toEqual(token(c))
+  end
+end
+
 export func precedence(op: text): int
   if op === "||"
     return 1

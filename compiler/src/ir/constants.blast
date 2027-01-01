@@ -92,6 +92,26 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
   end
 end
 
+// A spread can refer to one item of an earlier list. Follow the child
+// through any earlier spreads and use its original static data symbol.
+func reference(decls: Decl[], input: Literal, core: bool): text
+  let item = input
+
+  while item.part >= 0
+    const id = item.reference
+    const part = item.part
+    const parts = decls[id].literals ?? []
+
+    item = parts[part]
+
+    if item.reference < 0
+      return operand(item, prefix(id, core), part)
+    end
+  end
+
+  return constant(decls, item.reference, core).code
+end
+
 func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core: bool)
   let values: text[] = []
 
@@ -99,7 +119,7 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
     const item = parts[i]
 
     if item.reference >= 0
-      mut values.push(constant(decls, item.reference, core).code)
+      mut values.push(reference(decls, item, core))
 
       continue
     end

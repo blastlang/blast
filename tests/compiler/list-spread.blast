@@ -1,0 +1,183 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+import "./constants-data" { labels as imported, choices, weights }
+
+const runs = [...weights, [0], ...weights]
+const remote = [...imported, "end"]
+const switches: bool?[] = [false, ...choices, nil]
+const colours = ["red", "blue"]
+const alias = colours
+const rainbow = ["first", ...alias, ...["green", "α"], "last"]
+const all = [...rainbow, ...colours, ...rainbow]
+const rows = [[1], [2, 3]]
+const nested = [[0], ...rows, [4]]
+const flags: bool?[] = [false, nil]
+const options = [...flags, true, ...flags]
+const missing: text?[] = [nil, " "]
+const maybe = [...missing, "ok"]
+const empty: int[] = [...[]]
+const fromEmpty = [...[], ...empty, 0]
+const headers = ["head"]
+const generated = [...headers, ...rainbow]
+const referenced = [headers, rainbow]
+
+export const matrix = [...referenced, all]
+
+func initial(names: text[] = ["A", ...generated, "Z"]): text[]
+  return names
+end
+
+func surround<T>(head: T, middle: T[], tail: T): T[]
+  return [head, ...middle, tail]
+end
+
+func repeat<T>(values: T[]): T[]
+  return [...values, ...values]
+end
+
+func framed?(values: int[])
+  return [0, ...values, 3] === [0, 1, 2, 3]
+end
+
+test "nested constant spreads, aliases and defaults use the original references" do
+  expect(matrix).toEqual([["head"], ["first", "red", "blue", "green", "α", "last"], all])
+  expect(all.length).toEqual(14)
+  expect(all[6..7]).toEqual(colours)
+  expect(nested).toEqual([[0], [1], [2, 3], [4]])
+  expect(options).toEqual([false, nil, true, false, nil])
+  expect(maybe).toEqual([nil, " ", "ok"])
+  expect(fromEmpty).toEqual([0])
+  expect(initial()).toEqual(["A", "head", "first", "red", "blue", "green", "α", "last", "Z"])
+
+  let changed = matrix
+
+  changed[0][0] = "changed"
+
+  expect(headers).toEqual(["head"])
+  expect(matrix[0]).toEqual(["head"])
+end
+
+test "a spread can reuse static data from another module" do
+  expect(runs).toEqual([[5, 2], [3, 4], [5, 2], [0], [5, 2], [3, 4], [5, 2]])
+  expect(remote).toEqual(["time", "東京", "\"quoted\"", "end"])
+  expect(switches).toEqual([false, nil, true, false, nil])
+end
+
+test "spread exactly one level with expressions on both sides" do
+  const values = [1, 2]
+  const none: int[] = [...[], ...[]]
+  const fields: text?[] = [nil, "a", nil]
+  const rows = [[1, 2], [3, 4]]
+  const tail: int[]? = nil
+
+  expect([0, ...values, 3]).toEqual([0, 1, 2, 3])
+  expect([0, ...values[1..], ...[], ...[] + values]).toEqual([0, 2, 1, 2])
+  expect([...(tail ?? []), ...none, ...values]).toEqual(values)
+  expect([...[10, 20], ...values.map { |n| n + 30 }]).toEqual([10, 20, 31, 32])
+  expect([...[0..<4], 6..8]).toEqual([0..<4, 6..8])
+  expect(surround(0, values, 3)).toEqual([0, 1, 2, 3])
+  expect(surround("x", [], "z")).toEqual(["x", "z"])
+  expect(repeat(fields)).toEqual([nil, "a", nil, nil, "a", nil])
+  expect(repeat(rows)).toEqual([[1, 2], [3, 4], [1, 2], [3, 4]])
+  expect(framed?(values)).toEqual(true)
+  expect(framed?([2, 1])).toEqual(false)
+end
+
+test "one spread is a snapshot and a mixture allocates once" do
+  let values = (0..<1024).map { |i| 3 * i }
+
+  const before = heapAllocs()
+  const saved = [...values]
+  const shared = heapAllocs() - before
+  const joined = [0, ...values, 7, ...values, ...values, 8]
+  const allocations = heapAllocs() - before
+
+  values[0] = -1
+
+  expect(shared).toEqual(0)
+  expect(allocations).toEqual(1)
+  expect(saved[0]).toEqual(0)
+  expect(joined.length).toEqual(3075)
+  expect(joined[1..1024]).toEqual(saved)
+  expect(joined[1025]).toEqual(7)
+  expect(joined[1026..2049]).toEqual(saved)
+  expect(joined[2050..3073]).toEqual(saved)
+  expect(joined[3074]).toEqual(8)
+end
+
+type Row
+  label: text
+  values: int[]
+end
+
+func make(n: int): Row[]
+  return [Row(label: text(n), values: [n])]
+end
+
+func stop(): Row[]
+  throw "missing data"
+end
+
+test "managed children survive source changes and a throw drops every temporary" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do |i|
+    let source = make(i)
+    let result = [...source, ...make(i + 1), ...source]
+
+    source[0].values[0] = -1
+
+    mut result[2].values.push(7)
+
+    expect(result[0].values).toEqual([i])
+    expect(result[1].label).toEqual(text(i + 1))
+    expect(result[2].values).toEqual([i, 7])
+
+    try
+      const failed = [Row(label: "temp", values: [i]), ...make(i), ...stop(), ...make(i + 1)]
+
+      throw text(failed.length)
+    catch error
+      expect(error.message).toEqual("missing data")
+    end
+
+    try
+      const value = JSON([false, ...make(i), ...stop()])
+
+      throw text(value.length)
+    catch error
+      expect(error.message).toEqual("missing data")
+    end
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "mixed JSON arrays have commas only between actual items" do
+  const none: int[] = []
+  const one = ["one"]
+  const two: bool?[] = [false, nil]
+
+  expect(JSON([...none, ...[]])).toEqual(JSON([]))
+  expect(JSON([...none, ...none, 3])).toEqual(JSON([3]))
+  expect(JSON([...one, ...none, ...two])).toEqual(JSON(["one", false, null]))
+  expect(JSON([true, ...none, ...one, ...none])).toEqual(JSON([true, "one"]))
+
+  expect(JSON({values: [...none, ...two, ...one, null]})).toEqual(
+    JSON({values: [false, null, "one", null]})
+  )
+end
+
+func notice(n: int): int[]
+  print(n)
+
+  return [n]
+end
+
+const received = [...notice(1), 0, ...notice(2), ...notice(3)]
+
+printJSON(received)
+printJSON(surround("new", ["core", "fast"], "last"))
+printJSON({names: [...colours, "green", ...colours]})
