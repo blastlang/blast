@@ -266,7 +266,22 @@ func importItems(mut c: Cursor): Binding[]
   return items
 end
 
-func load(mut modules: Source[], mut pending: text[], project: Project, path: text)
+// While a file is still being read its bindings do not exist yet. Keep
+// the entry import that led here so the editor can point back to it.
+export type ImportStack
+  files: text[] = []
+  site: Token? = nil
+
+  func origin(file: text): Token?
+    if this.files.length > 1 && this.files.last === file && !file.startsWith?("std:")
+      return this.site
+    end
+
+    return nil
+  end
+end
+
+func load(mut modules: Source[], mut pending: ImportStack, project: Project, path: text)
   const library = standardFile(path)
   const standard = library !== ""
   const file = standard ? path : relative(project.root, path)
@@ -283,19 +298,19 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   i = 0
 
-  while i < pending.length
-    if pending[i] === file
+  while i < pending.files.length
+    if pending.files[i] === file
       problemAt(file, 1, "BLAST_CYCLE", "Import cycle through " + file + ".")
     end
 
     i += 1
   end
 
-  if pending.length > 48
+  if pending.files.length > 48
     problemAt(file, 1, "BLAST_DEPTH", "Import depth exceeds 48.")
   end
 
-  mut pending.push(file)
+  mut pending.files.push(file)
 
   let physical = path
 
@@ -329,7 +344,8 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
       complain(token(c), "BLAST_SYNTAX Expected a quoted module path after import.")
     end
 
-    const request = decoded(token(c))
+    const site = token(c)
+    const request = decoded(site)
 
     advance(mut c)
 
@@ -342,7 +358,15 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
     if !startsWith(resolved, "std:") || (standardFile(resolved) !== "" &&
       items.any? { |binding| binding.primary || !builtinImport(resolved, binding.token.raw) })
+      if pending.files.length === 1
+        pending.site = site
+      end
+
       load(mut modules, mut pending, project, resolved)
+
+      if pending.files.length === 1
+        pending.site = nil
+      end
     end
 
     for item of items
@@ -384,7 +408,7 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     load(mut modules, mut pending, project, "std:unicode")
   end
 
-  mut pending.dropLast()
+  mut pending.files.dropLast()
 
   mut modules.push(Source(
     file: file,
@@ -402,9 +426,12 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
   ))
 end
 
-export func sources(project: Project, providers: text[] = []): Source[]
+export func readSources(
+  project: Project,
+  mut pending: ImportStack,
+  providers: text[] = []
+): Source[]
   let modules: Source[] = []
-  let pending: text[] = []
 
   load(mut modules, mut pending, project, project.entry)
 
@@ -415,6 +442,24 @@ export func sources(project: Project, providers: text[] = []): Source[]
   end
 
   return modules
+end
+
+export func sources(project: Project, providers: text[] = []): Source[]
+  let pending = ImportStack()
+
+  return readSources(project, mut pending, providers)
+end
+
+test "unfinished imports identify only the source currently being read" do
+  const site = scan("import \"./a\" { run }", "main.blast")[1]
+  const path = ImportStack(files: ["main.blast", "a.blast", "b.blast"], site)
+  const builtin = ImportStack(files: ["main.blast", "std:text"], site)
+
+  expect(path.origin("b.blast")?.column).toEqual(8)
+  expect(path.origin("a.blast")).toEqual(nil)
+  expect(path.origin("other.blast")).toEqual(nil)
+  expect(builtin.origin("std:text")).toEqual(nil)
+  expect(ImportStack().origin("main.blast")).toEqual(nil)
 end
 
 test "implicit dependencies require a query token sequence" do

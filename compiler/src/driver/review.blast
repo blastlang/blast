@@ -1,7 +1,7 @@
 import "std:json" { parseJSON }
 
 import "../project/manifest" { child }
-import "../project/modules" { Source, sources }
+import "../project/modules" { Binding, ImportStack, Source, readSources }
 import "../project/workspace" { relative }
 import "../syntax/diagnostics" { Token, endpoint }
 import "../syntax/format" { formatSource }
@@ -16,10 +16,10 @@ export type Review
   index: Navigation?
 end
 
-// Only a completed module graph can identify which import led to an error.
 type Snapshot
   root: text = ""
   entry: text = ""
+  pending: ImportStack
   files: Source[] = []
 
   func paths(): text[]
@@ -49,33 +49,40 @@ func verified(doc: Document, open: Document[by text], proposal: JSON): JSON?
   return JSON({range, newText})
 end
 
-// Sources arrive in dependency order. Prefer a direct import, then the
-// first path into the affected subgraph. Keep the mark on the module name.
-func importSite(files: Source[], file: text): Token?
-  if files.empty?
-    return nil
-  end
+// Modules arrive in dependency order. A file before the failing source
+// cannot be one of its consumers. Skip this walk for a direct import.
+func indirect(files: Source[], start: int): Binding?
+  let affected = [files[start].file: true]
 
-  let affected: bool[by text] = []
+  for i of (start + 1)..<(files.length - 1)
+    const src = files[i]
 
-  for src of files
-    if !src.standard &&
-      (src.file === file || src.bindings.any? { |item| affected.has?(item.module) })
+    if !src.standard && src.bindings.any? { |item| affected.has?(item.module) }
       mut affected.setAt(src.file, true)
     end
   end
 
-  if !affected.has?(file)
+  const main = files[files.length - 1]
+
+  return main.bindings.find { |item| affected.has?(item.module) }
+end
+
+func importSite(snapshot: Snapshot, file: text): Token?
+  const files = snapshot.files
+
+  if files.empty?
+    return snapshot.pending.origin(file)
+  end
+
+  const start = files.findIndex { |src| !src.standard && src.file === file }
+
+  if start.nil? || start === files.length - 1
     return nil
   end
 
   const main = files[files.length - 1]
-
-  let route = main.bindings.find { |item| item.module === file }
-
-  if route.nil?
-    route = main.bindings.find { |item| affected.has?(item.module) }
-  end
+  const direct = main.bindings.find { |item| item.module === file }
+  const route = direct ?? indirect(files, start)
 
   if route.nil?
     return nil
@@ -107,7 +114,7 @@ func importedIssue(
   const code = issue.code.text()
   const content = issue.message.text()
 
-  if const at = importSite(snapshot.files, file)
+  if const at = importSite(snapshot, file)
     const range = tokenSpan(at)
     const first = issue.range.start
     const message = `${file}:${first.line.int()}:${first.column.int()} · ${content}`
@@ -168,16 +175,19 @@ func problem(
 end
 
 export func review(doc: Document, open: Document[by text], related: bool): Review
-  let snapshot = Snapshot()
+  let snapshot = Snapshot(pending: ImportStack())
 
   try
     const project = projectFor(doc, open)
 
     snapshot.root = project.root
     snapshot.entry = relative(project.root, project.entry)
-    snapshot.files = sources(project)
 
-    const index = checkedIndex(snapshot.root, snapshot.files, true)
+    const files = readSources(project, mut snapshot.pending)
+
+    snapshot.files = files
+
+    const index = checkedIndex(snapshot.root, files, true)
 
     return Review(dependencies: snapshot.paths(), diagnostics: [], index)
   catch error when error.code === "BLAST_FAILURE" && error.message.startsWith?("{")

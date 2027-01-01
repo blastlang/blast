@@ -89,7 +89,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in versioned fallback project uses rename simple-rename completion cases blocks files imports drafts constants standard calls offsets; do
+for mode in versioned fallback project uses rename simple-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

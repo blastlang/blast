@@ -38,7 +38,7 @@ Open the [time-trial app](../examples/workspace/apps/time-trial/src/main.blast),
 
 The player rules now check. In the time-trial app the editor marks `"./season"`. The message identifies [the season file](../examples/workspace/apps/time-trial/src/season.blast) and the position of the match that needs a new case. Editors supporting related diagnostic locations can jump there. Undo both changes or close the player buffer without saving to clear the error.
 
-Blast marks a direct import when possible. Otherwise it marks the first import that leads to the failing source. If the compiler stops before resolving the imports, the diagnostic can still appear at the start of the document. Only a local error can offer a quick fix in that document.
+Once Blast has read the imports, it marks a direct import when possible. Otherwise it marks the first import that leads to the failing source. Even an unfinished string in another file can stop the compiler before it knows every import. In that case the editor marks the path it was following when it found the error. A failure with no known source path can still appear at the start of the document. Only a local error can offer a quick fix in that document.
 
 ## Find references
 

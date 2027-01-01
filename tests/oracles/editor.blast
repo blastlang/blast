@@ -457,6 +457,84 @@ func definition(item: JSON, uri: text, range: JSON)
   require(item.uri.text() === uri && item.range === range, "Incorrect definition.")
 end
 
+// The draft first reaches people through app. Only a completed graph
+// can also see the direct import on the next line.
+func unfinishedImports(folder: text, sending: bool)
+  const encoded = folder.split("/").map(encodeComponent).join("/")
+  const people = "file://localhost" + encoded + "/people.blast"
+  const app = "file://" + encoded + "/app.blast"
+  const draft = "file://" + encoded + "/draft.blast"
+
+  if sending
+    const saved = readText(folder + "/people.blast")
+    const publishDiagnostics: JSON = {relatedInformation: true}
+    const capabilities: JSON = {textDocument: {publishDiagnostics}}
+
+    request(1, "initialize", {capabilities})
+    notify("initialized", {})
+    open(people, saved)
+
+    open(app, "import \"std:math\" { clamp }\nimport \"./people\" { User, greet }\n\n" +
+      "export func label(who: User): text\n  return greet(who)\nend\n")
+
+    open(draft, "import /*🌌*/ \"./app\" { label }\nimport \"./people\" { User }\n")
+    change(people, 2, [{text: saved.replaceAll("who.name", "\"work in progress")}])
+    change(people, 3, [{text: saved.replaceAll("who.name", "77")}])
+    change(people, 4, [{text: saved}])
+    done()
+
+    return
+  end
+
+  const rows = replies()
+
+  require(rows.length === 14, "Expected all three documents on each edit.")
+  initialized(rows[0])
+
+  let index = 1
+
+  for version of 1..4
+    const lexing = version === 2
+    const broken = lexing || version === 3
+    const code = lexing ? "BLAST_LEX" : "BLAST_TYPE"
+    const note = lexing ? "Unclosed or invalid string." : "Expected text. Got int."
+    const position = lexing ? "6:10" : "6:3"
+    const source = lexing ? span(5, 9, 10) : span(5, 2, 8)
+
+    for uri of [people, app, draft]
+      const row = rows[index]
+
+      index += 1
+
+      diagnostics(row, uri, uri === people ? version : 1, broken ? 1 : 0)
+
+      if !broken
+        continue
+      end
+
+      const issue = row.params.diagnostics[0]
+
+      require(issue.code.text() === code, "Wrong error while editing an import.")
+
+      if uri === people
+        require(issue.range === source && issue.message.text() === note, "Wrong source range.")
+        require(issue.get("relatedInformation").nil?, "Unexpected link to the same file.")
+      else
+        const site = uri === draft && lexing ? span(0, 14, 21) : span(1, 7, 17)
+        const message = "people.blast:" + position + " · " + note
+
+        require(issue.range === site, "Lost the import while reading an unfinished file.")
+        require(issue.message.text() === message, "Missing dependency location.")
+        require(issue.relatedInformation.length === 1, "Expected one linked error.")
+        definition(issue.relatedInformation[0].location, people, source)
+        require(issue.relatedInformation[0].message.text() === note, "Lost the source message.")
+      end
+    end
+  end
+
+  finished(rows[index])
+end
+
 // Add a valid Award case in memory. Three consumers now need another
 // branch. A fourth document reaches the problem through ./web.
 func workspaceSession(folder: text, mode: text, sending: bool)
@@ -2538,6 +2616,8 @@ end
 
 if args[0] === "chunks"
   checkChunks()
+else if args[1] === "unfinished"
+  unfinishedImports(args[2], args[0] === "send")
 else if args[1] === "award-open" || args[1] === "award-closed" || args[1] === "award-plain"
   workspaceSession(args[2], args[1], args[0] === "send")
 else if args[1] === "offsets"
