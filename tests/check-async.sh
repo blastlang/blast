@@ -174,26 +174,35 @@ for mode in json text; do
   fi
 done
 
-# Both readers must open before either can receive a byte. Serial execution
-# would block until the test runner's alarm fires.
-mkfifo "$work/first" "$work/second"
-cat > "$work/overlap.blast" <<'BLAST'
-import "std:io" { readText };
-async func load(path: string): string
-  return readText(path);
+# Withhold both lines until both readers open. A serial group cannot
+# pass this barrier. The second reader acknowledges its complete line
+# before the first gets any bytes. Neither reader has to wait for EOF.
+mkfifo "$work/first" "$work/second" "$work/received"
+cat > "$work/input.blast" <<'BLAST'
+import "std:streams" { reader }
+
+export async func load(path: text): text
+  const value = reader(path).line() ?? ""
+
+  if path === "second"
+    reader("received").close()
+  end
+
+  return value
 end
+BLAST
+cat > "$work/overlap.blast" <<'BLAST'
+import "./input" { load }
+
 test "the second file can finish before the first" do
-  const [a, b] = await parallel(load("first"), load("second"));
-  expect(a).toEqual("alpha");
-  expect(b).toEqual("beta");
+  const [a, b] = await parallel(load("first"), load("second"))
+
+  expect(a).toEqual("alpha")
+  expect(b).toEqual("beta")
 end
 BLAST
 cat > "$work/settled-overlap.blast" <<'BLAST'
-import "std:io" { readText }
-
-async func load(path: text): text
-  return readText(path)
-end
+import "./input" { load }
 
 test "settled workers can overlap and still return in source order" do
   const paths = ["first", "second"]
@@ -207,9 +216,10 @@ for program in overlap settled-overlap; do
     cd "$work"
     exec 3>first
     exec 4>second
-    printf beta >&4
+    printf 'beta\n' >&4
     exec 4>&-
-    printf alpha >&3
+    : >received
+    printf 'alpha\n' >&3
     exec 3>&-
   ) &
   writer=$!
