@@ -110,6 +110,7 @@ import "../ir/builder" {
   value,
   snapshot,
   preserveInputs,
+  insertSteps,
   requireType,
   requirePositive,
   requireNonzero,
@@ -161,6 +162,7 @@ import "../project/modules" { qualify }
 import "../project/standard" { complexNumber, largeInteger, unicodeMethods }
 import "../syntax/cursor" {
   Cursor,
+  literalEnd,
   assignmentOperator,
   blockOpening,
   identifier,
@@ -644,6 +646,52 @@ func checkResolved(
   end
 end
 
+type PendingLiteral
+  input: int
+  pos: int
+  step: int
+  pattern: text
+end
+
+func postpone(
+  mut s: State, mut pending: PendingLiteral[]?, input: int, pattern: text, stop: int
+)
+  pending ??= []
+
+  const pos = s.src.cursor.pos
+
+  mut pending.push(PendingLiteral(input, pos, step: s.body.steps.length, pattern))
+
+  s.src.cursor.pos = stop
+  s.result = value("nil", "0")
+end
+
+// Work backwards so inserting a literal never invalidates the positions
+// of earlier ones. Each expression and each allocation occurs once.
+func resolveLiterals(
+  mut s: State, pending: PendingLiteral[], params: Parameters, solved: text[], mut values: Value[]
+)
+  const resume = s.src.cursor.pos
+  const location = s.location
+
+  for (let i = pending.length - 1; i >= 0; i -= 1)
+    const literal = pending[i]
+    const stop = s.body.steps.length
+    const hint = expectedType(literal.pattern, params, solved)
+
+    s.src.cursor.pos = literal.pos
+
+    inputValue(mut s, false, hint, false)
+    requireType(s.src.cursor.tokens[literal.pos], s.result.kind, hint)
+    insertSteps(mut s, literal.step, stop)
+
+    values[literal.input] = s.result
+  end
+
+  s.src.cursor.pos = resume
+  s.location = location
+end
+
 // Evaluate arguments before inserting defaults for the final concrete types.
 func callInputs(
   mut s: State,
@@ -682,6 +730,7 @@ func callInputs(
   const acceptsWrite = s.mutableDepth === s.depth && receiver.kind.empty? && !modes.contains?(true)
 
   let sites: int[]? = nil
+  let pending: PendingLiteral[]? = nil
   let writes: text[] = []
   let number = ""
 
@@ -801,7 +850,11 @@ func callInputs(
 
       let pattern = types[i]
 
-      if positioned
+      const stop = context === "" && !exclusive && !trailing ? literalEnd(s.src.cursor) : -1
+
+      if stop >= 0 && dataHint(pattern) === ""
+        postpone(mut s, mut pending, i, pattern, stop)
+      else if positioned
         const selected = sequenceInput(mut s, context, pattern, direct)
 
         pattern = selected
@@ -898,6 +951,10 @@ func callInputs(
     if peek(s.src.cursor) !== ")"
       need(mut s.src.cursor, ",")
     end
+  end
+
+  if pending !== nil && params !== nil
+    resolveLiterals(mut s, pending, params, solved, mut values)
   end
 
   if placed || values.length !== types.length
@@ -1487,6 +1544,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   let solved: text[] = []
   let fields: int[] = []
   let sites: int[]? = nil
+  let pending: PendingLiteral[]? = nil
   let values: Value[] = []
 
   if params !== nil
@@ -1540,7 +1598,14 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
         hint = fallbackHint(s, at, pattern, params, solved)
       end
 
-      expression(mut s, 1, hint, dataHint(pattern))
+      const stop = hint === "" ? literalEnd(s.src.cursor) : -1
+
+      if stop >= 0 && dataHint(pattern) === ""
+        postpone(mut s, mut pending, values.length, pattern, stop)
+      else
+        expression(mut s, 1, hint, dataHint(pattern))
+      end
+
       infer(pattern, s.result.kind, params, mut solved)
       inferInterfaces(s.decls, params, mut solved)
     end
@@ -1558,6 +1623,10 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   let index = base
 
   if params !== nil
+    if pending !== nil
+      resolveLiterals(mut s, pending, params, solved, mut values)
+    end
+
     finishInference(s.decls, t, params, mut solved)
     specialize(mut s.decls, base, solved, t)
 

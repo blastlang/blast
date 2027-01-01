@@ -18,9 +18,27 @@ const lengths: int[] = ["owl", "be"].map { |word| word.length }
 
 print(firstOr(ids, 3))
 print(firstOr(lengths, 0))
+print(firstOr([], 3))
 ```
 
-Both calls print `3`. An argument can establish a type parameter. An expected result can also supply missing information. Every occurrence of the parameter must agree. The result type of `map` constrains the values produced by the block. Its input still determines the type of `word`.
+All three calls print `3`. The annotation on `ids` tells `copy` which list to return. The input to `map` gives `word` its type and the result annotation checks the lengths. In the last call the fallback supplies the element type of `[]`.
+
+### Use a later argument
+
+An empty collection can wait for another argument to supply its type. A table can learn its key and value types from separate arguments.
+
+```blast
+func valueFor<T, K: Key>(table: T[by K], key: K, fallback: T): T
+  return table.get(key) ?? fallback
+end
+
+print(valueFor([], "day", 1))
+print(valueFor(table: [], fallback: "night", key: 0))
+```
+
+The first call prints `1` and uses an `int[by text]`. The second prints `night` and uses a `text[by int]`. The arguments still run once in the order written. All occurrences of a type parameter must agree.
+
+The same rule covers [short enum cases](SYNTAX.md#short-case-names) and lists made entirely of empty collections, short cases or `nil`. It works with [generic methods and constructors](../tests/compiler/generics.blast). A call with [two empty lists](../tests/ui/inference/late-ambiguous.blast) still needs a type from somewhere. An annotation or explicit type argument can supply it.
 
 An [alias](SYNTAX.md#type-aliases) and its target denote the same type. Two declarations with the same fields in separate modules have distinct types. Supplying type arguments specializes the original declaration. It never converts a value. See the [cross-module checks](../tests/check-workspace.sh).
 

@@ -246,3 +246,90 @@ test "a result annotation reaches just the last map in a chain" do
   expect(names).toEqual(["code-one!", "code-two!"])
   expect(lengths).toEqual([6, 6])
 end
+
+type Batch<T>
+  items: T[]
+  current: T
+
+  func pick<U>(choices: U[], fallback: U): U
+    return choices.first ?? fallback
+  end
+end
+
+enum Request<T>
+  put(items: T[], item: T)
+  skip
+end
+
+func valueFor<T, K: Key>(table: T[by K], key: K, fallback: T): T
+  return table.get(key) ?? fallback
+end
+
+func count<T>(a: T[], b: T[], c: T[]): int
+  return a.length + b.length + c.length
+end
+
+test "later arguments can supply list, table and enum types" do
+  expect(firstOr([], 7)).toEqual(7)
+  expect(firstOr([], false)).toEqual(false)
+  expect(firstOr(list: [], fallback: "late")).toEqual("late")
+  expect(firstOr(fallback: "early", list: [])).toEqual("early")
+  expect(firstOr([[]], [1])).toEqual([])
+  expect(count([], [], ["owl"])).toEqual(1)
+  expect(count(b: [], a: [], c: [2, 5])).toEqual(2)
+  expect(valueFor([], "day", 1)).toEqual(1)
+  expect(valueFor([], 0, "night")).toEqual("night")
+  expect(valueFor(table: [], fallback: [false], key: "cold")).toEqual([false])
+  expect(same?(.red, Color.red)).toEqual(true)
+  expect(same?(right: .red, left: Color.blue)).toEqual(false)
+  expect(same?([.red, .blue], [Color.red, Color.blue])).toEqual(true)
+  expect(same?([nil], [missing<int>()])).toEqual(true)
+end
+
+test "field order, payload fields and generic methods share the same context" do
+  const batch = Batch(items: [], current: "x")
+  const palette = Batch(current: .red, items: [Color.blue])
+  const request = Request.put(items: [], item: 2)
+
+  expect(batch.current).toEqual("x")
+  expect(batch.items.empty?).toEqual(true)
+  expect(batch.pick([], 42)).toEqual(42)
+  expect(palette.current).toEqual(Color.red)
+  expect(request).toEqual(Request<int>.put(items: [], item: 2))
+end
+
+func replaceName(mut names: text[], fail: bool): text
+  const before = names[0]
+
+  names = [before + "!"]
+
+  if fail
+    throw "changed"
+  end
+
+  return names[0]
+end
+
+func collect<T>(first: text, initial: T[], item: T, last: text): text[]
+  return [first, text(initial.length), last]
+end
+
+test "an empty literal preserves earlier snapshots and later writes during unwinding" do
+  for i of 0..<24
+    let names = ["day" + text(i)]
+
+    const seen = collect(names[0], [], replaceName(mut names, false), names[0])
+
+    expect(seen).toEqual([`day${i}`, "0", `day${i}!`])
+
+    try
+      collect(names[0], [], replaceName(mut names, true), names[0])
+
+      throw "missed the failure"
+    catch error
+      expect(error.message).toEqual("changed")
+    end
+
+    expect(names).toEqual([`day${i}!!`])
+  end
+end
