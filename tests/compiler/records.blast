@@ -328,3 +328,122 @@ test "each pass binds the current record and releases it on every exit" do
   expect(liveObjects()).toEqual(count)
   expect(managedBytes()).toEqual(bytes)
 end
+
+func echo<T>(item: T): T
+  return item
+end
+
+test "local records share a shape across field orders and generic calls" do
+  const name = "tea"
+  const item = {price: 3, name}
+  const matchItem = {name, price: 3}
+  const rows = [item, {name: "milk", price: 4}]
+  const bill = rows.map { |row| {name: row.name, due: row.price * 2} }
+  const { due: amount, name: product } = bill[1]
+
+  expect(item).toEqual(matchItem)
+  expect(rows.sum { |row| row.price }).toEqual(7)
+  expect(amount).toEqual(8)
+  expect(product).toEqual("milk")
+  expect(toJSON(bill)).toEqual(`[{"due":6,"name":"tea"},{"due":8,"name":"milk"}]`)
+  expect(toJSON(echo({ok: true}))).toEqual(`{"ok":true}`)
+  expect(Note(value: item).value.name).toEqual("tea")
+end
+
+test "an outer annotation belongs to the selected field" do
+  const item: Item = {remaining: Item(remaining: 4)}.remaining
+  const add: (int) => int = {apply: { |n: int| n + 2 }}.apply
+  const copy: Item = {remaining: 3}.with(remaining: 5)
+  const rows = [{id: 2}, {id: {id: 3}}.id]
+
+  expect(item.remaining).toEqual(4)
+  expect(add(1)).toEqual(3)
+  expect(copy.remaining).toEqual(5)
+  expect(toJSON({id: {name: "tea"}}.id)).toEqual(`{"name":"tea"}`)
+  expect(toJSON({items: {rows}.rows})).toEqual(`{"items":[{"id":2},{"id":3}]}`)
+end
+
+test "inferred nested records keep their value when a copy changes" do
+  const label: text? = nil
+  const saved = {label, bag: {items: ["tea", "milk"]}}
+  const change = {value: 2, add: { |n: int| n + 3 }}
+
+  let basket = saved
+
+  basket.bag.items[0] = "mint"
+
+  const updated = basket.with(label: "fresh")
+
+  expect(saved.bag.items).toEqual(["tea", "milk"])
+  expect(basket.label).toEqual(nil)
+  expect(updated.label).toEqual("fresh")
+  expect(updated.bag.items).toEqual(["mint", "milk"])
+  expect(change.add(change.value)).toEqual(5)
+end
+
+func stopField(name: text): int
+  throw name
+end
+
+test "source order decides which initializer fails and releases earlier fields" do
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<32
+    let reason = ""
+
+    try
+      const item = {id: text(i), z: stopField("first"), a: stopField("second")}
+
+      reason = item.id
+    catch error
+      reason = error.message
+    end
+
+    expect(reason).toEqual("first")
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(size)
+end
+
+async func pass<T>(item: T): T
+  return item
+end
+
+test "both branches produce the same nested record for each task" do
+  const stock = ["tea"]
+
+  const sale = if stock.empty?
+    {name: "none", price: 0}
+  else
+    {price: 5, name: stock[0]}
+  end
+
+  expect(sale.price).toEqual(5)
+
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<3
+    const rows = await parallel.settled(0..<33, limit: 3) do |n|
+      const order = if n.even?
+        {id: n, customer: {name: text(n)}}
+      else
+        {customer: {name: text(n)}, id: n}
+      end
+
+      return await pass(order)
+    end
+
+    for row, n of rows
+      const order = row.value()
+
+      expect(order.id).toEqual(n)
+      expect(order.customer.name).toEqual(text(n))
+    end
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(size)
+end

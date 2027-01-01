@@ -119,6 +119,7 @@ reject 'export func f(a:int):bool return a.ms.negative?; end'
 reject 'export func f(a:int):bool return a.any?; end'
 reject 'export func f(a:bool):bool return a.even?; end' BLAST_TYPE
 reject 'export func f(a:int):int const r = 0..a; return a; end'
+reject 'export func f(a:int):int const r = {a}; return r.a; end'
 reject 'export func f(a:int):int return match a 3 => 1 end end' BLAST_MATCH
 reject 'export func f(a:int):int return match a 0 => throw "empty"; _ => a end end'
 reject 'export func f(a:int):int return match a 0 => 1; _ => f(a) end end'

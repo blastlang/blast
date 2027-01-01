@@ -24,6 +24,14 @@ Both calls print `3`. An argument can establish a type parameter. An expected re
 
 An [alias](SYNTAX.md#type-aliases) and its target denote the same type. Two declarations with the same fields in separate modules have distinct types. Supplying type arguments specializes the original declaration. It never converts a value. See the [cross-module checks](../tests/check-workspace.sh).
 
+### Local records
+
+In `const item = {price: 3, name: "tea"}`, Blast infers `{name: text, price: int}`. Reordering the fields preserves the type. Changing the type of a field gives a [different type](../tests/ui/records/infer-shape.blast). You can use [these records](SYNTAX.md#records-and-methods) in collections, generic calls, branches and parallel tasks.
+
+A named record stays distinct. Given a type `Product`, write `const item: Product = {price: 3, name: "tea"}` at construction time. Assigning an already inferred record to a [named binding](../tests/ui/records/infer-concrete.blast) fails.
+
+An empty record or a bare [`nil` field](../tests/ui/records/infer-nil.blast) needs more information. Give the record a type or bind the field first, as in `const sale: int? = nil` followed by `const item = {sale}`.
+
 ## Check a value once
 
 ```blast

@@ -1,4 +1,4 @@
-import "std:text" { byteLength, endsWith }
+import "std:text" { byteAt, byteLength, endsWith }
 
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
@@ -13,7 +13,7 @@ import "./parameters" {
   Parameters, applied, arity, baseName, callable, label, requireKey, requireNumber, requireOrdered, substitute,
   typeInputs
 }
-import "./symbols" { Decl, enumIndex, findDecl, indexOf, nativeType }
+import "./symbols" { Decl, Default, enumIndex, findDecl, indexOf, nativeType }
 
 export func template(decl: Decl): bool
   return (decl.params?.origin ?? 0) < 0
@@ -263,6 +263,77 @@ export func specialize(mut decls: Decl[], index: int, args: text[], at: Token)
   if findDecl(decls, key) < 0
     instantiate(mut decls, index, args, key, at, 0)
   end
+end
+
+// Identical fields need one layout even when their initializers run in
+// opposite orders. A declared type always has its own module key.
+export func inferredRecord(
+  mut decls: Decl[], at: Token, labels: Token[], kinds: text[], mut fields: int[]
+): int
+  const order = (0..<labels.length).sortBy { |i| labels[i].raw }
+
+  let names: text[] = []
+  let sites: Token[] = []
+  let types: text[] = []
+  let inputs: text[] = []
+  let size = 8
+
+  for source, slot of order
+    const name = labels[source].raw
+    const kind = kinds[source]
+
+    size += name.byteLength + kind.byteLength + 2
+
+    if size > 16384
+      complain(at, "BLAST_LAYOUT Inferred record is too large. Declare a named type.")
+    end
+
+    mut fields.setAt(source, slot)
+    mut names.push(name)
+    mut sites.push(labels[source])
+    mut types.push(kind)
+    mut inputs.push(name)
+    mut inputs.push(kind)
+  end
+
+  const key = applied("#record", inputs)
+  const existing = findDecl(decls, key)
+
+  if existing >= 0
+    return existing
+  end
+
+  let depth = 0
+
+  for i of 0..<key.byteLength
+    const byte = byteAt(key, i)
+
+    if byte === 60
+      depth += 1
+
+      if depth > 64
+        complain(at, "BLAST_LAYOUT Inferred record exceeds 64 levels. Declare a named type.")
+      end
+    else if byte === 62
+      depth -= 1
+    end
+  end
+
+  let defaults: Default?[] = []
+  let modes: bool[] = []
+
+  for i in names
+    mut defaults.push(nil)
+    mut modes.push(false)
+  end
+
+  mut decls.push(Decl(
+    key, name: label(key), role: "type", exposed: false, privateFields: [], variants: [],
+    simpleReturn: false, names, sites, defaults, types, modes, result: "void",
+    start: 0, finish: 0, token: at
+  ))
+
+  return decls.length - 1
 end
 
 func checkCaseDefault(decls: Decl[], kind: text, initial: Token, probing: bool)

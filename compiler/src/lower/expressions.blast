@@ -13,6 +13,7 @@ import "../check/inference" {
 }
 import "../check/interfaces" { finishInference, inferInterfaces }
 import "../check/instances" {
+  inferredRecord,
   requireData,
   resolveArguments,
   resolved,
@@ -99,6 +100,7 @@ import "../ir/arithmetic" {
 }
 import "../ir/builder" {
   take, watch, watchSlot, forget, State, state,
+  noteFields, fieldsOf, copyFields,
   Value,
   local,
   bindingKind,
@@ -987,6 +989,15 @@ func afterGroup(tokens: Token[], start: int): int
   return -1
 end
 
+// In {item: order}.item the expected type belongs to the field. A
+// method call such as {id: 1}.with(id: 2) can still need a named receiver.
+func projectedField(c: Cursor, includeCalls: bool = false): bool
+  const after = afterGroup(c.tokens, c.pos)
+
+  return after >= 0 && after + 2 < c.tokens.length &&
+    c.tokens[after].raw === "." && (includeCalls || c.tokens[after + 2].raw !== "(")
+end
+
 func resultHint(s: State, hint: text): text
   const open = peek(s.src.cursor)
 
@@ -1226,6 +1237,72 @@ func construct(mut s: State, t: Token, base: int, member: int)
   fillRecord(mut s, t, base, member, nil)
 end
 
+func inferRecord(mut s: State, t: Token)
+  if s.options.bounded
+    complain(t, "BLAST_BOUNDED Records need the hosted runtime.")
+  end
+
+  let seen: bool[by text] = []
+  let sites: Token[] = []
+  let types: text[] = []
+  let fields: int[] = []
+  let values: Value[] = []
+
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === "}"
+    complain(t, "Give an empty record a type.")
+  end
+
+  while peek(s.src.cursor) !== "}"
+    const at = token(s.src.cursor)
+    const name = identifier(s.src.cursor)
+
+    if seen.has?(name)
+      complain(at, "BLAST_FIELD Repeated field " + name + ".")
+    end
+
+    const explicit = s.options.indexed && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
+
+    fieldValue(mut s, at, "}", "BLAST_FIELD")
+
+    const first = token(s.src.cursor)
+
+    expression(mut s, 1, "")
+
+    if s.result.kind === "nil"
+      complain(first, "BLAST_OPTIONAL Cannot infer " + name + " from nil. Give the record a type.")
+    else if s.result.kind === "void"
+      complain(first, "Field " + name + " needs a value.")
+    end
+
+    if explicit
+      mut s.references.push(variable(at, at, s.result.kind))
+    end
+
+    mut fields.push(0)
+    mut seen.setAt(name, true)
+    mut sites.push(at)
+    mut types.push(s.result.kind)
+    mut values.push(s.result)
+
+    if peek(s.src.cursor) !== "}"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+
+  const index = inferredRecord(mut s.decls, t, sites, types, mut fields)
+  const shape = Variant(names: s.decls[index].names, start: 0)
+
+  assembleRecord(mut s, t, index, -1, shape, fields, values, nil, nil)
+
+  if s.options.indexed
+    noteFields(mut s, s.result.code, sites)
+  end
+end
+
 func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?)
   const patternDecl = s.decls[base]
   const outside = patternDecl.token.file !== s.src.file
@@ -1284,7 +1361,9 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     end
 
     if s.options.indexed && member < 0 && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
-      mut s.references.push(propertyUse(at, patternDecl, pos))
+      const labels = original === nil ? nil : fieldsOf(s, original.code)
+
+      mut s.references.push(propertyUse(at, patternDecl, pos, labels))
     end
 
     fieldValue(mut s, at, close, "BLAST_FIELD")
@@ -1331,6 +1410,17 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     index = findDecl(s.decls, applied(patternDecl.key, solved))
   end
 
+  assembleRecord(mut s, t, index, member, shape, fields, values, sites, original)
+
+  if s.options.indexed && original !== nil
+    copyFields(mut s, s.result.code, original.code)
+  end
+end
+
+func assembleRecord(
+  mut s: State, t: Token, index: int, member: int, shape: Variant,
+  fields: int[], values: Value[], sites: int[]?, original: Value?
+)
   const decl = s.decls[index]
   const offset = member < 0 ? 0 : 1
 
@@ -1360,6 +1450,10 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   end
 
   for i in shape.names
+    if fields.length === shape.names.length
+      break
+    end
+
     if fields.contains?(i)
       continue
     end
@@ -1415,7 +1509,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
     return
   end
 
-  const object = at.raw === "{"
+  const object = at.raw === "{" && !projectedField(s.src.cursor, true)
 
   if !object && !(at.raw === "[" && jsonArray(s.src.cursor))
     expression(mut s, 1, "")
@@ -1483,8 +1577,9 @@ end
 
 func jsonValue(mut s: State, kind: text, checked: bool = false)
   const at = token(s.src.cursor)
+  const object = at.raw === "{" && !projectedField(s.src.cursor, true)
 
-  if at.raw !== "null" && at.raw !== "{" && !(at.raw === "[" && jsonArray(s.src.cursor))
+  if at.raw !== "null" && !object && !(at.raw === "[" && jsonArray(s.src.cursor))
     parseExpression(mut s, 1, "", direct: s.mutableDepth === s.depth)
 
     if checked
@@ -2994,6 +3089,13 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
   const context = t.raw === "[" ? resultHint(s, hint) : hint
 
+  if t.raw === "{" && (hint !== "" || data !== "") &&
+    !blockHeader(s.src.cursor.tokens, s.src.cursor.pos) && projectedField(s.src.cursor)
+    inferRecord(mut s, t)
+
+    return
+  end
+
   // Only a known callback type can distinguish an unmarked block from
   // an ordinary brace literal. Keep data literals on their existing path.
   if t.raw === "do" || (t.raw === "{" && (blockHeader(s.src.cursor.tokens, s.src.cursor.pos) ||
@@ -3017,10 +3119,18 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   end
 
   if t.raw === "{"
+    if hint === ""
+      inferRecord(mut s, t)
+
+      return
+    end
+
     const position = findDecl(s.decls, payload(hint))
 
     if position < 0 || s.decls[position].role !== "type"
-      complain(t, "Give the record a type or use a named constructor.")
+      inferRecord(mut s, t)
+
+      return
     end
 
     construct(mut s, t, position, -1)
@@ -3217,6 +3327,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     end
 
     if s.options.indexed
+      copyFields(mut s, s.result.code, symbol.slot)
       mut s.references.push(variable(t, symbol.declaration, s.result.kind))
     end
   else
@@ -4600,7 +4711,7 @@ func member(mut s: State, hint: text, chained: bool)
       if s.src.cursor.pos + 2 < s.src.cursor.tokens.length
         const next = s.src.cursor.tokens[s.src.cursor.pos + 2].raw
 
-        if next === "(" || blockOpening(next)
+        if next === "(" || trailingBlock(s, s.src.cursor.pos + 2)
           complain(name, "BLAST_QUERY Use ." + name.raw + " by itself.")
         end
       end
@@ -4929,7 +5040,7 @@ func member(mut s: State, hint: text, chained: bool)
     end
 
     const decl = s.decls[idx]
-    const slot = fieldIndex(mut s, decl, token(s.src.cursor))
+    const slot = fieldIndex(mut s, decl, token(s.src.cursor), base.code)
 
     advance(mut s.src.cursor)
     invoke(mut s, "bl_get", [base.code, text(slot)])

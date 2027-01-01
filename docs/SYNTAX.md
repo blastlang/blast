@@ -539,6 +539,20 @@ This prints `[1,4,8]`, `[1,3]` and `true`. Integers also have `even?`. Zero is e
 
 ## Records and methods
 
+Give a local value a few fields and Blast infers their types.
+
+```blast
+const items = [{price: 3, name: "tea"}, {name: "milk", price: 4}]
+const bill = items.map { |item| {name: item.name, due: item.price * 2} }
+
+print(bill.sum { |row| row.due })
+printJSON(bill)
+```
+
+This prints `14` followed by `[{"due":6,"name":"tea"},{"due":8,"name":"milk"}]`. Both items have the same type. Field names and types must match. The compiler evaluates the values in written order and stores inferred fields in alphabetical order. That gives each row the same JSON key order.
+
+Use a named type for a public contract, defaults or methods. A named value keeps the field order from its declaration. An [inline JSON object](FILES.md#pass-an-inline-document) keeps the order you write.
+
 ```blast
 type Player
   name: text
