@@ -441,6 +441,27 @@ print(packet.slice(2, 2 + count).text())
 
 Use `readBytes(path)` for any binary format. Combine two byte sequences with `+` or append a chunk with `+=`. Both preserve every byte, including zeros. `packet[i]` returns a byte. `slice(start, stop)` excludes the end. `validUtf8?` checks whether `text()` can decode the bytes. `findByte(value, start)` searches from a byte offset.
 
+### Find the first byte that changed
+
+Use `actual.firstDifference(expected)` to get a zero-based byte offset or `nil` for identical buffers. If one buffer is a prefix of the other, the offset is the shorter length. No UTF-8 conversion is needed.
+
+```blast
+import "std:bytes" { fromText, pack }
+
+const header = pack([0xff, 0x00, 0x04])
+const packet = pack([0xff, 0x00, 0x04, 0x41])
+
+printJSON(header.firstDifference(packet))
+printJSON(fromText("🎁").firstDifference(fromText("🎃")))
+printJSON(fromText("ok").firstDifference(pack([0x6f, 0x6b])))
+```
+
+This prints `3`, `3` and `null`. The two emoji first differ in their fourth UTF-8 byte. A byte offset can land inside a character. [Binary assertions](TESTING.md#compare-exact-bytes) use the same convention.
+
+When preserving the original file matters, keep the bytes from `readBytes` and write them with `writeBytes`. A JSON reader can accept both `\t` and `\u0009` for a tab. Blast's [JSON writer](../tests/compiler/json.blast) emits `\u0009`. Parsing and encoding can also change whitespace, the order of record fields or how a number is written.
+
+### Search a buffer
+
 Look for a whole byte sequence without decoding the input.
 
 ```blast

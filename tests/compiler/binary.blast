@@ -1,6 +1,6 @@
 import "std:bits" { floatBits, floatFromBits, shiftLeft, shiftRight }
 import "std:bytes" {
-  contains, endsWith, findByte, findBytes, fromText, indexOf, joinBytes, lastIndexOf, pack,
+  contains, endsWith, findByte, findBytes, firstDifference, fromText, indexOf, joinBytes, lastIndexOf, pack,
   slice, startsWith
 }
 
@@ -29,6 +29,45 @@ test "binary patterns can overlap and include zeroes and invalid UTF-8" do
   expect(absent?.lastIndexOf(marker)).toEqual(nil)
   expect(absent?.contains?(marker)).toEqual(nil)
   expect([input].first?.indexOf(marker)).toEqual(0)
+end
+
+test "first difference uses byte offsets and distinguishes a prefix from a match" do
+  const smile = fromText("a\u0000🙂")
+  const encoded = pack([0x61, 0, 0xf0, 0x9f, 0x99, 0x82])
+  const shorter = pack([0x61, 0, 0xf0, 0x9f, 0x99])
+
+  expect(smile.firstDifference(encoded)).toEqual(nil)
+  expect(firstDifference(smile, shorter)).toEqual(5)
+  expect(shorter.firstDifference(other: smile)).toEqual(5)
+  expect(smile.firstDifference(fromText("a\u0000🙃"))).toEqual(5)
+  expect(pack([255, 0, 5]).firstDifference(pack([254, 0, 6]))).toEqual(0)
+  expect(fromText("").firstDifference(pack([]))).toEqual(nil)
+  expect(pack([]).firstDifference(smile)).toEqual(0)
+  expect(smile.firstDifference(pack([]))).toEqual(0)
+  expect(fromText("é").firstDifference(fromText("e\u0301"))).toEqual(0)
+end
+
+test "each planted byte is the first difference even across word boundaries" do
+  for size of [1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 129]
+    const baseline = fromText("A".repeat(size))
+    const values = (0..<size).map { |i| 65 }
+
+    for at of 0..<size
+      let changed = values
+
+      mut changed.setAt(at, 255)
+
+      const modified = pack(changed)
+
+      expect(baseline.firstDifference(modified)).toEqual(at)
+      expect(modified.firstDifference(baseline)).toEqual(at)
+    end
+  end
+
+  const block = fromText("abcdefgh".repeat(8192))
+
+  expect(block.firstDifference(block + pack([0]))).toEqual(65_536)
+  expect((block + pack([7, 0])).firstDifference(block + pack([9, 1]))).toEqual(65_536)
 end
 
 test "a byte offset can point inside a scalar" do

@@ -39,6 +39,22 @@ end
 
 The second check catches a queue that returned the first job without removing it. For a call with several arguments, see the [evaluation order](SYNTAX.md#records-and-methods).
 
+## Compare exact bytes
+
+Write the expected bytes independently. For example, the UTF-8 encoding of `é` is `c3 a9` and a zero byte can follow it.
+
+```blast
+import "std:bytes" { fromText, pack }
+
+test "a zero byte follows the accented letter" do
+  const actual = fromText("é\u0000")
+
+  expect(actual).toEqual(pack([0xc3, 0xa9, 0]))
+end
+```
+
+Change `0xa9` to `0xa8`. The failure points to byte offset 1 and reports both lengths without printing the contents. Compare `text` directly for the same byte-level diagnostic. If the input ends early, the reported offset is the first missing byte. To inspect a difference in a program, use [`firstDifference`](FILES.md#find-the-first-byte-that-changed).
+
 ## Compare floats
 
 Give `toEqual` an absolute tolerance when your calculation can introduce rounding.

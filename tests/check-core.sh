@@ -90,6 +90,30 @@ grep -Fq '"code":"BLAST_ASSERT"' "$work/wrong"
 grep -Fq '"file":"assertions.blast","line":2' "$work/wrong"
 grep -Fq '"file":"report.blast","line":5' "$work/wrong"
 
+check_difference() {
+  cat > "$work/checks/difference.blast" <<BLAST
+import "std:bytes" { pack }
+
+test "offset" do
+  expect($1).toEqual($2)
+end
+BLAST
+  result=0
+  ./blast test --json "$work/checks/difference.blast" > "$work/wrong" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/error"
+  grep -Fq '"stage":"runtime","code":"BLAST_ASSERT"' "$work/wrong"
+  grep -Fq "\"message\":\"First difference at byte offset $3 (expected length $4, actual length $5).\"" "$work/wrong"
+  grep -Fq '"file":"difference.blast","line":4' "$work/wrong"
+}
+check_difference 'pack([0, 255, 7])' 'pack([0, 255, 8])' 2 3 3
+check_difference 'pack([])' 'pack([0])' 0 1 0
+check_difference 'pack([255, 2])' 'pack([255])' 1 1 2
+check_difference '"🎁"' '"🎃"' 3 4 4
+check_difference '"abcdefgh\u0000T"' '"abcdefgh\u0000est"' 9 12 10
+check_difference '"private phrase"' '"other"' 0 5 14
+if grep -Fq 'private phrase' "$work/wrong"; then exit 1; fi
+
 ./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
@@ -361,6 +385,27 @@ test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/er
 grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
 grep -Fq 'Keep the application error arguments in their declared order.' "$work/error"
 cp library/errors.blast "$work/faults/library/"
+
+# Reject each broken comparison at the assertion that exposes it.
+for fault in word tail; do
+  case "$fault" in
+    word)
+      edit='s/left.i64LE(i) === right.i64LE(i)/true/'
+      check='each planted byte is the first difference'
+      ;;
+    tail)
+      edit='s/while i < limit /while i < limit - 1 /'
+      check='first difference uses byte offsets'
+      ;;
+  esac
+  sed "$edit" library/binary.blast > "$work/faults/library/binary.blast"
+  result=0
+  BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/binary.blast > "$work/report" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/error" || { cat "$work/report" "$work/error" >&2; exit 1; }
+  grep -Fq '"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  grep -Fq '"function":"'"$check" "$work/report"
+done
+cp library/binary.blast "$work/faults/library/"
 
 # Change only the private sorting module. Each variant must compile, run
 # and fail the independent rank check through the public query syntax.
