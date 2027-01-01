@@ -103,6 +103,66 @@ test "long products retain interior zeros and signed endpoints" do
   expect(x.multiply(y).toText()).toEqual("-9297438795309731107360293861456846075444553763393991")
 end
 
+type Split
+  a: text
+  b: text
+  q: text
+  r: text
+end
+
+test "division truncates toward zero and gives the remainder the dividend sign" do
+  const examples: Split[] = [
+    {a: "17", b: "5", q: "3", r: "2"},
+    {a: "-17", b: "5", q: "-3", r: "-2"},
+    {a: "17", b: "-5", q: "-3", r: "2"},
+    {a: "-17", b: "-5", q: "3", r: "-2"},
+    {a: "0", b: "-7", q: "0", r: "0"},
+    {a: "-12", b: "13", q: "0", r: "-12"},
+    {a: "-9223372036854775808", b: "-1", q: "9223372036854775808", r: "0"},
+    {a: "9223372036854775808", b: "-9223372036854775808", q: "-1", r: "0"},
+    {a: "-1000000000000000002", b: "1000000000", q: "-1000000000", r: "-2"},
+    {a: "1000000000000000002", b: "-1000000000", q: "-1000000000", r: "2"}
+  ]
+
+  for row of examples
+    const a = number(row.a)
+    const b = number(row.b)
+    const { quotient, remainder } = a.divide(b)
+
+    expect(quotient.toText()).toEqual(row.q)
+    expect(remainder.toText()).toEqual(row.r)
+    expect(quotient.multiply(b).add(remainder)).toEqual(a)
+    expect(remainder.abs().compare(b.abs())).toEqual(-1)
+  end
+
+  for a of [bigInt(0), bigInt(1), number("9".repeat(100))]
+    expect { a.divide(bigInt(0)) }.toThrow(code: "bigint.zero")
+  end
+end
+
+test "a leading quotient estimate can require two corrections" do
+  const zeros = "0".repeat(360)
+
+  const examples: Split[] = [
+    {a: "499999999999999997000000001", b: "500000000999999999", q: "999999997", r: "500000000999999998"},
+    {a: "500000000999999998999999999", b: "500000000999999999", q: "999999999", r: "500000000999999998"},
+    {a: "-333333332333333333000000001", b: "-333333332999999999", q: "999999997", r: "-333333332999999998"},
+    {a: "123456788753086422000000000000000999999997", b: "123456789000000000000000000000001", q: "999999997", r: "123456789000000000000000000000000"},
+    {a: "1" + zeros + zeros + "7", b: "1" + zeros, q: "1" + zeros + "0", r: "7"}
+  ]
+
+  for row of examples
+    const a = number(row.a)
+    const b = number(row.b)
+    const { quotient, remainder } = a.divide(b)
+
+    expect(quotient.toText()).toEqual(row.q)
+    expect(remainder.toText()).toEqual(row.r)
+    expect(quotient.multiply(b).add(remainder)).toEqual(a)
+    expect(remainder.abs().compare(b.abs())).toEqual(-1)
+  end
+end
+
 func factorial(n: int): BigInt
   let total = bigInt(1)
 
@@ -136,9 +196,12 @@ test "repeated arithmetic releases its working storage" do
   24.times do |i|
     const sum = a.add(b)
     const product = a.multiply(b)
+    const parts = product.divide(b)
 
     expect(sum.subtract(b)).toEqual(a)
     expect(product.positive?).toEqual(true)
+    expect(parts.quotient).toEqual(a)
+    expect(parts.remainder.zero?).toEqual(true)
   end
 
   expect(bufferCopies()).toEqual(copies)

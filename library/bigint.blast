@@ -82,6 +82,26 @@ export type BigInt
     return {sign, words}
   end
 
+  func divide(divisor: BigInt): Division
+    if divisor.zero?
+      throw Error("Cannot divide by zero.", code: "bigint.zero")
+    end
+
+    if order(this.words, divisor.words) < 0
+      return {quotient: bigInt(0), remainder: this}
+    end
+
+    const sign = this.sign * divisor.sign
+
+    if divisor.words.length === 1
+      const part = divideWord(this.words, this.words.length, divisor.words[0])
+
+      return {quotient: signed(part.words, sign), remainder: bigInt(this.sign * part.left)}
+    end
+
+    return longDivision(this.words, divisor.words, sign, this.sign)
+  end
+
   func toInt(): int?
     if this.words.length > 3
       return nil
@@ -190,6 +210,128 @@ export func parseBigInt(input: text): BigInt?
   end
 
   return BigInt(sign: negative ? -1 : 1, words: words)
+end
+
+export type Division
+  quotient: BigInt
+  remainder: BigInt
+end
+
+func signed(words: int[], sign: int): BigInt
+  return {sign: words.empty? ? 0 : sign, words}
+end
+
+type ShortDivision
+  words: int[]
+  left: int
+end
+
+func divideWord(words: int[], count: int, divisor: int): ShortDivision
+  let result = zeros(count)
+  let left = 0
+  let i = count
+
+  while i > 0
+    i -= 1
+
+    const value = left * base + words[i]
+    const digit = quotient(value, divisor)
+
+    left = value - digit * divisor
+    result[i] = digit
+  end
+
+  trim(mut result)
+
+  return {words: result, left}
+end
+
+func scaled(words: int[], factor: int, pad: bool): int[]
+  let result = zeros(words.length + (pad ? 1 : 0))
+  let carry = 0
+
+  for i in words
+    const value = words[i] * factor + carry
+
+    carry = quotient(value, base)
+    result[i] = value - carry * base
+  end
+
+  if pad
+    result[words.length] = carry
+  end
+
+  return result
+end
+
+// Subtract a trial multiple one word at a time. Keep the signed high
+// word separate so a borrow can never look like an unsigned digit.
+func takeMultiple(mut rest: int[], at: int, by: int[], digit: int): int
+  let borrow = 0
+
+  for i in by
+    const amount = digit * by[i] + borrow
+    const next = quotient(amount, base)
+    const value = rest[at + i] - (amount - next * base)
+
+    borrow = next + (value < 0 ? 1 : 0)
+    rest[at + i] = value < 0 ? value + base : value
+  end
+
+  let high = rest[at + by.length] - borrow
+  let actual = digit
+
+  // The leading word can overestimate the quotient digit by up to two.
+  while high < 0
+    actual -= 1
+
+    let carry = 0
+
+    for i in by
+      const value = rest[at + i] + by[i] + carry
+
+      carry = value >= base ? 1 : 0
+      rest[at + i] = value - carry * base
+    end
+
+    high += carry
+  end
+
+  rest[at + by.length] = high
+
+  return actual
+end
+
+func longDivision(a: int[], b: int[], sign: int, dividendSign: int): Division
+  const n = b.length
+
+  // Scale both by the same factor. The divisor keeps its width, with a
+  // leading word at least half the base. The dividend needs a spare word.
+  const factor = quotient(base, b[n - 1] + 1)
+  const by = factor === 1 ? b : scaled(b, factor, false)
+
+  let rest = scaled(a, factor, true)
+  let count = a.length - n + 1
+  let result = zeros(count)
+
+  while count > 0
+    count -= 1
+
+    const top = count + n
+    const pair = rest[top] * base + rest[top - 1]
+    const trial = quotient(pair, by[n - 1])
+    const digit = trial >= base ? base - 1 : trial
+
+    if digit > 0
+      result[count] = takeMultiple(mut rest, count, by, digit)
+    end
+  end
+
+  trim(mut result)
+
+  const unscaled = divideWord(rest, n, factor)
+
+  return {quotient: signed(result, sign), remainder: signed(unscaled.words, dividendSign)}
 end
 
 func trim(mut words: int[])
