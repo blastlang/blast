@@ -394,6 +394,22 @@ The same 2,048 records ran on an Apple M4 Max with macOS 27.2.1 arm64, Blast nat
 
 Each time covers 612 samples. Allocation and copy counts are per operation. The encoder was unchanged, so its timing variation gives a sense of run-to-run noise. Validation and decoding used fewer allocations in every process. Decoding had a larger worst sample in this run.
 
+### Typed JSON arrays
+
+The [decoder](../compiler/src/ir/decoding.blast) reads each child from the validated source as it fills the result. It formats the array index only when an error or a nested path needs it. The [regression tests](../tests/compiler/decoding.blast) check that an invalid third item leaves 4,096 later numbers untouched and a late error releases the decoded prefix. The reader still validates the entire document before applying the schema.
+
+On the same 2,048 records, the following run used an Apple M4 Max on macOS 27.2.1 arm64, default Blast native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The clock resolution was 42 ns. Twelve process pairs alternated which build ran first, each with four warmups and 51 timed samples per operation. Other tests were running on the host.
+
+| Typed decode | Previous reader | One child at a time |
+|---|---:|---:|
+| Mean of 612 samples (µs) | 2,068.29 | 1,897.55 |
+| Slowest sample (µs) | 20,466.33 | 18,650.17 |
+| Managed allocations per call | 14,872 | 12,824 |
+| Buffer copies per call | 3,073 | 1,025 |
+| Result bytes | 213,537 | 213,537 |
+
+For a separate memory check, each fresh process decoded an already validated array of 65,536 copies of `{"id":12345,"name":"oak","ok":true}` into records with integer, text and Boolean fields. The three runs per build agreed on every count. Peak managed storage fell from 14,483,699 to 8,980,693 bytes. Both readers retained 6,619,169 bytes for the completed list. These counts exclude the native stack and the allocator's bookkeeping.
+
 ## Managed storage
 
 ### Reading one field from a returned record

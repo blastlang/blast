@@ -6,7 +6,8 @@ import "../check/symbols" { Decl, Variant, indexOf, managed }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   State, Value, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
-  store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable
+  store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
+  appendReserved, watchSlot
 }
 import "./enums" { caseAddress, newCase }
 import "./optional" { present }
@@ -16,27 +17,47 @@ import "./tables" { newTable, setEntry }
 
 const scalars = ["text", "int", "bool", "float", "decimal"]
 
-// The compact input and path are borrowed. Keep scalar field names
-// separate so successful reads never have to format their error path.
-func read(mut s: State, at: Token, kind: text, input: text, path: text, field: text = "")
+// Records and optional readers can pass an array index through unchanged.
+// A nested collection or enum needs the path as a prefix for its children.
+func acceptsIndex?(s: State, kind: text)
+  if optional(kind)
+    return true
+  end
+
+  const index = s.lookup(kind)
+
+  return index >= 0 && s.decls[index].role === "type"
+end
+
+// Keep the index and scalar field name separate so a successful read
+// never formats its error path. A negative index means no array step.
+func read(
+  mut s: State,
+  at: Token,
+  kind: text,
+  input: text,
+  path: text,
+  position: text = "-1",
+  field: text = ""
+)
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
   else if scalars.contains?(kind)
     stringConstant(mut s, field)
-    invoke(mut s, "bl_read_" + kind, ["frame", "from", input, path, s.reg])
+    invoke(mut s, "bl_value_" + kind, ["frame", "from", input, path, position, s.reg])
   else
     const name = decoder(mut s, at, kind, false)
 
-    if field.empty?
-      invoke(mut s, name, ["frame", "from", input, path])
+    if field.empty? && (position === "-1" || acceptsIndex?(s, kind))
+      invoke(mut s, name, ["frame", "from", input, path, position])
     else
       stringConstant(mut s, field)
-      invoke(mut s, "bl_concat", [path, s.reg])
+      invoke(mut s, "bl_child_path", ["frame", "from", path, position, s.reg])
       take(mut s, "text", s.reg)
 
       const child = s.result
 
-      invoke(mut s, name, ["frame", "from", input, child.code])
+      invoke(mut s, name, ["frame", "from", input, child.code, "-1"])
       drop(mut s, child)
     end
   end
@@ -56,7 +77,7 @@ func optionalBody(mut s: State, at: Token, kind: text)
   mark(mut s, "missing")
   exitCode(mut s, "0")
   mark(mut s, "present")
-  read(mut s, at, payload(kind), "input", "path")
+  read(mut s, at, payload(kind), "input", "path", "position")
   present(mut s, s.result)
   returnResult(mut s, s.result)
 end
@@ -91,7 +112,8 @@ func fields(
   member: int,
   target: text,
   input: text,
-  path: text
+  path: text,
+  position: text
 )
   const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
   const offset = member < 0 ? 0 : 1
@@ -99,7 +121,7 @@ func fields(
   const names = schemaNames(mut s, shape.names)
   const order = schema(mut s, "words", positions.map { |i| text(i) })
 
-  invoke(mut s, "bl_decode_record", ["frame", "from", input, path, names, order])
+  invoke(mut s, "bl_record_slots", ["frame", "from", input, path, position, names, order])
   take(mut s, "JSON?[]", s.reg)
 
   const data = s.result
@@ -121,8 +143,10 @@ func fields(
     mark(mut s, "default" + tag)
 
     if needed
+      invoke(mut s, "bl_index_path", ["frame", "from", path, position])
+      take(mut s, "text", s.reg)
       stringConstant(mut s, "." + name)
-      effect(mut s, "bl_missing_field", ["frame", "from", path, s.reg])
+      effect(mut s, "bl_missing_field", ["frame", "from", s.result.code, s.reg])
       unreachable(mut s)
     else
       defaultValue(mut s, kind, initial)
@@ -132,7 +156,7 @@ func fields(
     end
 
     mark(mut s, "present" + tag)
-    read(mut s, at, kind, field, path, "." + name)
+    read(mut s, at, kind, field, path, position, "." + name)
     keep(mut s, s.result)
     effect(mut s, "bl_put", [target, dest, s.result.code])
 
@@ -157,7 +181,7 @@ func recordBody(mut s: State, at: Token, index: int)
 
   const record = s.result
 
-  fields(mut s, at, decl, -1, record.code, "input", "path")
+  fields(mut s, at, decl, -1, record.code, "input", "path", "position")
   returnResult(mut s, record)
 end
 
@@ -190,7 +214,7 @@ func enumBody(mut s: State, at: Token, index: int)
 
       const path = s.result
 
-      fields(mut s, at, decl, i, item.code, body.code, path.code)
+      fields(mut s, at, decl, i, item.code, body.code, path.code, "-1")
       drop(mut s, body)
       drop(mut s, path)
     end
@@ -202,38 +226,83 @@ func enumBody(mut s: State, at: Token, index: int)
   unreachable(mut s)
 end
 
-func collectionBody(mut s: State, at: Token, kind: text, rows: bool)
+// Decode one child at a time. The caller already owns the compact
+// document. On failure discard just the child and the completed prefix.
+func arrayBody(mut s: State, at: Token, kind: text)
+  const item = element(kind)
+
+  invoke(mut s, "bl_len", ["input"])
+
+  const bytes = s.reg
+
+  stack(mut s, "cursor", 1)
+  store(mut s, "cursor", "1")
+  stack(mut s, "output", 1)
+  invoke(mut s, "bl_new", [managed(item) ? "1" : "0", "0"])
+  store(mut s, "output", s.reg)
+  watchSlot(mut s, "output")
+  jump(mut s, "loop")
+  mark(mut s, "loop")
+  invoke(mut s, "bl_array_next", ["frame", "from", "input", "path", "cursor"])
+
+  const child = s.reg
+
+  branchTo(mut s, child, "entry", "finish")
+  mark(mut s, "entry")
+  take(mut s, "JSON", child)
+
+  const raw = s.result
+
+  op(mut s, "load", ["output"])
+  invoke(mut s, "bl_len", [s.reg])
+  read(mut s, at, item, child, "path", s.reg)
+  drop(mut s, raw)
+
+  // Each remaining element needs at least one byte. Bound the last
+  // growth by the available input even if the list just filled up.
+  op(mut s, "load", ["cursor"])
+  op(mut s, "sub", [bytes, s.reg])
+  invoke(mut s, "bl_reserve_spare", ["output", "1", s.reg])
+
+  const buffer = s.reg
+
+  keep(mut s, s.result)
+  appendReserved(mut s, buffer, s.result.code)
+  jump(mut s, "loop")
+  mark(mut s, "finish")
+  forget(mut s, "output")
+  op(mut s, "load", ["output"])
+  invoke(mut s, "bl_fit_list", [s.reg])
+  exitCode(mut s, s.reg)
+end
+
+func collectionBody(mut s: State, at: Token, kind: text)
   const item = element(kind)
   const key = keyType(kind)
   const table = key !== ""
 
   let keys = ""
-  let values = ""
+  let data = value("JSON[]", "input")
+  let values = "input"
   let output = ""
 
   if table
     stringConstant(mut s, "*")
     invoke(mut s, "bl_decode_fields", ["frame", "from", "input", "path", s.reg])
     take(mut s, "JSON[by text]", s.reg)
-    invoke(mut s, "bl_get", [s.result.code, "0"])
+
+    data = s.result
+
+    invoke(mut s, "bl_get", [data.code, "0"])
 
     keys = s.reg
 
-    invoke(mut s, "bl_get", [s.result.code, "1"])
-  else if rows
-    // JSON Lines has already isolated and checked each row. Read that
-    // list directly, without writing and parsing a second document.
-    invoke(mut s, "bl_keep", ["input"])
-    take(mut s, "JSON[]", s.reg)
-  else
-    invoke(mut s, "bl_decode_array", ["frame", "from", "input", "path"])
-    take(mut s, "JSON[]", s.reg)
+    invoke(mut s, "bl_get", [data.code, "1"])
+
+    values = s.reg
   end
 
-  values = s.reg
-
-  const data = s.result
-
+  // JSON Lines arrives as a borrowed list of complete rows.
   invoke(mut s, "bl_len", [values])
 
   const size = s.reg
@@ -260,6 +329,7 @@ func collectionBody(mut s: State, at: Token, kind: text, rows: bool)
   mark(mut s, "entry")
 
   let name = value("text", "")
+  let path = value("text", "path")
 
   if table
     invoke(mut s, "bl_get", [keys, i])
@@ -267,13 +337,10 @@ func collectionBody(mut s: State, at: Token, kind: text, rows: bool)
     name.code = s.reg
 
     invoke(mut s, "bl_key_path", ["frame", "from", "path", name.code])
-  else
-    invoke(mut s, "bl_index_path", ["frame", "from", "path", i])
+    take(mut s, "text", s.reg)
+
+    path = s.result
   end
-
-  take(mut s, "text", s.reg)
-
-  const path = s.result
 
   if key === "int"
     invoke(mut s, "bl_decode_key", ["frame", "from", name.code, path.code])
@@ -282,7 +349,7 @@ func collectionBody(mut s: State, at: Token, kind: text, rows: bool)
   end
 
   invoke(mut s, "bl_get", [values, i])
-  read(mut s, at, item, s.reg, path.code)
+  read(mut s, at, item, s.reg, path.code, table ? "-1" : i)
 
   if table
     setEntry(mut s, at, output, name, s.result, true)
@@ -325,7 +392,7 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
 
   mut s.decoders.push(key)
 
-  s.body = routine(name, ["parent", "from", "input", "path"])
+  s.body = routine(name, ["parent", "from", "input", "path", "position"])
   s.roots = []
   s.taskWords = 0
 
@@ -336,9 +403,13 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
   if optional(kind)
     optionalBody(mut s, at, kind)
   else if element(kind) !== ""
-    collectionBody(mut s, at, kind, rows)
+    if rows || !keyType(kind).empty?
+      collectionBody(mut s, at, kind)
+    else
+      arrayBody(mut s, at, kind)
+    end
   else if scalars.contains?(kind) || kind === "JSON"
-    read(mut s, at, kind, "input", "path")
+    read(mut s, at, kind, "input", "path", "position")
     returnResult(mut s, s.result)
   else
     const index = s.lookup(kind)
@@ -375,7 +446,7 @@ export func decode(mut s: State, at: Token, kind: text, input: Value)
 
   site(mut s, at)
   stringConstant(mut s, "$")
-  invoke(mut s, name, ["frame", s.location, input.code, s.reg])
+  invoke(mut s, name, ["frame", s.location, input.code, s.reg, "-1"])
   take(mut s, kind, s.reg)
   drop(mut s, input)
 end

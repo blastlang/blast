@@ -5,6 +5,7 @@ import "std:text" { byteAt, byteLength, sliceBytes }
 
 import "./core" { bl_json }
 import "./decoding" {
+  bl_value_text, bl_value_bool, bl_value_int, bl_value_decimal, bl_value_float, bl_child_path,
   bl_read_text, bl_read_bool, bl_read_int, bl_read_decimal, bl_read_float,
   bl_decode_text, bl_decode_bool, bl_decode_int, bl_decode_decimal, bl_decode_float,
   bl_decode_array, bl_decode_fields, bl_decode_field, bl_index_path, bl_key_path,
@@ -276,9 +277,15 @@ end
 // Match common records in declaration order. For an omitted or reordered
 // field, search the compiler's sorted positions. A nil slot means absent,
 // while a JSON null still has the four bytes of its original value.
-export func bl_decode_record(input: text, path: text, names: text[], order: int[]): text?[]
+export func bl_record_slots(
+  input: text,
+  path: text,
+  position: int,
+  names: text[],
+  order: int[]
+): text?[]
   if byteAt(input, 0) !== 123
-    throw `Expected an object at ${path}.`
+    throw `Expected an object at ${bl_index_path(path, position)}.`
   end
 
   const absent: text? = nil
@@ -296,7 +303,7 @@ export func bl_decode_record(input: text, path: text, names: text[], order: int[
       if next < 0
         const key = jsonString(input, mut pos)
 
-        throw `Unexpected field ${toJSON(key)} at ${path}.`
+        throw `Unexpected field ${toJSON(key)} at ${bl_index_path(path, position)}.`
       end
     end
 
@@ -310,6 +317,11 @@ export func bl_decode_record(input: text, path: text, names: text[], order: int[
   end
 
   return values
+end
+
+// Older compiler-generated readers pass a complete path.
+export func bl_decode_record(input: text, path: text, names: text[], order: int[]): text?[]
+  return bl_record_slots(input, path, -1, names, order)
 end
 
 // A validated key contains raw UTF-8, escaped quotes and backslashes,
@@ -479,6 +491,25 @@ export func rt_json_keys(input: text): text[]
   end
 
   return result
+end
+
+// A nil result marks the end. A JSON null returns its four original
+// bytes just like any other child. Only the first call checks the kind.
+export func bl_array_next(input: text, path: text, mut pos: int): text?
+  if pos === 1 && byteAt(input, 0) !== 91
+    throw `Expected an array at ${path}.`
+  end
+
+  if pos >= input.byteLength - 1
+    return nil
+  end
+
+  const start = pos
+  const stop = jsonNext(input, start)
+
+  pos = stop + 1
+
+  return fragment(input, start, stop)
 end
 
 export func rt_json_values(input: text): text[]

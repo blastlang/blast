@@ -1,5 +1,5 @@
 import "std:json" { parseJSON }
-import "std:perf" { heapAllocs, liveObjects }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 enum State
   queued
@@ -243,6 +243,59 @@ test "reversing keys does not allocate a lookup table per row" do
   end
 
   expect(allocations[0]).toEqual(allocations[1])
+end
+
+test "a schema error skips allocating the rest of a validated array" do
+  const input = `[0,1,"invalid"` + ",12345".repeat(4096) + "]"
+  const before = heapAllocs()
+  const message = issue<int[]>(input)
+  const used = heapAllocs() - before
+
+  expect(message).toEqual("Expected int at $[2].")
+  expect(used < 128).toEqual(true)
+end
+
+test "array decoding retains nested values and releases a partial result on failure" do
+  const input = `[[],[{"name":"[,]\\"","count":3},false,null,1.0],[]]`
+  const rows = parseJSON<JSON[][]>(input)
+
+  expect(toJSON(rows)).toEqual(input)
+  expect(rows[1][0].name.text()).toEqual("[,]\"")
+  expect(rows[1][1].bool()).toEqual(false)
+  expect(rows[1][2].null?).toEqual(true)
+  expect(rows[1][3].numberText()).toEqual("1.0")
+
+  const prefix = `[["abc","def"],` + `["a"],`.repeat(256)
+  const bad = prefix + `["good",false]]`
+  const before = liveObjects()
+
+  8.times do
+    expect(issue<text[][]>(bad)).toEqual("Expected text at $[257][1].")
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(issue<int[][]>("[[],false]")).toEqual("Expected an array at $[1].")
+end
+
+test "array indices stay out of successful reads and remain precise on failure" do
+  const values = (0..<4096).map { |i| i }
+  const input = JSON(values)
+  const before = managedBytes()
+  const copies = bufferCopies()
+  const output = input.decode<int[]>()
+  const copied = bufferCopies() - copies
+  const held = managedBytes() - before
+
+  expect(output).toEqual(values)
+  expect(copied).toEqual(0)
+  expect(held <= 4096 * 8 + 64).toEqual(true)
+  expect(issue<Box<int>?[]>(`[null,{"value":false}]`)).toEqual("Expected int at $[1].value.")
+  expect(issue<Box<int>?[]>(`[null,{}]`)).toEqual("Missing field at $[1].value.")
+  expect(issue<Box<int>?[]>(`[null,{"id":4}]`)).toEqual("Unexpected field \"id\" at $[1].")
+  expect(issue<Box<int>?[]>(`[null,1]`)).toEqual("Expected an object at $[1].")
+  expect(issue<Box<int[]>[]>(`[{"value":[1,null]}]`)).toEqual("Expected int at $[0].value[1].")
+  expect(issue<Box<decimal>[]>(`[{"value":"wrong"}]`)).toEqual("Expected decimal at $[0].value.")
+  expect(issue<int?[by text][]>(`[{},{"a":false}]`)).toEqual("Expected int at $[1][\"a\"].")
 end
 
 test "malformed input fails before applying the schema" do

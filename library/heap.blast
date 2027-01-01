@@ -153,6 +153,36 @@ export func bl_grow(value: int, capacity: int): int
   return grown
 end
 
+// Return unused slots after building a list of unknown length. The list
+// must be unique and complete. A failed resize leaves it usable as is.
+export func bl_fit_list(value: int): int
+  const length = readWord(value, 1)
+  const capacity = readWord(value, 2)
+  const layout = readWord(value, 3)
+
+  if length >= capacity || (layout !== 0 && layout !== 1) || acquireWord(value) !== 1
+    return value
+  end
+
+  const bytes = bl_byte_count(layout, length)
+  const resized = resizeBytes(value, wordSum(33, bytes))
+
+  if resized === 0
+    return value
+  end
+
+  writeWord(resized, 2, length)
+  writeOctet(resized, wordSum(32, bytes), 0)
+
+  const state = runtimeState()
+
+  if bitAnd(readWord(state, 0), auditFlag) !== 0
+    bl_account_growth(state, wordDifference(bytes, bl_byte_count(layout, capacity)))
+  end
+
+  return resized
+end
+
 export func bl_dispose(value: int): int
   const layout = readWord(value, 3)
 
