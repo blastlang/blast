@@ -290,6 +290,8 @@ print(price(count: 2, cents: 450))
 
 These calls print `450`, `400` and `900`. Positional arguments come first. Named arguments can follow in any order. Blast evaluates each argument once in the order written. A trailing block supplies the final function parameter. Use `target: mut words` when a named argument permits a write.
 
+A misspelled or repeated label points to the label. A wrong argument type points to the value, even when a [later argument](../tests/ui/arguments/deferred-nil.blast) determines the type. For overlapping writes, check the second variable and the earlier argument that refers to the same storage.
+
 Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A default can be a scalar literal, `nil` for an optional, `[]` for a collection, an enum case without fields or an earlier [module constant](#module-constants). The declaration determines what a default name means. Use a function body for calculations. A `mut` parameter always needs an argument.
 
 These rules apply to functions and methods declared in Blast, including async calls and generic functions. Standard imports accept names too. A parameter name is part of the public interface for callers that use it.

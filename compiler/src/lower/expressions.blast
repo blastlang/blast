@@ -501,6 +501,19 @@ func fallbackHint(s: State, at: Token, pattern: text, params: Parameters, args: 
   return ""
 end
 
+// Some generic checks need a later argument to finish inference. Retain
+// token positions in parameter order without re-evaluating any input.
+func checkResolved(
+  s: State, call: Token, sites: int[]?, i: int, actual: text, expected: text
+)
+  if actual !== expected
+    const pos = sites !== nil && i < sites.length ? sites[i] : -1
+    const at = pos >= 0 ? s.src.cursor.tokens[pos] : call
+
+    requireType(at, actual, expected)
+  end
+end
+
 // Evaluate arguments before inserting defaults for the final concrete types.
 func callInputs(
   mut s: State,
@@ -515,7 +528,7 @@ func callInputs(
   mut solved: text[],
   native: text[]? = nil,
   result: text = "void"
-)
+): int[]?
   if requested(s.src)
     if index >= 0 && types.length >= 2 &&
       positionInput?(receiver.kind, types[types.length - 1], t.raw)
@@ -536,6 +549,7 @@ func callInputs(
   const calls = s.mutatingCalls
   const acceptsWrite = s.mutableDepth === s.depth && receiver.kind.empty? && !modes.contains?(true)
 
+  let sites: int[]? = nil
   let writes: text[] = []
   let number = ""
 
@@ -563,7 +577,7 @@ func callInputs(
       completeInputs(mut s, t, index, mut values, params !== nil, native)
     end
 
-    return
+    return sites
   end
 
   if !trailing
@@ -586,7 +600,6 @@ func callInputs(
 
     const at = token(s.src.cursor)
     const labelled = at.kind === "name" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
-    const checkAt = labelled ? at : t
     const direct = acceptsWrite && calls === s.mutatingCalls
     const start = s.body.steps.length
 
@@ -611,7 +624,7 @@ func callInputs(
     end
 
     if i >= types.length
-      complain(t, "Too many arguments to " + t.raw + ".")
+      complain(at, "Too many arguments to " + t.raw + ".")
     end
 
     const exclusive = !direct && peek(s.src.cursor) === "mut"
@@ -628,10 +641,14 @@ func callInputs(
       advance(mut s.src.cursor)
     end
 
+    const checkAt = token(s.src.cursor)
+
     const positioned = i === types.length - 1 && i > 0 && !receiver.kind.empty? &&
       positionInput?(receiver.kind, types[i], t.raw)
 
     if params !== nil
+      const pos = s.src.cursor.pos
+
       let context = expectedType(types[i], params, solved)
 
       if context === "" && !exclusive && !hints.empty?
@@ -666,6 +683,15 @@ func callInputs(
         requireType(checkAt, s.result.kind, wanted)
       else if s.result.kind !== "nil"
         requireType(checkAt, s.result.kind, substitute(pattern, params.kinds, solved))
+      else
+        // A nil argument alone cannot decide whether T is optional.
+        sites ??= []
+
+        while sites.length <= i
+          mut sites.push(-1)
+        end
+
+        mut sites.setAt(i, pos)
       end
     else if positioned
       const expected = sequenceInput(mut s, types[i], types[i], direct)
@@ -679,12 +705,15 @@ func callInputs(
       const kind = s.result.kind
 
       if types[i] === "#exact" && kind !== "int" && !exact(kind)
-        complain(at, "BLAST_TYPE Expected an int, decimal or quantity. Got " + typeName(kind) + ".")
+        complain(
+          checkAt,
+          "BLAST_TYPE Expected an int, decimal or quantity. Got " + typeName(kind) + "."
+        )
       end
 
       if !arithmeticKind(kind)
         complain(
-          at,
+          checkAt,
           "BLAST_TYPE Expected an int, float, decimal or quantity. Got " + typeName(kind) + "."
         )
       end
@@ -742,6 +771,8 @@ func callInputs(
   if !trailing
     advance(mut s.src.cursor)
   end
+
+  return sites
 end
 
 func arguments(
@@ -1045,7 +1076,7 @@ func functionInputs(
     end
   end
 
-  callInputs(
+  const sites = callInputs(
     mut s,
     t,
     index,
@@ -1094,7 +1125,7 @@ func functionInputs(
       values[i].kind = kind
     end
 
-    requireType(t, values[i].kind, kind)
+    checkResolved(s, t, sites, i, values[i].kind, kind)
   end
 end
 
@@ -1218,6 +1249,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
   let solved: text[] = []
   let fields: int[] = []
+  let sites: int[]? = nil
   let values: Value[] = []
 
   if params !== nil
@@ -1254,9 +1286,15 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     const pattern = patternDecl.types[shape.start + pos]
 
     if params === nil
+      const input = token(s.src.cursor)
+
       expression(mut s, 1, pattern)
-      requireType(at, s.result.kind, pattern)
+      requireType(input, s.result.kind, pattern)
     else
+      sites ??= []
+
+      mut sites.push(s.src.cursor.pos)
+
       let hint = expectedType(pattern, params, solved)
 
       if hint === ""
@@ -1310,7 +1348,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     s.result = values[i]
 
     promote(mut s, kind)
-    requireType(t, s.result.kind, kind)
+    checkResolved(s, t, sites, i, s.result.kind, kind)
     keep(mut s, s.result)
     perform(mut s, "bl_put", [item.code, text(offset + pos), s.result.code])
   end
