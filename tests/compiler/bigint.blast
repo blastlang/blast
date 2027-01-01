@@ -189,6 +189,46 @@ test "operators keep the wider type and respect precedence" do
   expect { 42 % bigInt(0) }.toThrow(code: "bigint.zero")
 end
 
+test "a small factor can leave two carry words at the signed limit" do
+  const n = number("9".repeat(36))
+
+  expect(text(9223372036 * n)).toEqual("9223372035999999999999999999999999990776627964")
+  expect(text(n * -9223372036)).toEqual("-9223372035999999999999999999999999990776627964")
+  expect(text(n * 9223372037)).toEqual("9223372036999999999999999999999999990776627963")
+  expect(text(1000000001 * n)).toEqual("1000000000999999999999999999999999998999999999")
+  expect(text(n * -999999999)).toEqual("-999999998999999999999999999999999999000000001")
+
+  expect(text(n * -9223372036854775808)).toEqual(
+    "-9223372036854775807999999999999999990776627963145224192"
+  )
+
+  expect(text(9223372036854775807 * n)).toEqual(
+    "9223372036854775806999999999999999990776627963145224193"
+  )
+
+  expect(n * 0).toEqual(bigInt(0))
+  expect(1 * n).toEqual(n)
+  expect(n * -1).toEqual(-n)
+  expect(bigInt(0) * -9223372036854775808).toEqual(bigInt(0))
+end
+
+test "single word scaling only allocates the result and its digits" do
+  const start = number("9".repeat(180))
+  const allocations = heapAllocs()
+
+  let amount = start
+
+  for i of 1..32
+    amount *= i
+  end
+
+  const used = heapAllocs() - allocations
+
+  expect(used <= 62).toEqual(true)
+  expect(amount.divide(start).quotient.toText()).toEqual("263130836933693530167218012160000000")
+  expect(start.toText()).toEqual("9".repeat(180))
+end
+
 type Counter
   total: BigInt
 end

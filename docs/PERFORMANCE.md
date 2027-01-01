@@ -602,6 +602,20 @@ Reusing stack storage for temporary numbers reduced the mean adjustment time by 
 
 See the [query](../tests/compiler/query-blocks.blast), [constant calculation](../tests/compiler/fractions.blast), [recovery](../tests/compiler/roots.blast) and [temporary storage](../tests/compiler/temporary-numbers.blast) tests for results that must survive the call and for exceptional paths.
 
+### Multiplying a large count by an integer
+
+Each sample starts with `bigInt(1)` and performs 512 multiplications. The factorial loop uses the integers from 1 through 512. The other loops repeatedly apply the same signed factor. The timed region includes checking the complete result against a decimal value computed independently with JavaScript BigInt. Parsing that reference happens before timing.
+
+Both builds used native Blast objects with the system linker and `BLAST_MEMORY_AUDIT=1` on an Apple M4 Max running Darwin 27.2.0 Arm64. The monotonic clock reported 42 ns resolution. Twelve pairs alternated the starting build, with four warmups and 51 measured samples per workload in each process. The table includes all 612 measured samples per build and workload, with other verification jobs running on the host.
+
+| Input | Earlier mean / slowest (µs) | Scaled mean / slowest (µs) | Earlier / scaled allocations |
+|---|---:|---:|---:|
+| `total *= i` | 321.140 / 411.750 | 143.703 / 177.333 | 2,563 / 1,025 |
+| `total = -3 * total` | 113.395 / 147.416 | 58.279 / 77.958 | 2,563 / 1,027 |
+| `total *= 1000000001` | 1,356.140 / 1,694.959 | 515.951 / 635.375 | 2,563 / 1,027 |
+
+The earlier build converted each factor to a separate `BigInt`. The [scaling loop](../library/bigint.blast) uses the integer directly when a digit times the factor plus the incoming carry fits in signed 64 bits. Larger factors use the full multiplication routine. All samples had zero buffer copies and zero retained bytes. The [boundary tests](../tests/compiler/bigint.blast) cover the largest direct factor, its neighbors and both signed endpoints.
+
 ### Range maps and counters
 
 A sequential range map reserves up to 1 MiB before running the first transformation. For a larger result that fits in 8 MiB, it waits for the first transformation to succeed before reserving the full result. Larger outputs grow incrementally. Each resize accounts for the remaining items and stops at the endpoint. The [range tests](../tests/compiler/ranges.blast) check both thresholds, partial failures and the extremes of signed arithmetic.
