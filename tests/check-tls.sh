@@ -41,11 +41,13 @@ case "${1:-}" in
       test -x "$work/linked"
     fi
     ./blast build tests/runtime/identity.blast -o "$work/identity" > /dev/null
+    ./blast build tests/runtime/https.blast -o "$work/https" > /dev/null
     BLAST_OPENSSL_PREFIX="$work/absent" ./blast build tests/runtime/http.blast -o "$work/plain" > /dev/null
     ./blast build tests/runtime/tls.blast -o "$program" > /dev/null ;;
   --sanitize|--portable)
     mode=$1
     ./blast build --emit c tests/runtime/tls.blast -o "$work/server.c" > /dev/null
+    ./blast build --emit c tests/runtime/https.blast -o "$work/https.c" > /dev/null
     set -- -std=c11 -fno-strict-aliasing
     if [ -n "$crypto_folder" ]; then set -- "$@" -I"$crypto_folder/include"; fi
     if [ "$mode" = --sanitize ]; then
@@ -60,11 +62,14 @@ case "${1:-}" in
       fi
     fi
     cc "$work/server.c" "$@" "$tls_library" "$crypto_library" -o "$program"
+    cc "$work/https.c" "$@" "$tls_library" "$crypto_library" -o "$work/https"
     if [ "$mode" = --sanitize ]; then
       nm "$program" > "$work/symbols"
       grep -Eq '__asan_report_(load|store)' "$work/symbols"
     fi ;;
-  /*) program=$1 ;;
+  /*)
+    program=$1
+    if [ -n "${2:-}" ]; then ln -s "$2" "$work/https"; fi ;;
   *) printf '%s\n' 'Use tests/check-tls.sh [--if-available] [--portable|--sanitize].' >&2; exit 2 ;;
 esac
 cd "$work"
@@ -88,7 +93,7 @@ authority() {
 leaf() {
   identity "$1"
   printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
-    "extendedKeyUsage=$3" 'subjectAltName=IP:127.0.0.1' 'authorityKeyIdentifier=keyid' \
+    "extendedKeyUsage=$3" "subjectAltName=${5:-IP:127.0.0.1}" 'authorityKeyIdentifier=keyid' \
     'subjectKeyIdentifier=hash' > leaf.ext
   "$crypto_tool" x509 -req -in "$1.csr" -CA "$2.pem" -CAkey "$2.key" -days 1 -set_serial "$4" \
     -extfile leaf.ext -out "$1.pem" > /dev/null 2> setup.err
@@ -197,4 +202,20 @@ accepted 200
 printf ready | cmp - body
 finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
+if [ -x ./https ]; then
+  mkdir trust
+  export SSL_CERT_FILE="$work/servers.pem" SSL_CERT_DIR="$work/trust"
+
+  start_server "$program" service.pem service.key clients.pem 37
+  ./https "$address" < phrase
+  finish_server
+  test ! -s server.err
+
+  leaf named servers serverAuth 6 DNS:localhost
+  start_server "$program" named.pem named.key clients.pem 1
+  ./https "$address" named
+  finish_server
+  test ! -s server.err
+  printf '%s\n' 'Verified HTTPS names, trust, shared clients and bounded replies.'
+fi
 printf '%s\n' 'Verified mutual TLS, request limits, deadlines and recovery on loopback.'

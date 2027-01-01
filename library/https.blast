@@ -1,0 +1,65 @@
+import "std:bytes" { fromText }
+import "std:http" { Reply }
+import "std:internal" {
+  httpDial, httpConnected, httpRead, httpsContext, httpsConnect, httpsWrite, httpsFinish
+}
+import "std:time" { monotonicNanos }
+
+import "./http/requests" { destination, jsonHeaders, requestText }
+import "./http/wire" { checkLimit, readMessage }
+
+export type Client
+  private context: TLSContext
+
+  func fetch(
+    url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+    timeoutMs: int = 5000, maxBytes: int = 8388608
+  ): Reply
+    checkLimit(maxBytes)
+
+    const target = destination(url, secure: true)
+    const data = requestText(target, method, headers, body, timeoutMs)
+    const until = monotonicNanos() + timeoutMs * 1_000_000
+    const peer = httpDial(target.port)
+
+    httpConnected(peer, until)
+    httpsConnect(peer, this.context, target.name, target.name === "127.0.0.1", until)
+    httpsWrite(peer, data, until)
+
+    const receive = { || httpRead(peer, 8192, until) }
+    const message = readMessage(fromText(""), receive, method === "HEAD", maxBytes)
+    const reply = Reply(status: message.status, headers: message.headers, body: message.body)
+
+    // A server can close as soon as it sends a complete framed reply.
+    try
+      httpsFinish(peer, until)
+    catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
+      return reply
+    end
+
+    return reply
+  end
+
+  func postJSON<T: JSONData>(
+    url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608
+  ): Reply
+    return this.fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes)
+  end
+end
+
+export func client(ca: text? = nil, certificate: text? = nil, privateKey: text? = nil): Client
+  return Client(context: httpsContext(ca, certificate, privateKey))
+end
+
+export func fetch(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 8388608
+): Reply
+  return client().fetch(url, method, headers, body, timeoutMs, maxBytes)
+end
+
+export func postJSON<T: JSONData>(
+  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608
+): Reply
+  return client().postJSON(url, value, headers, timeoutMs, maxBytes)
+end

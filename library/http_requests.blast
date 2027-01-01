@@ -4,8 +4,10 @@ import "./http/wire" { tokenByte? }
 
 export type Destination
   host: text
+  name: text
   port: int
   path: text
+  scheme: text
 end
 
 func invalid(message: text): Error
@@ -34,12 +36,15 @@ func portNumber(digits: text): int
   return n
 end
 
-export func destination(url: text): Destination
-  if url.byteLength > 8192 || !url.startsWith?("http://")
-    throw invalid("Expected an HTTP URL on 127.0.0.1.")
+export func destination(url: text, secure: bool = false): Destination
+  const scheme = secure ? "https://" : "http://"
+  const start = scheme.byteLength
+
+  if url.byteLength > 8192 || !url.startsWith?(scheme)
+    throw invalid("Expected a URL beginning with " + scheme)
   end
 
-  let stop = 7
+  let stop = start
 
   while stop < url.byteLength
     const c = byteAt(url, stop)
@@ -55,15 +60,16 @@ export func destination(url: text): Destination
     stop += 1
   end
 
-  const host = sliceBytes(url, 7, stop)
+  const host = sliceBytes(url, start, stop)
   const colon = findText(host, ":", 0)
   const name = colon < 0 ? host : sliceBytes(host, 0, colon)
 
-  if name !== "127.0.0.1"
-    throw invalid("Use 127.0.0.1 for plain HTTP.")
+  if name !== "127.0.0.1" && !(secure && name === "localhost")
+    throw invalid(secure ? "Use 127.0.0.1 or localhost for HTTPS." : "Use 127.0.0.1 for plain HTTP.")
   end
 
-  const port = colon < 0 ? 80 : portNumber(sliceBytes(host, colon + 1, host.byteLength))
+  const defaultPort = secure ? 443 : 80
+  const port = colon < 0 ? defaultPort : portNumber(sliceBytes(host, colon + 1, host.byteLength))
   const target = sliceBytes(url, stop, url.byteLength)
   const path = target.empty? || target.startsWith?("?") ? "/" + target : target
 
@@ -77,7 +83,21 @@ export func destination(url: text): Destination
     end
   end
 
-  return Destination(host, port, path)
+  return Destination(host, name, port, path, scheme)
+end
+
+export func jsonHeaders(headers: text[by text]): text[by text]
+  let fields = headers
+
+  for name of headers.keys()
+    if name.lowerASCII() === "content-type"
+      throw invalid("postJSON sets Content-Type for you.")
+    end
+  end
+
+  mut fields.setAt("Content-Type", "application/json")
+
+  return fields
 end
 
 func customFields(headers: text[by text]): text
@@ -148,7 +168,7 @@ export func requestText(
   let start = `${method} ${target.path} HTTP/1.1\r\nHost: ${target.host}\r\nConnection: close\r\n`
 
   if payload
-    start += `Origin: http://${target.host}\r\nContent-Length: ${body.byteLength}\r\n`
+    start += `Origin: ${target.scheme}${target.host}\r\nContent-Length: ${body.byteLength}\r\n`
   end
 
   start += customFields(headers) + "\r\n"

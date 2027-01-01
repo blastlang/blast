@@ -2,6 +2,9 @@ import "std:io" { fail }
 
 export func tlsStatus?(name: text)
   return match name
+    "SSL_CTX_set_default_verify_paths", "X509_VERIFY_PARAM_set1_ip_asc", "X509_VERIFY_PARAM_set1_host",
+      "SSL_connect" => true
+
     "SSL_CTX_set_num_tickets", "SSL_CTX_use_certificate_chain_file", "SSL_CTX_use_PrivateKey_file",
       "SSL_CTX_check_private_key", "SSL_CTX_load_verify_locations", "ASN1_TIME_cmp_time_t" => true
 
@@ -14,6 +17,8 @@ end
 
 export func tlsCall?(name: text)
   return match name
+    "TLS_client_method", "SSL_get0_param", "X509_VERIFY_PARAM_set_hostflags", "SSL_ctrl" => true
+
     "TLS_server_method", "SSL_CTX_new", "SSL_CTX_set_default_passwd_cb", "SSL_CTX_set_verify",
       "SSL_CTX_ctrl", "SSL_CTX_get0_certificate", "X509_get0_notBefore", "X509_get0_notAfter",
       "time" => true
@@ -28,8 +33,8 @@ end
 export func portableTLS(name: text, inputs: text[]): text
   if name === "ERR_clear_error"
     return "(ERR_clear_error(), 0)"
-  else if name === "TLS_server_method"
-    return "(W)(intptr_t)TLS_server_method()"
+  else if name === "TLS_server_method" || name === "TLS_client_method"
+    return `(W)(intptr_t)${name}()`
   end
 
   const first = inputs[0]
@@ -39,6 +44,23 @@ export func portableTLS(name: text, inputs: text[]): text
 
   if name === "SSL_CTX_new"
     return `(W)(intptr_t)SSL_CTX_new((const SSL_METHOD *)(intptr_t)${first})`
+  else if name === "SSL_CTX_set_default_verify_paths"
+    return `SSL_CTX_set_default_verify_paths(${context})`
+  else if name === "SSL_get0_param"
+    return `(W)(intptr_t)SSL_get0_param(${session})`
+  else if name.startsWith?("X509_VERIFY_PARAM_")
+    const options = `(X509_VERIFY_PARAM *)(intptr_t)${first}`
+    const host = `(const char *)(intptr_t)${inputs[1]}`
+
+    if name === "X509_VERIFY_PARAM_set1_host"
+      return `X509_VERIFY_PARAM_set1_host(${options}, ${host}, (size_t)${inputs[2]})`
+    else if name === "X509_VERIFY_PARAM_set1_ip_asc"
+      return `X509_VERIFY_PARAM_set1_ip_asc(${options}, ${host})`
+    else if name === "X509_VERIFY_PARAM_set_hostflags"
+      return `(X509_VERIFY_PARAM_set_hostflags(${options}, (unsigned int)${inputs[1]}), 0)`
+    end
+  else if name === "SSL_ctrl"
+    return `SSL_ctrl(${session}, (int)${inputs[1]}, (long)${inputs[2]}, (void *)(intptr_t)${inputs[3]})`
   else if name === "SSL_CTX_set_default_passwd_cb"
     return `(SSL_CTX_set_default_passwd_cb(${context}, bl_password_adapter), 0)`
   else if name === "SSL_CTX_set_verify"
@@ -92,7 +114,8 @@ export func portableTLS(name: text, inputs: text[]): text
     return `SSL_get_error(${session}, (int)${inputs[1]})`
   else if name === "SSL_get0_peer_certificate"
     return `(W)(intptr_t)SSL_get0_peer_certificate(${session})`
-  else if name === "SSL_accept" || name === "SSL_shutdown" || name === "SSL_get_verify_result"
+  else if name === "SSL_accept" || name === "SSL_connect" ||
+    name === "SSL_shutdown" || name === "SSL_get_verify_result"
     return `${name}(${session})`
   end
 

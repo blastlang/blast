@@ -207,6 +207,29 @@ Choose a dedicated client issuer. Every accepted client has the same access. Thi
 
 The handshake and request share one read deadline. The write has its own deadline. Handler computation has no deadline. A failed handshake or an empty connection does not count toward `maxRequests`. Completed HTTP requests, including HTTP errors and timeouts after authentication, count toward it. The request limit does not rate-limit connections.
 
+## Call a service over TLS
+
+The [HTTPS client](../library/https.blast) checks the server's certificate chain and [subject alternative names](https://docs.openssl.org/3.0/man3/X509_VERIFY_PARAM_set_flags/) before sending a request. Use it with the server above. Pass its printed URL, the file of trusted server issuers, the client certificate chain and the matching private key path in that order.
+
+```blast
+import "std:https" { client }
+
+type Route
+  path: text
+end
+
+const api = client(ca: args[1], certificate: args[2], privateKey: args[3])
+const route: Route = api.fetch(args[0] + "items").requireOK().json()
+
+print(route.path)
+```
+
+This prints `/items`. A `Client` shares the loaded trust settings and identity between calls. Each request gets a new connection. When a service accepts requests without a client certificate, use `client(ca: path)` or import `fetch` and `postJSON` directly from `std:https`. Omitting `ca` selects [OpenSSL's default trust paths](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/). An explicit file replaces those defaults.
+
+Use `https://127.0.0.1` or `https://localhost` with an optional port. Both connect to IPv4 loopback. The certificate must match the IP address or the DNS name as written. Use the printed address for Blast servers. The client requires TLS 1.3 or later and follows the same [deadline, reply limits and redirect rules](#call-a-local-service) as `std:http`.
+
+An invalid identity or trust file raises `BLAST_TLS`. A failed server identity check raises `BLAST_TLS_PEER`. A server can reject a client certificate after the client starts sending, which can surface as `BLAST_CONNECTION`. A failed request may already have reached the server. Check whether it is safe to retry.
+
 ## Verify the behavior
 
 ```sh

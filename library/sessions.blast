@@ -1,11 +1,12 @@
 import "std:internal" {
-  callerFailure, readWord, scratchWords, clearProviderErrors, newTLS, freeTLS,
+  callerFailure, wordSum, readWord, scratchWords, clearProviderErrors, newTLS, freeTLS,
   pairTLS, connectTLS, freeChannel, pendingTLS, nextTLSOutput, consumeTLS, nextTLSInput,
   produceTLS, acceptTLS, readTLS, writeTLS, shutdownTLS, tlsError, peerCertificate,
-  verifyResult
+  verifyResult, startTLS, verificationOptions, checkAddress, checkHost, setHostFlags, sessionOption
 }
 
 import "./cancellation" { rt_monotonicNanos }
+import "./identities" { bl_identity_path }
 import "./peers" { descriptor, session, channel, peerLayout, handshake, receive, send, shutdown }
 import "./slots" { bl_get, bl_put }
 import "./sockets" { bl_local_read, bl_local_write }
@@ -13,6 +14,11 @@ import "./sockets" { bl_local_read, bl_local_write }
 const wantRead = 2
 const wantWrite = 3
 const closed = 6
+const connect = 4
+const peerFailure = 59
+const serverName = 55
+const noPartialWildcards = 4
+const neverCheckSubject = 32
 
 export func bl_close_session(value: int): int
   const layout = readWord(value, 3)
@@ -50,6 +56,41 @@ export func bl_open_session(peer: int, identity: int): int
   bl_put(peer, channel, readWord(outside, 0))
 
   return 1
+end
+
+export func bl_check_peer_name(client: int, name: int, address: int): int
+  const host = bl_identity_path(name)
+
+  if host === 0
+    return 0
+  end
+
+  const options = verificationOptions(client)
+
+  if options === 0
+    return 0
+  end
+
+  if address !== 0
+    return checkAddress(options, host)
+  end
+
+  // Require a matching DNS subject alternative name. SNI selects the
+  // service on the remote end and does not verify its certificate.
+  setHostFlags(options, wordSum(noPartialWildcards, neverCheckSubject))
+
+  return checkHost(options, host, 0) === 1 ? sessionOption(client, serverName, 0, host) : 0
+end
+
+export func bl_https_connect(peer: int, identity: int, name: int, address: int, until: int): int
+  if bl_open_session(peer, identity) === 0 ||
+    bl_check_peer_name(bl_get(peer, session), name, address) !== 1
+    clearProviderErrors()
+
+    return callerFailure(peerFailure)
+  end
+
+  return bl_session_io(peer, connect, 0, 0, until)
 end
 
 export func bl_send_records(peer: int, until: int): int
@@ -101,6 +142,8 @@ export func bl_session_io(peer: int, op: int, data: int, size: int, until: int):
 
     if op === handshake
       n = acceptTLS(client)
+    else if op === connect
+      n = startTLS(client)
     else if op === receive
       n = readTLS(client, data, size)
     else if op === send
@@ -117,8 +160,9 @@ export func bl_session_io(peer: int, op: int, data: int, size: int, until: int):
     bl_send_records(peer, until)
 
     if done
-      if op === handshake && (peerCertificate(client) === 0 || verifyResult(client) !== 0)
-        return callerFailure(40)
+      if (op === handshake || op === connect) &&
+        (peerCertificate(client) === 0 || verifyResult(client) !== 0)
+        return callerFailure(op === connect ? peerFailure : 40)
       end
 
       return n
@@ -140,7 +184,7 @@ export func bl_session_io(peer: int, op: int, data: int, size: int, until: int):
 
     clearProviderErrors()
 
-    return callerFailure(40)
+    return callerFailure(op === connect ? peerFailure : 40)
   end
 
   return 0

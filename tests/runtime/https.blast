@@ -1,0 +1,141 @@
+import "std:https" { Client, client, fetch, postJSON }
+import "std:perf" { liveObjects, managedBytes }
+
+type Sample
+  city: text
+  value: int
+end
+
+func rejectsConfig(ca: text?, cert: text?, key: text?)
+  try
+    const unexpected = client(ca, cert, key)
+  catch error when error.code === "BLAST_TLS"
+    return
+  end
+
+  throw "Invalid HTTPS settings were accepted."
+end
+
+func result(api: Client, url: text, maxBytes: int = 8192): text
+  try
+    return text(api.fetch(url, maxBytes: maxBytes).status)
+  catch error
+    return error.code
+  end
+end
+
+func rejected(url: text, alias: text)
+  const reader = client("servers.pem", "reader.pem", "reader.key")
+  const wrong = client("clients.pem", "reader.pem", "reader.key")
+  const unknown = client("servers.pem", "untrusted.pem", "untrusted.key")
+
+  if toJSON(reader) !== "{}"
+    throw "A private client identity appeared in JSON."
+  end
+
+  for path of ["", "absent.pem", "servers.pem\u0000tail"]
+    rejectsConfig(path, nil, nil)
+  end
+
+  rejectsConfig(nil, nil, "reader.key")
+  rejectsConfig(nil, "reader.pem", nil)
+  rejectsConfig(nil, "reader.pem", "reader.key\u0000tail")
+  rejectsConfig(nil, "reader.pem", "service.key")
+  rejectsConfig(nil, "service.pem", "locked.key")
+
+  if result(reader, url.replaceAll("https://", "http://")) !== "http.request"
+    throw "Expected HTTPS to reject plain HTTP."
+  end
+
+  try
+    fetch(url.replaceAll("https://", "http://"))
+
+    throw "The default client accepted plain HTTP."
+  catch error when error.code === "http.request"
+    // A module-level call has the same scheme requirements.
+  end
+
+  try
+    postJSON(url, {city: "Zürich"}, headers: ["content-type": "text/plain"])
+
+    throw "Expected the JSON client to own the content type."
+  catch error when error.code === "http.request"
+    // A repeated field must fail before any connection is opened.
+  end
+
+  if result(wrong, url) !== "BLAST_TLS_PEER" || result(reader, alias) !== "BLAST_TLS_PEER"
+    throw "Expected an issuer and a name check before sending the request."
+  end
+
+  if result(client("servers.pem"), url) !== "BLAST_CONNECTION" ||
+    result(unknown, url) !== "BLAST_CONNECTION"
+    throw "Expected the server to require a trusted client."
+  end
+
+  for i of 0..<8
+    if result(wrong, url) !== "BLAST_TLS_PEER"
+      throw "Trust leaked across clients."
+    end
+  end
+end
+
+async func exercise(url: text)
+  const api = client("servers.pem", "reader.pem", "reader.key")
+  const defaults = client(certificate: "reader.pem", privateKey: "reader.key")
+  const ready = defaults.fetch(url).requireOK()
+  const head = api.fetch(url, method: "HEAD", maxBytes: 0)
+  const posted = api.postJSON(url + "measure", {city: "Zürich", value: 42})
+  const sample: Sample = posted.requireOK().json()
+
+  if ready.text() !== "ready" || head.body.length !== 0 || head.header("Content-Length") !== "5"
+    throw "Unexpected HTTPS reply."
+  end
+
+  if sample.city !== "Zürich" || sample.value !== 42
+    throw "A JSON field changed in transit."
+  end
+
+  const body = "abcd".repeat(16_384)
+  const echo = api.fetch(url + "echo", method: "POST", body: body, maxBytes: 65_536)
+
+  if echo.text() !== body || result(api, url + "large", 65_535) !== "http.limit"
+    throw "Expected the HTTPS byte limit to be inclusive."
+  end
+
+  const values = await parallel(0..<32, limit: 4) do |i|
+    return api.fetch(url + "echo", method: "POST", body: text(i)).text()
+  end
+
+  for value, i of values
+    if value !== text(i)
+      throw "An HTTPS request used a different connection's reply."
+    end
+  end
+end
+
+func names(url: text, alias: text)
+  const api = client("servers.pem", "reader.pem", "reader.key")
+
+  // A DNS-only certificate cannot authenticate an IP address. The
+  // server accepts the DNS handshake, then requires its printed Host.
+  if result(api, url) !== "BLAST_TLS_PEER" || result(api, alias) !== "400"
+    throw "Expected a DNS name to authenticate only its own identity."
+  end
+end
+
+const url = args[0]
+const alias = url.replaceAll("127.0.0.1", "localhost")
+const count = liveObjects()
+const size = managedBytes()
+
+if args.length === 2
+  names(url, alias)
+else
+  rejected(url, alias)
+
+  await exercise(url)
+end
+
+if liveObjects() !== count || managedBytes() !== size
+  throw "An HTTPS operation retained a result."
+end

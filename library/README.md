@@ -27,6 +27,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:streams` | `Reader`, `reader`, `JSONLines<T>`, `jsonLines` | [Stream bytes, UTF-8 lines and typed JSON Lines](../docs/FILES.md#read-a-stream) with bounded input buffers. |
 | `std:sequence` | `Step<T>`, `Source<T>`, `Entry<K, V>`, `Sequence<T, S>` | [Keep missing values](../docs/SYNTAX.md#optional-items) in a cursor or batch. [Use `.lazy`](../docs/SYNTAX.md#lazy-sequences) to load this module automatically and read items on demand. |
 | `std:http` | `Server`, `Request`, `Response`, `Reply`, `fetch`, `postJSON`, `parseReply`, `serve`, `plain`, `html`, `json`, `redirect`, `escapeHTML` | [Serve a local tool](../docs/APPS.md#handle-a-request) on IPv4 loopback. [Call a service](../docs/APPS.md#call-a-local-service) with `fetch` or `postJSON` and [read the reply](../docs/APPS.md#read-an-http-reply). |
+| `std:https` | `Client`, `client`, `fetch`, `postJSON` | [Call a service over TLS](../docs/APPS.md#call-a-service-over-tls) with certificate verification and an optional client identity. |
 | `std:tls` | `mutualTLS` | [Load a server identity and client issuers](../docs/APPS.md#require-client-certificates) for `Server.serveTLS`. |
 | `std:url` | `encodeComponent`, `decodeComponent`, `encodeForm`, `decodeForm` | Encode and decode UTF-8 [components and form fields](url.blast). Only form decoding converts a literal plus to a space. |
 | `std:text` | [Text operations](#text) | Index text by scalar or work with byte offsets explicitly. |

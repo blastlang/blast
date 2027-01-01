@@ -2,7 +2,7 @@ import "std:internal" {
   callerFailure, newBuffer, readWord, wordFlag, clearProviderErrors, newIdentity, freeIdentity,
   serverMethod, setPrompt, noPrompt, verifyClient, tlsOption, ticketCount, useChain, usePrivateKey,
   checkPrivateKey, trustIssuers, getCertificate, validFrom, validUntil, compareCertificateTime,
-  certificateTime
+  certificateTime, clientMethod, trustDefaults
 }
 
 import "./descriptors" { bl_filename }
@@ -11,6 +11,7 @@ import "./slots" { bl_len, bl_get, bl_put }
 const identityLayout = -4
 const tlsFailure = 49
 const requireClient = 3
+const verifyPeer = 1
 const cacheMode = 44
 const minimumProtocol = 123
 const tls13 = 772
@@ -24,13 +25,13 @@ export func bl_close_identity(value: int): int
   return 0
 end
 
-// A server must never read a passphrase from the terminal.
+// Loading an identity must never read a passphrase from the terminal.
 export func bl_no_prompt(out: int, size: int, writing: int, user: int): int
   return 0
 end
 
 export func bl_identity_path(value: int): int
-  return bl_len(value) === 0 ? 0 : bl_filename(value)
+  return value === 0 || bl_len(value) === 0 ? 0 : bl_filename(value)
 end
 
 export func bl_current_identity(context: int): int
@@ -79,6 +80,63 @@ export func bl_tls_context(certificate: int, privateKey: int, authorities: int):
     setPrompt(context, noPrompt())
 
     if bl_configure_identity(context, chain, key, issuers) !== 0
+      const identity = newBuffer(identityLayout, 8)
+
+      bl_put(identity, 0, context)
+      clearProviderErrors()
+
+      return identity
+    end
+
+    freeIdentity(context)
+  end
+
+  clearProviderErrors()
+
+  return callerFailure(tlsFailure)
+end
+
+export func bl_configure_client(context: int, issuers: int, chain: int, key: int): int
+  verifyClient(context, verifyPeer, 0)
+  tlsOption(context, cacheMode, 0, 0)
+
+  if tlsOption(context, minimumProtocol, tls13, 0) !== 1
+    return 0
+  end
+
+  const trusted = issuers === 0 ? trustDefaults(context) : trustIssuers(context, issuers, 0)
+
+  if trusted !== 1
+    return 0
+  end
+
+  return wordFlag(chain === 0 || (
+    useChain(context, chain) === 1 &&
+    usePrivateKey(context, key, pem) === 1 &&
+    checkPrivateKey(context) === 1 &&
+    bl_current_identity(context) === 1
+  ))
+end
+
+export func bl_https_context(authorities: int, certificate: int, privateKey: int): int
+  const issuers = bl_identity_path(authorities)
+  const chain = bl_identity_path(certificate)
+  const key = bl_identity_path(privateKey)
+
+  // Only an omitted trust file selects the provider's default roots.
+  if (authorities !== 0 && issuers === 0) ||
+    ((certificate !== 0 || privateKey !== 0) && (chain === 0 || key === 0))
+    return callerFailure(tlsFailure)
+  end
+
+  clearProviderErrors()
+
+  const context = newIdentity(clientMethod())
+
+  if context !== 0
+    setPrompt(context, noPrompt())
+
+    if bl_configure_client(context, issuers, chain, key) !== 0
       const identity = newBuffer(identityLayout, 8)
 
       bl_put(identity, 0, context)
