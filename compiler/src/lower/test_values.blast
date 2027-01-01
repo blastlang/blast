@@ -1,16 +1,113 @@
 import "std:text" { byteLength }
 
+import "../check/collections" { element }
 import "../check/numbers" { literalRatio, literalFloat }
-import "../ir/builder" { State, local }
+import "../check/queries" { queryName }
+import "../check/symbols" { indexOf }
+import "../ir/builder" { Local, State, local }
 import "../project/modules" { qualify }
 import "../syntax/cursor" { outerPairs }
-import "../syntax/lexer" { decoded }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { decoded, scan }
+
+// The same block can name its item and position differently. A call,
+// nested scope or mutable capture needs more than a spelling comparison.
+func fixedBody?(tokens: Token[], first: int, stop: int, parameters: text[], locals: Local[])
+  for i of first..<stop
+    const t = tokens[i]
+    const name = t.raw
+
+    if name === "{" || name === ":" || name === ";" || name === "mut" || t.kind === "open"
+      return false
+    end
+
+    if t.kind !== "name"
+      continue
+    end
+
+    if tokens[i + 1].raw === "("
+      return false
+    end
+
+    if (i > first && (tokens[i - 1].raw === "." || tokens[i - 1].raw === "?.")) ||
+      parameters.contains?(name) || name === "true" || name === "false" || name === "nil"
+      continue
+    end
+
+    if !locals.any? { |item| item.name === name && !item.editable }
+      return false
+    end
+  end
+
+  return true
+end
+
+// Only a complete query on a fixed built-in value qualifies. An arbitrary
+// receiver may be a cursor that advances each time the property is read.
+func queryInputs(s: State, start: int, stop: int): text[]?
+  const tokens = s.src.cursor.tokens
+
+  if start + 3 > stop || tokens[start].kind !== "name" || tokens[start + 1].raw !== "."
+    return nil
+  end
+
+  const id = local(s, tokens[start].raw)
+
+  if id < 0 || s.locals[id].editable
+    return nil
+  end
+
+  const kind = s.locals[id].kind
+
+  if kind !== "Range" && kind !== "text" && kind !== "bytes" && element(kind).empty?
+    return nil
+  end
+
+  const name = tokens[start + 2].raw
+
+  if start + 3 === stop && name !== "lazy"
+    return []
+  end
+
+  // A final aggregate still belongs to the same calculation.
+  let endAt = stop
+
+  if tokens[stop - 2].raw === "." && ["length", "empty?", "sum"].contains?(tokens[stop - 1].raw)
+    endAt -= 2
+  end
+
+  if start + 9 > endAt || !queryName(name) || tokens[start + 3].raw !== "{" ||
+    tokens[start + 4].raw !== "|" || tokens[endAt - 1].raw !== "}"
+    return nil
+  end
+
+  let parameters = [tokens[start + 5].raw]
+  let i = start + 6
+
+  if tokens[i].raw === ","
+    mut parameters.push(tokens[i + 1].raw)
+
+    i += 2
+  end
+
+  if tokens[i].raw !== "|" || !fixedBody?(tokens, i + 1, endAt - 1, parameters, s.locals)
+    return nil
+  end
+
+  return parameters
+end
 
 export func fingerprint(s: State, start: int, stop: int): text
   const tokens = s.src.cursor.tokens
   const pairs = outerPairs(tokens, start, stop)
   const left = start + pairs
   const right = stop - pairs
+
+  return key(s, left, right, queryInputs(s, left, right) ?? [])
+end
+
+func key(s: State, left: int, right: int, parameters: text[]): text
+  const tokens = s.src.cursor.tokens
 
   let result = ""
   let i = left
@@ -34,15 +131,18 @@ export func fingerprint(s: State, start: int, stop: int): text
       tokens[i + 1].raw !== "(" &&
       tokens[i + 1].raw !== ":"
     )
+      const position = i >= left + 5 ? indexOf(parameters, t.raw) : -1
       const id = local(s, t.raw)
 
-      if id >= 0
+      if position >= 0
+        text = "#" + text(position)
+      else if id >= 0
         const item = s.locals[id]
 
         // Expand a saved computation only when it is the whole value.
         // Substituting every use can double the key at each binding.
-        if left + 1 === right && !item.testCall.empty?
-          return item.testCall
+        if left + 1 === right && !item.testKey.empty?
+          return item.testKey
         end
 
         text = item.original
@@ -56,13 +156,17 @@ export func fingerprint(s: State, start: int, stop: int): text
   return result
 end
 
-// Only remember direct calls to simple functions on stable inputs.
+// Only remember fixed queries and simple calls on stable inputs.
 // A mutable argument or a fresh observation can legitimately change.
-export func savedCall(s: State, first: int, stop: int): text
+export func savedResult(s: State, first: int, stop: int): text
   const tokens = s.src.cursor.tokens
   const pairs = outerPairs(tokens, first, stop)
   const start = first + pairs
   const endAt = stop - pairs
+
+  if const parameters = queryInputs(s, start, endAt)
+    return key(s, start, endAt, parameters)
+  end
 
   if start + 3 > endAt || tokens[start].kind !== "name" || tokens[start + 1].raw !== "(" ||
     tokens[endAt - 1].raw !== ")" || (start + 3 < endAt && outerPairs(tokens, start + 1, endAt).zero?)
@@ -95,5 +199,27 @@ export func savedCall(s: State, first: int, stop: int): text
     end
   end
 
-  return fingerprint(s, start, endAt)
+  return key(s, start, endAt, [])
+end
+
+test "a saved query can depend on its inputs and fixed values" do
+  const fixed = Local(
+    name: "fee", kind: "int", declaration: nil, slot: "v2", editable: false, release: false, original: "fee"
+  )
+
+  const changing = fixed.with(name: "limit", editable: true)
+  const locals = [fixed, changing]
+  const inputs = ["item", "i"]
+
+  for body of ["item + fee", "i < item", "item.amount > 1", "item.nil?", "item?.fee", "true"]
+    const tokens = scan("{ |item, i| " + body + " }", "test.blast")
+
+    expect(fixedBody?(tokens, 6, tokens.length - 2, inputs, locals)).toEqual(true)
+  end
+
+  for body of ["item < limit", "item + unknown", "cost(item)", "item.cost()", "item.map { |n| n }"]
+    const tokens = scan("{ |item, i| " + body + " }", "test.blast")
+
+    expect(fixedBody?(tokens, 6, tokens.length - 2, inputs, locals)).toEqual(false)
+  end
 end

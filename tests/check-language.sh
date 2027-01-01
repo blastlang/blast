@@ -95,6 +95,10 @@ for name in 'scalarSyntax?' proven 'sameTerm?'; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/terms.json"
   done
 done
+./blast test --mutate=entry --json compiler/src/lower/test_values.blast > "$work/values.json"
+for value in true false; do
+  grep -Fq '"name":"fixedBody?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/values.json"
+done
 ./blast build tests/runtime/grouping.blast -o "$work/groups" > /dev/null
 "$work/groups" valid > "$work/grouped.blast"
 ./blast "$work/grouped.blast" > "$work/result"

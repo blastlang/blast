@@ -124,6 +124,8 @@ Blast rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and
 
 Changing the spelling of an argument or adding a fee to both sides still repeats the same calculation. If `subtotal` is `price(2)`, then `expect(subtotal + 1).toEqual(price(2) + 1)` would accept a broken price. Use `expect(subtotal + 1).toEqual(15)` when the order calls for two units at 7 and a fee of 1. Blast can trace [simple integer calculations](../tests/ui/testing/same-added-result.blast) through grouping, argument labels and saved results. A [different grouping](../tests/compiler/grouping.blast) can change the answer. A mutable input can change between calls.
 
+For a list of prices `[2, 7, 1]`, check `prices.sum` against `10`. Saving the [same sum](../tests/ui/testing/saved-sum.blast) or [renaming a block parameter](../tests/ui/testing/renamed-block.blast) gives the test no independent answer. Blast recognizes simple queries on fixed inputs, including a [selection with a fixed threshold](../tests/ui/testing/saved-selection.blast). When the threshold or list changes, check each observation against the result for that input.
+
 `--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
