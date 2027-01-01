@@ -33,6 +33,10 @@ func runTwice(action: (int) => void)
   action(2)
 end
 
+func render(block: () => text): text
+  return block()
+end
+
 async func double(n: int): int
   return n * 2
 end
@@ -138,6 +142,49 @@ test "void callbacks accept a bare return and fall through" do
   end
 
   expect(stop.cancelled?).toEqual(true)
+end
+
+test "trailing block statements run once and release unused results" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    const stop = cancellation()
+    const invoke = render
+
+    invoke do
+      if stop.cancelled?
+        throw "called twice"
+      end
+
+      stop.cancel()
+
+      return ["out", "put"].join("")
+    end
+
+    expect(stop.cancelled?).toEqual(true)
+
+    render { text(123) }
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "a discarded result still propagates a callback error" do
+  let message = "no error"
+
+  try
+    render do
+      const value = int("invalid number")
+
+      return text(value)
+    end
+  catch error
+    message = error.code
+  end
+
+  expect(message).toEqual("BLAST_INPUT")
 end
 
 test "try and catch can each supply the first returned value" do

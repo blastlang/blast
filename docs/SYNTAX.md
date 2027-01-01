@@ -451,6 +451,8 @@ print(total(4))
 
 This prints `10`. The expected function type supplies the result type when available. Otherwise the first `return` determines it. Give an optional result type before returning `nil`. A value must reach the caller on every path that completes normally. A block without a return value is a `void` function.
 
+When you only need the effect of a call, you can leave its result unused. This works with both `{ ... }` and `do ... end` after a call. For example, you can [record a visit](DATABASE.md#retry-conflicting-writes) without keeping the snapshot. The call still runs and can raise an error.
+
 Captured bindings are read-only snapshots. Local variables inside the block can change. The loop forms `.each`, `.eachBatch` and `.times` keep their existing rules for [editing values and skipping an iteration](#functions-and-loops). See the [block tests](../tests/compiler/blocks.blast) for nested functions, `lazy do`, query chains and worker cancellation.
 
 ## Lazy values

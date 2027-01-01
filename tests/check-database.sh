@@ -131,6 +131,11 @@ check "$upgraded" retry ledger
 reject 'Expected database schema 1. Found 2.' transfer ledger
 reject 'Expected database schema 1. Found 2.' create ledger
 printf '%s\n' "$upgraded" | cmp - ledger
+# Omitting the transaction result still runs each block exactly once.
+check "$initial" create actions
+"$program" transfer-twice actions > actual 2> error || { cat error >&2; exit 1; }
+test ! -s actual && test ! -s error
+printf '%s\n' '{"schema":1,"revision":2,"data":{"cash":498,"reserve":2}}' | cmp - actions
 check "$initial" create conflict
 check 'true
 false' stale conflict

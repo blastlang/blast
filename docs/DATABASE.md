@@ -64,6 +64,18 @@ const saved = visits.transaction(retries: 2) { |count| count + 1 }
 print(saved.data)
 ```
 
+If you only want to record the visit, call `transaction` as a statement. The write still completes before the next statement runs and errors still reach the caller.
+
+```blast
+import "std:database" { database }
+
+const visits = database(args[0], 0)
+
+visits.transaction(retries: 2) do |count|
+  return count + 1
+end
+```
+
 Two retries allow up to three attempts. Each retry reads the current snapshot and runs the transformation again. If the third write also conflicts, the call raises `database.conflict`. Negative limits raise `database.invalid-retries` before calling the transformation. With a named function, write `ledger.transaction(saveOne, retries: 2)`.
 
 Keep external effects out of the transformation. A failed publication cannot recall a sent message or a separate file write. Errors from reading, decoding, running your callback or writing the file propagate immediately, even if your callback throws an error named `database.conflict`. A directory sync failure can happen after publication. See [recovery](#recover-after-interruption) before retrying a request.
