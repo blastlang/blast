@@ -224,9 +224,33 @@ end
 print(label)
 ```
 
-This prints `Join now`. Each branch gives one expression or throws. Include an `else` and close the whole chain with one `end`. An `if` used as a statement can still omit `else`.
+This prints `Join now`. Each branch ends with a value or throws. Include an `else` and close the whole chain with one `end`. An `if` used as a statement can still omit `else`.
 
 A branch may bind an optional value, record fields or an enum case. Its names stay in that branch. Returning `nil` on one path makes the result optional. Other values must [agree in type](../tests/ui/control/if-types.blast). See the [checked examples](../tests/compiler/conditional-values.blast) for nested choices, early errors and calls that edit a value.
+
+Use `const` or `let` for intermediate values. The last expression gives the branch its result. A name can be reused in a sibling branch.
+
+```blast
+import "std:math" { quotient }
+
+func bill(count: int, price: int): int
+  return if count >= 10
+    const total = count * price
+    const rebate = quotient(total, 10)
+
+    total - rebate
+  else
+    count * price
+  end
+end
+
+print(bill(10, 20))
+print(bill(3, 20))
+```
+
+This prints `180` and `60`. The calculation stays in integer cents. Using `/` for the rebate would produce a [decimal on only one path](../tests/ui/control/local-if-decimal.blast).
+
+Keep a chained method on the next line of its initializer. Leave a blank line before a final value that starts with `.`, `+`, `-` or `(` so the parser can tell them apart. See [branch-local examples](../tests/compiler/branch-locals.blast) for returned closures, parallel results and record fields.
 
 ### Changing a value in a condition
 

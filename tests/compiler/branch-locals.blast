@@ -1,0 +1,198 @@
+import "std:math" { quotient }
+import "std:perf" { liveObjects, managedBytes }
+
+type Basket
+  title: text
+  units: int
+end
+
+enum Offer
+  quote(amount: int)
+  expired
+end
+
+func bill(count: int, price: int): int
+  return if count >= 10
+    const total = count * price
+    const rebate = quotient(total, 10)
+
+    total - rebate
+  else
+    count * price
+  end
+end
+
+func basket(units: int): Basket
+  return Basket(title: "size " + text(units), units: units)
+end
+
+func description(size: int): text
+  const result = if size > 0
+    const { title, units } = basket(size)
+    const total = bill(units, 20)
+
+    title + " at " + text(total)
+  else if size === 0
+    const { title } = basket(0)
+
+    title
+  else
+    const title: text? = nil
+
+    title ?? "invalid"
+  end
+
+  const title = "order "
+
+  return title + result
+end
+
+test "intermediate names stay inside the selected branch" do
+  expect(bill(9, 20)).toEqual(180)
+  expect(bill(10, 20)).toEqual(180)
+  expect(bill(11, 23)).toEqual(228)
+  expect(description(11)).toEqual("order size 11 at 198")
+  expect(description(0)).toEqual("order size 0")
+  expect(description(-1)).toEqual("order invalid")
+end
+
+func insert(mut copy: text[]): text[]
+  mut copy.push("end")
+
+  return copy
+end
+
+func capture(size: int, start: text[]): () => text
+  return if size > 0
+    let current = start
+
+    const saved = insert(mut current)
+    const row = basket(size)
+
+    { || row.title + " " + saved.join("/") }
+  else
+    const message = "empty " + text(size)
+
+    { || message }
+  end
+end
+
+test "a closure keeps its captured locals after the branch exits" do
+  const initial = ["a"]
+  const task = capture(2, initial)
+  const empty = capture(0, initial)
+
+  expect(task()).toEqual("size 2 a/end")
+  expect(empty()).toEqual("empty 0")
+  expect(initial).toEqual(["a"])
+end
+
+func localList(input: Basket?): text[]
+  return if const { title, units } = input
+    const names = [title, text(units)]
+
+    names
+  else
+    const names: text[] = []
+
+    names
+  end
+end
+
+func outcome(input: int): text
+  try
+    return if input < 0
+      const { title } = basket(input)
+
+      throw "invalid " + title
+    else
+      const names = localList(basket(input))
+
+      names[0]
+    end
+  catch error
+    return error.message
+  end
+end
+
+test "temporary lists and borrowed fields are released on normal and error paths" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<100
+    expect(outcome(-3)).toEqual("invalid size -3")
+    expect(outcome(2)).toEqual("size 2")
+    expect(localList(nil).length).toEqual(0)
+    expect(localList(basket(4))).toEqual(["size 4", "4"])
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+async func product(n: int): int
+  if n < 0
+    throw "invalid product"
+  end
+
+  return n * 2
+end
+
+async func pair(n: int): int
+  return if n > 0
+    const [first, second] = await parallel(product(n), product(n + 1))
+
+    first + second
+  else
+    0
+  end
+end
+
+test "parallel result names belong to the selected branch" do
+  const positive = await pair(4)
+  const skipped = await pair(-1)
+
+  expect(positive).toEqual(18)
+  expect(skipped).toEqual(0)
+end
+
+func offer(n: int): Offer
+  return if n > 0
+    const amount = n * 2
+
+    .quote(amount: amount)
+  else
+    .expired
+  end
+end
+
+func invert(n: int): int
+  return if n > 0
+    const amount = n * 2
+
+    -amount
+  else
+    0
+  end
+end
+
+func scaled(rows: int[], enable: bool): int
+  return if enable
+    const values = rows
+      .map { |n| n * 3 }
+      .select { |n| n > 0 }
+
+    values.sum
+  else
+    0
+  end
+end
+
+test "a final case or signed value is distinct from an initializer chain" do
+  expect(offer(4)).toEqual(Offer.quote(amount: 8))
+  expect(offer(0)).toEqual(Offer.expired)
+  expect(invert(3)).toEqual(-6)
+  expect(invert(-1)).toEqual(0)
+  expect(scaled([-2, 0, 4, 2], true)).toEqual(18)
+  expect(scaled([9], false)).toEqual(0)
+end

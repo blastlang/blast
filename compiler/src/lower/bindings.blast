@@ -1,0 +1,116 @@
+import "../check/defaults" { resolved }
+import "../check/instances" { validateType }
+import "../check/symbols" { readType }
+import "../ir/builder" { State, Value, local, bind, requireType, slot, store, keep }
+import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/diagnostics" { Token, complain }
+
+export func groupNames(mut s: State): Token[]
+  need(mut s.src.cursor, "[")
+
+  let names: Token[] = []
+
+  while peek(s.src.cursor) !== "]"
+    identifier(s.src.cursor)
+    mut names.push(token(s.src.cursor))
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== "]"
+      need(mut s.src.cursor, ",")
+    end
+  end
+
+  advance(mut s.src.cursor)
+  need(mut s.src.cursor, "=")
+
+  return names
+end
+
+export func bindGroup(mut s: State, start: Token, names: Token[], results: Value[], editable: bool)
+  if names.length !== results.length
+    complain(
+      start,
+      "BLAST_ASYNC Expected " + text(results.length) + " result names for this group, got " + text(names.length) + "."
+    )
+  end
+
+  for i in names
+    const name = names[i]
+    const result = results[i]
+
+    slot(mut s)
+    bind(mut s, name, name.raw, result.kind, editable, true, s.reg)
+    store(mut s, s.reg, result.code)
+  end
+end
+
+export func localType(mut s: State, t: Token): text
+  identifier(s.src.cursor)
+  advance(mut s.src.cursor)
+
+  let kind = ""
+
+  if peek(s.src.cursor) === ":"
+    advance(mut s.src.cursor)
+    readType(mut s.src, mut kind)
+
+    kind = resolved(s.decls, kind, t)
+
+    if s.options.bounded && kind !== "int" && kind !== "bool"
+      complain(t, "BLAST_BOUNDED Local values must be int or bool in a bounded calculation.")
+    end
+
+    validateType(mut s.decls, kind, t)
+  end
+
+  need(mut s.src.cursor, "=")
+
+  return kind
+end
+
+// Only publish the name after its initializer. Preserve a reference
+// to the original binding when a test gives it another local name.
+export func bindLocal(mut s: State, t: Token, expected: text, first: int, editable: bool)
+  let kind = expected
+
+  if kind === ""
+    kind = s.result.kind
+
+    if kind === "nil"
+      complain(t, "BLAST_OPTIONAL Give a missing value a type such as text?.")
+    end
+  end
+
+  requireType(t, s.result.kind, kind)
+
+  if kind === "void"
+    complain(t, "This call has no value.")
+  end
+
+  const stop = s.src.cursor.pos
+
+  need(mut s.src.cursor, ";")
+  slot(mut s)
+
+  const addr = s.reg
+  const origin = local(s, s.src.cursor.tokens[first].raw)
+
+  bind(mut s, t, t.raw, kind, editable, true, addr)
+
+  if (
+    s.inTest &&
+    !editable &&
+    first + 1 === stop &&
+    origin >= 0 &&
+    !s.locals[origin].editable
+  )
+    let last = s.locals[s.locals.length - 1]
+
+    last.original = s.locals[origin].original
+
+    mut s.locals.setAt(s.locals.length - 1, last)
+  end
+
+  keep(mut s, s.result)
+  store(mut s, addr, s.result.code)
+end

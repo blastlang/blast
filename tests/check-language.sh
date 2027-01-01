@@ -6,6 +6,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-language.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/conditional-values.blast
+./blast test tests/compiler/branch-locals.blast
 ./blast test tests/compiler/records.blast
 ./blast test tests/compiler/visibility.blast
 ./blast test tests/compiler/grouping.blast

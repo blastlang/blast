@@ -163,12 +163,14 @@ import "../syntax/cursor" {
   advance,
   fileDeclaration,
   signedArm,
+  separateValue,
   endsStatement,
   startsMatch
 }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
+import "./bindings" { bindGroup, bindLocal, groupNames, localType }
 import "./blocks" {
   bindClosure,
   bindItems,
@@ -178,7 +180,7 @@ import "./blocks" {
   queryPosition
 }
 import "./cases" { bindFields, selectCase }
-import "./fields" { fieldIndex, readFields, recordFields, selectRecord }
+import "./fields" { bindRecord, fieldIndex, readFields, recordFields, selectRecord }
 import "./control" { destination, transfer }
 
 func precedence(op: text): int
@@ -2703,6 +2705,13 @@ func namedCall(s: State, t: Token): bool
     return false
   end
 
+  if next === "(" && s.initializerGroups === s.grouped && separateValue(
+    s.src.cursor.tokens,
+    s.src.cursor.pos
+  )
+    return false
+  end
+
   if next === "(" && s.guardGroups === s.grouped && endsStatement(s.src.cursor)
     return false
   end
@@ -4848,6 +4857,10 @@ func postfix(mut s: State, hint: text, chained: bool = false)
       return
     end
 
+    if s.initializerGroups === s.grouped && separateValue(s.src.cursor.tokens, start)
+      return
+    end
+
     if s.guardGroups === s.grouped && op.raw === "." && endsStatement(s.src.cursor) &&
       (s.result.kind === "bool" || optional(s.result.kind) || s.bindingInput >= 0)
       return
@@ -5439,6 +5452,46 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   s.matching = enclosing
 end
 
+export func binding(mut s: State, direct: bool = true)
+  const editable = peek(s.src.cursor) === "let"
+
+  advance(mut s.src.cursor)
+
+  const at = token(s.src.cursor)
+
+  if at.raw === "["
+    const names = groupNames(mut s)
+
+    if peek(s.src.cursor) === "parallel"
+      missingAwait(s, token(s.src.cursor))
+    else if peek(s.src.cursor) !== "await"
+      complain(token(s.src.cursor), "BLAST_ASYNC A list of bindings needs await parallel(...).")
+    end
+
+    advance(mut s.src.cursor)
+
+    let results: Value[] = []
+
+    awaitedGroup(mut s, true, mut results)
+    need(mut s.src.cursor, ";")
+    bindGroup(mut s, at, names, results, editable)
+  else if at.raw === "{"
+    const fields = recordFields(mut s)
+
+    need(mut s.src.cursor, "=")
+    parseExpression(mut s, 1, "", direct: direct)
+    need(mut s.src.cursor, ";")
+    bindRecord(mut s, fields, s.result, editable)
+  else
+    const kind = localType(mut s, at)
+    const first = s.src.cursor.pos
+
+    parseExpression(mut s, 1, kind, direct: direct)
+    promote(mut s, kind)
+    bindLocal(mut s, at, kind, first, editable)
+  end
+end
+
 export func headerEnd(mut s: State, wrapped: bool)
   if wrapped
     need(mut s.src.cursor, ")")
@@ -5551,8 +5604,10 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
   const start = token(s.src.cursor)
   const enclosing = s.matching
   const groups = s.guardGroups
+  const initializers = s.initializerGroups
 
   s.matching = false
+  s.initializerGroups = -1
 
   slot(mut s)
 
@@ -5592,6 +5647,19 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
 
     s.guardGroups = -1
 
+    let available = writable
+
+    while peek(s.src.cursor) === "const" || peek(s.src.cursor) === "let"
+      const calls = s.mutatingCalls
+
+      s.initializerGroups = s.grouped
+
+      binding(mut s, available)
+
+      s.initializerGroups = -1
+      available = available && calls === s.mutatingCalls
+    end
+
     const at = token(s.src.cursor)
 
     if at.raw === "throw"
@@ -5599,7 +5667,7 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
       discardBindings(mut s, depth)
     else
       if at.raw === "else" || at.raw === "end" || at.raw === "return" ||
-        at.raw === "break" || at.raw === "continue" || at.raw === "const" || at.raw === "let"
+        at.raw === "break" || at.raw === "continue"
         complain(at, "BLAST_SYNTAX Give each branch of this if a value or throw.")
       end
 
@@ -5616,7 +5684,7 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
       else
         const context = caseHint(s, hint, kind)
 
-        parseExpression(mut s, 1, context, data, direct: writable)
+        parseExpression(mut s, 1, context, data, direct: available)
 
         if s.result.kind === "void" || assignmentOperator(peek(s.src.cursor))
           complain(at, "BLAST_TYPE Give each branch of this if a value or throw.")
@@ -5668,6 +5736,7 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
 
   s.known = joined
   s.guardGroups = groups
+  s.initializerGroups = initializers
   s.matching = enclosing
 end
 
@@ -5906,6 +5975,10 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)
+
+    if s.initializerGroups === s.grouped && separateValue(s.src.cursor.tokens, s.src.cursor.pos)
+      break
+    end
 
     if s.guardGroups === s.grouped &&
       (op.raw === "-" || op.raw === "+") &&

@@ -279,6 +279,34 @@ export func signedArm(tokens: Token[], at: int): bool
     at > 0 && tokens[at].line > tokens[at - 1].line && integerArm(tokens, at)
 end
 
+// A branch can return a signed expression or a contextual enum case.
+// Keep adjacent continuation lines with the initializer. A blank line
+// separates the final value from the initializer above it.
+export func separateValue(tokens: Token[], at: int): bool
+  if at === 0 || tokens[at].line === tokens[at - 1].line
+    return false
+  end
+
+  const raw = tokens[at].raw
+
+  if blockOpening(raw)
+    return true
+  end
+
+  return tokens[at].line > tokens[at - 1].line + 1 &&
+    (raw === "." || raw === "(" || raw === "-" || raw === "+")
+end
+
+test "a final value can start after a multiline local binding" do
+  for suffix of [".quote", "(amount)", "-amount", "+amount"]
+    expect(separateValue(scan("row\n\n" + suffix, "test"), 1)).toEqual(true)
+    expect(separateValue(scan("row\n" + suffix, "test"), 1)).toEqual(false)
+  end
+
+  expect(separateValue(scan("row\n{ || row }", "test"), 1)).toEqual(true)
+  expect(separateValue(scan("row do", "test"), 1)).toEqual(false)
+end
+
 // A pattern can end in a name, a literal or a field list. The if that
 // follows it guards the arm. A value after the arrow opens its own block.
 export func startsIf(tokens: Token[], at: int, matching: bool): bool

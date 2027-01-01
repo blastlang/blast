@@ -6,10 +6,8 @@ import "../check/numbers" { exact }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName }
 import "../check/presence" { Subject, common, either, given, replaces?, written }
-import "../check/defaults" { resolved }
-import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
-import "../check/symbols" { findDecl, managed, readType, skipBody }
+import "../check/symbols" { findDecl, managed, skipBody }
 import "../ir/arithmetic" { numeric }
 import "../ir/batches" { Batches, beginBatches, endBatches, startParallelBatch }
 import "../ir/builder" {
@@ -85,150 +83,12 @@ import "./expressions" {
   directValue,
   receiver,
   change,
-  awaitedGroup,
+  binding,
   missingAwait,
   raise
 }
 import "./logging" { logStatement }
 import "./testing" { expectation }
-
-func groupBinding(mut s: State, editable: bool)
-  const start = token(s.src.cursor)
-
-  need(mut s.src.cursor, "[")
-
-  let names: Token[] = []
-
-  while peek(s.src.cursor) !== "]"
-    identifier(s.src.cursor)
-    mut names.push(token(s.src.cursor))
-    advance(mut s.src.cursor)
-
-    if peek(s.src.cursor) !== "]"
-      need(mut s.src.cursor, ",")
-    end
-  end
-
-  advance(mut s.src.cursor)
-  need(mut s.src.cursor, "=")
-
-  if peek(s.src.cursor) === "parallel"
-    missingAwait(s, token(s.src.cursor))
-  else if peek(s.src.cursor) !== "await"
-    complain(token(s.src.cursor), "BLAST_ASYNC A list of bindings needs await parallel(...).")
-  end
-
-  advance(mut s.src.cursor)
-
-  let results: Value[] = []
-
-  awaitedGroup(mut s, true, mut results)
-  need(mut s.src.cursor, ";")
-
-  if names.length !== results.length
-    complain(
-      start,
-      "BLAST_ASYNC Expected " + text(results.length) + " result names for this group, got " + text(names.length) + "."
-    )
-  end
-
-  for i in names
-    const name = names[i]
-    const result = results[i]
-
-    slot(mut s)
-    bind(mut s, name, name.raw, result.kind, editable, true, s.reg)
-    store(mut s, s.reg, result.code)
-  end
-end
-
-func binding(mut s: State)
-  const editable = peek(s.src.cursor) === "let"
-
-  advance(mut s.src.cursor)
-
-  if peek(s.src.cursor) === "["
-    groupBinding(mut s, editable)
-
-    return
-  else if peek(s.src.cursor) === "{"
-    const fields = recordFields(mut s)
-
-    need(mut s.src.cursor, "=")
-    directValue(mut s, "")
-    need(mut s.src.cursor, ";")
-    bindRecord(mut s, fields, s.result, editable)
-
-    return
-  end
-
-  const t = token(s.src.cursor)
-
-  identifier(s.src.cursor)
-  advance(mut s.src.cursor)
-
-  let kind = ""
-
-  if peek(s.src.cursor) === ":"
-    advance(mut s.src.cursor)
-    readType(mut s.src, mut kind)
-
-    kind = resolved(s.decls, kind, t)
-
-    if s.options.bounded && kind !== "int" && kind !== "bool"
-      complain(t, "BLAST_BOUNDED Local values must be int or bool in a bounded calculation.")
-    end
-
-    validateType(mut s.decls, kind, t)
-  end
-
-  need(mut s.src.cursor, "=")
-
-  const first = s.src.cursor.pos
-
-  directValue(mut s, kind)
-
-  if kind === ""
-    kind = s.result.kind
-
-    if kind === "nil"
-      complain(t, "BLAST_OPTIONAL Give a missing value a type such as text?.")
-    end
-  end
-
-  requireType(t, s.result.kind, kind)
-
-  if kind === "void"
-    complain(t, "This call has no value.")
-  end
-
-  const stop = s.src.cursor.pos
-
-  need(mut s.src.cursor, ";")
-  slot(mut s)
-
-  const addr = s.reg
-  const origin = local(s, s.src.cursor.tokens[first].raw)
-
-  bind(mut s, t, t.raw, kind, editable, true, addr)
-
-  if (
-    s.inTest &&
-    !editable &&
-    first + 1 === stop &&
-    origin >= 0 &&
-    !s.locals[origin].editable
-  )
-    let last = s.locals[s.locals.length - 1]
-
-    last.original = s.locals[origin].original
-
-    mut s.locals.setAt(s.locals.length - 1, last)
-  end
-
-  keep(mut s, s.result)
-  store(mut s, addr, s.result.code)
-end
 
 func updateTable(mut s: State, t: Token, target: Value)
   if target.place === ""
