@@ -10,6 +10,7 @@ import "./constant_values" { Literal, calculate }
 import "./numbers" {
   Fraction, exact, literalFloat, literalRatio, numericKind, product, scale, unitScale
 }
+import "./optional" { payload }
 import "./parameters" { label }
 
 export type Earlier
@@ -178,10 +179,6 @@ func unsupported(at: Token)
   )
 end
 
-export func measured(at: Token, negative: bool, suffix: Token): Literal
-  return scaled(literalRatio(at, negative), suffix, "")
-end
-
 func scaled(ratio: Fraction, suffix: Token, receiver: text): Literal
   const factor = scale(suffix, receiver)
 
@@ -203,7 +200,7 @@ func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
     if peek(src.cursor) === "."
       advance(mut src.cursor)
 
-      const item = measured(at, negative, token(src.cursor))
+      const item = scaled(literalRatio(at, negative), token(src.cursor), "")
 
       advance(mut src.cursor)
 
@@ -377,7 +374,11 @@ func calculation(
     complain(at, "BLAST_LAYOUT Constant expression nesting exceeds 64 levels.")
   end
 
-  let item = primary(mut src, known, mut parts, hint, depth)
+  // An optional default is wrapped at the call site. Nested list
+  // entries still need exactly the declared element layout.
+  const target = depth === 0 ? payload(hint) : hint
+
+  let item = primary(mut src, known, mut parts, target, depth)
 
   if peek(src.cursor) === "." && (item.kind === "int" || item.kind === "decimal")
     advance(mut src.cursor)
@@ -412,11 +413,21 @@ func calculation(
     end
   end
 
-  if hint !== "" && hint !== item.kind
+  if target !== "" && target !== item.kind
     complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got " + label(item.kind) + ".")
   end
 
   return item
+end
+
+export func constantData(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
+  let parts: Literal[] = []
+
+  const item = calculation(mut src, known, mut parts, hint, 0, 5)
+
+  mut parts.push(item)
+
+  return parts
 end
 
 export func initializer(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
@@ -435,11 +446,7 @@ export func initializer(mut src: Source, hint: text, known: Earlier[by text]): L
 
   need(mut src.cursor, "=")
 
-  let parts: Literal[] = []
-
-  const item = calculation(mut src, known, mut parts, hint, 0, 5)
-
-  mut parts.push(item)
+  const parts = constantData(mut src, hint, known)
 
   if !endsStatement(src.cursor)
     unsupported(token(src.cursor))

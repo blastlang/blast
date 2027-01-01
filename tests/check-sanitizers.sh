@@ -84,7 +84,8 @@ for sanitizer in address thread; do
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
     tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/shared-ranges.blast \
-    tests/compiler/constant-math.blast tests/compiler/guards.blast tests/compiler/sorting.blast \
+    tests/compiler/constant-math.blast tests/compiler/formula-defaults.blast \
+    tests/compiler/guards.blast tests/compiler/sorting.blast \
     tests/compiler/reductions.blast tests/compiler/scans.blast tests/compiler/control.blast tests/compiler/catches.blast tests/compiler/search.blast \
     tests/compiler/scalars.blast tests/compiler/products.blast tests/compiler/byte-arithmetic.blast tests/compiler/registers.blast \
     tests/compiler/loop-constants.blast tests/compiler/choices.blast tests/compiler/counts.blast tests/compiler/sums.blast \
@@ -127,6 +128,7 @@ for sanitizer in address thread; do
     examples/history.blast examples/classifier.blast bench/replay.blast; do
     library=core
     case "$program" in
+      tests/compiler/formula-defaults.blast) library=json ;;
       tests/compiler/number-parameters.blast|tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
       tests/compiler/grouping.blast|tests/compiler/optional-paths.blast|tests/compiler/bigint.blast|tests/compiler/complex.blast) library=json ;;
       tests/compiler/compressed-json.blast) library=json_codecs ;;

@@ -29,9 +29,9 @@ import "./parameters" {
   bindParameters,
   label as typeName
 }
-import "./collections" { element }
-import "./constants" { Earlier, beforeDeclaration, initializer, measured }
-import "./numbers" { Fraction, exact, literalRatio, literalFloat }
+import "./collections" { keyType }
+import "./constants" { Earlier, beforeDeclaration, constantData, initializer }
+import "./numbers" { exact, numericKind }
 import "./defaults" { preview }
 import "./symbols" {
   Decl, DeclarationIndex, Default, Variant, findDecl, indexOf, nativeType, readType, readTypeArguments, reserved, skipBody
@@ -67,101 +67,61 @@ func simpleReturn(c: Cursor, start: int, modes: bool[]): bool
   return true
 end
 
-func checkedDefault(t: Token, kind: text, negative: bool, parameter: bool): Token
-  if optional(kind)
-    if !negative && t.raw === "nil"
-      return t
-    end
+// Keep the original spelling for signature help. Rebuild gaps from the
+// tokens so a multi-line default never inserts comments into the label.
+func spelling(c: Cursor, start: int): Token
+  const first = c.tokens[start]
 
-    return checkedDefault(t, payload(kind), negative, parameter)
+  if c.pos === start + 1
+    return first
   end
 
-  if (
-    (t.kind === "number" && kind === "int") ||
-    (t.kind === "decimalLiteral" && kind === "decimal") ||
-    (t.kind === "floatLiteral" && kind === "float")
-  )
-    if kind === "float"
-      literalFloat(t, negative)
-    else
-      literalRatio(t, negative)
+  let parts = [first.raw]
+
+  for i of (start + 1)..<c.pos
+    const t = c.tokens[i]
+    const before = c.tokens[i - 1]
+
+    if t.offset > before.offset + before.raw.byteLength
+      mut parts.push(" ")
     end
 
-    if negative
-      return t.with(raw: "-" + t.raw)
-    end
-
-    return t
+    mut parts.push(t.raw)
   end
 
-  if !negative && t.kind === "string" && kind === "text"
-    decoded(t)
-
-    return t
-  end
-
-  if negative || kind !== "bool" || (t.raw !== "true" && t.raw !== "false")
-    if parameter
-      complain(t, "BLAST_DEFAULT Supply a literal or constant of type " + typeName(kind) + ".")
-    end
-
-    complain(t, "A field default must be a scalar literal of type " + typeName(kind) + ".")
-  end
-
-  return t
+  return first.with(raw: parts.join(""))
 end
 
-// Defaults are values. Resolve names here, in the defining module, before
-// the caller introduces aliases or locals of its own.
+// A default uses the declaring module's bindings. The caller can
+// shadow those names without changing the resulting data.
 func readDefault(
-  mut src: Source, decls: Decl[], symbols: DeclarationIndex, kind: text, parameter: bool
+  mut src: Source, decls: Decl[], mut known: Earlier[by text], kind: text, parameter: bool
 ): Default
   need(mut src.cursor, "=")
 
-  const negative = peek(src.cursor) === "-"
-
-  if negative
-    advance(mut src.cursor)
-  end
-
+  const start = src.cursor.pos
   const first = token(src.cursor)
+  const target = payload(kind)
 
-  if (first.kind === "number" || first.kind === "decimalLiteral") &&
-    src.cursor.tokens[src.cursor.pos + 1].raw === "."
-    advance(mut src.cursor)
-    advance(mut src.cursor)
-
-    const suffix = token(src.cursor)
-    const item = measured(first, negative, suffix)
-
-    if item.kind !== payload(kind)
-      complain(first, "BLAST_TYPE Expected " + typeName(kind) + ". Got " + item.kind + ".")
-    end
-
+  if first.raw === "nil" && optional(kind)
     advance(mut src.cursor)
 
-    const spelling = (negative ? "-" : "") + first.raw + "." + suffix.raw
-
-    return Default(
-      token: first.with(raw: spelling),
-      amount: Fraction(top: item.number, bottom: item.denominator)
-    )
+    return Default(token: first)
   end
 
-  if !negative && first.raw === "[" && element(payload(kind)) !== ""
+  if first.raw === "[" && keyType(target) !== "" && src.cursor.tokens[start + 1].raw === "]"
     advance(mut src.cursor)
-
-    if peek(src.cursor) !== "]"
-      complain(first, "BLAST_DEFAULT Use [] or name a module constant for a nonempty list.")
-    end
-
     advance(mut src.cursor)
 
     return Default(token: first.with(kind: "empty", raw: "[]"))
   end
 
-  if !negative && (first.raw === "." ||
-    (first.kind === "name" && src.cursor.tokens[src.cursor.pos + 1].raw === "."))
+  previousConstants(mut known, decls)
+
+  const named = first.kind === "name" && known.has?(qualify(src, first.raw))
+
+  if first.raw === "." ||
+    (first.kind === "name" && !named && src.cursor.tokens[start + 1].raw === ".")
     if first.raw !== "."
       if qualify(src, first.raw) !== baseName(payload(kind))
         const subject = parameter ? "parameter" : "field"
@@ -182,33 +142,26 @@ func readDefault(
     return Default(token: choice.with(kind: "case"))
   end
 
-  if !negative && first.kind === "name" && first.raw !== "true" &&
-    first.raw !== "false" && first.raw !== "nil"
-    const key = qualify(src, first.raw)
-    const index = findDecl(decls, key, symbols)
+  const number = first.kind === "number" || first.kind === "decimalLiteral" ||
+    first.kind === "floatLiteral"
 
-    if index >= 0 && decls[index].role === "const"
-      const actual = decls[index].result
-
-      if actual !== payload(kind)
-        complain(first, "BLAST_TYPE Expected " + typeName(kind) + ". Got " + typeName(actual) + ".")
-      end
-
-      if src.indexed
-        mut src.annotations.push(Binding(module: src.file, name: first.raw, key, token: first))
-      end
-
-      advance(mut src.cursor)
-
-      return Default(token: first, reference: index)
+  if !named && !(number && (numericKind(target) || target === "Range")) &&
+    !(first.kind === "string" && target === "text") &&
+    !((first.raw === "true" || first.raw === "false") && target === "bool") &&
+    !["[", "(", "-", "+"].contains?(first.raw)
+    if parameter
+      complain(
+        first,
+        "BLAST_DEFAULT Supply a literal or constant of type " + typeName(target) + "."
+      )
     end
+
+    complain(first, "A field default must be a scalar literal of type " + typeName(target) + ".")
   end
 
-  const scalar = checkedDefault(first, kind, negative, parameter)
+  const parts = constantData(mut src, kind, known)
 
-  advance(mut src.cursor)
-
-  return Default(token: scalar)
+  return Default(token: spelling(src.cursor, start), literals: parts)
 end
 
 func caseFields(mut src: Source, name: text, mut variant: Variant, mut types: text[])
@@ -835,7 +788,7 @@ func collectOne(
       end
 
       const resolved = preview(decls, kind, fieldToken)
-      const initial = readDefault(mut src, decls, symbols, resolved, role === "func")
+      const initial = readDefault(mut src, decls, mut known, resolved, role === "func")
 
       mut defaults.push(initial)
 

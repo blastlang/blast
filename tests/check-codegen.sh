@@ -137,6 +137,18 @@ cc -x assembler -c "$work/constant-math.s" -o "$work/constant-math.o"
 cc "$work/constant-math.o" $blast_link -o "$work/assembled-constant-math"
 "$work/assembled-constant-math" | cmp - "$work/constant-math"
 
+example=tests/compiler/formula-defaults.blast
+./blast "$example" > "$work/defaults"
+printf '%s\n' '[[1,2],[3,4],[4096]]' '[[4],[9,2]]' '[[],[]]' '[[],[]]' \
+  '1.017 s' '16..<4096' '-3' | cmp - "$work/defaults"
+./blast emit "$example" > "$work/defaults.ir"
+grep -Eq '^words user_[0-9]+_default_[0-9_]+ \[\]$' "$work/defaults.ir"
+grep -Eq '^refs user_[0-9]+_default_[0-9_]+ \[\]$' "$work/defaults.ir"
+./blast build --emit asm "$example" -o "$work/defaults.s" > /dev/null
+cc -x assembler -c "$work/defaults.s" -o "$work/defaults.o"
+cc "$work/defaults.o" $blast_link -o "$work/assembled-defaults"
+"$work/assembled-defaults" | cmp - "$work/defaults"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

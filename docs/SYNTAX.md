@@ -292,7 +292,32 @@ These calls print `450`, `400` and `900`. Positional arguments come first. Named
 
 A misspelled or repeated label points to the label. A wrong argument type points to the value, even when a [later argument](../tests/ui/arguments/deferred-nil.blast) determines the type. For overlapping writes, check the second variable and the earlier argument that refers to the same storage.
 
-Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A default can be a scalar literal, `nil` for an optional, `[]` for a collection, an enum case without fields or an earlier [module constant](#module-constants). The declaration determines what a default name means. Use a function body for calculations. A `mut` parameter always needs an argument.
+Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A `mut` parameter always needs an argument.
+
+Defaults on parameters and record fields accept the same numbers, units, lists, ranges and arithmetic as [module constants](#module-constants). You can also use `nil` for an optional, `[]` for an empty table or an enum case without fields.
+
+```blast
+const KiB = 1_024
+
+type Request
+  limit: int = 4 * KiB
+  delays: Duration[] = [50.ms, 200.ms, 1.s]
+end
+
+func scheduled?(hour: int, hours: Range = 9..<17)
+  return hours.contains?(hour)
+end
+
+let upload = Request()
+
+upload.delays[0] = 25.ms
+
+print(upload.limit)
+print(Request().delays[0])
+print(scheduled?(17))
+```
+
+This prints `4096`, `0.05 s` and `false`. Each request starts with the original list, even when another request edits its copy. [Default values](../tests/compiler/formula-defaults.blast) use names from the declaring module. Put calls and calculations that depend on another argument inside the function body.
 
 These rules apply to functions and methods declared in Blast, including async calls and generic functions. Standard imports accept names too. A parameter name is part of the public interface for callers that use it.
 
@@ -1997,7 +2022,7 @@ print(open?(17))
 
 This prints `true` and `false`. Use `9..closing` to include 17. A [list of ranges](../tests/compiler/shared-ranges.blast) can mix inclusive and exclusive endpoints. Even `-9223372036854775808..9223372036854775807` takes only three words of data. Asking for its length raises `BLAST_OVERFLOW` because the count cannot fit in an `int`.
 
-An integer or an exact decimal with a unit works in a constant, a field default or a parameter default. Different scales can describe the same quantity.
+An integer or an exact decimal with a unit works in a constant, a [field default or a parameter default](#named-arguments-and-defaults). Different scales can describe the same quantity.
 
 ```blast
 const opening = 0.5.s

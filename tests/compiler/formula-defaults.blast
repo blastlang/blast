@@ -1,0 +1,174 @@
+import "std:json" { parseJSON }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+import "./formula-data" { Table, chunks, interval, rows }
+
+const KiB = 7
+
+type Measure
+  delay: Duration = 1 / 50.hz
+  span: Range = 0..<KiB
+  windows: Range[] = [-1..0, 4..<9]
+  length: Length? = (7 + 3).mm
+  gain: float = 2f * -1.5f
+
+  func within?(value: int, selection: Range = 1..7)
+    return selection.contains?(value)
+  end
+end
+
+func start<T>(value: T, counts: int[] = [2, 3, 5]): int
+  return counts.sum
+end
+
+type Shelf<T>
+  title: T
+  bins: T[][] = [[], []]
+end
+
+func empty<T>(sample: T, items: T[] = []): T[]
+  return items
+end
+
+func bins<T>(sample: T, lists: T[][] = [[], []]): T[][]
+  return lists
+end
+
+test "specializations share empty buffers only with matching element layouts" do
+  const before = heapAllocs()
+  const ids = empty(1)
+  const names = empty("test")
+
+  let numbers = bins(1)
+  let words = bins("test")
+
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(ids).toEqual([])
+  expect(names).toEqual([])
+
+  mut numbers[1].push(2)
+  mut words[0].push("ok".repeat(3))
+
+  expect(numbers[1]).toEqual([2])
+  expect(words[0]).toEqual(["okokok"])
+  expect(bins(1)[1].empty?).toEqual(true)
+  expect(bins("test")[0].empty?).toEqual(true)
+
+  let a = Shelf(title: 7)
+  let b = Shelf(title: "hi")
+
+  mut a.bins[1].push(4)
+  mut b.bins[0].push("row")
+
+  expect(a.bins[1]).toEqual([4])
+  expect(b.bins[0]).toEqual(["row"])
+  expect(Shelf(title: "next").bins[0].empty?).toEqual(true)
+end
+
+func snapshots(input: int[][] = [[4], [0, 2]]): int[][]
+  let copy = input
+
+  copy[1][0] = 9
+
+  return copy
+end
+
+async func update(n: int, values: int[][] = [[11, 22], [33, 44]]): int[]
+  let copy = values
+
+  copy[0][0] = n
+
+  return [copy[0][0], values[0][0], copy[1][1]]
+end
+
+test "a default resolves imports in its declaration even when the caller shadows a name" do
+  expect(chunks().length).toEqual(4080)
+  expect(chunks(header: 0).length).toEqual(4096)
+  expect(interval()).toEqual(1017.ms)
+  expect(interval(extra: 0.s)).toEqual(1.s)
+  expect(Measure().span.length).toEqual(7)
+  expect(Measure().within?(7)).toEqual(true)
+  expect(Measure().within?(8)).toEqual(false)
+  expect(Measure().within?(8, 1..8)).toEqual(true)
+  expect(Measure().delay).toEqual(20.ms)
+  expect(Measure().windows[1].last).toEqual(8)
+  expect(Measure().length).toEqual(1.cm)
+  expect(Measure().gain).toEqual(-3f)
+  expect(start("x")).toEqual(10)
+  expect(start(100)).toEqual(10)
+  expect(start(1, [])).toEqual(0)
+end
+
+test "typed JSON distinguishes an omitted formula from null and an explicit value" do
+  const empty = parseJSON<Table>("{}")
+  const full = parseJSON<Table>(`{"batch":8,"scale":0.25,"weights":null,"titles":[]}`)
+
+  expect(empty).toEqual(Table())
+  expect(empty.batch).toEqual(4080)
+  expect(empty.scale).toEqual(1.75)
+  expect(empty.weights).toEqual([1, 6, 7])
+  expect(empty.titles[0][1]).toEqual("東京")
+  expect(empty.titles[1][1]).toEqual("🧪")
+  expect(empty.window[2]).toEqual([4096, 4094])
+  expect(full.batch).toEqual(8)
+  expect(full.scale).toEqual(0.25)
+  expect(full.weights).toEqual(nil)
+  expect(full.titles).toEqual([])
+end
+
+test func detach()
+  const before = heapAllocs()
+  const a = rows()
+
+  let b = rows()
+
+  const total = heapAllocs() - before
+  const first = bufferCopies()
+
+  b[1][0] = 99
+
+  const copies = bufferCopies() - first
+
+  expect(total).toEqual(0)
+  expect(copies).toEqual(2)
+  expect(b[1][0]).toEqual(99)
+  expect(a[1][0]).toEqual(3)
+  expect(rows()[1][0]).toEqual(3)
+  expect(snapshots()).toEqual([[4], [9, 2]])
+
+  let changed = Table()
+
+  changed.titles[0][0] = "edited"
+
+  expect(Table().titles[0][0]).toEqual("time")
+end
+
+test "reading a default allocates nothing and writing detaches just the changed path" do
+  const objects = liveObjects()
+  const used = managedBytes()
+
+  detach()
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(used)
+end
+
+test "workers receive separate snapshots of the same nested literal" do
+  const answers = await parallel(1..64, limit: 4) { |i| update(i) }
+
+  for row, i of answers
+    expect(row).toEqual([i + 1, 11, 44])
+  end
+
+  expect(await update(8)).toEqual([8, 11, 44])
+end
+
+printJSON(rows())
+printJSON(snapshots())
+printJSON(bins(1))
+printJSON(bins("test"))
+print(interval())
+print(chunks())
+print(Measure().gain)

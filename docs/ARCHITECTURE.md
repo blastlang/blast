@@ -121,7 +121,7 @@ Table loops get the key buffer once, before a mutable traversal can detach the v
 
 The [call checker](../compiler/src/lower/expressions.blast) evaluates arguments in source order while [placing values](../compiler/src/ir/arguments.blast) in parameter order. A duplicate label, a missing argument or a possible overlap between writable paths stops compilation. Generic calls fill omitted values after specialization so the compiler knows which list elements need ownership tracking. The compiler snapshots borrowed inputs before making any path writable. Native calls use the same parameter order for positional and named arguments.
 
-The declaration pass resolves default names in the defining module. Calls, constructors and typed JSON reads use the [same default values](../compiler/src/ir/records.blast). Omitted optional record fields can start as `nil`. A caller can omit an optional parameter only when it declares a default.
+The declaration pass checks constant expressions in the defining module. Calls, constructors and typed JSON reads use the [same default values](../compiler/src/ir/records.blast). The compiler specializes the element layout of every list in a generic default. An empty `int[]` stores words, while an empty `text[]` stores references. The [emitter](../compiler/src/ir/constants.blast) shares a default within a module only when both the declaration site and concrete type match. Omitted optional record fields can start as `nil`. A caller can omit an optional parameter only when it declares a default.
 
 ## Control flow
 
