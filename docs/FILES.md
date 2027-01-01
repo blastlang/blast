@@ -62,6 +62,7 @@ This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes i
 | `.json` | A value satisfying `JSONData` | One compact JSON value followed by a newline |
 | `.jsonl`, `.ndjson` | A list | One complete JSON value per line |
 | `.yaml`, `.yml` | A value satisfying `JSONData` | One YAML document with quoted strings |
+| `.toml` | A record, text-keyed table or JSON object | Top-level assignments with nested inline tables and arrays |
 | `.csv`, `.tsv` | A list of records | A header in the first record’s field order, then the same fields from each record |
 | `.csv`, `.tsv` | A list of equal-width rows | Cells in order, with no automatic header |
 | `.txt`, `.md`, `.log` | Text | Exact UTF-8 contents, including any final newline |
@@ -93,6 +94,28 @@ items:
 ```
 
 Each string value is quoted, so `"0012"` and `"true"` stay text. The writer preserves field order, indents by two spaces and ends the document with a newline. It allows up to 96 levels of nesting and 1,024 Unicode characters per key including any quotes and escapes. Reading then writing a document preserves its data. Comments and original formatting are lost.
+
+### TOML output
+
+Use `writeData("app.toml", settings)` to create a configuration file or `writeTOML(path, settings)` to choose TOML explicitly. To inspect the contents first, use `toTOML`.
+
+```blast
+import "std:files" { toTOML }
+
+const settings: JSON = {
+  package: {name: "reader", enabled: true},
+  files: ["one.txt", "two.txt"]
+}
+
+print(toTOML(settings).trim())
+```
+
+```toml
+package = { name = "reader", enabled = true }
+files = ["one.txt", "two.txt"]
+```
+
+The writer treats a dot in a key as part of the name and quotes it. Date and time strings stay text. Use signed 64-bit integers and finite floating-point numbers. The writer checks numeric ranges and keeps the original JSON digits. The [TOML format](https://toml.io/en/v1.0.0) has no `null`. A missing optional value raises an error with its path, such as `rows[1].price`. Choose a value or leave out the field before encoding.
 
 ## Read a typed value
 

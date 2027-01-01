@@ -1,0 +1,114 @@
+import "std:text" { byteAt }
+
+import "./files/config" { configText }
+
+func spelling(key: text): text
+  if key.empty?
+    return "\"\""
+  end
+
+  for i of 0..<key.byteLength
+    const c = byteAt(key, i)
+
+    if c === 45 || c === 95 || (c >= 48 && c <= 57)
+      continue
+    end
+
+    if (c < 65 || c > 90) && (c < 97 || c > 122)
+      return configText(key)
+    end
+  end
+
+  return key
+end
+
+// Check the numeric range without rounding the digits we publish.
+func number(value: JSON, path: text): text
+  const raw = value.numberText()
+
+  try
+    if raw.contains?(".") || raw.contains?("e") || raw.contains?("E")
+      value.float()
+    else
+      value.int()
+    end
+  catch error when error.code === "BLAST_INPUT"
+    throw `TOML needs a signed 64-bit integer at ${path}.`
+  catch error when error.code === "BLAST_FLOAT"
+    throw `TOML needs a finite float in range at ${path}.`
+  end
+
+  return raw
+end
+
+func emit(mut out: text, value: JSON, path: text, depth: int)
+  if depth > 64
+    throw `TOML nesting exceeds 64 levels at ${path}.`
+  end
+
+  if value.null?
+    throw `TOML has no null value at ${path}.`
+  else if value.text?
+    out += configText(value.text())
+  else if value.number?
+    out += number(value, path)
+  else if value.bool?
+    out += toJSON(value)
+  else if value.array?
+    out += "["
+
+    for item, i of value.values()
+      if i > 0
+        out += ", "
+      end
+
+      emit(mut out, item, `${path}[${i}]`, depth + 1)
+    end
+
+    out += "]"
+  else
+    out += "{"
+
+    let first = true
+
+    for item, key of value.fields()
+      const name = spelling(key)
+
+      if !first
+        out += ","
+      end
+
+      out += " " + name + " = "
+      first = false
+
+      emit(mut out, item, path + "." + name, depth + 1)
+    end
+
+    if !first
+      out += " "
+    end
+
+    out += "}"
+  end
+end
+
+// Keep child records inline so later keys still belong to the parent.
+export func encodeTOML(value: JSON): text
+  if !value.object?
+    throw "A TOML document needs a record or table."
+  end
+
+  let contents = ""
+
+  for child, key of value.fields()
+    const name = spelling(key)
+
+    contents += name + " = "
+
+    emit(mut contents, child, name, 0)
+
+    contents += "\n"
+  end
+
+  return contents
+end

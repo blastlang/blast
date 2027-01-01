@@ -1,6 +1,6 @@
 import "std:files" {
-  readCSV, readJSON, readJSONLines, readRecords, readText, readTSV, readYAML,
-  toYAML, writeData, writeJSON as save, writeJSONLines, writeYAML
+  readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readYAML,
+  toTOML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
 import "std:json" { parseJSON }
@@ -125,6 +125,78 @@ test "YAML stops before publishing a key or document beyond its limit" do
   expect(rejected("excess.yaml", [nested])).toEqual("YAML nesting exceeds 96 levels.")
 end
 
+test "TOML keeps ordinary keys readable and dots in keys literal" do
+  const app: JSON = {
+    package: {name: "tool", enabled: true},
+    versions: [1, 2],
+    items: [{id: "A"}, {id: "B"}],
+    extra: {},
+    count: 2
+  }
+
+  const expected = `package = { name = "tool", enabled = true }
+versions = [1, 2]
+items = [{ id = "A" }, { id = "B" }]
+extra = {}
+count = 2
+`
+
+  expect(toTOML(app)).toEqual(expected)
+  expect(toTOML({})).toEqual("")
+
+  writeData("settings.ToML", app)
+  writeTOML("records", {items: [Code(name: "Tea", id: "0042")]})
+
+  expect(readText("settings.ToML")).toEqual(expected)
+  expect(toJSON(readTOML("settings.ToML"))).toEqual(toJSON(app))
+  expect(readTOML("records").items[0].id.text()).toEqual("0042")
+
+  const keys = ["a.b": "a\\b", "": "", "9": "2020-12-12", "a=b": "\n\u007f\u0085\u2029🐈"]
+
+  writeData("literal.toml", keys)
+
+  expect(readTOML<text[by text]>("literal.toml")).toEqual(keys)
+  expect(toTOML(["a.b": 1, "a-b": 2, "": 3])).toEqual("\"a.b\" = 1\na-b = 2\n\"\" = 3\n")
+end
+
+test "TOML rejects unsupported values before publication and keeps exact numeric digits" do
+  expect(rejected("bad.toml", [])).toEqual("A TOML document needs a record or table.")
+
+  const unsupported = parseJSON(`{"rows":[{"ok":1},{"a.b":null}]}`)
+
+  expect(rejected("bad.toml", unsupported)).toEqual("TOML has no null value at rows[1].\"a.b\".")
+
+  expect(rejected("bad.toml", parseJSON(`{"n":9223372036854775808}`))).toEqual(
+    "TOML needs a signed 64-bit integer at n."
+  )
+
+  expect(rejected("bad.toml", parseJSON(`{"n":1e999}`))).toEqual(
+    "TOML needs a finite float in range at n."
+  )
+
+  const digits = "-9223372036854775808, 9223372036854775807, 12.3400, 1e-7"
+  const input = parseJSON("{\"numbers\":[" + digits + "]}")
+
+  writeTOML("numbers.toml", input)
+
+  expect(readText("numbers.toml")).toEqual("numbers = [" + digits + "]\n")
+  expect(readTOML("numbers.toml").numbers[2].numberText()).toEqual("12.3400")
+
+  let nested = JSON(1)
+
+  for i of 0..<64
+    nested = JSON([nested])
+  end
+
+  writeData("deep.toml", {nested})
+
+  expect(toJSON(readTOML("deep.toml").nested)).toEqual(toJSON(nested))
+
+  expect(rejected("bad.toml", {nested: [nested]})).toEqual(
+    "TOML nesting exceeds 64 levels at nested" + "[0]".repeat(65) + "."
+  )
+end
+
 test "record headers follow the first row and later keys may arrive out of order" do
   const items = [Code(name: "Pear, green", id: "0007"), Code(name: "a \"quote\"", id: "")]
 
@@ -218,7 +290,7 @@ test "malformed documents fail with a row or cell location before creating any f
   expect(rejected("bad.txt", [])).toEqual("A text file needs a text value.")
 
   for name of ["without", "bad.pdf", "bad.docx", "bad.xlsx", "bad.json.bak"]
-    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, YAML, CSV, TSV or a plain text extension for writeData.")
+    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, YAML, TOML, CSV, TSV or a plain text extension for writeData.")
   end
 end
 

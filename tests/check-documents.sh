@@ -14,7 +14,8 @@ if grep -q '^std:files[/ ]' "$work/readers"; then
   printf '%s\n' 'A reader-only import pulled in the file writers.' >&2
   exit 1
 fi
-grep -Fxq 'std:files -> std:fs, std:files/yaml' "$work/writers"
+grep -Fxq 'std:files -> std:fs, std:files/toml, std:files/yaml' "$work/writers"
+grep -Fxq 'std:files/toml -> std:text, std:files/config' "$work/writers"
 grep -Fxq 'std:files/yaml -> std:text, std:files/config' "$work/writers"
 
 ./blast test tests/compiler/compression.blast
