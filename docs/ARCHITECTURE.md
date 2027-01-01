@@ -44,6 +44,8 @@ Each routine records the readers and compression formats it uses. The [compiler]
 
 For native programs the compiler records the unresolved runtime calls after instruction selection. The [runtime pass](../compiler/src/ir/simplify.blast) follows those calls, function values and nested constants. It also keeps the handler for checks added during native code generation. Each build has its own list, so `blast verify` can use a math function only in tests or a file reader only in the application. The standalone runtime and portable C output keep their full entry points.
 
+The [diagnostic pass](../compiler/src/codegen/error_kinds.blast) collects the error codes used by those instructions before frame lowering merges failure paths. The runtime cache key includes the program's codes. The compiler adds the runtime's own checks and the depth check before it emits the error descriptions. A computed code, an indirect call to an error handler or an older requirements file keeps the full catalog. Custom messages and the unknown-code fallback remain available in every build.
+
 The [exact arithmetic pass](../compiler/src/ir/fractions.blast) stores equal literal fractions once per compilation unit. For example, `1 / (60000.hz / 1001)` becomes a shared pair of integers, `1001` and `60000`. The compiler folds a calculation only when it can prove each intermediate fits in a signed word and the result is representable. Other calculations use the runtime's wider intermediates and keep their original error locations. The [fraction tests](../tests/compiler/fractions.blast) cover heap use, shared constants and failures.
 
 Try changing just the operator. Both expressions parse. The second command should stop at the plus sign during type checking.

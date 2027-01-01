@@ -191,6 +191,22 @@ The generator mean fell by 58.83% and 58.08% respectively. B had the lower mean 
 
 Only the generator uses the new arithmetic. The other means varied between builds, and B had larger delays than A in all three of those tasks. The scan mean rose by 6.04% while its median moved from 35.71 to 36.06 µs. Small differences on these workloads need more machines and quieter conditions.
 
+## Executable size
+
+These are complete executable files in bytes on an Apple M4 Max running macOS 27.2.1 arm64. Each cell shows **linked / stripped** for one build. Byte counts use `stat -f %z`. No timing is involved. All executables linked only to the system's `libSystem.B.dylib`.
+
+| Program | Blast before selecting descriptions | Blast with selected descriptions | Blood 0.0.26 | Rust 1.100.1 |
+| --- | ---: | ---: | ---: | ---: |
+| No output | 80,776 / 70,824 | 57,496 / 54,344 | 85,427 / 85,480 | 390,104 / 286,024 |
+| [Hello, World!](../examples/hello.blast) | 80,920 / 70,904 | 57,768 / 54,424 | 85,651 / 85,688 | 392,072 / 286,040 |
+| [Checked integer workloads](../bench/kernels.blast) | 85,256 / 71,448 | 61,720 / 54,984 | 119,107 / 119,144 | 413,368 / 302,760 |
+
+Blast used `./blast build` with the native backend, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. Blood used `build --offline --release --opt z --lto full`. Rust used `--edition=2021 -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C overflow-checks=yes`. Each linked file went through `strip -x -S` into a separate file and an ad hoc signature was renewed if needed. This step made the already compact Blood files slightly larger.
+
+The no-output case uses `const n = 0` in Blast and empty entry points in Rust and Blood. The greeting prints one line through each language's standard output. The integer programs use the [comparison fixtures](../bench/kernels.sh) and seed 12345. Both forms of every program ran. The text outputs and the four checksums in each of 18 benchmark rows matched. The size advantage here depends on these programs, compiler settings and the platform's segment alignment.
+
+Hello World's instruction section fell from 20,380 to 16,168 bytes. Its constant section fell from 17,976 to 5,160 bytes. The compiler keeps descriptions for errors that can arise in the selected runtime as well as those in the program. A separate check compared the complete text and JSON diagnostics for all 63 defined codes and four unknown codes across both runtimes.
+
 ## Starting the compiler
 
 A plain hosted `check` reads the program once and reports the result directly. It still verifies the intermediate representation before and after simplification. A JSON check can test a suggested edit in a separate compilation and uses temporary files. The launcher also looks up the host and selects the compiler with fewer child processes.

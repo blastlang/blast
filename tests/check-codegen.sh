@@ -9,14 +9,32 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test compiler/src/ir/simplify.blast
+./blast test --mutate=entry --json compiler/src/codegen/error_kinds.blast > "$work/kinds.json"
+for name in 'forwarded?' 'handler?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/kinds.json"
+  done
+done
 ./blast build --emit asm examples/hello.blast -o "$work/hello.s" >/dev/null
-for symbol in bl_start bl_print bl_error bl_finish; do
+for symbol in bl_start bl_print bl_error bl_describe_error bl_finish; do
   grep -Eq "^_?${symbol}:" "$work/hello.s"
 done
 if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together|bl_process_capture):|posix_spawn' "$work/hello.s"; then
   printf '%s\n' 'Unused math, file, process or worker code in the greeting.' >&2
   exit 1
 fi
+
+# A greeting checks its arguments and call depth. File, clock and table
+# diagnostics belong to programs that can actually raise those errors.
+./blast build examples/hello.blast -o "$work/greeting" >/dev/null
+for code in BLAST_DEPTH BLAST_UNICODE BLAST_RUNTIME; do
+  LC_ALL=C grep -aFq "$code" "$work/greeting"
+done
+if LC_ALL=C grep -aEq 'BLAST_CLOCK|BLAST_FILE_KEY|BLAST_DUPLICATE_KEY' "$work/greeting"; then
+  printf '%s\n' 'Unused error descriptions in the greeting.' >&2
+  exit 1
+fi
+
 ./blast build --emit asm tests/runtime/process.blast -o "$work/process.s" >/dev/null
 ./blast build --emit asm tests/runtime/process-child.blast -o "$work/env.s" >/dev/null
 if grep -q posix_spawn "$work/env.s"; then

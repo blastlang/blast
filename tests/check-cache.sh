@@ -189,4 +189,19 @@ runtime extra "--reuse=$stamp"
 test -s "$work/extra.o"
 test "$stamp" != "$(cat "$work/extra.runtime")"
 
+# Two programs can call exactly the same runtime routines while needing
+# different failure descriptions. Older lists preserve every description.
+LC_ALL=C grep -aFq BLAST_CLOCK "$work/initial.o"
+printf '%s\n' bl_print bl_error @error:2 @error:11 > "$work/references"
+runtime addition --record
+stamp=$(cat "$work/addition.runtime")
+LC_ALL=C grep -aFq BLAST_OVERFLOW "$work/addition.o"
+if LC_ALL=C grep -aFq BLAST_ZERO "$work/addition.o"; then exit 1; fi
+runtime repeat "--reuse=$stamp"
+test ! -e "$work/repeat.o"
+printf '%s\n' bl_print bl_error @error:3 @error:11 > "$work/references"
+runtime remainder "--reuse=$stamp"
+test "$stamp" != "$(cat "$work/remainder.runtime")"
+LC_ALL=C grep -aFq BLAST_ZERO "$work/remainder.o"
+
 printf '%s\n' 'Native cache contracts passed.'

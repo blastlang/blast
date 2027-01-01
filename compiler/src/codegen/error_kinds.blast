@@ -1,0 +1,234 @@
+import "std:text" { sliceBytes }
+
+import "../ir/branches" { directBranches }
+import "../ir/program" { Instruction, Routine, routine }
+import "../ir/roots" { compactRoots }
+import "../ir/simplify" { reachable }
+import "../ir/unused" { removeUnused }
+import "../ir/verify" { immediate }
+
+// A program and the runtime are emitted separately. A missing list of
+// kinds, an indirect call or an unknown code requires the full catalog.
+export type ErrorKinds
+  all: bool = false
+  codes: bool[by text] = []
+
+  mut func include(code: text)
+    if const number = int.parse(code) when text(number) === code
+      mut this.codes.setAt(code, true)
+
+      return
+    end
+
+    this.all = true
+  end
+end
+
+export type Requirements
+  entries: text[]?
+  errors: ErrorKinds
+end
+
+export func requirements(names: text[]?): Requirements
+  if names === nil
+    return Requirements(entries: nil, errors: ErrorKinds(all: true))
+  end
+
+  let entries: text[] = []
+  let errors = ErrorKinds()
+  let tagged = false
+
+  for name of names
+    if name.startsWith?("@error:")
+      tagged = true
+
+      mut errors.include(sliceBytes(name, 7, name.byteLength))
+    else
+      mut entries.push(name)
+    end
+  end
+
+  if !tagged
+    errors.all = true
+  end
+
+  return Requirements(entries, errors)
+end
+
+// Only these two runtime routines forward a kind we already saw.
+func forwarded?(owner: text, target: text, kind: text)
+  return kind === "arg2" && (
+    (owner === "bl_error" && target === "bl_capture_error") ||
+    (owner === "bl_capture_error" && target === "bl_describe_error")
+  )
+end
+
+func handler?(name: text)
+  return name === "&bl_error" || name === "&bl_capture_error" || name === "&bl_describe_error"
+end
+
+// Read the selected operations before frame lowering combines failure
+// paths. Depth checks can be added later, including in the catalog.
+export func inspectErrors(mut errors: ErrorKinds, fn: Routine)
+  if errors.all
+    return
+  end
+
+  for step of fn.steps
+    if step.op === "call"
+      if step.target === "bl_error"
+        mut errors.include(step.args[2])
+      else if step.target === "bl_capture_error" || step.target === "bl_describe_error"
+        const kind = step.args[step.target === "bl_capture_error" ? 4 : 2]
+
+        if !forwarded?(fn.name, step.target, kind)
+          mut errors.include(kind)
+        end
+      end
+    end
+
+    for arg of step.args
+      if handler?(arg)
+        errors.all = true
+
+        return
+      end
+    end
+  end
+end
+
+// Restrict only direct comparisons of the kind parameter with an
+// unused literal. Leave custom messages and the unknown-code fallback.
+export func selectErrors(fn: Routine, errors: ErrorKinds): Routine
+  if errors.all || fn.name !== "bl_describe_error"
+    return fn
+  end
+
+  let steps: Instruction[] = []
+  let skipped: bool[by text] = []
+
+  for step of fn.steps
+    if step.op === "eq" && step.args[0] === "arg0" && immediate(step.args[1]) &&
+      !errors.codes.has?(step.args[1])
+      mut skipped.setAt(step.result, true)
+    else if step.op === "branch" && skipped.has?(step.args[0])
+      mut steps.push(Instruction(op: "jump", args: [], target: step.otherwise, line: step.line))
+
+      continue
+    end
+
+    mut steps.push(step)
+  end
+
+  const kept = removeUnused(fn.with(steps: reachable(steps)))
+  const result = kept.with(steps: directBranches(kept.steps, kept.slots))
+
+  return compactRoots(result) ?? result
+end
+
+test "older or incomplete requirements keep all descriptions" do
+  expect(requirements(nil).entries).toEqual(nil)
+  expect(requirements(nil).errors.all).toEqual(true)
+  expect(requirements(["bl_error"]).errors.all).toEqual(true)
+
+  for bad of ["", "argument", "2x", "01", "9223372036854775808"]
+    const needs = requirements(["bl_error", "@error:" + bad, "@error:8"])
+
+    expect(needs.errors.all).toEqual(true)
+  end
+
+  const needs = requirements(["bl_args", "@error:1", "@error:1", "bl_error", "@error:11"])
+
+  expect(needs.entries ?? []).toEqual(["bl_args", "bl_error"])
+  expect(needs.errors.all).toEqual(false)
+  expect(needs.errors.codes.keys().sort).toEqual(["1", "11"])
+end
+
+test "only the known forwarding calls can pass an unclassified argument" do
+  expect(forwarded?("bl_error", "bl_capture_error", "arg2")).toEqual(true)
+  expect(forwarded?("bl_error", "bl_capture_error", "arg3")).toEqual(false)
+  expect(forwarded?("bl_error", "bl_describe_error", "arg2")).toEqual(false)
+  expect(forwarded?("bl_capture_error", "bl_describe_error", "arg2")).toEqual(true)
+  expect(forwarded?("bl_capture_error", "bl_describe_error", "9")).toEqual(false)
+
+  let fn = routine("bl_error", [])
+  let errors = ErrorKinds()
+
+  fn.steps = [
+    Instruction(op: "call", target: "bl_error", args: ["frame", "from", "3", "0"]),
+    Instruction(op: "call", target: "bl_capture_error", args: [
+      "0", "0", "arg0", "arg1", "arg2", "arg3", "0"
+    ])
+  ]
+
+  inspectErrors(mut errors, fn)
+  expect(errors.all).toEqual(false)
+  expect(errors.codes.keys()).toEqual(["3"])
+
+  inspectErrors(mut errors, fn.with(name: "other"))
+  expect(errors.all).toEqual(true)
+
+  errors = ErrorKinds()
+  fn.name = "bl_capture_error"
+
+  fn.steps = [
+    Instruction(op: "call", target: "bl_describe_error", args: ["frame", "from", "arg2", "arg3"])
+  ]
+
+  inspectErrors(mut errors, fn)
+  expect(errors.all).toEqual(false)
+
+  inspectErrors(mut errors, fn.with(name: "other"))
+  expect(errors.all).toEqual(true)
+end
+
+test "unknown codes and indirect calls retain the full catalog" do
+  expect(handler?("&bl_error")).toEqual(true)
+  expect(handler?("&bl_diagnostic")).toEqual(false)
+
+  let fn = routine("handler", [])
+
+  for step of [
+    Instruction(op: "call", target: "bl_error", args: ["frame", "from", "kind", "0"]),
+    Instruction(op: "return", args: ["&bl_error"]),
+    Instruction(op: "return", args: ["&bl_capture_error"]),
+    Instruction(op: "return", args: ["&bl_describe_error"])
+  ]
+    let errors = ErrorKinds()
+
+    fn.steps = [step]
+
+    inspectErrors(mut errors, fn)
+    expect(errors.all).toEqual(true)
+  end
+end
+
+test "a catalog retains the requested code and the unknown code fallback" do
+  let fn = routine("bl_describe_error", ["arg0", "arg1"])
+  let errors = ErrorKinds()
+
+  fn.steps = [
+    Instruction(op: "eq", args: ["arg0", "8"], result: "first"),
+    Instruction(op: "branch", args: ["first"], target: "yes", otherwise: "next"),
+    Instruction(op: "label", args: [], target: "yes"),
+    Instruction(op: "return", args: ["&output"]),
+    Instruction(op: "label", args: [], target: "next"),
+    Instruction(op: "eq", args: ["arg0", "9"], result: "second"),
+    Instruction(op: "branch", args: ["second"], target: "custom", otherwise: "fallback"),
+    Instruction(op: "label", args: [], target: "custom"),
+    Instruction(op: "return", args: ["arg1"]),
+    Instruction(op: "label", args: [], target: "fallback"),
+    Instruction(op: "return", args: ["&other"])
+  ]
+
+  mut errors.include("9")
+
+  const kept = selectErrors(fn, errors).steps.select { |step| step.op === "return" }
+
+  expect(kept.map { |step| step.args[0] }).toEqual(["arg1", "&other"])
+  expect(selectErrors(fn.with(name: "other"), errors).steps.length).toEqual(fn.steps.length)
+
+  errors.all = true
+
+  expect(selectErrors(fn, errors).steps.length).toEqual(fn.steps.length)
+end

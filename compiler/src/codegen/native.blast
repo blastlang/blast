@@ -1,9 +1,11 @@
 import "std:io" { fail, write, writeBytes, writeText }
 
-import "../ir/program" { Unit }
+import "../ir/program" { Data, Routine, Unit }
+import "../ir/simplify" { includeChildren }
 import "./arm" { arm64 }
 import "./counts" { reduceWords }
 import "./elf" { elf }
+import "./error_kinds" { ErrorKinds, inspectErrors, selectErrors }
 import "./frames" { lowerEntry }
 import "./for_sums" { sumLoops }
 import "./image" { Target, Image, begin, complete, declare, finish, newImage }
@@ -35,24 +37,62 @@ func machine(output: Emission): Target
   return Target(arm: arm, darwin: darwin, listing: output.format === "asm")
 end
 
-func generate(unit: Unit, target: Target): Image
+// Emit the catalog last so all selected runtime instructions have
+// contributed their possible failure codes.
+func ordered(routines: Routine[], trim: bool): Routine[]
+  if trim
+    for fn, index of routines
+      if fn.name === "bl_describe_error"
+        return routines[0..<index] + routines[(index + 1)..<routines.length] + [fn]
+      end
+    end
+  end
+
+  return routines
+end
+
+func constants(image: Image, data: Data[]): Data[]
+  let used: bool[by text] = []
+
+  for ref of image.calls
+    if ref.kind !== "call"
+      mut used.setAt("&" + ref.name, true)
+    end
+  end
+
+  includeChildren(data, mut used)
+
+  return data.select { |item| used.has?("&" + item.name) }
+end
+
+func generate(unit: Unit, target: Target, mut errors: ErrorKinds, trim: bool): Image
   const candidates = leaves(unit)
   const windows = byteWindows(unit)
   const literals = shortTexts(unit.data)
 
   let image = newImage(target)
 
-  for input of unit.routines
-    if const candidate = candidates.get(input.name) when !candidate.raw
+  for original of ordered(unit.routines, trim)
+    if const candidate = candidates.get(original.name) when !candidate.raw
       continue
     end
 
     let filters: text[][by text] = []
 
+    if trim && original.name === "bl_describe_error"
+      // Include any checks inside the catalog itself before filtering it.
+      inspectErrors(mut errors, selectInstructions(original, literals: literals))
+    end
+
+    const input = selectErrors(original, errors)
     const selected = expandCalls(selectInstructions(input, literals: literals), candidates)
     const reduced = sumLoops(reduceWords(selected), mut filters)
     const loops = checkedStrides(useWindows(reduced, windows))
-    const fn = lowerEntry(foldRemainders(loopViews(loops)))
+    const body = foldRemainders(loopViews(loops))
+
+    inspectErrors(mut errors, body)
+
+    const fn = lowerEntry(body)
 
     let m = begin(image, fn)
 
@@ -73,14 +113,16 @@ func generate(unit: Unit, target: Target): Image
     image = m.image
   end
 
-  complete(mut image, unit.data)
+  const data = trim && !errors.all ? constants(image, unit.data) : unit.data
+
+  complete(mut image, data)
 
   return image
 end
 
 // Use the unresolved calls after instruction selection. Inlined arithmetic
 // needs its failure handlers but no longer needs the arithmetic routines.
-func runtimeCalls(image: Image): text
+func runtimeCalls(image: Image, errors: ErrorKinds): text
   let entries: text[] = []
 
   for i of image.defined..<image.symbols.length
@@ -91,10 +133,19 @@ func runtimeCalls(image: Image): text
     end
   end
 
+  if !errors.all
+    for code of errors.codes.keys().sort
+      mut entries.push("@error:" + code)
+    end
+  end
+
   return entries.join("\n")
 end
 
-export func emit(unit: Unit, output: Emission, destination: text, application: bool = false)
+export func emit(
+  unit: Unit, output: Emission, destination: text,
+  application: bool = false, requested: ErrorKinds? = nil
+)
   if output.format === "c"
     write(portable(unit))
 
@@ -112,10 +163,17 @@ export func emit(unit: Unit, output: Emission, destination: text, application: b
   end
 
   const target = machine(output)
-  const image = generate(unit, target)
+
+  let errors = application ? ErrorKinds() : (requested ?? ErrorKinds(all: true))
+
+  // lowerEntry adds the depth check after instruction selection.
+  mut errors.include("11")
+
+  const trim = !application && !errors.all
+  const image = generate(unit, target, mut errors, trim)
 
   if application && destination !== ""
-    writeText(destination + ".needs", runtimeCalls(image))
+    writeText(destination + ".needs", runtimeCalls(image, errors))
   end
 
   if (output.target === "aarch64-none-elf" || output.target === "x86_64-none-elf") &&
