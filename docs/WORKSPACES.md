@@ -52,18 +52,24 @@ The package returns an `Award`. Use `award.player()` for an optional preview, `a
 ./blast run --frozen --package player-api examples/workspace
 ```
 
-The [server](../examples/workspace/apps/player-api/src/main.blast) prints a loopback URL with a free port. In a second terminal, run these commands and paste that URL at the prompt.
+The [server](../examples/workspace/apps/player-api/src/main.blast) prints a loopback URL with a free port. In another terminal, run these commands and paste that URL at the prompt. The [typed client](APPS.md#send-a-typed-request) uses the same `Bonus`, path and reply types as the server. A score is required, including when the player starts at zero.
 
 ```sh
 printf 'Loopback URL > '
 read -r url
+./blast run --frozen --package player-api examples/workspace "$url"
+```
+
+This prints `500`. To see the underlying requests with an independent client, keep the server running and use the same terminal.
+
+```sh
 origin=${url%/}
 curl -q -fsS --noproxy '*' "$origin/award" |
   curl -q -sS --noproxy '*' "$origin/award" \
     -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary @-
 ```
 
-The first request gets a sample bonus. The second posts it and returns the same player as the CLI. Stop the server with Ctrl+C. For a POST, the origin must match the server. A different origin or a missing one gives 403. The handler requires JSON (415), checks field names and types (400) and reports a rejected award with its reason (422). The [integration tests](../tests/check-players.sh) exercise both applications after moving the workspace.
+The first `curl` request gets a sample bonus. The second posts it and returns the same player as the CLI. Stop the server with Ctrl+C. For a POST, the origin must match the server. A different origin or a missing one gives 403. The handler requires JSON (415), checks field names and types (400) and reports a rejected award with its reason (422). The [integration tests](../tests/check-players.sh) exercise both applications after moving the workspace.
 
 ## Combine the packages
 

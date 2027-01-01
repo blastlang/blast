@@ -1,15 +1,12 @@
 import "std:http" { Request, Response, json, serve }
+import "std:io" { warn }
+import "std:process" { exit }
 
 import "workspace:players" { Player }
-
-type Bonus
-  name: text
-  score: int
-  points: int
-end
+import "./bonus" { Bonus, Rejection, awardPath, submit }
 
 func preview(request: Request): Response
-  if request.path !== "/award"
+  if request.path !== awardPath
     return json({error: "notFound"}).withStatus(404)
   end
 
@@ -22,9 +19,27 @@ func preview(request: Request): Response
 
     return match saved.award(bonus.points)
       granted(player) => json(player)
-      rejected(reason) => json({error: reason}).withStatus(422)
+      rejected(reason) => json(Rejection(error: reason)).withStatus(422)
     end
   end
 end
 
-serve(0, preview)
+func reject<T: JSONData>(error: T, status: int)
+  warn(toJSON({error}))
+  exit(status)
+end
+
+if args.empty?
+  serve(0, preview)
+else if args.length > 2
+  reject("expectedURLAndOptionalPoints", 2)
+else if const points = int.parse(args.get(1) ?? "400")
+  const award = submit(args[0], {name: "Nova", score: 100, points})
+
+  match award
+    granted(player) => print(player.score)
+    rejected(reason) => reject(reason, 1)
+  end
+else
+  reject("expectedIntegerPoints", 2)
+end

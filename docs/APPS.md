@@ -132,23 +132,25 @@ Run `./blast examples/welcome.blast` in one terminal. It serves one greeting. In
 
 Substitute the printed port for `54321`. The client calls `fetch(url)`, decodes a `Greeting` and prints `Hello, Tea & ☕!`. Use `encodeComponent` from `std:url` for individual query values.
 
-To send data, start the [player API](../examples/workspace/apps/player-api/src/main.blast) with `./blast run --frozen --package player-api examples/workspace` and pass its printed URL to this script.
+### Send a typed request
 
-```blast
-import "std:http" { postJSON }
+Run the [player API](../examples/workspace/apps/player-api/src/main.blast) in one terminal. With no arguments it starts the server.
 
-type Player
-  name: text
-  score: int
-end
-
-const reply = postJSON(args[0] + "award", {name: "Nova", score: 100, points: 400})
-const player: Player = reply.requireOK().json()
-
-print(player.score)
+```sh
+./blast run --frozen --package player-api examples/workspace
 ```
 
-The script prints `500`. `postJSON` sets the media type, encodes the body and checks [what you can send](../tests/ui/json/post-private.blast). Use `fetch(url, method: "HEAD")` for headers or pass `method: "POST"`, `headers:` and `body:` for a text request. The client sets the host, connection, origin and body length where needed. It returns redirects to you.
+In a second terminal, pass the printed URL to the same command. Replace `54321` with the printed port.
+
+```sh
+./blast run --frozen --package player-api examples/workspace http://127.0.0.1:54321/
+```
+
+The client prints `500`. Nova started with 100 points and gained 400. Append `0` to the command to see `100`, or `-1` to get `{"error":"negativePoints"}` on standard error and exit status 1.
+
+The client branch calls `submit(args[0], {name: "Nova", score: 100, points})` and matches both cases of the [award result](../examples/workspace/packages/players/src/lib.blast). The [shared request](../examples/workspace/apps/player-api/src/bonus.blast) gives `submit` a `Bonus` parameter. Change `points` in the braces to `pointz: points` and run `./blast check --frozen --package player-api examples/workspace`. The compiler [suggests the field](EDITOR.md#correct-a-field-name) before any connection. Change it back. Both ends use the same path. The server still checks every incoming body. The client decodes a `Player` on success and a `Rejection` for status 422. A missing score fails the read. Other unsuccessful statuses raise `http.status`.
+
+For an independent HTTP client, `postJSON` sets the media type, encodes the body and checks [what you can send](../tests/ui/json/post-private.blast). Use `fetch(url, method: "HEAD")` for headers or pass `method: "POST"`, `headers:` and `body:` for a text request. The client sets the host, connection, origin and body length where needed. It returns redirects to you.
 
 The client accepts plain HTTP on `127.0.0.1`. Other local processes can listen there. Keep sensitive data out of plain HTTP. Each call uses one connection. `timeoutMs` defaults to 5000 and accepts 1 through 60000. The same deadline covers connection, sending and receiving. Use [parallel tasks](SYNTAX.md#collect-every-result) for concurrent calls.
 

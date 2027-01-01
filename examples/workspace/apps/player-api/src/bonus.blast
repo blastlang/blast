@@ -1,0 +1,69 @@
+import "std:bytes" { fromText }
+import "std:http" { Reply, postJSON }
+
+import "workspace:players" { Award, AwardError, Player }
+
+export const awardPath = "/award"
+
+export type Bonus
+  name: text
+  score: int
+  points: int
+end
+
+export type Rejection
+  error: AwardError
+end
+
+func result(reply: Reply): Award
+  if reply.status === 422
+    const rejection: Rejection = reply.json()
+
+    return .rejected(reason: rejection.error)
+  end
+
+  const player: Player = reply.requireOK().json()
+
+  return .granted(player)
+end
+
+export func submit(url: text, bonus: Bonus): Award
+  const origin = url.stripSuffix("/") ?? url
+  const host = origin.stripPrefix("http://") ?? ""
+
+  if host.empty? || host.contains?("/") || host.contains?("?") || host.contains?("#")
+    throw Error("Supply the URL printed by the player server.", code: "http.request")
+  end
+
+  return result(postJSON(origin + awardPath, bonus))
+end
+
+test "an award goes to the shared path at the server root" do
+  const sample = Bonus(name: "Nova", score: 0, points: 0)
+
+  for suffix of ["/other", "//", "?skip", "#fragment"]
+    expect { submit("http://127.0.0.1:1" + suffix, sample) }.toThrow(code: "http.request")
+  end
+end
+
+func sampleReply(status: int, body: text): Reply
+  return Reply(status, headers: ["content-type": ["application/json"]], body: fromText(body))
+end
+
+test "a successful preview must contain a score, even when it is zero" do
+  const reply = sampleReply(200, `{"score":0, "name":"雪"}`)
+
+  expect(result(reply)).toEqual(Award.granted(player: Player(name: "雪", score: 0)))
+
+  for body of [`{"name":"Nova"}`, `{"name":"Nova","score":"0"}`, `{"name":"Nova","score":null}`]
+    expect { result(sampleReply(200, body)) }.toThrow(code: "BLAST_FAILURE")
+  end
+end
+
+test "rejection, malformed data and a failed service stay separate" do
+  const reply = sampleReply(422, `{"error":"overflow"}`)
+
+  expect(result(reply)).toEqual(Award.rejected(reason: .overflow))
+  expect { result(sampleReply(422, `{"error":"unknown"}`)) }.toThrow(code: "BLAST_FAILURE")
+  expect { result(sampleReply(500, "not JSON")) }.toThrow(code: "http.status")
+end

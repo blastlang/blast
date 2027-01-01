@@ -24,6 +24,25 @@ if [ "$#" = 0 ]; then
   cmp examples/workspace/dependencies.lock "$workspace/dependencies.lock"
   cli="$work/cli"
   api="$work/api"
+  ./blast build tests/runtime/award-wire.blast -o "$work/wire" >/dev/null
+
+  entry=apps/player-api/src/main.blast
+  check_bad_bonus() {
+    sed "s/score: 100, points})/score: 100, $1})/" "examples/workspace/$entry" > "$workspace/$entry"
+    result=0
+    ./blast check --frozen --json --package player-api "$workspace" > "$work/out" 2> "$work/error" || result=$?
+    test "$result" = 1
+    test ! -s "$work/out"
+    grep -Fq '"file":"apps/player-api/src/main.blast","stage":"types"' "$work/error"
+    grep -Fq "$2" "$work/error"
+  }
+  check_bad_bonus 'pointz: points' '"code":"BLAST_FIELD"'
+  grep -Fq '"text":"points","verified":"types"' "$work/error"
+  check_bad_bonus 'points: "400"' '"code":"BLAST_TYPE"'
+  grep -Fq 'Expected int. Got text.' "$work/error"
+  if grep -Fq '"fix":' "$work/error"; then exit 1; fi
+  cp "examples/workspace/$entry" "$workspace/$entry"
+  ./blast check --frozen --package player-api "$workspace" >/dev/null
 else
   cli=$1
   api=$2
@@ -69,6 +88,35 @@ for bad in '' bad 1.25 '2 points' 9223372036854775808 -9223372036854775809; do
 done
 printf '%s\n' 'Player scores and errors used separate streams with the expected exit codes.'
 
+check_client() {
+  expected=$1
+  output=$2
+  shift 2
+  result=0
+  "$api" "$@" > actual 2> error || result=$?
+  if [ "$result" != "$expected" ]; then
+    cat actual error >&2
+    exit 1
+  fi
+  if [ "$expected" = 0 ]; then
+    test ! -s error
+    printf '%s\n' "$output" | cmp - actual
+  else
+    test ! -s actual
+    printf '{"error":"%s"}\n' "$output" | cmp - error
+  fi
+}
+
+if [ -x ./wire ]; then
+  start_server ./wire
+  check_client 0 0 "$address"
+  wait "$server_pid"
+  server_pid=
+  test ! -s server.err
+  tail -n +2 server.url > received
+  printf '%s\n' 'POST /award' 'application/json' 40 '{"name":"Nova","score":100,"points":400}' | cmp - received
+fi
+
 check_json() {
   grep -qi '^Content-Type: application/json;' headers
   printf '%s' "$1" | cmp - reply
@@ -80,6 +128,12 @@ preview() {
 }
 
 start_server "$api"
+check_client 0 500 "$address"
+check_client 0 100 "$origin" 0
+check_client 1 negativePoints "$address" -1
+check_client 1 overflow "$address" 9223372036854775807
+check_client 2 expectedIntegerPoints "$address" many
+check_client 2 expectedURLAndOptionalPoints "$address" 0 1
 request 404 /missing
 check_json '{"error":"notFound"}'
 request 200 /award
@@ -88,6 +142,9 @@ sample=$(cat reply)
 request 403 /award -H 'Content-Type: application/json' --data-binary "$sample"
 preview 415 "$sample" '{"error":"expectedJSON"}' 'text/plain'
 preview 200 "$sample" '{"name":"Nova","score":500}' 'Application/JSON; charset=utf-8'
+preview 200 '{"points":0, "score":0,"name":"Nova"}' '{"name":"Nova","score":0}'
+preview 200 '{"name":"e\u0301🎁","score":0,"points":1}' "$(printf '{"name":"e\314\201🎁","score":1}')"
+preview 200 '{"name":"\u00e9🎁","score":0,"points":1}' '{"name":"é🎁","score":1}'
 preview 200 '{"name":"雪","score":9223372036854775806,"points":1}' '{"name":"雪","score":9223372036854775807}'
 preview 422 '{"name":"","score":1,"points":1}' '{"error":"blankName"}'
 preview 422 '{"name":"Nova","score":-1,"points":1}' '{"error":"negativeScore"}'
