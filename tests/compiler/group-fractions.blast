@@ -224,3 +224,99 @@ test "workers can share the first amount without writing through another group" 
 
   expect(liveObjects()).toEqual(before)
 end
+
+type Payments
+  count: int
+  start: int
+  position: int = 0
+
+  mut func next(): Charge?
+    if managedBytes() - this.start > 8192
+      throw Error("Retained earlier payments.", code: "payment.storage")
+    end
+
+    if this.position === this.count
+      return nil
+    end
+
+    const i = this.position
+
+    this.position += 1
+
+    const price = i % 4 === 0 ? -0.25 : 0.50
+
+    return Charge(account: "zone-" + text(i % 2), price)
+  end
+end
+
+func payments(count: int): Payments
+  return Payments(count, start: managedBytes())
+end
+
+test "a stream holds two subtotals while the next payment is read" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  4.times do
+    const paid = payments(4096)
+      .select { |row, i| i % 4 !== 1 }
+      .groupBy { |row| row.account }
+      .mapValues { |items| items.sum { |item| item.price } }
+
+    const all = payments(4096)
+      .groupBy { |row| row.account }
+      .mapValues { |items| items.sum { |item| item.price } }
+
+    expect(paid.keys()).toEqual(["zone-0", "zone-1"])
+    expect(paid.values()).toEqual([256.0, 512.0])
+    expect(all.values()).toEqual([256.0, 1024.0])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+type Statement
+  prices: decimal[]
+  failAt: int = -1
+  position: int = 0
+
+  mut func next(): Charge?
+    if this.position === this.failAt
+      throw Error("Invalid payment.", code: "payment.read")
+    end
+
+    if const price = this.prices.get(this.position)
+      this.position += 1
+
+      return Charge(account: "A", price)
+    end
+
+    return nil
+  end
+end
+
+func subtotal(input: Statement): decimal[by text]
+  return input
+    .reject { |row| account(row.price) === "free" }
+    .groupBy { |row| row.account }
+    .mapValues { |items| items.sum { |item| item.price } }
+end
+
+test "a later stream or predicate error wins over a pending subtotal overflow" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    const late = Statement(prices: [high, 1.0, 0.0], failAt: 3)
+
+    expect { subtotal(late) }.toThrow(code: "payment.read")
+    expect { subtotal(Statement(prices: [high, 1.0, 42.0])) }.toThrow(code: "charge.account")
+    expect { subtotal(Statement(prices: [high, 1.0, -1.0])) }.toThrow(code: "BLAST_OVERFLOW")
+    expect(subtotal(Statement(prices: [0.0]))).toEqual([])
+    expect(subtotal(Statement(prices: []))).toEqual([])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -137,6 +137,46 @@ test "matched records, grouped records and keys survive their source" do
   expect(names.unique).toEqual(["a", "b", ""])
 end
 
+test "a cursor keeps selected rows until their keys and values have been saved" do
+  const initial = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    const groups = data().reject { |row| row.id === 3 }.groupBy { |row| row.key }
+    const counts = data().select { |row| row.id > 0 }.tallyBy { |row| row.key }
+
+    const totals = data()
+      .select { |row, i| i !== 1 }
+      .groupBy { |row| row.key }
+      .mapValues { |items| items.sum { |row| row.id } }
+
+    expect(groups.keys()).toEqual(["g1", "g2", "g0"])
+    expect(groups["g1"][0].sizes).toEqual([4, 5])
+    expect(groups["g1"][1].sizes).toEqual([1, 2])
+    expect(counts).toEqual(["g1": 2, "g0": 1, "g2": 1])
+    expect(totals).toEqual(["g1": 5, "g2": 2, "g0": 0])
+  end
+
+  expect(liveObjects()).toEqual(initial)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "the second block starts at zero and the last range item is counted once" do
+  const input = Series(values: ["a", "b", "", "b", "a"])
+  const groups = input.select { |word| !word.empty? }.groupBy { |word, i| i % 2 }
+  const counts = input.reject { |word| word.empty? }.tally
+  const high = 0x7fff_ffff_ffff_ffff
+  const last = (high - 2..high).select { |n, i| i !== 1 }.tally
+  const lengths = (1..7).groupBy { |i| i % 2 }.mapValues { |items| items.length }
+
+  expect(groups[0]).toEqual(["a", "b"])
+  expect(groups[1]).toEqual(["b", "a"])
+  expect(counts).toEqual(["a": 2, "b": 2])
+  expect(last.keys()).toEqual([9223372036854775805, high])
+  expect(last.values()).toEqual([1, 1])
+  expect(lengths).toEqual([1: 4, 0: 3])
+end
+
 test "best keeps the first winner across ties and replaces it on a better score" do
   const smallest = data().minBy { |row| row.key }
   const largest = data().maxBy { |row| row.key }
@@ -237,6 +277,10 @@ func failQuery(mode: int)
 
       return row.key + text(row.id)
     end
+  else if mode === 8
+    const counts = input.reject { |row| row.id === 6 }.tallyBy { |row| row.key }
+  else if mode === 9
+    const groups = input.select { |row| row.id !== 4 }.groupBy { |row| row.key }
   else
     const merged = input.flatMap { |row| row.sizes }
   end
@@ -249,7 +293,7 @@ test "a read error or a bad callback releases partial results and the last row" 
   let caught = 0
 
   for repeat of 0..<12
-    for mode of 0..8
+    for mode of 0..10
       try
         failQuery(mode)
       catch error
@@ -260,7 +304,7 @@ test "a read error or a bad callback releases partial results and the last row" 
     end
   end
 
-  expect(caught).toEqual(108)
+  expect(caught).toEqual(132)
   expect(liveObjects()).toEqual(initial)
   expect(managedBytes()).toEqual(bytes)
 end

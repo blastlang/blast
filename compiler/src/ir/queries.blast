@@ -43,6 +43,7 @@ export type Query
   current: text = ""
   scope: int = 0
   depth: int = 0
+  itemDepth: int = 0
   loopStart: int = -1
   loopSlots: int = 0
   bodyStart: int = 0
@@ -234,6 +235,7 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   op(mut s, "load", [q.item])
 
   s.result = value(kind, s.reg)
+  q.itemDepth = s.locals.length
   q.bodyStart = s.body.steps.length
 end
 
@@ -266,7 +268,7 @@ export func filterKeys(mut s: State, mut q: Query, at: Token)
   const no = "skipKey" + q.tag
 
   requireType(q.at, test.kind, "bool")
-  restore(mut s, q.depth)
+  restore(mut s, q.itemDepth)
 
   if q.name === "reject"
     branchTo(mut s, test.code, no, yes)
@@ -1296,12 +1298,15 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil, grouped: 
     end
   end
 
-  restore(mut s, q.depth)
-
   if q.filtered
+    // The key block borrows the cursor item. Release its own locals
+    // here and the item itself where selected and skipped paths meet.
+    restore(mut s, q.itemDepth)
     jump(mut s, "skipKey" + q.tag)
     mark(mut s, "skipKey" + q.tag)
   end
+
+  restore(mut s, q.depth)
 
   if q.source.kind === "Range"
     rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag, q.backwards)
