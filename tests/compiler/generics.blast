@@ -333,3 +333,86 @@ test "an empty literal preserves earlier snapshots and later writes during unwin
     expect(names).toEqual([`day${i}!!`])
   end
 end
+
+func transform<T, U>(convert: (T) => U, value: T): U
+  return convert(value)
+end
+
+func pipe<T, U, V>(first: (T) => U, second: (U) => V, value: T): V
+  return second(first(value))
+end
+
+type Mapping<T, U>
+  convert: (T) => U
+  input: T
+
+  func result(): U
+    return this.convert(this.input)
+  end
+end
+
+type Weight
+  amount: int
+end
+
+func surround<T, U>(items: U[], convert: (T) => U, value: T): U[]
+  let output = items
+
+  mut output.push(convert(value))
+
+  return output
+end
+
+func clear(mut note: text?): int
+  note = nil
+
+  return 4
+end
+
+test "a block infers its inputs from a later argument and its output from the body" do
+  expect(transform({ |n| n + 3 }, 5)).toEqual(8)
+  expect(transform({ |n| `day ${n}` }, 0)).toEqual("day 0")
+  expect(transform(convert: { |n| n.length }, value: "boat")).toEqual(4)
+  expect(transform(value: "boat", convert: { |n| n.length })).toEqual(4)
+  expect(transform({ |{ amount }| amount + 2 }, Weight(amount: 5))).toEqual(7)
+  expect(surround([], { |n| `[${n}]` }, 3)).toEqual(["[3]"])
+
+  const mapped = Mapping(convert: { |n| n.length }, input: "curious")
+
+  expect(mapped.result()).toEqual(7)
+end
+
+test "signatures can depend on the result of another pending block" do
+  const size = pipe({ |n| text(n) }, { |s| s.length }, 123)
+  const reverse = pipe(second: { |s| s.length }, first: { |n| text(n) }, value: 12)
+
+  expect(size).toEqual(3)
+  expect(reverse).toEqual(2)
+end
+
+test "a multiline block keeps its original input and control flow" do
+  const answer = transform(do |n|
+    if n > 0
+      return "positive"
+    end
+
+    return "other"
+  end, 6)
+
+  expect(answer).toEqual("positive")
+end
+
+test "a callback captures the previously checked value before a later write" do
+  for i of 0..<40
+    let note: text? = "day" + text(i)
+
+    if note.present?
+      const output = transform({ |n| note + text(n) }, clear(mut note))
+
+      expect(output).toEqual(`day${i}4`)
+      expect(note.nil?).toEqual(true)
+    else
+      throw "missing"
+    end
+  end
+end

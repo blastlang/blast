@@ -42,6 +42,21 @@ The same rule covers [short enum cases](SYNTAX.md#short-case-names) and lists ma
 
 An [alias](SYNTAX.md#type-aliases) and its target denote the same type. Two declarations with the same fields in separate modules have distinct types. Supplying type arguments specializes the original declaration. It never converts a value. See the [cross-module checks](../tests/check-workspace.sh).
 
+### Infer a block input
+
+Write the block before or after the value it operates on. The compiler can infer a parameter from the value and a result from the block body.
+
+```blast
+func transform<T, U>(convert: (T) => U, value: T): U
+  return convert(value)
+end
+
+print(transform({ |n| n + 3 }, 5))
+print(transform(value: "boat", convert: { |word| word.length }))
+```
+
+These print `8` and `4`. A block captures the values available where you wrote it, even when a later argument changes a binding. If two blocks [depend on one another](../tests/ui/inference/block-cycle.blast) and neither has a known input, annotate one parameter. For example, `{ |n: int| n + 3 }` fixes both input and result.
+
 ### Local records
 
 In `const item = {price: 3, name: "tea"}`, Blast infers `{name: text, price: int}`. Reordering the fields preserves the type. Changing the type of a field gives a [different type](../tests/ui/records/infer-shape.blast). You can use [these records](SYNTAX.md#records-and-methods) in collections, generic calls, branches and parallel tasks.

@@ -646,48 +646,132 @@ func checkResolved(
   end
 end
 
-type PendingLiteral
+type PendingInput
   input: int
   pos: int
+  limit: int
   step: int
   pattern: text
+  known: Subject[]?
+end
+
+// Leave annotated blocks on their usual path. They can supply types to
+// later arguments, even when the call has no other source of context.
+func pendingEnd(c: Cursor, pattern: text): int
+  if !blockOpening(peek(c))
+    return literalEnd(c)
+  end
+
+  const tokens = c.tokens
+  const pos = c.pos
+
+  if !callable(payload(pattern)) || pos + 3 >= tokens.length || tokens[pos + 1].raw !== "|"
+    return -1
+  end
+
+  const first = pos + 2
+  const next = tokens[first].raw === "{" ? afterGroup(tokens, first) : first + 1
+
+  if next < 0 || tokens[next].raw === ":"
+    return -1
+  end
+
+  const limit = afterGroup(tokens, pos)
+
+  return limit >= 0 && limit < tokens.length && tokens[limit].raw === "," ? limit : -1
 end
 
 func postpone(
-  mut s: State, mut pending: PendingLiteral[]?, input: int, pattern: text, stop: int
+  mut s: State, mut pending: PendingInput[]?, input: int, pattern: text, limit: int
 )
   pending ??= []
 
   const pos = s.src.cursor.pos
+  const known = blockOpening(peek(s.src.cursor)) ? s.known : nil
 
-  mut pending.push(PendingLiteral(input, pos, step: s.body.steps.length, pattern))
+  mut pending.push(PendingInput(input, pos, limit, step: s.body.steps.length, pattern, known))
 
-  s.src.cursor.pos = stop
+  s.src.cursor.pos = limit
   s.result = value("nil", "0")
 end
 
-// Work backwards so inserting a literal never invalidates the positions
-// of earlier ones. Each expression and each allocation occurs once.
-func resolveLiterals(
-  mut s: State, pending: PendingLiteral[], params: Parameters, solved: text[], mut values: Value[]
+// A block needs its inputs, but it can supply the result. Resolve ready
+// inputs first so one block can determine the signature of another.
+func resolveInputs(
+  mut s: State, pending: PendingInput[], params: Parameters, mut solved: text[], mut values: Value[]
 )
   const resume = s.src.cursor.pos
   const location = s.location
+  const known = s.known
 
-  for (let i = pending.length - 1; i >= 0; i -= 1)
-    const literal = pending[i]
+  let sizes = pending.map { |item| -1 }
+
+  for turn in pending
+    let next = -1
+    let hint = ""
+
+    for i in pending
+      if sizes[i] >= 0
+        continue
+      end
+
+      const item = pending[i]
+
+      if next < 0
+        next = i
+      end
+
+      hint = expectedType(item.pattern, params, solved)
+
+      if hint === "" && item.known !== nil
+        hint = blockHint(payload(item.pattern), params, solved)
+      end
+
+      if hint !== ""
+        next = i
+
+        break
+      end
+    end
+
+    const item = pending[next]
     const stop = s.body.steps.length
-    const hint = expectedType(literal.pattern, params, solved)
+    const at = s.src.cursor.tokens[item.pos]
 
-    s.src.cursor.pos = literal.pos
+    s.src.cursor.pos = item.pos
+    s.known = item.known ?? known
 
     inputValue(mut s, false, hint, false)
-    requireType(s.src.cursor.tokens[literal.pos], s.result.kind, hint)
-    insertSteps(mut s, literal.step, stop)
 
-    values[literal.input] = s.result
+    if s.src.cursor.pos !== item.limit
+      complain(token(s.src.cursor), "BLAST_SYNTAX Expected a comma after the argument.")
+    end
+
+    infer(item.pattern, s.result.kind, params, mut solved)
+    inferInterfaces(s.decls, params, mut solved)
+
+    const kind = expectedType(item.pattern, params, solved)
+
+    promote(mut s, kind)
+    requireType(at, s.result.kind, kind)
+
+    // A captured value and its unwind root must precede any later write.
+    let first = item.step
+
+    for i of 0..<next
+      if sizes[i] > 0
+        first += sizes[i]
+      end
+    end
+
+    sizes[next] = s.body.steps.length - stop
+
+    insertSteps(mut s, first, stop)
+
+    values[item.input] = s.result
   end
 
+  s.known = known
   s.src.cursor.pos = resume
   s.location = location
 end
@@ -730,7 +814,7 @@ func callInputs(
   const acceptsWrite = s.mutableDepth === s.depth && receiver.kind.empty? && !modes.contains?(true)
 
   let sites: int[]? = nil
-  let pending: PendingLiteral[]? = nil
+  let pending: PendingInput[]? = nil
   let writes: text[] = []
   let number = ""
 
@@ -850,7 +934,8 @@ func callInputs(
 
       let pattern = types[i]
 
-      const stop = context === "" && !exclusive && !trailing ? literalEnd(s.src.cursor) : -1
+      const stop = context === "" && !exclusive && !trailing && !positioned ?
+        pendingEnd(s.src.cursor, pattern) : -1
 
       if stop >= 0 && dataHint(pattern) === ""
         postpone(mut s, mut pending, i, pattern, stop)
@@ -954,7 +1039,7 @@ func callInputs(
   end
 
   if pending !== nil && params !== nil
-    resolveLiterals(mut s, pending, params, solved, mut values)
+    resolveInputs(mut s, pending, params, mut solved, mut values)
   end
 
   if placed || values.length !== types.length
@@ -1544,7 +1629,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   let solved: text[] = []
   let fields: int[] = []
   let sites: int[]? = nil
-  let pending: PendingLiteral[]? = nil
+  let pending: PendingInput[]? = nil
   let values: Value[] = []
 
   if params !== nil
@@ -1598,7 +1683,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
         hint = fallbackHint(s, at, pattern, params, solved)
       end
 
-      const stop = hint === "" ? literalEnd(s.src.cursor) : -1
+      const stop = hint === "" ? pendingEnd(s.src.cursor, pattern) : -1
 
       if stop >= 0 && dataHint(pattern) === ""
         postpone(mut s, mut pending, values.length, pattern, stop)
@@ -1624,7 +1709,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
   if params !== nil
     if pending !== nil
-      resolveLiterals(mut s, pending, params, solved, mut values)
+      resolveInputs(mut s, pending, params, mut solved, mut values)
     end
 
     finishInference(s.decls, t, params, mut solved)
