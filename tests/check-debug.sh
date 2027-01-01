@@ -34,6 +34,7 @@ export func render(width: int): int
 end
 BLAST
 source="$folder/main.blast"
+./blast test compiler/src/codegen/scopes.blast
 ./blast test compiler/src/codegen/dwarf.blast
 ./blast build --debug --json "$source" -o "$work/app" > "$work/build"
 grep -Fq '"ok":true,"stage":"build"' "$work/build"
@@ -142,7 +143,30 @@ case "$blast_host" in
   *) exit 1 ;;
 esac
 
-printf '%s\n' 'Debug line tables, arguments and normal success and failure paths passed.'
+./blast build --debug tests/runtime/debug-scopes.blast -o "$work/scopes" > /dev/null
+"$work/scopes" > "$work/output"
+printf '%s\n' 47 212 103 4 10 22 | cmp - "$work/output"
+if [ "$os" = linux ]; then
+  readelf --debug-dump=info "$work/scopes" > "$work/scopes.info"
+else
+  dwarfdump --verify "$work/scopes.dSYM" > "$work/verified"
+  dwarfdump --debug-info "$work/scopes.dSYM" > "$work/scopes.info"
+fi
+grep -Fq 'DW_TAG_lexical_block' "$work/scopes.info"
+grep -Fq 'DW_TAG_variable' "$work/scopes.info"
+
+./blast build --debug tests/runtime/debug-failure.blast -o "$work/failure" > /dev/null
+"$work/failure" > "$work/output"
+printf '%s\n' 53 | cmp - "$work/output"
+if [ "$os" = linux ]; then
+  readelf --debug-dump=info "$work/failure" > "$work/failure.info"
+else
+  dwarfdump --verify "$work/failure.dSYM" > "$work/verified"
+  dwarfdump --debug-info "$work/failure.dSYM" > "$work/failure.info"
+fi
+grep -Fq 'DW_AT_ranges' "$work/failure.info"
+
+printf '%s\n' 'Debug line tables, arguments, locals and normal success and failure paths passed.'
 if [ -z "${1:-}" ]; then exit 0; fi
 
 if ! command -v "${1#--}" > /dev/null; then
@@ -187,6 +211,42 @@ active = false
 amount = 4294967317
 EXPECTED
 printf '%s\n' 'The debugger followed both updates and preserved all scalar arguments.'
+./blast tests/oracles/debug.blast "$1" > "$work/stops"
+if [ "$1" = --gdb ]; then
+  gdb -nx -batch -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+    -x "$work/stops" "$work/scopes" > "$work/locals" 2>&1
+  grep -Fq 'exited normally' "$work/locals"
+else
+  lldb --no-lldbinit -b -s "$work/stops" "$work/scopes" > "$work/locals" 2>&1
+  grep -Fq 'exited with status = 0 ' "$work/locals"
+fi
+./blast tests/oracles/debug.blast < "$work/locals"
+
+# Check the same two failing expressions on both native backends. Each
+# error handler runs at the end of the function, outside the fast path.
+for index in 9 2; do
+  if [ "$1" = --gdb ]; then
+    gdb -nx -batch -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+      -ex 'break bl_error' -ex "run $index" -ex up -ex 'info locals' \
+      -ex continue "$work/failure" > "$work/faults" 2>&1
+    grep -Fq 'exited with code 01' "$work/faults"
+  else
+    lldb --no-lldbinit -b -o 'breakpoint set -n bl_error' -o "run $index" \
+      -o up -o 'frame variable --no-args' -o continue "$work/failure" > "$work/faults" 2>&1
+    grep -Fq 'exited with status = 1 ' "$work/faults"
+  fi
+
+  grep -Fq 'BLAST_INDEX' "$work/faults"
+  grep -Fq 'anchor = 3' "$work/faults"
+  sed -nE 's/^(\([^)]*\) )?(anchor|chosen|saved|result) = .*/\2/p' "$work/faults" | sort > "$work/names"
+  if [ "$index" = 9 ]; then
+    printf '%s\n' anchor | cmp - "$work/names"
+  else
+    grep -Fq 'chosen = 40' "$work/faults"
+    printf '%s\n' anchor chosen saved | cmp - "$work/names"
+  fi
+done
+printf '%s\n' 'Each error path showed just the locals initialized before the failed check.'
 if [ "$1" = --gdb ]; then exit 0; fi
 
 session() {

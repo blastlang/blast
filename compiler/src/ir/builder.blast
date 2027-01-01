@@ -12,7 +12,7 @@ import "../check/symbols" { Decl, DeclarationIndex, enumIndex, findDecl, managed
 import "../project/modules" { Source, qualify }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
-import "./program" { Data, Instruction, Routine, Slot, Unit, emptyUnit, routine }
+import "./program" { Data, DebugBinding, Instruction, Routine, Slot, Unit, emptyUnit, routine }
 
 export type Value
   kind: text
@@ -33,6 +33,7 @@ export type Local
   editable: bool
   release: bool
   original: text
+  visible: bool = false
 end
 
 export type Loop
@@ -353,6 +354,30 @@ export func unreachable(mut s: State)
   mut s.body.steps.push(Instruction(op: "stop", args: []))
 end
 
+// A source local can refer to an element, a capture or a real stack word.
+// Only expose a stack word when this binding owns its entire lifetime.
+func describeLocal(mut s: State, t: Token, kind: text, address: text)
+  if (kind !== "int" && kind !== "float" && kind !== "bool") ||
+    t.raw === "_" || s.body.slots.empty?
+    return
+  end
+
+  const last = s.body.slots.length - 1
+  const home = s.body.slots[last]
+
+  if home.name === address && home.words === 1 && home.binding === nil
+    s.body.slots[last].binding = DebugBinding(
+      name: t.raw,
+      kind,
+      line: t.line,
+      indirect: false,
+      local: true
+    )
+
+    s.locals[s.locals.length - 1].visible = true
+  end
+end
+
 export func bind(
   mut s: State,
   t: Token,
@@ -389,6 +414,10 @@ export func bind(
     release: release && managed(kind),
     original: name
   ))
+
+  if s.options.debugRoot !== "" && binding && name === t.raw
+    describeLocal(mut s, t, kind, address)
+  end
 end
 
 export func keep(mut s: State, x: Value)
@@ -479,14 +508,20 @@ export func restore(mut s: State, depth: int)
   discardBindings(mut s, depth)
 end
 
-// A throw has already terminated the block. Its unwind roots still
-// own the values, so close only the compiler's view of the scope.
+// On a throw, unwind roots still own the values. Close the source
+// scope after the runtime call and before the block terminator.
 export func discardBindings(mut s: State, depth: int)
   if s.locals.length > depth && !s.known.empty?
     s.known = s.known.select { |item| item.binding < depth }
   end
 
   while s.locals.length > depth
+    if s.options.debugRoot !== "" && s.locals[s.locals.length - 1].visible
+      const address = s.locals[s.locals.length - 1].slot
+
+      mut s.body.steps.push(Instruction(op: "endLocal", args: [address]))
+    end
+
     mut s.locals.dropLast()
   end
 end

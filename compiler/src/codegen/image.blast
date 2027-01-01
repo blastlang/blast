@@ -3,8 +3,9 @@ import "std:io" { fail }
 import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes, startsWith }
 
-import "../ir/program" { Data, DebugBinding, Routine }
+import "../ir/program" { Data, Instruction, Routine }
 import "./allocation" { Frame, allocate }
+import "./scopes" { Location, locations }
 import "./windows" { Window }
 import "./encoding" { chars, pad, patchWord, wide, word }
 
@@ -39,13 +40,6 @@ end
 export type Row
   offset: int
   line: int
-end
-
-export type Location
-  binding: DebugBinding
-  displacement: int
-  first: int
-  stop: int
 end
 
 export type Sequence
@@ -84,6 +78,7 @@ export type Machine
   rows: Row[]
   literals: int[by int]
   windows: Window[by text]
+  offsets: int[] = []
   overflow: bool = false
   zero: bool = false
 end
@@ -114,8 +109,15 @@ export func begin(image: Image, fn: Routine): Machine
   )
 end
 
-// Record only real instructions. Labels and elided jumps consume no bytes.
-export func recordLine(mut m: Machine, offset: int, number: int)
+// A fused instruction shares its machine address with each operation
+// it implements. Labels and elided jumps consume no bytes of their own.
+export func recordLine(mut m: Machine, offset: int, step: Instruction, after: int)
+  const number = step.line
+
+  while m.offsets.length < after
+    mut m.offsets.push(offset - m.start)
+  end
+
   if number === 0 || offset === m.image.code.length
     return
   end
@@ -169,42 +171,19 @@ export func reference(mut m: Machine, kind: text, name: text)
   mut m.image.calls.push(Reference(name: name, kind: kind, offset: m.image.code.length))
 end
 
-func locations(m: Machine, fn: Routine): Location[]
-  const first = m.rows[0].offset
-  const stop = m.labels.getOr("__return", m.image.code.length) - m.start
-
-  let values: Location[] = []
-
-  // An empty routine can have just a synthetic row at its entry.
-  if first === 0 || first >= stop
-    return values
-  end
-
-  // Both native prologues set the frame pointer before reserving storage.
-  // Frame slots use offsets from the stack pointer after that reservation.
-  for slot of fn.slots
-    if const binding = slot.binding
-      if m.frame.slots.has?(slot.name)
-        const displacement = m.frame.slots[slot.name] - m.frame.size
-
-        mut values.push(Location(binding, displacement, first, stop))
-      end
-    end
-  end
-
-  return values
-end
-
 export func finish(mut m: Machine, fn: Routine)
   if m.rows.empty? && fn.source !== "" && fn.declaration > 0
     mut m.rows.push(Row(offset: 0, line: fn.declaration))
   end
 
   if !m.rows.empty?
+    const stop = m.labels.getOr("__return", m.image.code.length) - m.start
+    const entries = locations(fn, m.frame, m.offsets, m.rows[0].offset, stop)
+
     mut m.image.sequences.push(Sequence(
       symbol: m.name, name: fn.display.empty? ? m.name : fn.display, source: fn.source,
       declaration: fn.declaration > 0 ? fn.declaration : m.rows[0].line,
-      start: m.start, size: m.image.code.length - m.start, rows: m.rows, locations: locations(m, fn)
+      start: m.start, size: m.image.code.length - m.start, rows: m.rows, locations: entries
     ))
   end
 

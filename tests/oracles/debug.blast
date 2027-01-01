@@ -1,0 +1,93 @@
+import "std:io" { fail, readStdin }
+
+type Stop
+  line: int
+  locals: text[]
+end
+
+func stops(): Stop[]
+  return [
+    Stop(line: 2, locals: []),
+    Stop(line: 4, locals: ["amount = -3"]),
+    Stop(line: 9, locals: ["amount = -3", "active = false", "bonus = 47"]),
+    Stop(line: 2, locals: []),
+    Stop(line: 4, locals: ["amount = 3"]),
+    Stop(line: 13, locals: ["amount = 3", "active = true", "bonus = 103"]),
+    Stop(line: 16, locals: ["amount = 106", "active = true"]),
+    Stop(line: 21, locals: [
+      "amount = 106", "active = true", "ratio = 1.5", "step = 0", "current = 106"
+    ]),
+    Stop(line: 21, locals: [
+      "amount = 212", "active = true", "ratio = 1.5", "step = 1", "current = 213"
+    ]),
+    Stop(line: 28, locals: ["amount = 212", "active = true", "ratio = 1.5"]),
+    Stop(line: 41, locals: ["extra = 5"]),
+    Stop(line: 49, locals: ["extra = 99"]),
+    Stop(line: 53, locals: ["value = 101", "step = 2"]),
+    Stop(line: 56, locals: ["value = 103"]),
+    Stop(line: 41, locals: ["extra = 8"]),
+    Stop(line: 45, locals: ["extra = 8"]),
+    Stop(line: 53, locals: ["value = 2", "step = 2"]),
+    Stop(line: 56, locals: ["value = 4"])
+  ]
+end
+
+func commands(checks: Stop[], gdb: bool)
+  for line of checks.map { |check| text(check.line) }.unique
+    if gdb
+      print("break debug-scopes.blast:" + line)
+    else
+      print("breakpoint set -f debug-scopes.blast -l " + line)
+    end
+  end
+
+  print("run")
+
+  for i in checks
+    if gdb
+      print("echo begin locals\\n")
+      print("info locals")
+      print("echo end locals\\n")
+    else
+      print("frame variable --no-args")
+    end
+
+    print("continue")
+  end
+end
+
+func verify(checks: Stop[], session: text)
+  let step = 0
+  let reading = false
+  let found: text[] = []
+
+  for row of session.lines()
+    if row === "(lldb) frame variable --no-args" || row === "begin locals"
+      reading = true
+      found = []
+    else if reading && (row === "(lldb) continue" || row === "end locals")
+      if step >= checks.length || checks[step].locals.sort !== found.sort
+        fail(`Unexpected locals at stop ${step + 1}. Got ${toJSON(found)}.`)
+      end
+
+      reading = false
+      step += 1
+    else if reading && row.contains?(" = ")
+      const parts = row.split(") ")
+
+      mut found.push(parts[parts.length - 1])
+    end
+  end
+
+  if reading || step !== checks.length
+    fail(`Expected ${checks.length} complete stops, got ${step}.`)
+  end
+
+  print(`Verified ${step} stops across branches, loops and error recovery.`)
+end
+
+if args.empty?
+  verify(stops(), readStdin())
+else
+  commands(stops(), args[0] === "--gdb")
+end

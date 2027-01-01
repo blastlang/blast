@@ -727,3 +727,23 @@ test "table loads and raw shifts stay inside the hosted runtime" do
     "BLAST_IR Invalid instruction stream in example. Memory operations do not produce a value."
   )
 end
+
+test "only a debug routine can end the lifetime of a scalar stack binding" do
+  const bad = "BLAST_IR Invalid instruction stream in example. "
+  const boundary = Instruction(op: "endLocal", args: ["slot"])
+  const one = Slot(name: "slot", words: 1)
+  const steps = [write("1"), boundary, edge([])]
+  const example = Routine(name: "example", parameters: [], slots: [one], steps)
+  const debug = example.with(source: "scope.blast")
+
+  expect(problem(debug)).toEqual("")
+  expect(problem(example)).toEqual(bad + "Unknown operation endLocal.")
+
+  expect(problem(debug.with(slots: [one.with(words: 2)]))).toEqual(
+    bad + "A debug scope needs a scalar slot."
+  )
+
+  expect(problem(debug.with(steps: [boundary.with(args: ["1"]), edge([])]))).toEqual(
+    bad + "A debug scope needs a scalar slot."
+  )
+end

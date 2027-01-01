@@ -1,0 +1,150 @@
+import "../ir/program" { DebugBinding, Routine }
+import "./allocation" { Frame }
+
+export type Span
+  first: int
+  stop: int
+end
+
+type Failure
+  at: int
+  first: int
+end
+
+export type Location
+  binding: DebugBinding
+  displacement: int
+  scope: Span
+  ranges: Span[]
+end
+
+type Blocks
+  starts: int[by text] = []
+  ends: int[by text] = []
+  failures: Failure[] = []
+end
+
+// Instruction selection appends a separate error block for each check.
+// Its scope belongs to the failing operation, wherever it was emitted.
+func blocks(fn: Routine, offsets: int[]): Blocks
+  let m = Blocks()
+  let checks: int[by text] = []
+
+  for step, i of fn.steps
+    const pc = offsets[i]
+
+    if step.op === "label"
+      if step.target.startsWith?("__failure")
+        const at = checks.getOr(step.target, -1)
+
+        mut m.failures.push(Failure(at, first: pc))
+      end
+    else if step.op === "store"
+      const name = step.args[0]
+
+      if !m.starts.has?(name) && i + 1 < offsets.length
+        mut m.starts.setAt(name, offsets[i + 1])
+      end
+    else if step.op === "endLocal"
+      mut m.ends.setAt(step.args[0], pc)
+    else
+      if step.target.startsWith?("__failure")
+        mut checks.setAt(step.target, pc)
+      end
+
+      if step.otherwise.startsWith?("__failure")
+        mut checks.setAt(step.otherwise, pc)
+      end
+    end
+  end
+
+  return m
+end
+
+func includeSpan(mut ranges: Span[], first: int, stop: int)
+  if first >= stop
+    return
+  end
+
+  const last = ranges.length - 1
+
+  if last >= 0 && ranges[last].stop === first
+    ranges[last].stop = stop
+  else
+    mut ranges.push(Span(first, stop))
+  end
+end
+
+func visible(scope: Span, failures: Failure[], stop: int): Span[]
+  let ranges = [scope]
+
+  for failure, i of failures
+    if failure.at >= scope.first && failure.at < scope.stop
+      const endAt = i + 1 < failures.length ? failures[i + 1].first : stop
+
+      includeSpan(mut ranges, failure.first, endAt)
+    end
+  end
+
+  return ranges
+end
+
+export func locations(fn: Routine, frame: Frame, offsets: int[], first: int, stop: int): Location[]
+  let values: Location[] = []
+
+  // An empty routine can have just a synthetic row at its entry.
+  if first === 0 || first >= stop
+    return values
+  end
+
+  const scopes = blocks(fn, offsets)
+  const body = scopes.failures.empty? ? stop : scopes.failures[0].first
+
+  // Both native prologues set the frame pointer before reserving storage.
+  // Frame slots use offsets from the stack pointer after that reservation.
+  for slot of fn.slots
+    if const binding = slot.binding
+      if !frame.slots.has?(slot.name)
+        continue
+      end
+
+      const displacement = frame.slots[slot.name] - frame.size
+
+      if !binding.local
+        const scope = Span(first, stop)
+
+        mut values.push(Location(binding, displacement, scope, ranges: [scope]))
+
+        continue
+      end
+
+      const begin = scopes.starts.getOr(slot.name, -1)
+      const endAt = scopes.ends.getOr(slot.name, body)
+
+      if begin >= first && begin < endAt
+        const scope = Span(first: begin, stop: endAt)
+        const ranges = visible(scope, scopes.failures, stop)
+
+        mut values.push(Location(binding, displacement, scope, ranges))
+      end
+    end
+  end
+
+  return values
+end
+
+test "each failure belongs to the bindings at the original operation" do
+  const scope = Span(first: 10, stop: 40)
+
+  const failures = [
+    Failure(at: 9, first: 40),
+    Failure(at: 10, first: 50),
+    Failure(at: 23, first: 60),
+    Failure(at: 40, first: 70),
+    Failure(at: 39, first: 80)
+  ]
+
+  expect(visible(scope, failures, 95)).toEqual([
+    scope, Span(first: 50, stop: 70), Span(first: 80, stop: 95)
+  ])
+end

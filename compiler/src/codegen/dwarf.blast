@@ -5,7 +5,8 @@ import "std:math" { quotient }
 
 import "../ir/program" { DebugBinding }
 import "./encoding" { appendBytes, chars, half, patchWord, wide, word }
-import "./image" { Image, Location, Reference, Sequence }
+import "./image" { Image, Reference, Sequence }
+import "./scopes" { Location, Span }
 
 export type DebugSection
   name: text
@@ -38,14 +39,14 @@ func terminated(mut buffer: int[], value: text)
   mut buffer.push(0)
 end
 
-func address(mut section: DebugSection, fn: Sequence, darwin: bool)
+func address(mut section: DebugSection, fn: Sequence, darwin: bool, offset: int = 0)
   mut section.refs.push(Reference(
-    name: fn.symbol, kind: darwin ? "code" : "pointer", offset: section.data.length
+    name: fn.symbol, kind: darwin ? "code" : "pointer", offset: section.data.length, addend: offset
   ))
 
   // Mach-O uses a local section relocation with an in-place addend. The ELF
-  // writer uses a reference to the function symbol and a zero RELA addend.
-  wide(mut section.data, darwin ? fn.start : 0)
+  // writer holds the offset from the function in the RELA addend.
+  wide(mut section.data, darwin ? fn.start + offset : 0)
 end
 
 func sectionOffset(mut info: DebugSection, target: text, darwin: bool, addend: int = 0)
@@ -77,8 +78,19 @@ func abbreviations(): DebugSection
   // location is an offset into the location list section.
   appendBytes(mut data, [
     4, 0x05, 0,
-    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x02, 0x17, 0, 0, 0
+    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x02, 0x17, 0, 0
   ])
+
+  // Lexical block with a PC range, followed by local variable entries.
+  appendBytes(mut data, [5, 0x0b, 1, 0x11, 1, 0x12, 6, 0, 0])
+
+  appendBytes(mut data, [
+    6, 0x34, 0,
+    0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x02, 0x17, 0, 0
+  ])
+
+  // Disjoint lexical block with DW_AT_ranges.
+  appendBytes(mut data, [7, 0x0b, 1, 0x55, 0x17, 0, 0, 0])
 
   return DebugSection(name: "debug_abbrev", data, refs: [])
 end
@@ -156,6 +168,23 @@ func scalarTypes(mut info: DebugSection, functions: Sequence[]): int[by text]
   return types
 end
 
+func intervals(mut section: DebugSection, spans: Span[], base: int, expression: int[] = [])
+  // DWARF 4 location lists and range lists both use offsets from the
+  // compile unit's low PC. Only the former need a location expression.
+  for span of spans
+    wide(mut section.data, base + span.first)
+    wide(mut section.data, base + span.stop)
+
+    if !expression.empty?
+      half(mut section.data, expression.length)
+      appendBytes(mut section.data, expression)
+    end
+  end
+
+  wide(mut section.data, 0)
+  wide(mut section.data, 0)
+end
+
 func describe(mut loc: DebugSection, value: Location, base: int, arm: bool)
   // DW_OP_breg29 on AArch64 and DW_OP_breg6 on x86-64. These are the
   // architectural frame pointers, independent of outgoing arguments.
@@ -167,14 +196,7 @@ func describe(mut loc: DebugSection, value: Location, base: int, arm: bool)
     mut expression.push(0x06)
   end
 
-  // DWARF 4 location lists use offsets from the compile unit's low PC.
-  // Exclude the prologue before the stores and the shared epilogue.
-  wide(mut loc.data, base + value.first)
-  wide(mut loc.data, base + value.stop)
-  half(mut loc.data, expression.length)
-  appendBytes(mut loc.data, expression)
-  wide(mut loc.data, 0)
-  wide(mut loc.data, 0)
+  intervals(mut loc, value.ranges, base, expression)
 end
 
 export func dwarf(image: Image): DebugSection[]
@@ -188,6 +210,7 @@ export func dwarf(image: Image): DebugSection[]
   let lines = DebugSection(name: "debug_line", data: [], refs: [])
   let info = DebugSection(name: "debug_info", data: [], refs: [])
   let loc = DebugSection(name: "debug_loc", data: [], refs: [])
+  let ranges = DebugSection(name: "debug_ranges", data: [], refs: [])
 
   word(mut lines.data, 0)
   half(mut lines.data, 4)
@@ -233,16 +256,43 @@ export func dwarf(image: Image): DebugSection[]
     address(mut info, fn, image.target.darwin)
     word(mut info.data, fn.size)
 
+    let scopes: int[] = []
+
     for value of fn.locations
       const binding = value.binding
 
-      mut info.data.push(4)
+      if binding.local
+        while !scopes.empty? && value.scope.first >= scopes[scopes.length - 1]
+          mut info.data.push(0)
+          mut scopes.dropLast()
+        end
+
+        if value.ranges.length === 1
+          const span = value.ranges[0]
+
+          mut info.data.push(5)
+          address(mut info, fn, image.target.darwin, span.first)
+          word(mut info.data, span.stop - span.first)
+        else
+          mut info.data.push(7)
+          sectionOffset(mut info, ranges.name, image.target.darwin, ranges.data.length)
+          intervals(mut ranges, value.ranges, fn.start - first.start)
+        end
+
+        mut scopes.push(value.scope.stop)
+      end
+
+      mut info.data.push(binding.local ? 6 : 4)
       terminated(mut info.data, binding.name)
       leb(mut info.data, file, false)
       leb(mut info.data, binding.line, false)
       word(mut info.data, types[binding.kind])
       sectionOffset(mut info, loc.name, image.target.darwin, loc.data.length)
       describe(mut loc, value, fn.start - first.start, image.target.arm)
+    end
+
+    for i in scopes
+      mut info.data.push(0)
     end
 
     mut info.data.push(0)
@@ -257,7 +307,11 @@ export func dwarf(image: Image): DebugSection[]
     return [abbreviations(), info, lines]
   end
 
-  return [abbreviations(), info, lines, loc]
+  if ranges.data.empty?
+    return [abbreviations(), info, lines, loc]
+  end
+
+  return [abbreviations(), info, lines, loc, ranges]
 end
 
 test "line advances distinguish unsigned offsets and signed changes" do
@@ -280,7 +334,8 @@ end
 
 test "locations separate the two frame pointers and follow mutable arguments" do
   const binding = DebugBinding(name: "amount", kind: "int", line: 2, indirect: true)
-  const at = Location(binding, displacement: -65, first: 16, stop: 72)
+  const scope = Span(first: 16, stop: 72)
+  const at = Location(binding, displacement: -65, scope, ranges: [scope])
 
   let loc = DebugSection(name: "debug_loc", data: [], refs: [])
 
