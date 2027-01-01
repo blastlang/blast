@@ -48,6 +48,13 @@ check '{"message":"66","task":66}
 check '[128,134,127]
 "128"
 [21,129,129]' settled cursor-lines
+check '[{"left":"0","right":7},{"left":"1","right":8}]
+"2"
+[{"left":11,"right":"3"},{"left":12,"right":"4"}]
+"5"
+[{"left":"6","right":"0"},{"left":"7","right":"1"}]
+"8"
+"2"' pairs cursor-lines
 printf 'first\r\n\r\r\n🚀\rbye' > mixed
 check '"first"
 ""

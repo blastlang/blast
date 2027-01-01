@@ -272,6 +272,8 @@ For [parallel buffer reads](../tests/compiler/parallel-buffers.blast), a worker 
 
 An explicit [text batch](../tests/compiler/batches.blast) is a single substring. Its [end position](../library/text.blast) is measured in scalars from the previous byte boundary. The next step resumes there, so a late batch never needs to scan the prefix again.
 
+For [paired inputs](SYNTAX.md#pairing-inputs), the [compiler](../compiler/src/check/sequences.blast) checks the parameter and result types of the selected helper. Two lists can use their known lengths and fill one result in order. Other inputs use [typed adapters](../library/sequence.blast). The paired cursor tests the outer step on each side before reading its payload, so an optional element keeps its position.
+
 A [parallel cursor loop](../tests/compiler/parallel-cursors.blast) fills one [batch](../compiler/src/ir/batches.blast) of up to 64 values on the caller. Each worker adds the batch's starting position to its local index before running the body. The caller checks the multiplication by 64 once per batch. Since 64 divides the number of nonnegative `int` values, the final offset of 63 still fits. A worker error unwinds the batch before the next call to `next()`.
 
 For an integer range, the compiler reads the [bounds](../compiler/src/ir/ranges.blast) once and checks the [count](../library/range.blast) before dispatch. It passes the lower bound along with the other captures. Each callback adds its zero-based position to that bound. The [range tests](../tests/compiler/ranges.blast) check that this needs no list of values.

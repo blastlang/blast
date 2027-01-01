@@ -1,0 +1,194 @@
+import "std:bytes" { pack }
+import "std:perf" { liveObjects, managedBytes }
+import "std:sequence" { Pair, Entry }
+
+type Counter
+  stop: int
+  position: int = 0
+
+  mut func next(): int?
+    if this.position === this.stop
+      return nil
+    end
+
+    const n = this.position
+
+    this.position += 1
+
+    return n
+  end
+end
+
+type Trip
+  stop: int
+  position: int = 0
+
+  mut func next(): int?
+    if this.position === this.stop
+      throw "Read too far"
+    end
+
+    this.position += 1
+
+    return this.position
+  end
+end
+
+func pair<A, B>(left: A[], right: B[]): Pair<A, B>[]
+  return left.zipExact(right)
+end
+
+func prices(mut names: text[]): int[]
+  names[0] = "edited"
+
+  return [3, 11]
+end
+
+test "two typed inputs can have different element types" do
+  const names = ["tea", "book", "key"]
+  const scores = [3, 11]
+  const amounts: Pair<text, int>[] = names.zip(scores)
+  const labels = amounts.map { |{ left: name, right: price }| name + " " + text(price) }
+
+  expect(labels).toEqual(["tea 3", "book 11"])
+  expect(scores.zip(other: names)[1]).toEqual(Pair(left: 11, right: "book"))
+  expect(pair(["one", "two"], scores)[1].right).toEqual(11)
+  expect([1].zip(2..8)).toEqual([Pair(left: 1, right: 2)])
+
+  const empty: text[] = []
+
+  expect(scores.zip(empty)).toEqual([])
+  expect(empty.zipExact(empty)).toEqual([])
+  expect(empty.lazy.zip(Trip(stop: 0)).toList()).toEqual([])
+  expect(Trip(stop: 0).lazy.zip(empty).toList()).toEqual([])
+  expect(Trip(stop: 1).zip("🪐")).toEqual([Pair(left: 1, right: "🪐")])
+end
+
+test "nil on either side is an item and a table supplies its original entries" do
+  const labels: text?[] = [nil, "blue", nil]
+  const values: int?[] = [1, nil, nil]
+  const pairs = labels.zipExact(values)
+
+  expect(pairs.length).toEqual(3)
+  expect(pairs[0].left).toEqual(nil)
+  expect(pairs[1].right).toEqual(nil)
+  expect(pairs[2]).toEqual(Pair<text?, int?>(left: nil, right: nil))
+  expect(labels.lazy.zipExact(values.lazy).toList()).toEqual(pairs)
+
+  const items = ["b": 4, "a": 2]
+  const tagged: Pair<Entry<text, int>, text>[] = items.zip("é🪐")
+
+  expect(tagged[0].left.key).toEqual("b")
+  expect(tagged[1].left.value).toEqual(2)
+  expect(tagged[1].right).toEqual("🪐")
+  expect("é🪐".zipExact(pack([128, 255]))[0]).toEqual(Pair(left: "é", right: 128))
+end
+
+test "zipExact rejects a longer left or right input when the difference is reached" do
+  let errors: text[] = []
+
+  try
+    const rows = [1, 2].zipExact(["a"])
+  catch error
+    mut errors.push(error.message)
+  end
+
+  try
+    const rows = ["a"].zipExact([1, 2])
+  catch error
+    mut errors.push(error.message)
+  end
+
+  const saved = Counter(stop: 3).lazy.zipExact([1, 2])
+
+  expect(saved.take(2).length).toEqual(2)
+
+  try
+    const rows = saved.toList()
+  catch error
+    mut errors.push(error.message)
+  end
+
+  try
+    const rows = (1..2).zipExact(Counter(stop: 3))
+  catch error
+    mut errors.push(error.message)
+  end
+
+  const left = "zipExact needs inputs of equal length. The left input has more items."
+  const right = "zipExact needs inputs of equal length. The right input has more items."
+
+  expect(errors).toEqual([left, right, left, right])
+end
+
+test "a lazy zip reads just the requested prefix and stays exhausted" do
+  const rows = Trip(stop: 3).lazy.zip(Trip(stop: 3))
+
+  expect(rows.take(0)).toEqual([])
+  expect(rows.map { |row| row.left + row.right }.take(3)).toEqual([2, 4, 6])
+
+  let single = Trip(stop: 1).lazy.zip([1])
+
+  expect((mut single.next())?.value.right).toEqual(1)
+  expect(mut single.next()).toEqual(nil)
+  expect(mut single.next()).toEqual(nil)
+
+  const samples = (0..9223372036854775807).lazy.zip((10..20).lazy.drop(3))
+
+  expect(samples.take(2)).toEqual([Pair(left: 0, right: 13), Pair(left: 1, right: 14)])
+end
+
+test "pairing preserves snapshots on both sides" do
+  let names = ["tea", "book"]
+
+  const earlier = names
+  const amounts = prices(mut names)
+  const pairs = earlier.zip(amounts)
+
+  expect(names).toEqual(["edited", "book"])
+  expect(pairs[0].left).toEqual("tea")
+
+  let costs = [3, 11]
+
+  const old = names.lazy.zip(costs)
+
+  costs[1] = 44
+  names[0] = "again"
+
+  expect(old.toList()[0].left).toEqual("edited")
+  expect(old.toList()[1].right).toEqual(11)
+end
+
+type Custom
+  func next(): int?
+    return nil
+  end
+
+  func zip(data: int): int
+    return data + 1
+  end
+end
+
+test "a declared method takes precedence over cursor pairing" do
+  expect(Custom().zip(7)).toEqual(8)
+end
+
+test "a failure after partial consumption releases paired rows and pending items" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for length of [1, 2, 3, 7, 32, 64, 128]
+    const left = (0..<length).lazy.map { |n| [text(n)] }
+
+    try
+      const partial = left.zipExact(Trip(stop: length - 1)).toList()
+
+      expect(partial.length).toEqual(-1)
+    catch error
+      expect(error.message).toEqual("Read too far")
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

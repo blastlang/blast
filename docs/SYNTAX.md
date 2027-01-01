@@ -1375,6 +1375,32 @@ Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]`
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
 
+### Pairing inputs
+
+Use `zip` to pair items in traversal order. Use `zipExact` when the inputs must have the same length.
+
+```blast
+const items = ["tea", "book", "key"]
+const prices = [3, 11, 2]
+
+for { left: item, right: price } of items.zipExact(prices)
+  printJSON({item, price})
+end
+```
+
+This prints three rows. The first is `{"item":"tea","price":3}`. Each pair has its own left and right types. To write an explicit annotation here, import `Pair` from `std:sequence` and use `Pair<text, int>[]`. A `nil` item keeps its position. Tables supply entries with `key` and `value` fields, text supplies Unicode scalars and bytes supply integers.
+
+```blast
+const names = ["blue", "gold", "red"]
+const numbered = (1..1000000000).lazy.zip(names)
+
+printJSON(numbered.take(2))
+```
+
+This prints `[{"left":1,"right":"blue"},{"left":2,"right":"gold"}]`. Putting `.lazy` on the receiver defers both traversals. Other receivers return a list. A lazy `zipExact` detects a length mismatch only when a read reaches it. Use `.toList()` to check the complete result.
+
+`zip` stops at the shorter input. With one cursor and one ordinary collection it checks the collection first, so a short list leaves the next line in a reader. With two cursors it reads left first. If the right cursor ends sooner, one unmatched left item has already been read. `zipExact` reads far enough to detect an extra item and throws an error naming the longer side. See the [pairing tests](../tests/compiler/pairs.blast).
+
 ### Finding a position or key
 
 Choose `find` when you want the value itself. Use `indexOf` to locate an equal value and `findIndex` to test a condition. Both return an optional zero-based position. A missing entry in the list can have a position of its own.

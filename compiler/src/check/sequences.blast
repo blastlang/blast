@@ -187,3 +187,53 @@ export func sequenceTarget(mut decls: Decl[], at: Token, source: text, cursor: i
 
   return index
 end
+
+export func pairTarget(mut decls: Decl[], at: Token, left: text, right: text, lazyResult: bool): int
+  const module = "std:sequence::"
+  const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
+
+  let base = module + "pairLists"
+  let args = [element(left), element(right)]
+
+  if baseName(left) === module + "Sequence"
+    const a = typeInputs(left)
+    const b = typeInputs(right)
+
+    if a.length !== 2 || b.length !== 2 || baseName(right) !== module + "Sequence"
+      complain(at, problem)
+    end
+
+    args = [a[0], b[0], a[1], b[1]]
+    base = module + (lazyResult ? "pairSequence" : "pairItems")
+  end
+
+  const pair = applied(module + "Pair", [args[0], args[1]])
+  const adapter = applied(module + "Paired", args)
+  const result = lazyResult ? applied(module + "Sequence", [pair, adapter]) : pair + "[]"
+  const origin = findDecl(decls, base)
+
+  if origin < 0 ||
+    decls[origin].role !== "func" ||
+    (decls[origin].params?.names.length ?? 0) !== args.length
+    complain(at, problem)
+  end
+
+  specialize(mut decls, origin, args, at)
+
+  const index = findDecl(decls, applied(base, args))
+
+  let types = [left, right, "bool"]
+  let modes = [false, false, false]
+
+  if args.length === 4
+    mut types.push("bool")
+    mut modes.push(false)
+  end
+
+  if index < 0 || decls[index].types !== types || decls[index].result !== result ||
+    decls[index].modes !== modes || decls[index].asynchronous
+    complain(at, problem)
+  end
+
+  return index
+end

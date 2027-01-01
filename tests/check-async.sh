@@ -57,6 +57,8 @@ check_groups 8 3 513
 check_groups 64 11 129
 
 ./blast test compiler/src/ir/batches.blast
+./blast check library/sequence.blast
+./blast test tests/compiler/pairs.blast
 
 for workers in 1 2 8; do
   BLAST_THREADS=$workers ./blast test tests/compiler/iteration.blast

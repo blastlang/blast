@@ -53,11 +53,11 @@ import "../check/presence" {
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, cursorQuery?, queryExample, queryName }
 import "../check/sequences" {
-  positionCall, positionInput?, positionTarget, sequenceProperty?, sequenceTarget, withPosition
+  pairTarget, positionCall, positionInput?, positionTarget, sequenceProperty?, sequenceTarget, withPosition
 }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
-  batches as batchCall, callback, collection as collectionCall, constructor,
+  batches as batchCall, pairing, callback, collection as collectionCall, constructor,
   declared as callSignature, indexed as indexCall, intrinsic, provided, requested
 }
 import "../check/numbers" { exact, literalRatio }
@@ -4203,6 +4203,83 @@ func lazyMember(mut s: State, base: Value)
   drop(mut s, base)
 end
 
+func sequenceValue(mut s: State, at: Token, source: Value, cursor: int): Value
+  if baseName(source.kind) === "std:sequence::Sequence" &&
+    at.raw !== "compact" &&
+    at.raw !== "unique"
+    return source
+  end
+
+  const index = sequenceTarget(mut s.decls, at, source.kind, cursor)
+  const decl = s.decls[index]
+
+  let inputs = [source]
+
+  sendCall(mut s, at, target(s, index), decl.modes, decl.result, mut inputs)
+
+  return s.result
+end
+
+func pairInputs(mut s: State, base: Value, name: Token, cursor: int)
+  advance(mut s.src.cursor)
+  advance(mut s.src.cursor)
+
+  if requested(s.src)
+    throw toJSON({call: pairing(name.raw)})
+  end
+
+  singleInput(mut s, name, "other")
+
+  const at = token(s.src.cursor)
+  const problem = "BLAST_QUERY Give " + name.raw + " a list, table, range, text, bytes or cursor."
+
+  if at.raw === ")"
+    complain(name, problem)
+  end
+
+  let left = base
+
+  expression(mut s, 1, "")
+  need(mut s.src.cursor, ")")
+
+  let right = s.result
+
+  const lazyResult = baseName(left.kind) === "std:sequence::Sequence"
+  const lists = left.kind.endsWith?("[]") && right.kind.endsWith?("[]")
+  const rightFirst = cursor >= 0 && batchable(right.kind)
+
+  if !lists
+    let method = -1
+
+    if !batchable(right.kind)
+      const index = findDecl(s.decls, baseName(right.kind) + ".next")
+
+      if index < 0
+        complain(at, problem)
+      end
+
+      method = resolveCursor(mut s, at, right, index)
+    end
+
+    const a = sequenceValue(mut s, name, left, cursor)
+    const b = sequenceValue(mut s, name, right, method)
+
+    left = a
+    right = b
+  end
+
+  const index = pairTarget(mut s.decls, name, left.kind, right.kind, lazyResult)
+  const decl = s.decls[index]
+
+  let inputs = [left, right, value("bool", name.raw === "zipExact" ? "1" : "0")]
+
+  if !lists
+    mut inputs.push(value("bool", rightFirst ? "1" : "0"))
+  end
+
+  sendCall(mut s, name, target(s, index), decl.modes, decl.result, mut inputs)
+end
+
 func countedPart(mut s: State, base: Value, name: Token, shape: text, cursor: int)
   advance(mut s.src.cursor)
   advance(mut s.src.cursor)
@@ -4283,7 +4360,10 @@ func member(mut s: State, hint: text, chained: bool)
   if t.raw !== "[" && !collection && base.kind !== "text" && base.kind !== "bytes"
     const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
-    if cursorQuery?(name.raw) || name.raw === "lazy"
+    if cursorQuery?(name.raw) ||
+      name.raw === "lazy" ||
+      name.raw === "zip" ||
+      name.raw === "zipExact"
       const index = implicitCursor(s, base.kind, name.raw)
 
       if index >= 0
@@ -4306,6 +4386,12 @@ func member(mut s: State, hint: text, chained: bool)
     (collection || cursor >= 0 || base.kind === "text" || base.kind === "bytes")
     const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
+    if name.raw === "zip" || name.raw === "zipExact"
+      pairInputs(mut s, base, name, cursor)
+
+      return
+    end
+
     if name.raw === "take" || name.raw === "drop"
       countedPart(mut s, base, name, shape, cursor)
 
@@ -4324,16 +4410,9 @@ func member(mut s: State, hint: text, chained: bool)
       advance(mut s.src.cursor)
       advance(mut s.src.cursor)
 
-      if name.raw === "lazy" && baseName(base.kind) === "std:sequence::Sequence"
-        return
-      end
+      const sequence = sequenceValue(mut s, name, base, cursor)
 
-      const index = sequenceTarget(mut s.decls, name, base.kind, cursor)
-      const decl = s.decls[index]
-
-      let inputs = [base]
-
-      sendCall(mut s, name, target(s, index), decl.modes, decl.result, mut inputs)
+      s.result = sequence
 
       return
     end

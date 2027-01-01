@@ -359,10 +359,11 @@ export type Sequence<T, S: Source<T>>
   end
 
   func toList(): T[]
+    let source = this.source
     let result: T[] = []
 
-    for item of this.source
-      mut result.push(item)
+    while const step = mut source.next()
+      mut result.push(step.value)
     end
 
     return result
@@ -535,4 +536,82 @@ end
 
 func fromTable<K: Key, V>(table: V[by K]): Sequence<Entry<K, V>, Entries<K, V>>
   return Sequence(source: Entries(keys: table.keys(), values: table.values()))
+end
+
+// A pair keeps the two item types independent. A missing optional on
+// either side occupies its position just like any other value.
+export type Pair<L, R>
+  left: L
+  right: R
+end
+
+func extraItems(side: text): text
+  return "zipExact needs inputs of equal length. The " + side + " input has more items."
+end
+
+type Paired<L, R, A: Source<L>, B: Source<R>>
+  left: A
+  right: B
+  exact: bool
+  rightFirst: bool
+  done: bool = false
+
+  mut func next(): Step<Pair<L, R>>?
+    if this.done
+      return nil
+    end
+
+    let first: Step<L>? = nil
+    let second: Step<R>? = nil
+
+    // If only one source is a cursor, test the in-memory side first.
+    // Otherwise, a short right list could discard a line from a reader.
+    if this.rightFirst
+      second = mut this.right.next()
+
+      if second !== nil || this.exact
+        first = mut this.left.next()
+      end
+    else
+      first = mut this.left.next()
+
+      if first !== nil || this.exact
+        second = mut this.right.next()
+      end
+    end
+
+    if first !== nil && second !== nil
+      return Step(value: Pair(left: first.value, right: second.value))
+    end
+
+    this.done = true
+
+    if this.exact && (first !== nil || second !== nil)
+      throw extraItems(first !== nil ? "left" : "right")
+    end
+
+    return nil
+  end
+end
+
+func pairSequence<L, R, A: Source<L>, B: Source<R>>(
+  left: Sequence<L, A>, right: Sequence<R, B>, exact: bool, rightFirst: bool
+): Sequence<Pair<L, R>, Paired<L, R, A, B>>
+  return Sequence(source: Paired(left: left.source, right: right.source, exact, rightFirst))
+end
+
+func pairItems<L, R, A: Source<L>, B: Source<R>>(
+  left: Sequence<L, A>, right: Sequence<R, B>, exact: bool, rightFirst: bool
+): Pair<L, R>[]
+  return pairSequence(left, right, exact, rightFirst).toList()
+end
+
+func pairLists<L, R>(left: L[], right: R[], exact: bool): Pair<L, R>[]
+  if exact && left.length !== right.length
+    throw extraItems(left.length > right.length ? "left" : "right")
+  end
+
+  const length = left.length < right.length ? left.length : right.length
+
+  return (0..<length).map { |i| Pair(left: left[i], right: right[i]) }
 end
