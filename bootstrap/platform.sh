@@ -8,8 +8,26 @@ case "$(uname -sm)" in
   'Darwin '*|'Linux '*) printf '%s\n' 'The bootstrap needs a supported 64-bit CPU.' >&2; exit 2 ;;
   *) printf '%s\n' 'Blast currently requires macOS or Linux.' >&2; exit 2 ;;
 esac
-blast_link=
-if [ "$os" = linux ]; then blast_link="-pthread -lcrypto -lm"; fi
+
+blast_link_settings() {
+  blast_link=
+  if [ "$os" != linux ]; then return 0; fi
+
+  # A runtime-only installation can have the shared object without the
+  # development symlink. Ask the selected compiler about its search path.
+  blast_crypto=-lcrypto
+  if [ "$(cc -print-file-name=libcrypto.so 2>/dev/null)" = libcrypto.so ]; then
+    for blast_name in libcrypto.so.3 libcrypto.so.4; do
+      blast_path=$(cc -print-file-name="$blast_name" 2>/dev/null) || break
+      if [ "$blast_path" != "$blast_name" ] && [ -f "$blast_path" ]; then
+        blast_crypto="-l:$blast_name"
+        break
+      fi
+    done
+  fi
+  blast_link="-pthread $blast_crypto -lm"
+}
+
 blast_digest() {
   if command -v openssl >/dev/null 2>&1; then
     digest=$(openssl dgst -sha256 -r)

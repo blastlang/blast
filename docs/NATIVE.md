@@ -36,9 +36,11 @@ The launcher uses up to 256 slots under `out/runs`. Set `BLAST_RUN_CACHE` to an 
 
 ## Requirements
 
-Use a 64-bit macOS or Linux host with a POSIX shell, `cc` with the system assembler and linker, gzip and system utilities. The full test suite also compiles generated C11 for comparison and instrumentation. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
+Use a 64-bit macOS or Linux host with a POSIX shell, `cc` with the system assembler and linker, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. When `cc` cannot find `libcrypto.so`, Blast looks for `libcrypto.so.3` or `libcrypto.so.4` on the same search path. Native compiler builds work with these runtime libraries alone.
 
-The compiler has bootstrapped on Apple silicon running macOS and in two Alpine Linux guests, virtualized AArch64 and emulated x86-64. These tests leave physical Linux machines and Intel macOS unverified.
+The full test suite also compiles generated C11 for comparison and instrumentation. On Linux install the matching OpenSSL development headers for those checks, including `openssl/sha.h` for SHA-256. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
+
+The compiler has bootstrapped on Apple silicon running macOS and on physical Arm64 hardware running Ubuntu 24.04. The Alpine Linux checks use virtualized AArch64 and emulated x86-64. Physical Linux x86-64 and Intel macOS still need verification.
 
 The [mutual TLS server](../library/http.blast) needs OpenSSL 3 or later with libssl and libcrypto. Compiling generated C for TLS also needs the matching development headers. On macOS the launcher checks Homebrew's OpenSSL prefixes. On Linux it uses the system linker by default. Set `BLAST_OPENSSL_PREFIX` to an absolute installation path to choose a specific provider. The [standalone check](../tests/check-tls.sh) also uses that installation's OpenSSL command. Plain local HTTP works without libssl.
 

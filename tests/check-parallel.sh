@@ -3,6 +3,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 . ./bootstrap/platform.sh
+blast_link_settings
 . ./tests/thread-start.sh
 export BLAST_MEMORY_AUDIT=1
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-workers.XXXXXXXX")

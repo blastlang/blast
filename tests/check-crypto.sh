@@ -4,6 +4,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 . ./bootstrap/platform.sh
+blast_link_settings
 . ./bootstrap/openssl.sh
 require_openssl
 if ! command -v "$crypto_tool" > /dev/null 2>&1; then

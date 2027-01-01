@@ -8,10 +8,25 @@ trap 'exit 1' INT TERM HUP
 unset BLAST_NO_CACHE
 export BLAST_RUN_CACHE="$work/cache"
 export BLAST_LINK_COUNT="$work/links"
+export BLAST_LIBRARY_PROBES="$work/probes"
 export BLAST_REAL_CC=$(command -v cc)
 cat > "$work/cc" <<'SH'
 #!/bin/sh
-if [ "$1" != --version ]; then printf 'build\n' >> "$BLAST_LINK_COUNT"; fi
+case "$1" in
+  --version) ;;
+  -print-file-name=libcrypto.so|-print-file-name=libcrypto.so.[34])
+    printf '%s\n' "$1" >> "$BLAST_LIBRARY_PROBES"
+    if [ -d "$BLAST_LIBRARY_PROBES.d" ]; then
+      name=${1#-print-file-name=}
+      if [ -f "$BLAST_LIBRARY_PROBES.d/$name" ]; then
+        printf '%s\n' "$BLAST_LIBRARY_PROBES.d/$name"
+      else
+        printf '%s\n' "$name"
+      fi
+      exit 0
+    fi ;;
+  *) printf 'build\n' >> "$BLAST_LINK_COUNT" ;;
+esac
 exec "$BLAST_REAL_CC" "$@"
 SH
 chmod 700 "$work/cc"
@@ -28,6 +43,37 @@ run_case() {
   cmp "$work/expected" "$work/output"
   test "$(wc -l < "$BLAST_LINK_COUNT" | tr -d ' ')" = "$count"
 }
+./blast check "$work/main.blast" > /dev/null
+./blast build --emit c "$work/main.blast" -o "$work/main.c" > /dev/null
+test ! -e "$BLAST_LIBRARY_PROBES"
+test ! -e "$BLAST_LINK_COUNT"
+
+# Model the compiler's file search separately from the real host link below.
+(
+  . ./bootstrap/platform.sh
+  . ./bootstrap/openssl.sh
+  unset BLAST_OPENSSL_PREFIX
+  os=linux
+  mkdir "$BLAST_LIBRARY_PROBES.d"
+  for version in 3 4; do
+    file="$BLAST_LIBRARY_PROBES.d/libcrypto.so.$version"
+    touch "$file"
+    blast_link_settings
+    require_tls
+    test "$blast_link" = "-pthread -l:libcrypto.so.$version -lm"
+    test "$crypto_library" = "-l:libcrypto.so.$version"
+    test "$tls_library" = "-l:libssl.so.$version"
+    touch "$BLAST_LIBRARY_PROBES.d/libcrypto.so"
+    blast_link_settings
+    require_tls
+    test "$blast_link" = '-pthread -lcrypto -lm'
+    test "$crypto_library" = -lcrypto
+    test "$tls_library" = -lssl
+    rm "$file" "$BLAST_LIBRARY_PROBES.d/libcrypto.so"
+  done
+  rmdir "$BLAST_LIBRARY_PROBES.d"
+)
+
 run_case 1 9 18
 run_case 1 -5 -10
 run_case 2 17 34 --no-cache

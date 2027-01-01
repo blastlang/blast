@@ -15,7 +15,7 @@ find_openssl() {
     done
     [ -n "$crypto_folder" ] || return 1
   else
-    crypto_library=-lcrypto
+    crypto_library=$blast_crypto
     crypto_tool=openssl
     return 0
   fi
@@ -47,6 +47,7 @@ require_tls() {
   fi
   case "$crypto_library" in
     -lcrypto) tls_library=-lssl; return ;;
+    -l:libcrypto.so.*) tls_library="-l:libssl.so.${crypto_library##*.}"; return ;;
     */libcrypto.so) tls_library=${crypto_library%/*}/libssl.so ;;
     */libcrypto.dylib) tls_library=${crypto_library%/*}/libssl.dylib ;;
     *) tls_library= ;;

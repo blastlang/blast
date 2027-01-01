@@ -4,6 +4,7 @@ set -eu
 umask 077
 cd "$(dirname "$0")/.."
 . ./bootstrap/platform.sh
+blast_link_settings
 . ./bootstrap/openssl.sh
 . ./tests/local-server.sh
 if [ "${1:-}" = --if-available ]; then
@@ -28,7 +29,7 @@ case "${1:-}" in
     grep -qF 'BLAST_TLS_PROVIDER' "$work/error"
     # Native code links the libraries directly. Only generated C includes
     # provider headers. Test a prefix containing the link inputs alone.
-    if [ "$crypto_library" != -lcrypto ]; then
+    if [ -n "$crypto_folder" ]; then
       mkdir -p "$work/links/lib"
       ln -s "$crypto_library" "$work/links/lib/${crypto_library##*/}"
       status=0
@@ -58,7 +59,7 @@ case "${1:-}" in
     fi
     if [ "$os" = linux ]; then
       set -- "$@" -pthread -lm
-      if [ "$crypto_library" != -lcrypto ]; then
+      if [ -n "$crypto_folder" ]; then
         set -- "$@" -Xlinker -rpath -Xlinker "${crypto_library%/*}"
       fi
     fi

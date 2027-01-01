@@ -4,6 +4,7 @@ umask 077
 export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
 cd "$(dirname "$0")/.."
 . ./bootstrap/platform.sh
+blast_link_settings
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-database.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP

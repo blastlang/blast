@@ -70,7 +70,7 @@ The compiler, standard library entry points, examples, benchmarks and [guide che
 
 Use `/bin/sh tests/check-source.sh` for the development checkout. The [distribution test](../tests/check-distribution.sh) builds in a fresh directory and checks for missing or unexpected files. It checks that the builder rejects a linked source directory, that the launcher rejects symbolic links in the default compiler path and that a damaged seed cannot install a compiler.
 
-This development build remains unversioned. The bootstrap has run on macOS arm64 and in Alpine Linux guests for AArch64 and x86-64. Check the system requirements in the [native guide](NATIVE.md) before trying another host.
+This development build remains unversioned. The bootstrap has run on macOS Arm64, on physical Linux Arm64 and in Alpine Linux guests for AArch64 and x86-64. Check the system requirements in the [native guide](NATIVE.md) before trying another host.
 
 ## Diagnostics and performance
 

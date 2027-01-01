@@ -6,6 +6,7 @@ umask 077
 export BLAST_NO_CACHE=1 BLAST_MEMORY_AUDIT=0
 base=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
 . "$base/bootstrap/platform.sh"
+blast_link_settings
 destination=
 from=
 seed_output=

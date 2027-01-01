@@ -199,6 +199,9 @@ case "$action" in
   *) format=obj ;;
 esac
 if [ "$debug" = yes ]; then format=debug; fi
+case "$action:$emit" in
+  run:*|test:*|verify:*|build:exe|build:obj) blast_link_settings ;;
+esac
 
 compile_source() {
   BLAST_LIBRARY="$base/library" "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json" "$format" "$machine"
@@ -315,7 +318,7 @@ link_program() {
       require_openssl
     fi
     if [ "$os" = linux ]; then set -- "$@" -pthread -lm; fi
-    if [ "$os" = linux ] && [ "$crypto_library" != -lcrypto ]; then
+    if [ "$os" = linux ] && [ -n "$crypto_folder" ]; then
       set -- "$@" -Xlinker -rpath -Xlinker "${crypto_library%/*}"
     fi
     cc "$unit" "$core" "$@" "$crypto_library"
