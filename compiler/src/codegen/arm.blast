@@ -825,18 +825,25 @@ func floatResult(mut m: Machine, step: Instruction, dst: int, running: bool = fa
     fail("BLAST_CODEGEN Unknown Arm64 float instruction.")
   end
 
-  emit(mut m, 0x9e660000 + left * 32 + dst)
+  if m.listing
+    const name = op === "floatAdd" ? "fadd" : op === "floatSub" ? "fsub" :
+      op === "floatMul" ? "fmul" : "fdiv"
+
+    line(mut m, `${name} d${left}, d${left}, d1`)
+  end
+
+  checkedFloat(mut m, step, dst, left)
+end
+
+func checkedFloat(mut m: Machine, step: Instruction, dst: int, source: int)
+  emit(mut m, 0x9e660000 + source * 32 + dst)
   emit(mut m, 0xab000010 + dst * 65568)
   emit(mut m, 0x9a8003e0 + dst * 65537)
   emit(mut m, 0xd375fe10)
   emit(mut m, 0xf11ffe1f)
 
   if m.listing
-    const name = op === "floatAdd" ? "fadd" : op === "floatSub" ? "fsub" :
-      op === "floatMul" ? "fmul" : "fdiv"
-
-    line(mut m, `${name} d${left}, d${left}, d1`)
-    line(mut m, `fmov ${reg(dst)}, d${left}`)
+    line(mut m, `fmov ${reg(dst)}, d${source}`)
     line(mut m, `adds x16, ${reg(dst)}, ${reg(dst)}`)
     line(mut m, `csel ${reg(dst)}, xzr, ${reg(dst)}, eq`)
     line(mut m, "lsr x16, x16, #53")
@@ -1679,6 +1686,36 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     inlineCall(mut m, step, dst)
   else if op === "enter"
     enter(mut m, step)
+  else if op === "beginDot"
+    const seed = read(mut m, args[0], 0)
+
+    loadFloat(mut m, 2, seed)
+  else if op === "addProduct"
+    for side of 0..<2
+      const base = read(mut m, args[side * 2], 0)
+      const index = read(mut m, args[side * 2 + 1], 1)
+
+      emit(mut m, 0xfc607800 + index * 65536 + base * 32 + side)
+
+      if m.listing
+        line(mut m, `ldr d${side}, [${reg(base)}, ${reg(index)}, lsl #3]`)
+      end
+    end
+
+    emit(mut m, 0x1e610801)
+    emit(mut m, 0x1e612842)
+
+    if m.listing
+      line(mut m, "fmul d1, d0, d1")
+      line(mut m, "fadd d2, d2, d1")
+    end
+  else if op === "endDot"
+    // The allocator may put the result in the incoming total's cell.
+    // Keep that cell intact until the branch to the replay loop.
+    checkedFloat(mut m, step, 0, 2)
+    save(mut m, step.result, 0)
+
+    return
   else if op === "checkedItem" && !m.frame.locations.has?(step.result)
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)

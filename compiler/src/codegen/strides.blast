@@ -158,25 +158,36 @@ func version(fn: Routine, at: int): Routine
   mut out.push(read("bl_data", "__strideY", y))
   mut out.push(word("offset", "__strideRow", "__strideX", first))
   mut out.push(word("offset", "__strideCol", "__strideY", second))
+  // Carry only the speculative total in D2 or XMM2. The body has no
+  // calls, visible stores or other uses of floating-point registers.
+  // Infinity and NaN cannot become finite in a chain of additions.
+  // Keep the incoming word intact so the original loop can replay
+  // any overflow at the exact failing multiply or add.
+  mut out.push(s[7].with(result: sum))
+  mut out.push(Instruction(op: "beginDot", args: [sum]))
   mut out.push(Instruction(op: "jump", args: [], target: body))
   mut out.push(label(body))
   mut out.push(s[6].with(result: index))
-  mut out.push(s[7].with(result: sum))
-  mut out.push(word("loadIndex", "__strideLeft", "__strideRow", index))
   mut out.push(word("mul", "__strideOffset", index, stride))
-  mut out.push(word("loadIndex", "__strideRight", "__strideCol", "__strideOffset"))
-  mut out.push(s[13].with(result: "__strideProduct", args: ["__strideLeft", "__strideRight"]))
-  mut out.push(s[14].with(result: "__strideValue", args: [sum, "__strideProduct"]))
-  mut out.push(s[15].with(args: [s[15].args[0], "__strideValue"]))
+
+  mut out.push(Instruction(
+    op: "addProduct", args: ["__strideRow", index, "__strideCol", "__strideOffset"]
+  ))
+
   mut out.push(word("add", "__strideNext", index, "1"))
   mut out.push(s[19].with(args: [s[0].args[0], "__strideNext"]))
   mut out.push(word("slt", "__strideMore", "__strideNext", stop))
 
   mut out.push(Instruction(
-    op: "branch", args: ["__strideMore"], target: body, otherwise: s[22].target
+    op: "branch", args: ["__strideMore"], target: body, otherwise: "__strideResult"
   ))
 
+  mut out.push(label("__strideResult"))
+  mut out.push(Instruction(op: "endDot", args: [], result: "__strideValue", target: slow))
+  mut out.push(s[15].with(args: [s[15].args[0], "__strideValue"]))
+  mut out.push(Instruction(op: "jump", args: [], target: s[22].target))
   mut out.push(label(slow))
+  mut out.push(s[0])
 
   for i of (at + 1)..<fn.steps.length
     mut out.push(fn.steps[i])

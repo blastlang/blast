@@ -255,7 +255,9 @@ On hosted x86-64 targets, the allocator can reuse `rdi`, `rsi`, `r8` and `r9` af
 
 For a [strided product](../compiler/src/codegen/strides.blast), the compiler can check two ranges before entering the loop. It recognizes a straight sequence of floating multiplies and adds with an index starting at zero or one. Both lists must come from parameters. The origins, stride and exclusive upper bound must stay constant throughout the loop.
 
-When the upper bound is at least 32, the guard checks `first + i` and `second + i * stride` at zero and at the last index. Checked integer operations catch overflow. Unsigned comparisons reject negative offsets and indices beyond either list. These endpoints cover every intermediate index, including a descending run. The inner loop keeps the original multiply and add order. If any check fails, the [scalar loop](../tests/compiler/strides.blast) still reports the first failing operation at its source location. See the [matrix measurements](PERFORMANCE.md#matrix-products).
+When the upper bound is at least 32, the guard checks `first + i` and `second + i * stride` at zero and at the last index. Checked integer operations catch overflow. Unsigned comparisons reject negative offsets and indices beyond either list. These endpoints cover every intermediate index, including a descending run. A failed range check runs the original loop.
+
+With both ranges proven, Arm64 and x86-64 load the operands directly into floating-point registers. Each product rounds before the addition, in source order. The loop has no other observable effects. Once an operation produces infinity or NaN, subsequent additions cannot recover a finite sum. This lets the backend check the final exponent once and normalize a zero before publishing the result. The original sum stays intact until that check succeeds. On a nonfinite result the [scalar loop](../tests/compiler/strides.blast) restarts at the original index and reports the first failing operation at its source location. An early overflow can therefore cost a full extra pass. See the [matrix measurements](PERFORMANCE.md#matrix-products).
 
 ## Source boundaries
 

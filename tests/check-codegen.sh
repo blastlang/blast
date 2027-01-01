@@ -258,9 +258,28 @@ fi
 example=tests/compiler/strides.blast
 ./blast test "$example"
 ./blast "$example" > "$work/strides"
-printf '%s\n' '180960' '89440' '8320' 'BLAST_INDEX 7 41' 'BLAST_INDEX 7 20' | cmp - "$work/strides"
+printf '%s\n' '180960' '89440' '8320' 'BLAST_INDEX 7 41' 'BLAST_INDEX 7 20' \
+  'BLAST_OVERFLOW 7 32' 'BLAST_OVERFLOW 7 11' | cmp - "$work/strides"
 ./blast build --emit asm "$example" -o "$work/strides.s" > /dev/null
 grep -Fq '___strideBody:' "$work/strides.s"
+grep -Fq '___strideResult:' "$work/strides.s"
+sed -n '/___strideBody:/,/___strideResult:/p' "$work/strides.s" > "$work/loop"
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'ldr d0, [' "$work/loop"
+    grep -Fq 'fmul d1, d0, d1' "$work/loop"
+    grep -Fq 'fadd d2, d2, d1' "$work/loop"
+    ;;
+  x86_64)
+    grep -Fq 'movsd (' "$work/loop"
+    grep -Fq 'mulsd (' "$work/loop"
+    grep -Fq 'addsd %xmm1, %xmm2' "$work/loop"
+    ;;
+esac
+if grep -Eq '2047|___failure|___strideSlow' "$work/loop"; then
+  printf '%s\n' 'Found an unexpected failure edge in the proven dot product loop.' >&2
+  exit 1
+fi
 cc -x assembler -c "$work/strides.s" -o "$work/strides.o"
 cc "$work/strides.o" $blast_link -o "$work/assembled-strides"
 "$work/assembled-strides" | cmp - "$work/strides"

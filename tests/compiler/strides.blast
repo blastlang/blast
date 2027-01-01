@@ -54,12 +54,29 @@ test "a failed guard replays from the first iteration in source order" do
   expect(outcome(one, one, 0, 0, huge, 2)).toEqual("BLAST_INDEX 7 41")
 end
 
-test "the unchecked address calculation keeps each floating operation checked" do
+test "replay restores the incoming sum before locating a late product overflow" do
   const values = (0..<64).map { |i| i === 63 ? 1e308f : 1f }
   const weights = (0..<64).map { |i| i === 0 ? 2f : 1f }
 
   expect(outcome(values, weights, 0, 63, 64, -1)).toEqual("BLAST_OVERFLOW 7 32")
   expect(weighted(values, weights, 0, 0, 64, 1)).toEqual(1e308f)
+end
+
+test "overflow followed by opposite infinity reports the first failure" do
+  const values = (0..<64).map { |i| i < 2 ? 1e308f : -1e308f }
+  const later = (0..<64).map { |i| i < 2 ? 1f : 2f }
+
+  expect(outcome(values, later, 0, 0, 64, 1)).toEqual("BLAST_OVERFLOW 7 11")
+  expect(outcome(values, [2f], 0, 0, 64, 0)).toEqual("BLAST_OVERFLOW 7 32")
+end
+
+test "wide products keep left to right order and round before addition" do
+  const x = (0..<33).map { |i| i === 0 ? -1f : i === 1 ? 1.0000000074505806f : 0f }
+  const y = (0..<33).map { |i| i === 1 ? 0.9999999925494194f : 1f }
+  const values = (0..<33).map { |i| i === 0 ? 1e16f : i === 32 ? -1e16f : 1f }
+
+  expect(weighted(x, y, 0, 0, 33, 1)).toEqual(0f)
+  expect(weighted(values, [1f], 0, 0, 33, 0)).toEqual(0f)
 end
 
 const values = (0..<64).map { |i| float(i + 1) }
@@ -70,3 +87,9 @@ print(weighted(values, weights, 0, 127, 64, -2))
 print(weighted(values, weights, 0, 4, 64, 0))
 print(outcome(values, weights, 0, 4, 64, 2))
 print(outcome(values, weights, 1, 0, 64, 1))
+
+const last = (0..<64).map { |i| i === 63 ? 1e308f : 1f }
+const huge = (0..<64).map { |i| 1e308f }
+
+print(outcome(last, [2f], 0, 0, 64, 0))
+print(outcome(huge, [1f], 0, 0, 64, 0))

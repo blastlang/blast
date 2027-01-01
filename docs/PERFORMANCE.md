@@ -191,6 +191,20 @@ The same benchmark ran before and after this change on an Apple M4 Max, macOS 27
 
 The wide product had a slower maximum despite its lower mean. Both builds used three managed allocations per product, copied no buffers and retained no managed bytes. The [report checker](../tests/oracles/matrices.blast) verifies these counts and recomputes the timing summaries from the observations.
 
+### Checking the final dot product
+
+The [native loop](ARCHITECTURE.md#checked-native-loops) can check a dot product once at the end when the compiler has proved both index ranges. Only the wide workload above crosses the threshold of 32. The four short workloads serve as controls. On an Apple M4 Max running Darwin 27.2.0 Arm64, both compilers built the same benchmark with default native settings and `BLAST_NO_CACHE=1`. Each process ran with `BLAST_MEMORY_AUDIT=1` alongside other verification jobs. The monotonic clock reported 42 ns resolution. Three runs of 12 alternating process pairs with four warmups and 51 timed observations per workload gave 1,836 samples per cell. Times are **mean / slowest in microseconds**.
+
+| Workload | Per-operation checks | Final check | Pairs with lower mean |
+|---|---:|---:|---:|
+| Short | 192.82 / 499.96 | 192.69 / 1,034.79 | 20 of 36 |
+| Wide | 867.44 / 3,392.54 | 521.15 / 16,305.58 | 35 of 36 |
+| Paired | 220.00 / 1,638.25 | 221.60 / 3,379.63 | 17 of 36 |
+| Crossed | 221.61 / 1,056.17 | 218.39 / 1,386.08 | 21 of 36 |
+| Gaps | 383.31 / 8,794.50 | 375.59 / 3,496.46 | 17 of 36 |
+
+Each product used three allocations with no buffer copies or retained results. The wide mean fell by about 40%. Its slowest observation took 16.31 ms, and three control maxima also increased. All samples are included. The benchmark uses finite products. It does not measure the cost of replay on overflow.
+
 The [loop guard](ARCHITECTURE.md#checked-native-loops) checks both index ranges once for a long inner product. A second comparison used the same host, inputs, flags, linker, audit settings and 42 ns clock. The two compilers differ by the guard. Each ran first in eight of 16 pairs, with four warmups and 51 timed observations per process. Each cell shows **mean / slowest in microseconds** across 816 observations.
 
 | Input | Original loop | With guard |

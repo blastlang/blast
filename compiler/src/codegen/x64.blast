@@ -94,12 +94,10 @@ end
 
 // Encode reg, disp(base,index,8). Register number 5 in mod 0 means
 // RIP-relative addressing, so rbp and r13 always carry a displacement.
-func memory(mut m: Machine, op: int, data: int, base: int, index: int, disp: int)
+func address(mut m: Machine, data: int, base: int, index: int, disp: int)
   const sib = index >= 0 || base % 8 === 4
   const mode = disp === 0 && base % 8 !== 5 ? 0 : (disp >= -128 && disp < 128 ? 1 : 2)
 
-  rex(mut m, data, index, base)
-  byte(mut m, op)
   byte(mut m, mode * 64 + data % 8 * 8 + (sib ? 4 : base % 8))
 
   if sib
@@ -111,6 +109,12 @@ func memory(mut m: Machine, op: int, data: int, base: int, index: int, disp: int
   else if mode === 2
     word(mut m.image.code, disp)
   end
+end
+
+func memory(mut m: Machine, op: int, data: int, base: int, index: int, disp: int)
+  rex(mut m, data, index, base)
+  byte(mut m, op)
+  address(mut m, data, base, index, disp)
 
   if m.listing
     const at = text(disp) + "(" + reg(base) + (index < 0 ? "" : ", " + reg(index) + ", 8") + ")"
@@ -1054,14 +1058,23 @@ func floatResult(mut m: Machine, step: Instruction, running: bool = false)
     fail("BLAST_CODEGEN Unknown x86-64 float instruction.")
   end
 
-  bytesOf(mut m, [0xf2, 0x0f, opcode, 0xc1 + left * 8, 0x66, 0x48, 0x0f, 0x7e, 0xc0 + left * 8])
+  bytesOf(mut m, [0xf2, 0x0f, opcode, 0xc1 + left * 8])
 
   if m.listing
     const name = op === "floatAdd" ? "addsd" : op === "floatSub" ? "subsd" :
       op === "floatMul" ? "mulsd" : "divsd"
 
     line(mut m, `${name} %xmm1, %xmm${left}`)
-    line(mut m, `movq %xmm${left}, %rax`)
+  end
+
+  checkedFloat(mut m, step, left)
+end
+
+func checkedFloat(mut m: Machine, step: Instruction, source: int)
+  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x7e, 0xc0 + source * 8])
+
+  if m.listing
+    line(mut m, `movq %xmm${source}, %rax`)
   end
 
   // Shift off the sign bit, clear negative zero and test all exponent bits.
@@ -1532,6 +1545,38 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
   else if op === "enter"
     enter(mut m, step)
+  else if op === "beginDot"
+    const seed = read(mut m, args[0], 0)
+
+    loadFloat(mut m, 2, seed)
+  else if op === "addProduct"
+    for side of 0..<2
+      const base = read(mut m, args[side * 2], 1)
+      const index = read(mut m, args[side * 2 + 1], 2)
+
+      byte(mut m, 0xf2)
+
+      if base >= 8 || index >= 8
+        byte(mut m, 0x40 + (index >= 8 ? 2 : 0) + (base >= 8 ? 1 : 0))
+      end
+
+      bytesOf(mut m, [0x0f, side === 0 ? 0x10 : 0x59])
+      address(mut m, 1, base, index, 0)
+
+      if m.listing
+        const name = side === 0 ? "movsd" : "mulsd"
+
+        line(mut m, `${name} (${reg(base)},${reg(index)},8), %xmm1`)
+      end
+    end
+
+    bytesOf(mut m, [0xf2, 0x0f, 0x58, 0xd1])
+
+    if m.listing
+      line(mut m, "addsd %xmm1, %xmm2")
+    end
+  else if op === "endDot"
+    checkedFloat(mut m, step, 2)
   else if op === "checkedItem" && !m.frame.locations.has?(step.result)
     const base = read(mut m, args[0], 0)
     const index = read(mut m, args[1], 1)
