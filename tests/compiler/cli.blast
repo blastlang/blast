@@ -86,36 +86,43 @@ test "lists, optional enums, signed integers and both numeric representations" d
   expect(parseArgs<Values<int>>(["--item", "-7"]).options.item).toEqual([-7])
 end
 
-func failure<T: JSONData>(input: text[]): text
-  try
-    parseArgs<T>(input)
-  catch error
-    return error.message.contains?("test-value") ? "unexpected value in diagnostic" : error.code
-  end
-
-  return "succeeded"
-end
-
 test "the command distinguishes option, value, duplicate and presence errors" do
-  expect(failure<Report>([])).toEqual("cli.required")
-  expect(failure<Report>(["--name"])).toEqual("cli.missing")
-  expect(failure<Report>(["--name", "--"])).toEqual("cli.missing")
-  expect(failure<Report>(["--name", "--dry-run"])).toEqual("cli.missing")
-  expect(failure<Report>(["--missing=test-value"])).toEqual("cli.unknown")
-  expect(failure<Report>(["-x"])).toEqual("cli.unknown")
-  expect(failure<Report>(["--name", "A", "--name=B"])).toEqual("cli.duplicate")
-  expect(failure<Report>(["--dry-run=false", "--dry-run"])).toEqual("cli.duplicate")
+  expect { parseArgs<Report>([]) }.toThrow(code: "cli.required")
+  expect { parseArgs<Report>(["--name"]) }.toThrow(code: "cli.missing")
+  expect { parseArgs<Report>(["--name", "--"]) }.toThrow(code: "cli.missing")
+  expect { parseArgs<Report>(["--name", "--dry-run"]) }.toThrow(code: "cli.missing")
+  expect { parseArgs<Report>(["--missing=test-value"]) }.toThrow(code: "cli.unknown")
+  expect { parseArgs<Report>(["-x"]) }.toThrow(code: "cli.unknown")
+  expect { parseArgs<Report>(["--name", "A", "--name=B"]) }.toThrow(code: "cli.duplicate")
+  expect { parseArgs<Report>(["--dry-run=false", "--dry-run"]) }.toThrow(code: "cli.duplicate")
 
   for word of [
     "--dry-run=1", "--format=xml", "--format=", "--max-rows=1.5",
     "--max-rows=9223372036854775808", "--max-rows=test-value"
   ]
-    expect(failure<Report>([word])).toEqual("cli.value")
+    expect { parseArgs<Report>([word]) }.toThrow(code: "cli.value")
   end
 
   for word of ["--cost=test-value", "--cost=null", "--ratio=inf", "--ratio=[]", "--ratio=1e400"]
-    expect(failure<Numeric>([word])).toEqual("cli.value")
+    expect { parseArgs<Numeric>([word]) }.toThrow(code: "cli.value")
   end
+end
+
+func privateMessage?<T: JSONData>(word: text): bool
+  try
+    parseArgs<T>([word])
+  catch error
+    return !error.message.contains?("test-value")
+  end
+
+  return false
+end
+
+test "an option error keeps input values private" do
+  expect(privateMessage?<Report>("--missing=test-value")).toEqual(true)
+  expect(privateMessage?<Report>("--max-rows=test-value")).toEqual(true)
+  expect(privateMessage?<Report>("--format=test-value")).toEqual(true)
+  expect(privateMessage?<Numeric>("--cost=test-value")).toEqual(true)
 end
 
 test "a failure after list edits leaves no values behind" do
@@ -126,7 +133,7 @@ test "a failure after list edits leaves no values behind" do
     const command = parseArgs<Report>(["--name", text(i), "--tag", "x", "--tag", "y"])
 
     expect(command.options.tag).toEqual(["x", "y"])
-    expect(failure<Report>(["--tag=a", "--tag=b", "--format=bad"])).toEqual("cli.value")
+    expect { parseArgs<Report>(["--tag=a", "--tag=b", "--format=bad"]) }.toThrow(code: "cli.value")
   end
 
   expect(liveObjects()).toEqual(objects)

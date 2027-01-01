@@ -1,10 +1,13 @@
 import "std:text" { byteLength }
 
 import "../check/numbers" { exact, literalRatio, literalFloat }
+import "../check/presence" { common }
 import "../check/symbols" { managed }
 import "../ir/builder" {
   State,
   Value,
+  state,
+  restore,
   local,
   requireType,
   display,
@@ -19,6 +22,7 @@ import "../ir/builder" {
   mark,
   branchTo
 }
+import "../ir/handlers" { Handler, setup, beginHandler, endHandler }
 import "../syntax/cursor" { advance, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded }
@@ -186,11 +190,86 @@ func compare(mut s: State, t: Token, actual: Value, wanted: Value)
   drop(mut s, wanted)
 end
 
+// Protect only the action. A different error must keep its original
+// diagnostic and stack, including during mutation tests.
+func expectedError(mut s: State, t: Token)
+  let h = Handler(tag: "", escape: "", result: "", error: "", depth: 0)
+
+  setup(mut s, t, mut h)
+  need(mut s.src.cursor, "{")
+
+  const name = s.prefix + "expect_" + h.tag
+
+  let worker = state(s.src, s.decls, name + "_", s.options)
+
+  beginHandler(mut s, mut worker, t, name)
+  directValue(mut worker, "", actions: true)
+  drop(mut worker, worker.result)
+  need(mut worker.src.cursor, "}")
+  endHandler(mut s, mut worker, mut h, t)
+
+  s.known = common(s.known, worker.known)
+
+  need(mut s.src.cursor, ".")
+  need(mut s.src.cursor, "toThrow")
+  need(mut s.src.cursor, "(")
+
+  if peek(s.src.cursor) !== "code"
+    complain(
+      token(s.src.cursor),
+      "BLAST_SYNTAX Name the expected error code with .toThrow(code: \"BLAST_INPUT\")."
+    )
+  end
+
+  need(mut s.src.cursor, "code")
+  need(mut s.src.cursor, ":")
+
+  const at = token(s.src.cursor)
+
+  expression(mut s, 1, "text")
+  requireType(at, s.result.kind, "text")
+
+  const wanted = s.result
+
+  need(mut s.src.cursor, ")")
+  need(mut s.src.cursor, ";")
+  instruction(mut s, "load", [h.error])
+
+  const error = s.reg
+
+  branchTo(mut s, error, "raised" + h.tag, "missing" + h.tag)
+  mark(mut s, "missing" + h.tag)
+  site(mut s, t)
+  stringConstant(mut s, "no error")
+  invoke(mut s, "bl_expected", ["0", "0", s.reg, wanted.code])
+  perform(mut s, "bl_error", ["frame", s.location, "13", s.reg])
+  unreachable(mut s)
+  mark(mut s, "raised" + h.tag)
+  invoke(mut s, "bl_get", [error, "0"])
+  invoke(mut s, "bl_equal", [s.reg, wanted.code])
+  branchTo(mut s, s.reg, "matched" + h.tag, "unexpected" + h.tag)
+  mark(mut s, "unexpected" + h.tag)
+  site(mut s, t)
+  perform(mut s, "bl_rethrow", ["frame", s.location, error])
+  unreachable(mut s)
+  mark(mut s, "matched" + h.tag)
+  store(mut s, s.assertion, "1")
+  drop(mut s, wanted)
+  restore(mut s, h.depth)
+end
+
 export func expectation(mut s: State)
   const t = token(s.src.cursor)
   const effects = s.effects
 
   advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === "{"
+    expectedError(mut s, t)
+
+    return
+  end
+
   need(mut s.src.cursor, "(")
 
   const first = s.src.cursor.pos

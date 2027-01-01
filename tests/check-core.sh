@@ -12,6 +12,7 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/collections.blast
 ./blast test tests/compiler/cli.blast
 ./blast test tests/compiler/handler-names.blast
+./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/random.blast
 ./blast test --mutate --json library/random.blast > "$work/random.json"
 for value in true false; do

@@ -1,0 +1,58 @@
+import "std:perf" { liveObjects, managedBytes }
+
+func discard(mut items: text[])
+  mut items.push("checked")
+
+  throw Error("full queue", code: "queue.full")
+end
+
+async func number(word: text): int
+  return int(word)
+end
+
+func valid?(value: int): bool
+  return value > 0
+end
+
+func quantity(value: int): int
+  if !valid?(value)
+    throw Error("positive quantity required", code: "quantity.invalid")
+  end
+
+  return value
+end
+
+test "zero fails and one succeeds" do
+  expect { quantity(0) }.toThrow(code: "quantity.invalid")
+  expect(valid?(1)).toEqual(true)
+  expect(quantity(1)).toEqual(1)
+end
+
+test "an edit runs once and stays visible after recovery" do
+  let items: text[] = []
+
+  expect { discard(mut items) }.toThrow(code: "queue.full")
+  expect(items).toEqual(["checked"])
+end
+
+test "an awaited group reports the failing input" do
+  expect { await number("two") }.toThrow(code: "BLAST_INPUT")
+
+  expect {
+    await parallel(number("1"), number("two"), number("3"))
+  }.toThrow(code: "BLAST_INPUT")
+end
+
+test "repeated failures release the entire protected expression" do
+  const bytes = managedBytes()
+  const objects = liveObjects()
+
+  for i of 0..<64
+    const prefix = "BLAST"
+
+    expect { int(text(i) + "x") }.toThrow(code: prefix + "_INPUT")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

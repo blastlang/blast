@@ -91,6 +91,35 @@ expect_lines '{"model":{"slope":1.8,"intercept":2},"prediction":11}' examples/fi
 expect_lines '{"package":{"name":"blastc","entry":"src/main.blast","private":true}}' examples/read.blast compiler/dependencies.toml
 ./blast self run tests/compiler/rounding.blast > "$work/rounding"
 cmp tests/oracles/rounding.txt "$work/rounding"
+reject_test '"code":"BLAST_ASSERT","message":"Expected BLAST_INPUT but got no error."' 'test "inner failure" do
+  try
+    expect { int("42") }.toThrow(code: "BLAST_INPUT")
+  catch error
+    expect(error.code).toEqual("BLAST_ASSERT")
+  end
+end'
+reject_test '"verdict":"wrong_failure","failure":{"schema":1,"stage":"runtime","code":"BLAST_INPUT"' 'func allowed?(n: int): bool
+  return n > 0
+end
+
+func read(n: int): int
+  if allowed?(n)
+    return int("bad")
+  end
+
+  throw Error("out of range", code: "range.invalid")
+end
+
+test "bad input is not a range error" do
+  expect(allowed?(1)).toEqual(true)
+  expect { read(0) }.toThrow(code: "range.invalid")
+end'
+grep -Fq '"function":"read","file":"challenge.blast","line":7,"column":12' "$work/result"
+./blast test --mutate --json tests/compiler/expect-errors.blast > "$work/expect-errors.json"
+for value in true false; do
+  grep -Fq '"name":"valid?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/expect-errors.json"
+done
+grep -Fq '"message":"Expected quantity.invalid but got no error."' "$work/expect-errors.json"
 reject_test '"code":"BLAST_EMPTY_TEST"' 'test "none" do if(false) expect(3+4).toEqual(7); end end'
 reject_test '"verdict":"survived"' 'func ok(n:int):bool return n>0; end test "one side" do expect(ok(4)).toEqual(true); end'
 reject_test '"verdict":"wrong_failure","failure":{"schema":1,"stage":"runtime","code":"BLAST_INPUT"' 'func ok(n:int):bool return n>0; end test "crash" do if(ok(-1)) print(int("oops")); end expect(ok(4)).toEqual(true); end'

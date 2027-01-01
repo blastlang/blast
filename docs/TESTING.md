@@ -39,6 +39,21 @@ end
 
 The second check catches a queue that returned the first job without removing it. For a call with several arguments, see the [evaluation order](SYNTAX.md#records-and-methods).
 
+## Check an error
+
+Put one expression inside braces and name the expected [error code](SYNTAX.md#application-errors).
+
+```blast
+test "the quantity must be a whole number" do
+  expect { int("two") }.toThrow(code: "BLAST_INPUT")
+  expect(int("2")).toEqual(2)
+end
+```
+
+The expression runs once. A normal return fails the assertion. A different error keeps its code, message and original call stack. This lets a mutation run distinguish a missing error from an unrelated crash.
+
+Use `await` inside the braces for an async call. [Edits](../tests/compiler/expect-errors.blast) made before the error stay visible. The code expression runs after the action and stays read-only. Use [`catch`](SYNTAX.md#catching-selected-errors) to check the message or task as well.
+
 ## Run the examples
 
 ```sh
