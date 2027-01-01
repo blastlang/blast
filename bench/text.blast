@@ -87,6 +87,60 @@ func lookup(name: text, pattern: text, index: int, expected: text): Series
   return series(name, input, times)
 end
 
+func countPrefixes(words: text[], target: text): int
+  let count = 0
+
+  for word of words
+    if word.startsWith?(target)
+      count += 1
+    end
+  end
+
+  return count
+end
+
+func countSuffixes(words: text[], target: text): int
+  let count = 0
+
+  for word of words
+    if word.endsWith?(target)
+      count += 1
+    end
+  end
+
+  return count
+end
+
+func boundary(width: int, suffix: bool): Series
+  const target = "Blast!"
+  const padding = "a".repeat(width - target.byteLength)
+  const first = target + padding
+  const last = padding + target
+  const words = (0..<4096).map { |i| i.even? ? first : last }
+
+  let times: int[] = []
+
+  55.times do
+    const start = monotonicNanos()
+    const count = suffix ? countSuffixes(words, target) : countPrefixes(words, target)
+    const observed = blackBox(count)
+    const elapsed = monotonicNanos() - start
+
+    if observed !== 2048
+      fail("Exactly half the words should match at this end.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return Series(
+    operation: (suffix ? "suffix " : "prefix ") + text(width),
+    inputBytes: width * words.length,
+    ns: describe(times, 4, 1),
+    observations: times
+  )
+end
+
 func equalWords(words: text[], target: text): int
   let count = 0
 
@@ -215,7 +269,11 @@ const results = [
   equality(64, 32, " middle"),
   equality(1024),
   equality(1024, 0, " first"),
-  equality(1024, 512, " middle")
+  equality(1024, 512, " middle"),
+  boundary(16, false),
+  boundary(16, true),
+  boundary(4096, false),
+  boundary(4096, true)
 ]
 
 const host = args[1]

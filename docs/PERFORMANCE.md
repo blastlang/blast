@@ -1127,6 +1127,25 @@ Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index]
 
 The [benchmark](../bench/text.blast) counts Unicode scalars in one MiB of ASCII, mixed UTF-8 and four-byte scalars. It reads one scalar near the end of each input and takes a six-scalar slice across two repetitions of the mixed pattern. It also tests three searches that must fail and a named capture at the end of a mixed input. Each pattern is compiled before the clock starts. Each workload checks all 55 answers. The first four are warmups. The [independent checker](../tests/oracles/text.blast) verifies the remaining 51 observations against the reported mean, median, p95 and maximum without calling the benchmark’s statistics code. A reading of zero can be below the resolution of the clock.
 
+### Checking the ends of text
+
+`startsWith?` and `endsWith?` compare only the requested bytes after checking the length. A valid nonempty UTF-8 suffix starts at a leading byte. A byte comparison with a continuation byte must fail. The [tests](../tests/compiler/strings.blast) include zero bytes, combining marks, empty strings and a mismatch in every position of a 257-byte string.
+
+The [benchmark](../bench/text.blast) runs 4,096 checks per batch with the six-byte pattern `Blast!`. Two strings alternate, one with the pattern at the start and one with it at the end. All other bytes are `a`. The loop checks that exactly 2,048 match at the requested end. The input byte count includes every visit to both strings.
+
+We used an Apple M4 Max on macOS 27.2.1 Arm64, Blast native objects, the system linker, managed accounting on and a 42 ns monotonic clock. Other builds and guest tests were active. The process order was A B B A B A A B followed by the reverse order. Each process kept 51 timed batches after four warmups, giving 408 observations per build per workload. Each cell gives mean / slowest batch in microseconds, including interruptions.
+
+| Operation and string length | Substring search | Direct comparison |
+|---|---:|---:|
+| Prefix, 16 bytes | 55.668 / 125.791 | 12.748 / 23.000 |
+| Suffix, 16 bytes | 38.703 / 877.583 | 14.008 / 24.125 |
+| Prefix, 4,096 bytes | 4,755.176 / 39,312.167 | 12.481 / 15.625 |
+| Suffix, 4,096 bytes | 34.162 / 38.250 | 13.965 / 24.000 |
+
+The old prefix check searched the whole input when the pattern occurred only at the end. The old suffix check already began at the expected offset. These inputs deliberately expose that difference.
+
+We also ran `./blast check --frozen compiler` on the same compiler tree. Both builds used the same host and linker with caching and managed accounting off. We rotated the two builds through 12 rounds of the eight-process order above, after four warmups per build. For 48 checks per build, the mean / slowest time was 0.980 / 1.316 s for substring search and 0.976 / 1.254 s for direct comparison. The difference in mean compiler time was small relative to the variation between individual runs.
+
 ### Comparing text and bytes
 
 The compiler can compare two present `text` or `bytes` values directly. Equal addresses finish immediately. Otherwise the [comparison](../library/tables.blast) checks the byte lengths before reading. For inputs longer than 32 bytes it checks both ends before comparing the middle. The [tests](../tests/compiler/flat-equality.blast) change every byte of a 257-byte buffer in turn and distinguish missing values, zero bytes and empty text.

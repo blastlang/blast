@@ -143,6 +143,39 @@ test "split fields outlive a temporary input and release their owners" do
   expect(liveObjects()).toEqual(before)
 end
 
+test "check only the requested end of the UTF-8 bytes" do
+  for part of ["", "a", "b", "🟢", "é", "e\u0301", "\u0000", "\u0000東", "☕a"]
+    const input = "🟢aéb" + part + "be\u0301"
+
+    expect(input.startsWith?(part)).toEqual(part === "" || part === "🟢")
+    expect(input.endsWith?(part)).toEqual(part === "" || part === "e\u0301")
+    expect(part.startsWith?(part)).toEqual(true)
+    expect(part.endsWith?(part)).toEqual(true)
+    expect(part.startsWith?(input)).toEqual(false)
+    expect(part.endsWith?(input)).toEqual(false)
+    expect((part + "🍃").startsWith?(prefix: part)).toEqual(true)
+    expect(("🍃" + part).endsWith?(suffix: part)).toEqual(true)
+  end
+
+  expect("中".endsWith?("é")).toEqual(false)
+  expect("🚀".startsWith?("語")).toEqual(false)
+  expect("\u0000b".startsWith?("\u0000a")).toEqual(false)
+  expect("b\u0000".endsWith?("a\u0000")).toEqual(false)
+end
+
+test "check every mismatch position in a long prefix and suffix" do
+  const word = "a".repeat(257)
+
+  for i in word
+    const part = "a".repeat(i) + "b" + "a".repeat(256 - i)
+
+    expect((word + part).startsWith?(part)).toEqual(false)
+    expect((part + word).endsWith?(part)).toEqual(false)
+    expect((part + word).startsWith?(part)).toEqual(true)
+    expect((word + part).endsWith?(part)).toEqual(true)
+  end
+end
+
 test "ASCII case changes preserve other scalars and punctuation" do
   expect("@AZ[az{É🚀-09".lowerASCII()).toEqual("@az[az{É🚀-09")
   expect("@AZ[az{é🚀-09".upperASCII()).toEqual("@AZ[AZ{é🚀-09")
