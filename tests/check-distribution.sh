@@ -284,6 +284,7 @@ verify="$work/verify-storage"
 reject_series 's/"rows":150000/"rows":149999/' 'Unexpected storage input length'
 reject_series 's/"name":"grow"/"name":"map"/' 'Unexpected storage operation'
 reject_series 's/"allocations":[0-9][0-9]*/"allocations":52/' 'Unexpected storage allocation count'
+reject_series 's/"allocations":0/"allocations":51/' 'Unexpected storage allocation count'
 reject_series 's/"bufferCopies":51/"bufferCopies":0/' 'wrong number of buffers'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'retained a result'
 

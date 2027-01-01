@@ -871,6 +871,25 @@ An Apple M4 Max running macOS 27.2.1 Arm64 ran ten pairs of native processes in 
 
 The native writers load the captured environment and call the stored entry directly. A cached read checks publication before entering the loader. Both builds used zero managed allocations for these loops. An earlier experiment put the status check in the same routine as initialization. Under the same protocol its cached reads averaged 619,621 ns with a slowest time of 907,542 ns. Its paired baseline averaged 558,329 ns with a slowest time of 1,191,666 ns. These timings cover local calls and reads after initialization. They exclude the cost of racing to load a shared value.
 
+### Releasing returned text
+
+Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. Each label read calls a function that returns one element of a list. The caller adds its byte count and releases the returned value. The list still owns the element. The `labels` workload uses the decimal spellings of 0 through 149,999 (788,890 bytes). The `states` workload alternates the literals `open` and `closed` 75,000 times (750,000 bytes). We build both lists before timing. Neither loop may allocate a buffer, copy one or retain a result.
+
+We measured on an Apple M4 Max running macOS 27.2.1 Arm64, with Blast native objects, the system linker, managed accounting on and a 42 ns monotonic clock. Other builds and guest tests were running. Each process measured 51 batches after four warmups. The pilot ran A B B A B A A B. The repeat added the reverse order. Each cell gives mean / slowest batch in microseconds.
+
+| Operation | Pilot A, 204 | Pilot B, 204 | Repeat A, 408 | Repeat B, 408 |
+|---|---:|---:|---:|---:|
+| Numeric labels | 902.296 / 1,449.000 | 721.117 / 2,726.167 | 918.250 / 5,727.958 | 707.296 / 8,163.292 |
+| Literal states | 799.838 / 1,214.125 | 537.274 / 994.000 | 825.461 / 7,156.666 | 523.411 / 4,893.417 |
+| Grow | 276.653 / 446.417 | 291.338 / 650.292 | 283.093 / 2,807.625 | 271.207 / 991.541 |
+| Detach | 423.249 / 579.959 | 415.763 / 1,595.292 | 398.301 / 1,044.792 | 363.367 / 1,886.750 |
+| Map | 260.174 / 770.209 | 264.387 / 513.417 | 266.346 / 4,167.417 | 245.145 / 1,414.166 |
+| Zeros | 6.578 / 7.542 | 6.914 / 25.208 | 6.629 / 126.167 | 6.839 / 119.292 |
+
+A passed the root through a one-element temporary to the child traversal. B releases the root directly and visits children only for the final owner. In both runs the mean fell for both label workloads. The longest numeric label batch took more time with B. The four other operations provide context for run-to-run variation.
+
+On the same host we timed `./blast check --frozen compiler` with managed accounting and caching off. We kept every observation, including interruptions, and used the same eight-process order after four warmups per build. In eight rounds (32 checks per build) the mean / slowest time was 882.0 / 1,013.7 ms for A and 840.7 / 1,314.4 ms for B. In twelve more rounds (48 checks per build) it was 845.8 / 1,124.5 ms for A and 803.5 / 1,028.7 ms for B.
+
 ### List growth and range maps
 
 Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer or to zero. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.

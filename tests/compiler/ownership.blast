@@ -5,6 +5,51 @@ type Snapshot
   describe: (text) => text
 end
 
+type Link
+  name: text
+  left: Link?
+  right: Link?
+end
+
+test func releaseLinks(depth: int)
+  const name = "level-" + text(depth)
+
+  let head: Link? = nil
+
+  for i of 0..<depth
+    head = Link(name, left: head, right: head)
+  end
+
+  const rows = (0..<1025).map { |i| i % 3 === 0 ? nil : head }
+
+  head = nil
+
+  let lengths = (0..<rows.length).map { |i| 0 }
+
+  parallel for mut length, i of lengths
+    const label = rows[i]?.name ?? "absent"
+    const branch = Link(name: label, left: rows[i], right: rows[i])
+
+    length = branch.name.byteLength
+  end
+
+  for length, i of lengths
+    expect(length).toEqual(i % 3 === 0 || depth === 0 ? 6 : name.byteLength)
+  end
+end
+
+test "the last of many aliases releases a deep graph with repeated children" do
+  for depth of [0, 1, 20_000]
+    const live = liveObjects()
+    const bytes = managedBytes()
+
+    releaseLinks(depth)
+
+    expect(liveObjects()).toEqual(live)
+    expect(managedBytes()).toEqual(bytes)
+  end
+end
+
 func walk(path: text[], depth: int, fail: int, mut closed: int[]): Snapshot
   let next = path
 
