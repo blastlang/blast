@@ -71,7 +71,9 @@ export type Database<T: JSONData>
     return publish(this.path, source, next)
   end
 
-  func transaction(change: (T) => T, retries: int = 0): Snapshot<T>
+  func transaction(
+    change: (T) => T, retries: int = 0, skipUnchanged: bool = false
+  ): Snapshot<T>
     if retries < 0
       throw Error("Retries cannot be negative.", code: "database.invalid-retries")
     end
@@ -83,7 +85,26 @@ export type Database<T: JSONData>
     while true
       const source = current(this.path)
       const before = decode<T>(source, this.schema)
-      const after = before.with(revision: before.revision + 1, data: change(before.data))
+
+      // Ordinary writes must have a revision available before invoking
+      // user code. A read-only result can still use the last revision.
+      let revision = before.revision
+
+      if !skipUnchanged
+        revision += 1
+      end
+
+      const data = change(before.data)
+
+      if skipUnchanged
+        if data === before.data
+          return before
+        end
+
+        revision += 1
+      end
+
+      const after = before.with(revision, data)
 
       if publish(this.path, source, after)
         return after

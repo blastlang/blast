@@ -68,6 +68,22 @@ Two retries allow up to three attempts. Each retry reads the current snapshot an
 
 Keep external effects out of the transformation. A failed publication cannot recall a sent message or a separate file write. Errors from reading, decoding, running your callback or writing the file propagate immediately, even if your callback throws an error named `database.conflict`. A directory sync failure can happen after publication. See [recovery](#recover-after-interruption) before retrying a request.
 
+### Remember a request
+
+The [reservation example](../examples/reserve.blast) keeps a request ID and its receipt in the same transaction. In a fresh directory, try three bookings.
+
+```sh
+work="$(mktemp -d)"
+./blast build examples/reserve.blast -o "$work/reserve"
+"$work/reserve" "$work/show" A 3
+"$work/reserve" "$work/show" B 5
+"$work/reserve" "$work/show" A 3
+```
+
+The first and third commands for request `A` both print `{"request":"A","seats":3,"remaining":21}`. That count records the availability **at booking time**. The two distinct bookings leave 16 seats. Using `A` again with a different seat count raises `show.duplicate`.
+
+`skipUnchanged: true` returns the snapshot read for that attempt when the proposed data equals the current data. It skips publication and leaves the revision unchanged. Other writers can still commit after that read. By default, even an equal replacement advances the revision. Retain receipts as long as clients can repeat requests. This example stores one small show's entire history in insertion order.
+
 ### Migrate a conflict handler
 
 Before retry limits, a rejected transaction raised `BLAST_FAILURE` with the message `Transaction conflict. Reload the latest snapshot.`. In this version the message is unchanged and the code is `database.conflict`, even with zero retries. Change handlers that matched the old message to `catch error when error.code === "database.conflict"`. For a project that needs to compile with either version, handle both forms during the transition.

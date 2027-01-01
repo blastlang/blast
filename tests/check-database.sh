@@ -15,6 +15,14 @@ else
   program=$1
 fi
 
+./blast build examples/reserve.blast -o "$work/reserve" >/dev/null
+./blast test --mutate --json examples/reserve.blast > "$work/rules"
+for name in 'validRequest?' 'Receipt.valid?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/rules"
+  done
+done
+
 # Only the disposable test binary substitutes these system calls. _Exit
 # interrupts the real write path without running any user or runtime cleanup.
 ./blast build --emit c tests/runtime/database.blast -o "$work/application.c" >/dev/null
@@ -144,6 +152,16 @@ check "$initial" create refused
 reject 'Refused at revision 1.' refuse refused
 check "$once" read refused
 
+check "$initial" create same
+check "$initial" unchanged same
+check '{"schema":1,"revision":1,"data":{"cash":500,"reserve":0}}' touch same
+ceiling='{"schema":1,"revision":9223372036854775807,"data":{"cash":500,"reserve":0}}'
+printf '%s\n' "$ceiling" > last
+check "$ceiling" unchanged last
+reject BLAST_OVERFLOW touch last
+reject BLAST_OVERFLOW interrupt last
+printf '%s\n' "$ceiling" | cmp - last
+
 for stage in partial synced published; do
   case "$stage" in
     partial) status=71 ;;
@@ -218,4 +236,61 @@ for mode in many repeat; do
   test "$failed" = 0
   check '{"schema":1,"revision":80,"data":{"cash":420,"reserve":80}}' read "shared-$mode"
 done
-printf '%s\n' 'Interrupted writes, uncertain publication, migrations, concurrent transactions and bounded retries passed.'
+
+program=./reserve
+reject show.input empty '  ' 1
+reject show.input empty A 0
+test ! -e empty
+check '{"request":"A","seats":3,"remaining":21}' show A 3
+check '{"request":"B","seats":5,"remaining":16}' show B 5
+cp show original
+check '{"request":"A","seats":3,"remaining":21}' show A 3
+reject show.duplicate show A 4
+reject show.full show C 17
+cmp original show
+check '{"request":"C","seats":16,"remaining":0}' show C 16
+reject show.full show D 1
+sed 's/"remaining":21/"remaining":22/' original > inconsistent
+cp inconsistent damaged
+reject show.invalid inconsistent C 2
+cmp inconsistent damaged
+
+# Every writer submits the same request. Even a writer that saw a stale
+# snapshot must return the first receipt without consuming a revision.
+pids=""
+for writer in 1 2 3 4 5 6 7 8; do
+  ./reserve simultaneous A 7 > "receipt-$writer" &
+  pids="$pids $!"
+done
+failed=0
+for pid in $pids; do
+  wait "$pid" || failed=1
+done
+test "$failed" = 0
+receipt='{"request":"A","seats":7,"remaining":17}'
+for file in receipt-*; do
+  printf '%s\n' "$receipt" | cmp - "$file"
+done
+printf '{"schema":1,"revision":1,"data":{"capacity":24,"bookings":{"A":%s}}}\n' "$receipt" | cmp - simultaneous
+
+check '{"request":"A","seats":23,"remaining":1}' scarce A 23
+for id in B C; do
+  (
+    result=0
+    ./reserve scarce "$id" 1 > "out-$id" 2> "error-$id" || result=$?
+    echo "$result" > "status-$id"
+  ) &
+done
+wait
+case "$(cat status-B)$(cat status-C)" in
+  01) winner=B; other=C ;;
+  10) winner=C; other=B ;;
+  *) exit 1 ;;
+esac
+test ! -s "error-$winner"
+test ! -s "out-$other"
+grep -Fq 'show.full' "error-$other"
+printf '{"request":"%s","seats":1,"remaining":0}\n' "$winner" | cmp - "out-$winner"
+grep -Fq '"revision":2,' scarce
+reject show.full scarce "$other" 1
+printf '%s\n' 'Interrupted writes, uncertain publication, migrations, retries and concurrent reservations passed.'

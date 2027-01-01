@@ -1,0 +1,112 @@
+import "std:database" { database }
+
+func validRequest?(request: text, seats: int)
+  return !request.blank? && seats > 0
+end
+
+type Receipt
+  request: text
+  seats: int
+  remaining: int
+
+  func valid?(key: text, available: int)
+    return this.request === key &&
+      validRequest?(key, this.seats) &&
+      this.seats <= available &&
+      this.remaining === available - this.seats
+  end
+end
+
+type Show
+  capacity: int
+  bookings: Receipt[by text] = []
+
+  func available(): int
+    if this.capacity < 1
+      throw Error("Invalid capacity.", code: "show.invalid")
+    end
+
+    let remaining = this.capacity
+
+    for receipt, key of this.bookings
+      if !receipt.valid?(key, remaining)
+        throw Error("Invalid booking.", code: "show.invalid")
+      end
+
+      remaining = receipt.remaining
+    end
+
+    return remaining
+  end
+
+  func reserve(request: text, seats: int): Show
+    const available = this.available()
+
+    if const prior = this.bookings.get(request)
+      if prior.seats !== seats
+        throw Error(
+          "This request was already used for a different seat count.",
+          code: "show.duplicate",
+          hint: "Use a new request ID for a new booking."
+        )
+      end
+
+      return this
+    end
+
+    if seats > available
+      throw Error(`Requested ${seats} seats with ${available} available.`, code: "show.full")
+    end
+
+    let updated = this
+
+    mut updated.bookings.setAt(request, Receipt(request, seats, remaining: available - seats))
+
+    return updated
+  end
+end
+
+if args.length !== 3
+  throw "Supply a database path, request ID and seat count."
+end
+
+const request = args[1]
+const seats = int(args[2])
+
+if !validRequest?(request, seats)
+  throw Error("Use a nonempty request ID and a positive seat count.", code: "show.input")
+end
+
+const show = database(args[0], Show(capacity: 24))
+
+const saved = show.transaction(retries: 8, skipUnchanged: true) do |state|
+  return state.reserve(request, seats)
+end
+
+printJSON(saved.data.bookings[request])
+
+test "a booking ties its request to a valid change in availability" do
+  const ticket = Receipt(request: "A", seats: 2, remaining: 0)
+
+  expect(validRequest?("A", 1)).toEqual(true)
+  expect(validRequest?("  ", 1)).toEqual(false)
+  expect(validRequest?("A", 0)).toEqual(false)
+  expect(validRequest?("A", -1)).toEqual(false)
+  expect(ticket.valid?("A", 2)).toEqual(true)
+  expect(ticket.valid?("B", 2)).toEqual(false)
+  expect(ticket.valid?("A", 1)).toEqual(false)
+  expect(ticket.valid?("A", 3)).toEqual(false)
+  expect(ticket.with(request: "").valid?("", 2)).toEqual(false)
+  expect(ticket.with(seats: 0).valid?("A", 0)).toEqual(false)
+end
+
+test "replaying a reservation preserves the first receipt and the latest balance" do
+  const open = Show(capacity: 4)
+  const sold = open.reserve("A", 3).reserve("B", 1)
+  const again = sold.reserve("A", 3)
+
+  expect(open.available()).toEqual(4)
+  expect(again.available()).toEqual(0)
+  expect(again.bookings["A"].remaining).toEqual(1)
+  expect(again.bookings.length).toEqual(2)
+end
