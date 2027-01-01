@@ -330,12 +330,15 @@ This prints `2`, `4` and `1`. The first active visible bit is at position four, 
 | Operation | Behavior |
 |---|---|
 | `bitAnd`, `bitOr`, `bitXor`, `bitNot` | Combine two words or flip every bit in one word. |
+| `wrappingAdd`, `wrappingSubtract`, `wrappingMultiply` | Keep the low 64 bits of the result. For example, `wrappingAdd(9223372036854775807, 1)` returns `-9223372036854775808`. |
 | `shiftLeft`, `shiftRight` | Shift by 0 through 63 bits, filling with zeros. Other counts raise `BLAST_RANGE`. |
 | `rotateLeft`, `rotateRight` | Wrap bits around the word. Every 64 steps is a full turn. A negative count reverses the direction. |
 | `countOnes` | Count set bits. `countOnes(-1)` is 64. |
 | `leadingZeros`, `trailingZeros` | Count zeros before the highest or after the lowest set bit. Both return 64 for zero. |
 | `reverseBits`, `swapBytes` | Reverse all 64 individual bits or reverse the order of eight bytes. |
 | `floatBits`, `floatFromBits` | Read a binary64 representation or convert a finite representation to `float`. Both signs of zero become zero. |
+
+Use wrapping arithmetic for counters and algorithms that require a specific word size. Only the named operation wraps. In `wrappingAdd(n * 2, offset)` the multiplication can still raise [`BLAST_OVERFLOW`](../tests/compiler/folding.blast).
 
 The [word tests](../tests/compiler/words.blast) use powers of two to check each destination bit. The [portable implementations](words.blast) run in Blast.
 

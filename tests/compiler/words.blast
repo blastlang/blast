@@ -1,5 +1,6 @@
 import "std:bits" {
-  bitNot, countOnes, leadingZeros, trailingZeros, reverseBits, swapBytes, rotateLeft, rotateRight
+  bitNot, countOnes, leadingZeros, trailingZeros, reverseBits, swapBytes, rotateLeft, rotateRight,
+  wrappingAdd, wrappingSubtract, wrappingMultiply
 }
 import "std:io" { fail }
 import "std:math" { quotient }
@@ -77,6 +78,16 @@ test "each bit operation accepts a signed word and returns one" do
   expect(reverseBits(0x0123456789abcd00)).toEqual(0x00b3d591e6a2c480)
 end
 
+test "explicit word arithmetic retains the low 64 bits" do
+  expect(wrappingAdd(high, 1)).toEqual(low)
+  expect(wrappingAdd(low, low)).toEqual(0)
+  expect(wrappingSubtract(right: 1, left: low)).toEqual(high)
+  expect(wrappingSubtract(high, low)).toEqual(-1)
+  expect(wrappingMultiply(low, -1)).toEqual(low)
+  expect(wrappingMultiply(high, high)).toEqual(1)
+  expect(wrappingMultiply(-3, 5)).toEqual(-15)
+end
+
 test "dynamic word calculations stay in registers or on the stack" do
   const values = [-1, 0, 3, 0x55, low, high]
   const before = heapAllocs()
@@ -86,6 +97,10 @@ test "dynamic word calculations stay in registers or on the stack" do
 
   for word of values
     total += countOnes(reverseBits(rotateRight(swapBytes(word), word)))
+
+    const product = wrappingMultiply(word, -1)
+
+    total = wrappingSubtract(wrappingAdd(total, product), product)
   end
 
   const allocated = heapAllocs() - before
