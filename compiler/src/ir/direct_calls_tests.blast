@@ -58,9 +58,29 @@ test "other uses keep a function alive regardless of their order" do
 
   const capture = make().with(args: ["&nested", "data"], result: "closed")
   const apply = call("bl_invoke", ["frame", "&site", "closed", "0"])
-  const mixed = routine("receiver", []).with(steps: [capture, make(), run(), apply, drop])
+  const escape = call("publish", ["closed"])
+  const mixed = routine("receiver", []).with(steps: [capture, make(), run(), apply, drop, escape])
 
-  expect(directCalls(mixed).steps).toEqual([capture, direct(), apply])
+  expect(directCalls(mixed).steps).toEqual([capture, direct(), apply, escape])
+end
+
+test "a private callback transfers its environment and keeps the original site" do
+  const fn = routine("receiver", ["data", "inputs"]).with(steps: [
+    call("bl_function", ["&nested", "data"], "fn"),
+    call("bl_keep", ["fn"]),
+    run(),
+    call("bl_drop", ["fn"]),
+    call("bl_invoke", ["frame", "&other", "fn", "0"]),
+    call("bl_drop", ["fn"])
+  ])
+
+  expect(directCalls(fn).steps).toEqual([
+    call("bl_keep", ["data"]),
+    call("nested", ["frame", "&site", "data", "inputs"], "answer").with(line: 18),
+    call("bl_drop", ["data"]),
+    call("nested", ["frame", "&other", "data", "0"]),
+    call("bl_drop", ["data"])
+  ])
 end
 
 func protectedCall(): Routine
@@ -88,6 +108,31 @@ test "only a private registration and a local read solely for release can be cle
     steps[0], steps[2], save("first", "0"), steps[4], steps[5], steps[6], steps[7],
     save("local", "0"), direct(), steps[10], steps[11], steps[12], steps[13]
   ])
+
+  for word of ["roots", "first", "local", "tag", "receiver"]
+    let shared = fn
+
+    mut shared.steps.setAt(13, call("read", [word]))
+
+    expect(directCalls(shared)).toEqual(shared)
+  end
+end
+
+test "recovery keeps the captured owner until the last protected slot releases it" do
+  let fn = protectedCall()
+
+  mut fn.steps.setAt(1, call("bl_function", ["&entry", "owner"], "fn"))
+
+  const result = directCalls(fn)
+
+  expect(result.steps[2]).toEqual(save("first", "owner"))
+  expect(result.steps[7]).toEqual(save("local", "owner"))
+
+  expect(result.steps[8]).toEqual(
+    call("entry", ["frame", "&site", "owner", "inputs"], "answer").with(line: 18)
+  )
+
+  expect(result.steps[11]).toEqual(call("bl_drop", ["receiver"]))
 
   for word of ["roots", "first", "local", "tag", "receiver"]
     let shared = fn

@@ -3,8 +3,13 @@ import "std:text" { byteLength, sliceBytes }
 import "./program" { Instruction, Routine }
 import "./roots" { cleanupPlaces }
 
-// Function entries take the caller, source site, environment and input
-// words. Only a private, capture-free value can lose its ownership calls.
+type Target
+  name: text
+  environment: text
+end
+
+// Only calls and ownership bookkeeping may use the handle. Any other
+// use can observe its identity or let the function escape.
 func privateUse?(step: Instruction, index: int, roots: bool[by text])
   if step.op === "store"
     return index === 1 && roots.has?(step.args[0])
@@ -26,15 +31,15 @@ export func directCalls(fn: Routine): Routine
     return fn
   end
 
-  let targets: text[by text] = []
+  let targets: Target[by text] = []
 
   for step of fn.steps
-    if step.op === "call" && step.target === "bl_function" && step.args[1] === "0" &&
-      !step.result.empty?
+    if step.op === "call" && step.target === "bl_function" && !step.result.empty?
       // Verification guarantees a reference to a four-argument routine.
       const name = step.args[0]
+      const target = Target(name: sliceBytes(name, 1, byteLength(name)), environment: step.args[1])
 
-      mut targets.setAt(step.result, sliceBytes(name, 1, byteLength(name)))
+      mut targets.setAt(step.result, target)
     end
   end
 
@@ -59,11 +64,15 @@ export func directCalls(fn: Routine): Routine
     end
   end
 
+  // A handle owns one reference to its environment. Move that owner
+  // to the same cleanup slots and balance its references on every path.
   let result = fn.with(steps: [])
 
   for step of fn.steps
     if step.op === "store" && targets.has?(step.args[1])
-      mut result.steps.push(step.with(args: [step.args[0], "0"]))
+      const environment = targets[step.args[1]].environment
+
+      mut result.steps.push(step.with(args: [step.args[0], environment]))
 
       continue
     else if step.op === "call"
@@ -72,11 +81,20 @@ export func directCalls(fn: Routine): Routine
       if step.target === "bl_function" && targets.has?(step.result)
         continue
       else if (step.target === "bl_drop" || step.target === "bl_keep") && targets.has?(args[0])
+        const environment = targets[args[0]].environment
+
+        if environment !== "0"
+          mut result.steps.push(step.with(args: [environment]))
+        end
+
         continue
       else if step.target === "bl_invoke" && targets.has?(args[2])
         const target = targets[args[2]]
 
-        mut result.steps.push(step.with(target, args: [args[0], args[1], "0", args[3]]))
+        mut result.steps.push(step.with(
+          target: target.name,
+          args: [args[0], args[1], target.environment, args[3]]
+        ))
 
         continue
       end

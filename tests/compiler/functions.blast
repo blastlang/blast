@@ -153,6 +153,49 @@ func namedSum(values: int[]): int
   return values.sum(double)
 end
 
+type Limit
+  maximum: int
+
+  func odd(n: int): int?
+    if n < 0 || n > this.maximum
+      return nil
+    end
+
+    return n * 2 + 1
+  end
+end
+
+func oddTotal(values: int[], limit: Limit): int
+  const project = limit.odd
+
+  return values.filterMap(project).sum
+end
+
+func adjustedTotal(values: int[], shift: int): int
+  const project = { |n: int| adjusted(n + shift) }
+
+  return values.filterMap(project).sum
+end
+
+test "a local method and a captured block return optionals without per-item boxes" do
+  const values = (-1024..1024).map { |n| n }
+  const limit = Limit(maximum: 1023)
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const odds = oddTotal(values, limit)
+  const middle = heapAllocs()
+  const evens = adjustedTotal(values, -1)
+  const after = heapAllocs()
+
+  expect(odds).toEqual(1048576)
+  expect(evens).toEqual(1047552)
+  expect(middle - before < 16).toEqual(true)
+  expect(after - middle < 16).toEqual(true)
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
 test "a named query and a local alias can return an optional without a box per item" do
   const source = (-512..512).map { |n| n }
   const live = liveObjects()
@@ -410,6 +453,42 @@ test "an optional receiver produces an optional function" do
 
   expect(yes?.(0)).toEqual("Ant")
   expect(no?.(-1)).toEqual(nil)
+end
+
+test "a throwing local callback releases its captured owner and every partial result" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    let message = "did not run"
+
+    try
+      const at = Labels(prefix: "row ", words: ["one", "two"]).at
+      const labels = [0, 1, -1].map(at)
+
+      message = labels.join(",")
+    catch error
+      message = error.code
+    end
+
+    expect(message).toEqual("label.index")
+
+    const name = "item " + text(17)
+
+    try
+      const format = { |n: int| name + failOnZero(n) }
+      const labels = [2, 0].map(format)
+
+      message = labels.join(",")
+    catch error
+      message = error.message
+    end
+
+    expect(message).toEqual("missing reading")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
 end
 
 test "a callback result type leaves its conditional predicate a bool" do
