@@ -221,7 +221,13 @@ module() {
   core_format=$format
   if [ "$format" = debug ]; then core_format=obj; fi
   runtime="$dir/$library"
-  set --
+  # A verification build and its tests can use different runtime entries.
+  if [ -f "$2.needs" ]; then
+    runtime="$2-$library"
+    set -- "--needs=$2.needs"
+  else
+    set --
+  fi
   if [ "$http" = yes ]; then
     runtime="$runtime-http"
     set -- "$@" --http

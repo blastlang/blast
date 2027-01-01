@@ -90,7 +90,12 @@ generate() {
     library=$(cat "$1.library")
     case "$library" in json) ;; *) printf '%s\n' 'Unexpected compiler library.' >&2; exit 1 ;; esac
   fi
-  "$from" --core "library/$library.blast" "$2" "$3" "$4" > "$2.body"
+  # Older compilers emit no call list and build the full runtime.
+  if [ -f "$1.needs" ]; then
+    "$from" --core "library/$library.blast" "$2" "$3" "$4" "--needs=$1.needs" > "$2.body"
+  else
+    "$from" --core "library/$library.blast" "$2" "$3" "$4" > "$2.body"
+  fi
 }
 
 render() {

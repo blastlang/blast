@@ -8,6 +8,32 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/blast-codegen.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
+./blast test compiler/src/ir/simplify.blast
+./blast build --emit asm examples/hello.blast -o "$work/hello.s" >/dev/null
+for symbol in bl_start bl_print bl_error bl_finish; do
+  grep -Eq "^_?${symbol}:" "$work/hello.s"
+done
+if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together):' "$work/hello.s"; then
+  printf '%s\n' 'Unused math, file or worker code in the greeting.' >&2
+  exit 1
+fi
+./blast build --emit asm examples/async.blast -o "$work/workers.s" >/dev/null
+for symbol in rt_readBytes bl_serve_worker bl_run_together; do
+  grep -Eq "^_?${symbol}:" "$work/workers.s"
+done
+
+# The test program needs a different runtime from the script in this file.
+cat > "$work/two-entries.blast" <<'BLAST'
+import "std:math" { sin }
+
+print("Ready")
+
+test "test-only math" do
+  expect(sin(0f)).toEqual(0f)
+end
+BLAST
+./blast verify "$work/two-entries.blast"
+
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
 for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite fuses 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
   for value in true false; do

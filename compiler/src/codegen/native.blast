@@ -1,4 +1,4 @@
-import "std:io" { fail, write, writeBytes }
+import "std:io" { fail, write, writeBytes, writeText }
 
 import "../ir/program" { Unit }
 import "./arm" { arm64 }
@@ -68,7 +68,23 @@ func generate(unit: Unit, target: Target): Image
   return image
 end
 
-export func emit(unit: Unit, output: Emission, destination: text)
+// Use the unresolved calls after instruction selection. Inlined arithmetic
+// needs its failure handlers but no longer needs the arithmetic routines.
+func runtimeCalls(image: Image): text
+  let entries: text[] = []
+
+  for i of image.defined..<image.symbols.length
+    const item = image.symbols[i]
+
+    if item.size === 0 && (item.name.startsWith?("rt_") || item.name.startsWith?("bl_"))
+      mut entries.push(item.name)
+    end
+  end
+
+  return entries.join("\n")
+end
+
+export func emit(unit: Unit, output: Emission, destination: text, application: bool = false)
   if output.format === "c"
     write(portable(unit))
 
@@ -87,6 +103,10 @@ export func emit(unit: Unit, output: Emission, destination: text)
 
   const target = machine(output)
   const image = generate(unit, target)
+
+  if application && destination !== ""
+    writeText(destination + ".needs", runtimeCalls(image))
+  end
 
   if (output.target === "aarch64-none-elf" || output.target === "x86_64-none-elf") &&
     image.symbols.length !== image.defined

@@ -1,4 +1,5 @@
 import "std:collections" { stack }
+import "std:io" { fail }
 import "std:text" { startsWith }
 
 import "./program" { Data, Instruction, Routine, Unit, emptyUnit, routine }
@@ -397,7 +398,9 @@ end
 
 // Rewrite a reachable function before following its references so dead
 // branches and folded calls keep neither callees nor source sites alive.
-func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): bool[by text]
+func referenced(
+  mut routines: Routine[], data: Data[], mut pool: Fractions, required: text[]?
+): bool[by text]
   const plans = optionalReturns(mut routines, data)
 
   let used: bool[by text] = []
@@ -409,7 +412,7 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
 
     mut functions.setAt("&" + fn.name, i)
 
-    if (
+    if required === nil && (
       fn.bounded ||
       fn.name === "main" ||
       startsWith(fn.name, "bl_") ||
@@ -417,6 +420,20 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
     )
       mut work.push("&" + fn.name)
     end
+  end
+
+  if const entries = required
+    for name of entries
+      if !functions.has?("&" + name)
+        fail("BLAST_RUNTIME Missing runtime entry " + name + ".")
+      end
+
+      mut work.push("&" + name)
+    end
+
+    // Checked operations and frame entry can add a failure path during
+    // instruction selection, after this walk has chosen the runtime.
+    mut work.push("&bl_error")
   end
 
   while const name = mut work.pop()
@@ -490,13 +507,13 @@ func referenced(mut routines: Routine[], data: Data[], mut pool: Fractions): boo
   return used
 end
 
-export func simplify(input: Unit): Unit
+export func simplify(input: Unit, required: text[]? = nil): Unit
   verify(input)
 
   let routines = projectFields(input)
   let pool = fractions(input)
 
-  const used = referenced(mut routines, input.data, mut pool)
+  const used = referenced(mut routines, input.data, mut pool, required)
 
   let out = emptyUnit()
 
@@ -521,6 +538,49 @@ export func simplify(input: Unit): Unit
   verify(out)
 
   return out
+end
+
+test "a program keeps requested runtime calls, callbacks and their constants" do
+  let root = routine("rt_sample", [])
+  let indirect = routine("dispatch", [])
+  let callback = routine("bl_callback", [])
+  let unused = routine("rt_unused", [])
+  let unit = emptyUnit()
+
+  unit.data = [
+    Data(name: "message", kind: "text", text: "active"),
+    Data(name: "messages", kind: "refs", text: "", words: ["&message"]),
+    Data(name: "extra", kind: "text", text: "unused")
+  ]
+
+  root.steps = [
+    Instruction(op: "call", target: "dispatch", args: [], result: "value"),
+    Instruction(op: "return", args: ["value"])
+  ]
+
+  indirect.steps = [Instruction(op: "return", args: ["&bl_callback"])]
+  callback.steps = [Instruction(op: "return", args: ["&messages"])]
+  unused.steps = [Instruction(op: "return", args: ["&extra"])]
+  unit.routines = [root, indirect, callback, unused]
+
+  const part = simplify(unit, ["rt_sample", "rt_sample"])
+
+  expect(part.routines.map { |fn| fn.name }).toEqual(["rt_sample", "dispatch", "bl_callback"])
+  expect(part.data.map { |item| item.name }).toEqual(["message", "messages"])
+  expect(simplify(unit).routines.length).toEqual(4)
+  expect(simplify(unit, []).routines.empty?).toEqual(true)
+end
+
+test "a missing runtime call fails before linking" do
+  let message = ""
+
+  try
+    simplify(emptyUnit(), ["bl_missing"])
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("BLAST_RUNTIME Missing runtime entry bl_missing.")
 end
 
 test "an atomic update or acquire keeps the following read fresh" do
