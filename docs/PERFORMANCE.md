@@ -410,6 +410,20 @@ On the same 2,048 records, the following run used an Apple M4 Max on macOS 27.2.
 
 For a separate memory check, each fresh process decoded an already validated array of 65,536 copies of `{"id":12345,"name":"oak","ok":true}` into records with integer, text and Boolean fields. The three runs per build agreed on every count. Peak managed storage fell from 14,483,699 to 8,980,693 bytes. Both readers retained 6,619,169 bytes for the completed list. These counts exclude the native stack and the allocator's bookkeeping.
 
+### Lists of scalar values
+
+The [array readers](../library/json.blast) can read an integer, Boolean or string directly from a validated document. The [tests](../tests/compiler/decoding.blast) include the two signed integer limits, wrong types, oversized numbers, fractions and exponents. The integer reader accepts only the same whole-number spelling as `JSON.int()`.
+
+Each input below held 4,096 values. The timer covered `decode` through reading the list length. Every result was compared with the original list outside the timer. Both builds ran on an Apple M4 Max with macOS 27.2.1 arm64, default native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The clock resolution was 42 ns. Twelve process pairs alternated which build ran first. Each process ran four warmups and 51 measured samples per operation while other suites ran.
+
+| Input | Prior mean / slowest (µs) | Direct mean / slowest (µs) | Allocations before / after |
+|---|---:|---:|---:|
+| Eight integers repeated, including zero and both signed limits | 330.18 / 1,090.29 | 66.48 / 396.46 | 4,108 / 12 |
+| Alternating true and false | 185.21 / 1,929.46 | 20.09 / 191.58 | 12 / 12 |
+| Eight strings repeated, including empty, escaped and Unicode text | 469.73 / 3,209.38 | 218.74 / 2,134.58 | 8,204 / 4,108 |
+
+Each timing covers 612 samples. Allocation counts are per call and include result growth. Both string readers made 1,024 managed buffer copies per call. Neither of the other inputs required a copy.
+
 ## Managed storage
 
 ### Reading one field from a returned record

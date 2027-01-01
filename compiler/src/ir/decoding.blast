@@ -231,9 +231,13 @@ end
 func arrayBody(mut s: State, at: Token, kind: text)
   const item = element(kind)
 
-  invoke(mut s, "bl_len", ["input"])
+  invoke(mut s, "bl_array_bytes", ["frame", "from", "input", "path"])
 
   const bytes = s.reg
+
+  op(mut s, "sub", [bytes, "1"])
+
+  const endAt = s.reg
 
   stack(mut s, "cursor", 1)
   store(mut s, "cursor", "1")
@@ -243,20 +247,27 @@ func arrayBody(mut s: State, at: Token, kind: text)
   watchSlot(mut s, "output")
   jump(mut s, "loop")
   mark(mut s, "loop")
-  invoke(mut s, "bl_array_next", ["frame", "from", "input", "path", "cursor"])
-
-  const child = s.reg
-
-  branchTo(mut s, child, "entry", "finish")
+  op(mut s, "load", ["cursor"])
+  op(mut s, "ult", [s.reg, endAt])
+  branchTo(mut s, s.reg, "entry", "finish")
   mark(mut s, "entry")
-  take(mut s, "JSON", child)
-
-  const raw = s.result
-
   op(mut s, "load", ["output"])
   invoke(mut s, "bl_len", [s.reg])
-  read(mut s, at, item, child, "path", s.reg)
-  drop(mut s, raw)
+
+  const index = s.reg
+
+  if item === "int" || item === "text" || item === "bool"
+    invoke(mut s, "bl_array_" + item, ["frame", "from", "input", "path", index, "cursor"])
+    take(mut s, item, s.reg)
+  else
+    invoke(mut s, "bl_array_next", ["frame", "from", "input", "path", "cursor"])
+    take(mut s, "JSON", s.reg)
+
+    const raw = s.result
+
+    read(mut s, at, item, raw.code, "path", index)
+    drop(mut s, raw)
+  end
 
   // Each remaining element needs at least one byte. Bound the last
   // growth by the available input even if the list just filled up.

@@ -298,6 +298,41 @@ test "array indices stay out of successful reads and remain precise on failure" 
   expect(issue<int?[by text][]>(`[{},{"a":false}]`)).toEqual("Expected int at $[1][\"a\"].")
 end
 
+test "integer arrays read the full signed range directly from validated JSON" do
+  const values = parseJSON("[0,-0,-1,9223372036854775807,-9223372036854775808]")
+  const input = parseJSON("[" + "-1234567,".repeat(4095) + "12345678]")
+  const before = heapAllocs()
+  const items = input.decode<int[]>()
+  const allocations = heapAllocs() - before
+
+  expect(values.decode<int[]>()).toEqual([0, 0, -1, 9223372036854775807, -9223372036854775808])
+  expect(items.length).toEqual(4096)
+  expect(items.first).toEqual(-1234567)
+  expect(items.last).toEqual(12345678)
+  expect(allocations <= 16).toEqual(true)
+
+  for wrong of ["1.0", "-0.1", "1e2", "1E-4", "2e+1", "null", "{}", "[]", "false", "\"1\"",
+    "9223372036854775808", "-9223372036854775809", "1234567890123456789012"]
+    expect(issue<int[]>("[1,0," + wrong + "]")).toEqual("Expected int at $[2].")
+  end
+end
+
+test "typed scalar lists handle empty arrays and escaped text" do
+  const values = ["", "\"\\", "🚀", "\u0000", ",]"]
+  const input = JSON(values)
+  const output = input.decode<text[]>()
+
+  expect(output).toEqual(values)
+  expect(JSON([true, false, true]).decode<bool[]>()).toEqual([true, false, true])
+  expect(parseJSON<text[]>("[]").empty?).toEqual(true)
+  expect(parseJSON<int[]>("[]").empty?).toEqual(true)
+  expect(parseJSON<bool[]>("[]").empty?).toEqual(true)
+  expect(issue<bool[]>("[false,0]")).toEqual("Expected bool at $[1].")
+  expect(issue<text[]>(`["",{"x":1}]`)).toEqual("Expected text at $[1].")
+  expect(issue<int[]>("0")).toEqual("Expected an array at $.")
+  expect(issue<bool[]>("{}")).toEqual("Expected an array at $.")
+end
+
 test "malformed input fails before applying the schema" do
   const messages = ["[", `{"a":1,"a":2}`].map { |raw| issue<Report>(raw) }
 

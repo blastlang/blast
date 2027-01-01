@@ -493,6 +493,77 @@ export func rt_json_keys(input: text): text[]
   return result
 end
 
+export func bl_array_bytes(input: text, path: text): int
+  if byteAt(input, 0) !== 91
+    throw `Expected an array at ${path}.`
+  end
+
+  return input.byteLength
+end
+
+// The document is already valid and compact. Each reader leaves pos
+// after the comma or closing bracket, just like the general reader.
+export func bl_array_bool(input: text, path: text, index: int, mut pos: int): bool
+  const c = byteAt(input, pos)
+
+  if c === 116
+    pos += 5
+
+    return true
+  end
+
+  if c === 102
+    pos += 6
+
+    return false
+  end
+
+  throw `Expected bool at ${bl_index_path(path, index)}.`
+end
+
+export func bl_array_text(input: text, path: text, index: int, mut pos: int): text
+  if byteAt(input, pos) !== 34
+    throw `Expected text at ${bl_index_path(path, index)}.`
+  end
+
+  const item = jsonString(input, mut pos)
+
+  pos += 1
+
+  return item
+end
+
+// Accumulate a negative value so the minimum signed integer fits.
+// Any fraction, exponent or other JSON kind is a schema error.
+export func bl_array_int(input: text, path: text, index: int, mut pos: int): int
+  const negative = byteAt(input, pos) === 45
+
+  let i = negative ? pos + 1 : pos
+  let value = 0
+
+  while i < input.byteLength
+    const c = byteAt(input, i)
+
+    if c === 44 || c === 93
+      pos = i + 1
+
+      return negative ? value : -value
+    end
+
+    const digit = c - 48
+
+    if digit < 0 || digit > 9 || value < -922337203685477580 ||
+      (value === -922337203685477580 && digit > (negative ? 8 : 7))
+      break
+    end
+
+    value = value * 10 - digit
+    i += 1
+  end
+
+  throw `Expected int at ${bl_index_path(path, index)}.`
+end
+
 // A nil result marks the end. A JSON null returns its four original
 // bytes just like any other child. Only the first call checks the kind.
 export func bl_array_next(input: text, path: text, mut pos: int): text?
