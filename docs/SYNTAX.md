@@ -1803,6 +1803,32 @@ The [file comparison example](../examples/async.blast) runs two reads together. 
 
 A group joins before returning to the caller. When a handler catches several task failures, the first failure in input order wins. Each error carries a zero-based task position. Siblings can finish their work even if one task fails. Nested groups run locally. See the [recovery tests](../tests/compiler/errors.blast).
 
+### Application errors
+
+Give a failure a stable code when callers need to decide how to recover. The message and hint can then change without breaking the caller.
+
+```blast
+func price(item: text): int
+  const menu = ["tea": 3, "coffee": 4]
+
+  return menu.get(item) ?? throw Error(
+    "No " + item,
+    code: "menu.unavailable",
+    hint: "Choose tea or coffee."
+  )
+end
+
+try
+  print(price("juice"))
+catch error when error.code === "menu.unavailable"
+  print(error.hint)
+end
+```
+
+This prints `Choose tea or coffee.`. Creating an `Error` captures the source location, stack and optional task index. You can return it as a value. Throwing or rethrowing it keeps those details.
+
+The message is required. Omitting `code` or passing an empty string uses `BLAST_FAILURE`. The prefix `BLAST_` is reserved. Codes containing an ASCII space or control character raise a failure. Omitting `hint` or passing an empty string uses the same hint as `throw "message"`.
+
 ### Catching selected errors
 
 Add `when` after the error name to handle just the failures you expect. The first matching clause runs. An optional catch without a filter goes last.

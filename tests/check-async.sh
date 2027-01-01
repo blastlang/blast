@@ -139,6 +139,34 @@ for index in 0 1; do
   cmp "$work/expected" "$work/actual"
 done
 
+cat > "$work/declined.blast" <<'BLAST'
+async func reserve(id: int): int
+  if id === 3
+    throw Error("Out of stock", code: "stock.empty", hint: "Choose another.")
+  end
+
+  return id
+end
+
+printJSON(await parallel(2..5, limit: 3) { |i| reserve(i) })
+BLAST
+./blast build "$work/declined.blast" -o "$work/declined"
+for mode in json text; do
+  result=0
+  BLAST_DIAGNOSTICS=$mode "$work/declined" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  if [ "$mode" = json ]; then
+    grep -Fq '"stage":"runtime","code":"stock.empty","message":"Out of stock","hint":"Choose another.","file":"declined.blast","itemIndex":1' "$work/error"
+    grep -Fq '"frames":[{"function":"reserve","file":"declined.blast","line":3,"column":11}' "$work/error"
+  else
+    grep -Fxq 'stock.empty · Out of stock' "$work/error"
+    grep -Fxq 'Choose another.' "$work/error"
+    grep -Fxq '  Parallel item at index 1' "$work/error"
+    grep -Fxq '  In reserve at declined.blast:3:11' "$work/error"
+  fi
+done
+
 # Both readers must open before either can receive a byte. Serial execution
 # would block until the test runner's alarm fires.
 mkfifo "$work/first" "$work/second"

@@ -365,3 +365,96 @@ test "nested handlers restore the outer error through catches and finally" do
   expect(liveObjects() - count).toEqual(0)
   expect(managedBytes() - size).toEqual(0)
 end
+
+func shortage(name: text): Error
+  return Error("No " + name, code: "inventory.empty", hint: "Pick another item.")
+end
+
+func flagged(code: text): text
+  try
+    return Error("Order rejected", code).code
+  catch problem
+    return problem.message
+  end
+end
+
+async func order(row: int): int
+  if row % 3 === 0
+    throw shortage("item " + text(row))
+  end
+
+  return row * 2
+end
+
+test "application errors keep the original call site and support filtered recovery" do
+  const problem = shortage("tea")
+  const again = rethrowSaved(problem)
+
+  expect(again.code).toEqual("inventory.empty")
+  expect(again.hint).toEqual("Pick another item.")
+  expect(again.message).toEqual("No tea")
+  expect(again.file).toEqual("errors.blast")
+  expect(again.line).toEqual(370)
+  expect(again.column).toEqual(10)
+  expect(again.task).toEqual(nil)
+  expect(toJSON(problem)).toEqual(toJSON(again))
+
+  let path: text[] = []
+
+  try
+    throw again
+  catch issue when issue.code === "payment.declined"
+    mut path.push("wrong code")
+  catch issue when issue.code === "inventory.empty"
+    mut path.push(issue.message)
+  finally
+    mut path.push("finished")
+  end
+
+  expect(path).toEqual(["No tea", "finished"])
+end
+
+test "error arguments have text defaults and reserve the runtime namespace" do
+  const fallback = Error("No reply")
+  const hint = Error(hint: "Reconnect", message: "Timed out")
+
+  expect(fallback.code).toEqual("BLAST_FAILURE")
+  expect(fallback.message).toEqual("No reply")
+  expect(fallback.hint).toEqual("Review the failing operation.")
+  expect(hint.message).toEqual("Timed out")
+  expect(hint.code).toEqual("BLAST_FAILURE")
+  expect(hint.hint).toEqual("Reconnect")
+  expect(flagged("order.unknown-item")).toEqual("order.unknown-item")
+  expect(flagged("BLAST_ASSERT")).toEqual("Codes beginning with BLAST_ are reserved for the runtime.")
+
+  for invalid of ["bad code", "bad\ncode", "\u0000", "bad\tcode", "bad\u007f"]
+    expect(flagged(invalid)).toEqual("Use an error code without spaces or control characters.")
+  end
+end
+
+test "settled and rethrown application errors retain worker indexes and release their traces" do
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for pass of 0..<4
+    const results = await parallel.settled(0..<129, limit: 3) { |i| order(i) }
+
+    for result, i of results
+      if i % 3 === 0
+        const failure = result.error() ?? throw "Missing error"
+        const original = rethrowSaved(failure)
+
+        expect(original.task).toEqual(i)
+        expect(original.code).toEqual("inventory.empty")
+        expect(original.message).toEqual("No item " + text(i))
+        expect(original.line).toEqual(370)
+        expect(original.hint).toEqual("Pick another item.")
+      else
+        expect(result.value()).toEqual(i * 2)
+      end
+    end
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end

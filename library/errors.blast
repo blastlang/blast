@@ -1,6 +1,6 @@
 import "std:internal" { readWord, frameName, siteFile }
 import "std:math" { min }
-import "std:text" { byteLength, sliceBytes }
+import "std:text" { byteAt, byteLength, sliceBytes, startsWith }
 
 type Issue
   code: text
@@ -60,6 +60,36 @@ export func bl_capture_error(
     task,
     frames
   )
+end
+
+// Keep runtime codes distinct from caller-selected application codes.
+// A code is a single token in plain diagnostics and a string in JSON.
+export func bl_application_error(
+  frame: int, site: int, message: text, code: text, hint: text, index: int
+): CapturedError
+  if startsWith(code, "BLAST_")
+    throw "Codes beginning with BLAST_ are reserved for the runtime."
+  end
+
+  for i of 0..<byteLength(code)
+    const byte = byteAt(code, i)
+
+    if byte <= 32 || byte === 127
+      throw "Use an error code without spaces or control characters."
+    end
+  end
+
+  let captured = bl_capture_error(frame, site, 9, message, index)
+
+  if !code.empty?
+    captured.code = code
+  end
+
+  if !hint.empty?
+    captured.hint = hint
+  end
+
+  return captured
 end
 
 // A recovered error never needs to format its stack. Keep the original

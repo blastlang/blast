@@ -1,7 +1,7 @@
 import "../check/references" { variable }
 import "../check/symbols" { indexOf }
 import "../syntax/diagnostics" { Token, complain, misspelled }
-import "./builder" { State, Value, value }
+import "./builder" { State, Value, stringConstant, value }
 import "./records" { defaultValue }
 
 export func parameterIndex(mut s: State, fn: Token, label: Token, index: int, native: text[]?): int
@@ -42,7 +42,8 @@ export func reserveInput(mut values: Value[], i: int, at: Token, name: text)
 end
 
 export func completeInputs(
-  mut s: State, t: Token, index: int, mut values: Value[], inferTypes: bool, native: text[]?
+  mut s: State, t: Token, index: int, mut values: Value[], inferTypes: bool,
+  native: text[]?, textDefaults: text[]? = nil
 )
   if index < 0 && native.nil?
     complain(t, "Wrong number of arguments to " + t.raw + ".")
@@ -53,6 +54,24 @@ export func completeInputs(
   for i in names
     if i < values.length && values[i].kind !== ""
       continue
+    end
+
+    if index < 0 && textDefaults !== nil
+      const offset = i - (names.length - textDefaults.length)
+
+      if offset >= 0
+        stringConstant(mut s, textDefaults[offset])
+
+        const initial = value("text", s.reg)
+
+        if values.length === i
+          mut values.push(initial)
+        else
+          values[i] = initial
+        end
+
+        continue
+      end
     end
 
     if index < 0 || i >= s.decls[index].defaults.length || s.decls[index].defaults[i].nil?

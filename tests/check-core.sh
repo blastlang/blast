@@ -76,6 +76,13 @@ for record in CapturedError TraceFrame; do
   grep -Fq '"stage":"types","diagnostics":[{"code":"BLAST_PROVIDER"' "$work/error"
   grep -Fq "$reason" "$work/error"
 done
+sed 's/message: text, code: text, hint: text/code: text, message: text, hint: text/' \
+  library/errors.blast > "$work/faults/library/errors.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/errors.blast > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'Keep the application error arguments in their declared order.' "$work/error"
 cp library/errors.blast "$work/faults/library/"
 
 # Change only the private sorting module. Each variant must compile, run

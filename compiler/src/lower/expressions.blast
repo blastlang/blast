@@ -527,7 +527,8 @@ func callInputs(
   hints: text[],
   mut solved: text[],
   native: text[]? = nil,
-  result: text = "void"
+  result: text = "void",
+  textDefaults: text[]? = nil
 ): int[]?
   if requested(s.src)
     if index >= 0 && types.length >= 2 &&
@@ -541,7 +542,8 @@ func callInputs(
       throw toJSON({call: callSignature(boundMethod(s.decls[index], receiver.kind))})
     end
 
-    const call = index >= 0 ? callSignature(s.decls[index]) : provided(t.raw, types, native, result)
+    const call = index >= 0 ? callSignature(s.decls[index]) :
+      provided(t.raw, types, native, result, textDefaults)
 
     throw toJSON({call})
   end
@@ -574,7 +576,7 @@ func callInputs(
         complain(t, "BLAST_PREDICATE Supply arguments to " + t.raw + " in parentheses.")
       end
 
-      completeInputs(mut s, t, index, mut values, params !== nil, native)
+      completeInputs(mut s, t, index, mut values, params !== nil, native, textDefaults)
     end
 
     return sites
@@ -765,7 +767,7 @@ func callInputs(
   end
 
   if placed || values.length !== types.length
-    completeInputs(mut s, t, index, mut values, params !== nil, native)
+    completeInputs(mut s, t, index, mut values, params !== nil, native, textDefaults)
   end
 
   if !trailing
@@ -1673,6 +1675,33 @@ func parseInteger(mut s: State, at: Token)
   readInteger(mut s, at, values[0], strict: false)
 end
 
+// Capture the user's creation site and task before entering the runtime.
+// Unlike a rethrow, constructing a value leaves normal control flow intact.
+func applicationError(mut s: State, at: Token)
+  let values: Value[] = []
+  let solved: text[] = []
+
+  callInputs(
+    mut s, at, -1, ["text", "text", "text"], [false, false, false],
+    value("", ""), mut values, nil, [], mut solved,
+    ["message", "code", "hint"], "Error", ["", ""]
+  )
+
+  site(mut s, at)
+  invoke(mut s, "bl_worker_index", [])
+
+  invoke(mut s, "bl_application_error", [
+    "frame", s.location, "frame", s.location,
+    values[0].code, values[1].code, values[2].code, s.reg
+  ])
+
+  take(mut s, "Error", s.reg)
+
+  for input of values
+    drop(mut s, input)
+  end
+end
+
 func call(mut s: State, t: Token, hint: text)
   if t.raw === "int" && peek(s.src.cursor) === "."
     parseInteger(mut s, t)
@@ -1688,6 +1717,12 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   let name = t.raw
+
+  if name === "Error"
+    applicationError(mut s, t)
+
+    return
+  end
 
   if name === "printJSON" || name === "toJSON" || name === "JSON"
     if requested(s.src)
@@ -5118,7 +5153,7 @@ export func raise(mut s: State, at: Token)
   const message = s.result
 
   if message.kind !== "text" && message.kind !== "Error"
-    complain(at, "BLAST_THROW Throw a text message or a caught Error.")
+    complain(at, "BLAST_THROW Throw a text message or an Error.")
   end
 
   site(mut s, at)
