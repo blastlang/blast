@@ -1,0 +1,42 @@
+import "std:bits" { floatBits }
+import "std:math" { parseFloat }
+import "std:perf" { liveObjects, managedBytes }
+
+func parser(): (text) => float?
+  return float.parse
+end
+
+test "floating point parsing keeps zero and skips invalid readings" do
+  const samples = ["+0", "offline", "-1.25", "1e2", " 1", "2_0", "+3.125e-1"]
+  const read = float.parse
+  const expected = [0f, -1.25f, 100f, 0.3125f]
+
+  expect(samples.filterMap(float.parse)).toEqual(expected)
+  expect(samples.filterMap(read)).toEqual(expected)
+  expect(samples.filterMap(parser())).toEqual(expected)
+  expect(samples.map(float.parse)).toEqual(samples.map { |item| parseFloat(item) })
+  expect(float.parse("bad") ?? 2f).toEqual(2f)
+  expect(float.parse("1".repeat(8))).toEqual(11111111f)
+end
+
+test "optional floating point parsing uses the same finite limits as conversion" do
+  expect(floatBits(float.parse("4.9406564584124654e-324") ?? 0f)).toEqual(1)
+  expect(floatBits(float.parse("1.7976931348623157e308") ?? 0f)).toEqual(0x7fefffffffffffff)
+
+  for invalid of ["", "-", ".", "0x1", "NaN", "Infinity", "1e", "1e309", "-1e-324", "1\u0000"]
+    expect(float.parse(invalid)).toEqual(nil)
+  end
+end
+
+test "optional parses release temporary inputs and results" do
+  const objects = liveObjects()
+  const held = managedBytes()
+
+  256.times do |i|
+    expect(float.parse(text(i))).toEqual(float(i))
+    expect(float.parse(text(i) + "x")).toEqual(nil)
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(held)
+end

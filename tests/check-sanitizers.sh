@@ -112,6 +112,7 @@ for sanitizer in address thread; do
     tests/compiler/wide-numbers.blast tests/compiler/float-errors.blast tests/compiler/float-products.blast \
     tests/compiler/roots.blast tests/compiler/frames.blast tests/compiler/buffer-views.blast \
     tests/compiler/slots.blast tests/compiler/temporary-numbers.blast tests/compiler/parse-integer.blast \
+    tests/compiler/parsing.blast \
     tests/compiler/grouping.blast tests/compiler/optional-paths.blast \
     tests/compiler/unit-defaults.blast tests/compiler/terminal.blast tests/compiler/projections.blast \
     tests/compiler/methods.blast tests/compiler/assignments.blast tests/compiler/first-input.blast \

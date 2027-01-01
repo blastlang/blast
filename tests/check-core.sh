@@ -318,6 +318,7 @@ BLAST_DIAGNOSTICS=editor "$work/layouts"
 ./blast test tests/compiler/url.blast
 ./blast test tests/compiler/ranges.blast
 ./blast test tests/compiler/floats.blast
+./blast test tests/compiler/parsing.blast
 ./blast test --mutate --json tests/compiler/questions.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"aligned?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

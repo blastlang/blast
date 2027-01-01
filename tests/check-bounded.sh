@@ -114,6 +114,7 @@ reject 'export func f(a:bool):int if (a) return 3; end end' BLAST_RETURN
 reject 'export func f(a:int):int return f(a); end'
 reject 'export func f(a:int):int return int("4"); end'
 reject 'export func f(a:int):int return int.parse("4") ?? a; end'
+reject 'export func f(a:int):int return float.parse("4").present? ? 1 : a; end'
 reject 'export func f(a:int):int return a / 2; end'
 reject 'export func f(a:int):bool return a.ms.negative?; end'
 reject 'export func f(a:int):bool return a.any?; end'

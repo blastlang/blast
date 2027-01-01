@@ -1775,13 +1775,36 @@ func readInteger(mut s: State, at: Token, input: Value, strict: bool)
   end
 end
 
-func parseInteger(mut s: State, at: Token)
+func parsedNumber(mut s: State, at: Token, input: Value)
+  if at.raw === "int"
+    readInteger(mut s, at, input, strict: false)
+
+    return
+  end
+
+  site(mut s, at)
+  invoke(mut s, "rt_parseFloat", ["frame", s.location, input.code])
+  take(mut s, "float?", s.reg)
+  drop(mut s, input)
+end
+
+func parseNumber(mut s: State, at: Token)
+  const kind = at.raw
+  const result = kind + "?"
+  const method = kind + ".parse"
+
   if s.options.bounded
-    complain(at, "BLAST_BOUNDED Integer parsing needs the hosted runtime.")
+    const label = kind === "int" ? "Integer" : "Float"
+
+    complain(at, "BLAST_BOUNDED " + label + " parsing needs the hosted runtime.")
   end
 
   if token(s.src.cursor).offset + 1 === s.src.memberOffset
-    throw toJSON({members: [Member(name: "parse", detail: "int.parse(text): int?", method: true)]})
+    throw toJSON({members: [Member(
+      name: "parse",
+      detail: method + "(text): " + result,
+      method: true
+    )]})
   end
 
   need(mut s.src.cursor, ".")
@@ -1789,13 +1812,13 @@ func parseInteger(mut s: State, at: Token)
   const member = token(s.src.cursor)
 
   if member.raw !== "parse"
-    misspelled(member, "BLAST_NAME", "Unknown int method " + member.raw + ".", ["parse"])
+    misspelled(member, "BLAST_NAME", "Unknown " + kind + " method " + member.raw + ".", ["parse"])
   end
 
   advance(mut s.src.cursor)
 
   if peek(s.src.cursor) !== "("
-    const name = s.prefix + "parseInt" + text(s.serial)
+    const name = s.prefix + "parse_" + kind + text(s.serial)
 
     s.serial += 1
 
@@ -1803,8 +1826,8 @@ func parseInteger(mut s: State, at: Token)
 
     beginClosure(s, mut body, at, name)
     instruction(mut body, "load", ["inputs"])
-    readInteger(mut body, at, value("text", body.reg), strict: false)
-    endClosure(mut s, mut body, signature(["text"], "int?"))
+    parsedNumber(mut body, at, value("text", body.reg))
+    endClosure(mut s, mut body, signature(["text"], result))
 
     return
   end
@@ -1813,11 +1836,11 @@ func parseInteger(mut s: State, at: Token)
   let solved: text[] = []
 
   callInputs(
-    mut s, at.with(raw: "int.parse"), -1, ["text"], [false],
-    value("", ""), mut values, nil, [], mut solved, result: "int?"
+    mut s, at.with(raw: method), -1, ["text"], [false],
+    value("", ""), mut values, nil, [], mut solved, result: result
   )
 
-  readInteger(mut s, at, values[0], strict: false)
+  parsedNumber(mut s, at, values[0])
 end
 
 // Capture the user's creation site and task before entering the runtime.
@@ -1848,8 +1871,8 @@ func applicationError(mut s: State, at: Token)
 end
 
 func call(mut s: State, t: Token, hint: text)
-  if t.raw === "int" && peek(s.src.cursor) === "."
-    parseInteger(mut s, t)
+  if (t.raw === "int" || t.raw === "float") && peek(s.src.cursor) === "."
+    parseNumber(mut s, t)
 
     return
   end
@@ -3015,7 +3038,7 @@ func namedCall(s: State, t: Token): bool
   const next = peek(s.src.cursor)
 
   if next === "."
-    return (t.raw === "int" && local(s, t.raw) < 0) ||
+    return ((t.raw === "int" || t.raw === "float") && local(s, t.raw) < 0) ||
       (t.raw === "console" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log")
   end
 

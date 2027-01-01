@@ -559,6 +559,17 @@ print(int("-0042"))
 
 This prints `8080` and `-42`. See the [integer conversion tests](../tests/compiler/parse-integer.blast).
 
+Use `float.parse` for measurements that may contain a decimal point or exponent. Like `int.parse`, it works as a function, so `filterMap` can skip unreadable samples. A valid zero stays in the list.
+
+```blast
+const readings = ["12.5", "offline", "0", "5e-1"]
+const temperatures = readings.filterMap(float.parse)
+
+printJSON(temperatures)
+```
+
+This prints `[12.5,0,0.5]`. When every value must be valid, `float(input)` raises `BLAST_FLOAT` on the first [invalid number](../tests/compiler/parsing.blast).
+
 ### Numeric predicates
 
 `zero?`, `negative?` and `positive?` work on integers, decimals, floats and quantities. You can ask about a duration without spelling out a unit for zero.
