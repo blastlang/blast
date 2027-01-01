@@ -10,6 +10,7 @@ import "../check/presence" { Presence, Subject }
 import "../check/references" { Reference, variable }
 import "../check/symbols" { Decl, DeclarationIndex, enumIndex, findDecl, managed, tagged }
 import "../project/modules" { Source, qualify }
+import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./program" { Data, Instruction, Routine, Slot, Unit, emptyUnit, routine }
 
@@ -618,6 +619,20 @@ export func requiredReaders(unit: Unit): int
   return readers
 end
 
+// Numeric operators and printing can only select read-only functions
+// with the argument and result types expected by this compiler.
+export func largeTarget(s: State, at: Token, key: text, types: text[], result: text): int
+  const index = s.lookup(key)
+
+  if index < 0 || s.decls[index].role !== "func" || s.decls[index].asynchronous ||
+    s.decls[index].types !== types || s.decls[index].result !== result ||
+    s.decls[index].modes.length !== types.length || s.decls[index].modes.contains?(true)
+    complain(at, "BLAST_PROVIDER The big integer library does not match this compiler.")
+  end
+
+  return index
+end
+
 export func display(mut s: State, t: Token, x: Value)
   const enumeration = s.enumeration(x.kind)
 
@@ -649,6 +664,12 @@ export func display(mut s: State, t: Token, x: Value)
     drop(mut s, x)
   else if x.kind === "int"
     invoke(mut s, "bl_int_text", [x.code])
+  else if x.kind === largeInteger
+    const method = largeTarget(s, t, largeInteger + ".toText", [largeInteger], "text")
+
+    site(mut s, t)
+    invoke(mut s, target(s, method), ["frame", s.location, x.code])
+    drop(mut s, x)
   else if x.kind === "float"
     site(mut s, t)
     invoke(mut s, "bl_show_float", ["frame", s.location, x.code])

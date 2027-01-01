@@ -163,11 +163,88 @@ test "a leading quotient estimate can require two corrections" do
   end
 end
 
+test "operators keep the wider type and respect precedence" do
+  const a = number("9223372036854775808")
+  const b = bigInt(-5)
+
+  expect(text(a * 3 - 5)).toEqual("27670116110564327419")
+  expect(text(3 * a + b)).toEqual("27670116110564327419")
+  expect(text(2 - a)).toEqual("-9223372036854775806")
+  expect(text(a % 10)).toEqual("8")
+  expect(text(-a % 10)).toEqual("-8")
+  expect(text(23 % b)).toEqual("3")
+
+  expect(`${+a} multiplied by ${b} is ${a * b}`).toEqual(
+    "9223372036854775808 multiplied by -5 is -46116860184273879040"
+  )
+
+  expect(a > 9223372036854775807).toEqual(true)
+  expect(-9223372036854775808 === -a).toEqual(true)
+  expect(b !== -5).toEqual(false)
+  expect(a < b).toEqual(false)
+  expect(-a <= b).toEqual(true)
+  expect(12 >= a).toEqual(false)
+  expect { a % 0 }.toThrow(code: "bigint.zero")
+  expect { 42 % bigInt(0) }.toThrow(code: "bigint.zero")
+end
+
+type Counter
+  total: BigInt
+end
+
+test "compound operations preserve value copies and leave a failed assignment intact" do
+  let n = bigInt(2)
+
+  n += n
+  n *= n
+  n -= 1
+
+  const original = Counter(total: n)
+
+  let copy = original
+
+  copy.total *= 3
+  copy.total += n
+
+  let values = [n, copy.total]
+
+  values[1] %= 7
+
+  expect(values[1].toInt()).toEqual(4)
+  expect(copy.total.toInt()).toEqual(60)
+  expect(original.total.toInt()).toEqual(15)
+  expect(n.toInt()).toEqual(15)
+
+  let failure = ""
+
+  try
+    n %= 0
+  catch error
+    failure = error.code
+  end
+
+  expect(failure).toEqual("bigint.zero")
+  expect(n.toInt()).toEqual(15)
+end
+
+test "a failed operation releases both temporary operands" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  256.times do |i|
+    expect { (bigInt(i) + 1) % (bigInt(i) - i) }.toThrow(code: "bigint.zero")
+    expect(text(bigInt(i) * 2 - i)).toEqual(text(i))
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
 func factorial(n: int): BigInt
   let total = bigInt(1)
 
   for value of 2..n
-    total = total.multiply(bigInt(value))
+    total *= value
   end
 
   return total
@@ -177,7 +254,7 @@ test "independent jobs share inputs and produce exact counts" do
   const jobs = [5, 21, 30, 50]
 
   const counts = await parallel(jobs) do |n|
-    return factorial(n).toText()
+    return text(factorial(n))
   end
 
   expect(counts).toEqual([

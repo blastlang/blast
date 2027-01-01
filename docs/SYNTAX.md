@@ -581,6 +581,8 @@ print(price + price * rate)
 
 This prints `12.915`. Both readers accept an optional sign, digits, an optional fraction and an optional signed exponent. Include digits on both sides of a decimal point. Spaces, separators and currency symbols are invalid. A value that needs rounding returns `nil` from `decimal.parse` and raises `BLAST_INPUT` from `decimal`.
 
+For exact counts larger than a signed 64-bit integer, start with [`bigInt(1)`](../library/README.md#large-integers). Arithmetic with an `int` keeps the wider type. Use `divide` for the whole quotient and remainder together.
+
 ### Reading a switch
 
 Use `bool.parse` for a setting that may be absent or misspelled. Only `"true"` and `"false"` are valid. The fallback applies to `nil`, so a deliberate `false` always wins.

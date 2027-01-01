@@ -116,6 +116,16 @@ cp blast "$work/faults"
 cp bootstrap/*.sh "$work/faults/bootstrap"
 cp -R library "$work/faults"
 
+# The operator must refuse a method that can write to its receiver.
+sed 's/^  func remainder(divisor: BigInt)/  mut func remainder(divisor: BigInt)/' library/bigint.blast > "$work/faults/library/bigint.blast"
+printf '%s\n' 'import "std:bigint" { bigInt }' 'print(bigInt(2) % 3)' > "$work/operator.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/operator.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'The big integer library does not match this compiler.' "$work/error"
+cp library/bigint.blast "$work/faults/library/"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do

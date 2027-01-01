@@ -388,10 +388,10 @@ import "std:bigint" { bigInt, parseBigInt }
 let ways = bigInt(1)
 
 for n of 2..21
-  ways = ways.multiply(bigInt(n))
+  ways *= n
 end
 
-print(ways.toText())
+print(ways)
 print(ways.toInt() === nil)
 print(ways === parseBigInt("51090942171709440000"))
 ```
@@ -399,7 +399,8 @@ print(ways === parseBigInt("51090942171709440000"))
 This prints `51090942171709440000` followed by `true` twice. `int` arithmetic keeps its checked 64-bit limits. Convert operands before an operation that may exceed them.
 
 - `parseBigInt(input)` reads the same optional minus and ASCII digits as `int.parse`. It returns `nil` for invalid input. Leading zeros and a minus on zero disappear. Use `toText()` for a canonical decimal string, including when exchanging values through JSON. `toInt()` returns `nil` outside the signed range.
-- `a.add(b)`, `a.subtract(b)` and `a.multiply(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ.
+- Use `+`, `-`, `*`, `%` and comparisons with another `BigInt` or an `int`. Either side can be the big integer. Mixed arithmetic yields a `BigInt`, so `ways *= n` keeps every digit. Both operands run in source order. A calculation on two ordinary integers still has to fit before it can be combined with a big integer.
+- `a.add(b)`, `a.subtract(b)`, `a.multiply(b)` and `a.remainder(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ. `print`, `text` and interpolation display the full decimal value.
 - Use `negated()` and `abs()` to change the sign. The predicates `zero?`, `negative?`, `positive?`, `even?` and `odd?` have the same meaning as for `int`.
 
 `divide` computes both parts of a whole-number division. The quotient rounds toward zero. A nonzero remainder has the sign of the dividend. A zero divisor raises `bigint.zero`.
