@@ -531,3 +531,82 @@ test "a saved sequence method checks each argument on every call" do
   expect { pairs(1, 0) }.toThrow(code: "BLAST_RANGE")
   expect { pairs(2, -1) }.toThrow(code: "BLAST_RANGE")
 end
+
+func remember<T>(input: T): () => T
+  return { || input }
+end
+
+func delayed(input: int): () => () => int
+  return { || { || input } }
+end
+
+func offsetSum(values: int[], amount: int): int
+  const shift = { |n: int| n + amount }
+
+  return values.sum(shift)
+end
+
+func weightedSum(values: int[], weights: int[]): int
+  const weight = { |n: int, i: int| n * weights[i] }
+
+  return values.sum(weight)
+end
+
+test "one captured value fits inside a distinct escaping function" do
+  const low = -9223372036854775808
+  const label = "saved " + text(low)
+  const start = heapAllocs()
+  const saved = remember(label)
+  const first = remember(low)
+  const next = remember(low)
+  const allocations = heapAllocs() - start
+
+  expect(saved()).toEqual("saved -9223372036854775808")
+  expect(first()).toEqual(-9223372036854775808)
+  expect(next()).toEqual(-9223372036854775808)
+  expect(first === next).toEqual(false)
+  expect(allocations).toEqual(3)
+end
+
+test "single captures retain their type through nesting and optional values" do
+  const missing: int? = nil
+  const zero: int? = 0
+  const again = delayed(9223372036854775807)
+
+  expect(again()()).toEqual(9223372036854775807)
+  expect(remember(-2.75f)()).toEqual(-2.75f)
+  expect(remember(false)()).toEqual(false)
+  expect(remember(true)()).toEqual(true)
+  expect(remember(missing)()).toEqual(nil)
+  expect(remember(zero)()).toEqual(0)
+
+  const scale = times(-3)
+  const results = await parallel.settled([1, 0, -4]) { |n| scale(n) }
+
+  expect(results[0].value()).toEqual(-3)
+  expect(results[1].value()).toEqual(0)
+  expect(results[2].value()).toEqual(12)
+end
+
+test "local callbacks borrow the captured word and clean up on failure" do
+  const values = [3, 7, 1]
+  const weights = [5, -2, 7]
+  const initial = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const shifted = offsetSum(values, -2)
+  const weighted = weightedSum(values, weights)
+  const allocations = heapAllocs() - before
+
+  expect(shifted).toEqual(5)
+  expect(weighted).toEqual(8)
+  expect(allocations).toEqual(0)
+
+  for i of 0..<8
+    expect { offsetSum([0, 1], 9223372036854775807) }.toThrow(code: "BLAST_OVERFLOW")
+    expect { weightedSum(values, [1, 9223372036854775807]) }.toThrow(code: "BLAST_OVERFLOW")
+  end
+
+  expect(liveObjects()).toEqual(initial)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -136,13 +136,49 @@ export func beginClosure(outer: State, mut body: State, at: Token, name: text)
   end
 end
 
+type Capture
+  word: text
+  owned: bool = true
+end
+
+// A function handle has room for one word alongside its entry point.
+// Give the callback a local address so nested blocks can still borrow it.
+func singleCapture(mut outer: State, mut body: State, name: text, index: int): Capture
+  const item = outer.locals[index]
+  const owned = managed(item.kind)
+
+  op(mut outer, "load", [item.slot])
+
+  if owned
+    effect(mut outer, "bl_keep", [outer.reg])
+  end
+
+  const binding = Instruction(op: "store", args: [name, "environment"])
+
+  stack(mut body, name, 1)
+
+  body.body.steps = [body.body.steps[0], binding, ...body.body.steps[1..]]
+
+  return Capture(word: outer.reg, owned)
+end
+
 // Discover captures from actual reads, including reads needed by a nested
 // closure. A field or label with the same spelling never retains a local.
-func capture(mut outer: State, mut body: State): text
+func capture(mut outer: State, mut body: State): Capture
   const used = usedInputs(body.body.steps, "closed")
 
   if used.empty?
-    return "0"
+    return Capture(word: "0")
+  end
+
+  if used.length === 1
+    for i in outer.locals
+      const name = "closed" + text(i)
+
+      if used.has?(name)
+        return singleCapture(mut outer, mut body, name, i)
+      end
+    end
   end
 
   const plan = body.prefix + "layout"
@@ -190,7 +226,7 @@ func capture(mut outer: State, mut body: State): text
 
   body.body.steps = steps
 
-  return environment
+  return Capture(word: environment)
 end
 
 export func endClosure(mut s: State, mut body: State, kind: text)
@@ -204,7 +240,10 @@ export func endClosure(mut s: State, mut body: State, kind: text)
 
   finish(mut body)
   joinWorker(mut s, body)
-  invoke(mut s, "bl_function", ["&" + name, environment])
+
+  const handle = environment.owned ? "bl_function" : "bl_word_function"
+
+  invoke(mut s, handle, ["&" + name, environment.word])
   take(mut s, kind, s.reg)
 end
 
