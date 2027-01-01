@@ -192,6 +192,30 @@ test "singleton axes broadcast independently across both arguments" do
   expect(matmul(right.transpose(), right).values()).toEqual([61, 113, 181])
 end
 
+test "matrix runs can repeat beside noncontiguous batch axes on either side" do
+  const left = tensor([2, 1, 2, 1, 2], [1, 2, 3, 4, 5, 6, 7, 8])
+  const right = tensor([1, 3, 1, 2, 1], [1, 0, 0, 1, 2, -1])
+  const expected = [1, 3, 2, 4, 0, 2, 5, 7, 6, 8, 4, 6]
+  const product = matmul(left, right, maxElements: 12)
+
+  expect(product.shape()).toEqual([2, 3, 2, 1, 1])
+  expect(product.values()).toEqual(expected)
+  expect(matmul(right.transpose(), left.transpose())).toEqual(product)
+  expect(failure { || matmul(left, right, maxElements: 11).size() }).toEqual("BLAST_FAILURE")
+end
+
+test "the order of checked products stays the same in single and repeated matrices" do
+  const row = tensor([1, 3], [1e16f, 1f, -1e16f])
+  const ones = tensor([3, 1], [1f, 1f, 1f])
+  const repeated = tensor([2, 3, 1], [1f, 1f, 1f, 1f, 1f, 1f])
+  const large = tensor([1, 3], [1e308f, 1e308f, -1e308f])
+
+  expect(matmul(row, ones).values()).toEqual([0f])
+  expect(matmul(row, repeated).values()).toEqual([0f, 0f])
+  expect(failure { || matmul(large, ones).size() }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || matmul(large, repeated).size() }).toEqual("BLAST_OVERFLOW")
+end
+
 test "invalid dimensions and output budgets fail before numeric work" do
   const a = tensor([2, 1], [1e308f, 1f])
   const b = tensor([1, 2], [2f, 1f])

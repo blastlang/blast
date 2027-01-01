@@ -85,6 +85,8 @@ For more axes, line up the leading dimensions from the right. Corresponding dime
 
 Pass `maxElements` to reject an oversized result before multiplication. It counts output elements. The [network budget](#choose-a-budget) below counts bytes.
 
+Run `./blast bench matrices` to compare [five matrix workloads](PERFORMANCE.md#matrix-products) with the same number of outputs.
+
 `values()` and `shape()` give snapshots. `reshape(shape)` preserves storage order. `transpose()` swaps the last two axes of each matrix and leaves a vector or scalar alone. `points.map { |value| float(value) }` converts the elements and keeps the shape. These operations also work with [nonnumeric values](../tests/compiler/tensor.blast).
 
 ## Turn scores into probabilities

@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1 BLAST_DIAGNOSTICS=text
 
+./blast test bench/matrices.blast
 ./blast test tests/compiler/tensor.blast
 ./blast test tests/compiler/tensor-arithmetic.blast
 ./blast test tests/compiler/tensor-reductions.blast

@@ -156,6 +156,24 @@ The table compares the previous compiler and the [selection pass](../compiler/sr
 
 These results cover a choice between two constants. If either arm requires a calculation, read, write or call, the compiler preserves its control flow. Check the [generated instruction tests](../tests/check-codegen.sh) alongside timings.
 
+## Matrix products
+
+Run `./blast bench matrices --json | ./blast tests/oracles/matrices.blast`. Each [workload](../bench/matrices.blast) calls [matrix multiplication](TENSORS.md#multiply-vectors-and-matrices), adds up the 16,384 outputs and converts the exact integer sum back to `int`. The left input at flat index `i` is `float(i % 17 - 8)`. The right input uses `float(i % 11 - 5)`. Input construction, answer checks and reporting are outside the timer.
+
+An ordinary product can go straight to a row and a column. In a batch, Blast identifies contiguous runs of repeated matrices once per input. The last case needs a separate coordinate lookup for the left input because two varying axes surround a repeated one.
+
+The same benchmark ran before and after this change on an Apple M4 Max, macOS 27.2.1 Arm64. Both used the same compiler, default native build flags and the system linker with `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Across 12 process pairs, each build ran first six times. Four warmups and 51 timed observations per workload per process gave 612 timed observations per cell. Times are **mean / slowest in microseconds**.
+
+| Input | Left shape | Right shape | Sum | Before | After |
+|---|---|---|---:|---:|---:|
+| Short | `[4096,3]` | `[3,4]` | 14 | 217.03 / 238.83 | 151.92 / 186.00 |
+| Wide | `[4096,64]` | `[64,4]` | −164 | 1,174.46 / 1,317.63 | 1,096.46 / 1,384.96 |
+| Paired | `[4096,1,3]` | `[4096,3,4]` | 26 | 221.12 / 274.79 | 196.42 / 254.83 |
+| Crossed | `[64,1,1,3]` | `[1,64,3,4]` | 214 | 323.73 / 400.13 | 195.79 / 222.75 |
+| Gaps | `[16,1,16,1,3]` | `[1,16,1,3,4]` | 111 | 367.88 / 641.17 | 319.97 / 356.00 |
+
+The wide product had a slower maximum despite its lower mean. Both builds used three managed allocations per product, copied no buffers and retained no managed bytes. The [report checker](../tests/oracles/matrices.blast) verifies these counts and recomputes the timing summaries from the observations.
+
 ## Packed pixels
 
 ```sh

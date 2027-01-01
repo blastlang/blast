@@ -1,0 +1,53 @@
+import "std:io" { fail }
+import "std:math" { quotient }
+import "std:tensor" { Tensor, matmul, tensor }
+
+import "./series" { Series, reportSeries, sample }
+
+func matrix(shape: int[], period: int): Tensor<float>
+  const size = shape.reduce(1) { |n, width| n * width }
+  const center = quotient(period, 2)
+  const data = (0..<size).map { |i| float(i % period) - float(center) }
+
+  return tensor(shape, data)
+end
+
+func product(a: Tensor<float>, b: Tensor<float>): int
+  return int(matmul(a, b).values().sum)
+end
+
+func measure(name: text, left: int[], right: int[], expected: int): Series
+  const a = matrix(left, 17)
+  const b = matrix(right, 11)
+  const run = { || product(a, b) }
+
+  let series = Series(name)
+
+  55.times do
+    sample(mut series, run, expected)
+  end
+
+  return series
+end
+
+test "the first outputs use a row on the left and columns on the right" do
+  const a = matrix([1, 2], 17)
+  const b = matrix([2, 2], 11)
+
+  expect(a.values()).toEqual([-8f, -7f])
+  expect(b.values()).toEqual([-5f, -4f, -3f, -2f])
+  expect(matmul(a, b).values()).toEqual([61f, 46f])
+  expect(product(a, b)).toEqual(107)
+end
+
+if args.length !== 3
+  fail("Use blast bench matrices or blast bench matrices --json.")
+end
+
+reportSeries(args, 4096, [
+  measure("short", [4096, 3], [3, 4], 14),
+  measure("wide", [4096, 64], [64, 4], -164),
+  measure("paired", [4096, 1, 3], [4096, 3, 4], 26),
+  measure("crossed", [64, 1, 1, 3], [1, 64, 3, 4], 214),
+  measure("gaps", [16, 1, 16, 1, 3], [1, 16, 1, 3, 4], 111)
+])

@@ -388,6 +388,16 @@ export func dot<T: Number>(left: T[], right: T[]): T
   return left.sum { |value, i| value * right[i] }
 end
 
+func cellProduct<T: Number>(x: T[], y: T[], first: int, second: int, width: int, columns: int): T
+  let sum = x[first] * y[second]
+
+  for k of 1..<width
+    sum += x[first + k] * y[second + k * columns]
+  end
+
+  return sum
+end
+
 // Align batch axes from the right. A missing or singleton axis repeats
 // the same matrix without making a copy of its contents.
 func productShape(left: int[], right: int[], rank: int): int[]
@@ -453,13 +463,13 @@ end
 // A contiguous group of varying axes can repeat as a whole, with
 // each element held for a fixed number of output positions. A gap
 // between varying axes needs the full coordinate calculation.
-func repeatStride(shape: int[], axes: int[]): int
+func repeatStride(shape: int[], rank: int, axes: int[], trailing: int): int
   let stride = 1
   let varying = false
   let gap = false
 
-  for (let i = axes.length - 1; i >= 0; i -= 1)
-    const width = shape[i + shape.length - axes.length]
+  for (let i = axes.length - trailing - 1; i >= 0; i -= 1)
+    const width = shape[i + rank - axes.length + trailing]
 
     if width === 1
       continue
@@ -521,8 +531,8 @@ func broadcast<T: Number>(
     return tensor(shape, x.map { |value, i| combine(value, y[i]) })
   end
 
-  const firstStep = repeatStride(shape, a)
-  const secondStep = repeatStride(shape, b)
+  const firstStep = repeatStride(shape, rank, a, 0)
+  const secondStep = repeatStride(shape, rank, b, 0)
 
   if x.length === total && secondStep === 1
     return tensor(shape, x.map { |value, i| combine(value, y[i % y.length]) })
@@ -626,24 +636,61 @@ export func matmul<T: Number>(
 
   const x = left.values()
   const y = right.values()
+
+  if count === 1
+    const values = (0..<size).map do |cell|
+      return cellProduct(x, y, quotient(cell, columns) * width, cell % columns, width, columns)
+    end
+
+    return tensor(shape, values)
+  end
+
   const xSize = rows * width
   const ySize = width * columns
+  const leftStep = repeatStride(shape, rank, a, 2)
+  const rightStep = repeatStride(shape, rank, b, 2)
+  const xCount = quotient(x.length, xSize)
+  const yCount = quotient(y.length, ySize)
 
+  if leftStep > 0 && rightStep > 0
+    const leftRun = size * leftStep
+    const rightRun = size * rightStep
+
+    const packed = (0..<total).map do |index|
+      const cell = index % size
+      const leftBatch = quotient(index, leftRun) % xCount
+      const rightBatch = quotient(index, rightRun) % yCount
+      const first = leftBatch * xSize + quotient(cell, columns) * width
+      const second = rightBatch * ySize + cell % columns
+
+      return cellProduct(x, y, first, second, width, columns)
+    end
+
+    return tensor(shape, packed)
+  end
+
+  // A contiguous run of matrices can repeat as a block. Only inputs
+  // with separated varying axes need individual coordinate lookups.
   const values = (0..<total).map do |index|
     const cell = index % size
     const batch = quotient(index, size)
-    const leftStart = inputOffset(shape, rank, a, batch, count, x.length, xSize, 2)
-    const rightStart = inputOffset(shape, rank, b, batch, count, y.length, ySize, 2)
+
+    const leftStart = if leftStep > 0
+      quotient(batch, leftStep) % xCount * xSize
+    else
+      inputOffset(shape, rank, a, batch, count, x.length, xSize, 2)
+    end
+
+    const rightStart = if rightStep > 0
+      quotient(batch, rightStep) % yCount * ySize
+    else
+      inputOffset(shape, rank, b, batch, count, y.length, ySize, 2)
+    end
+
     const first = leftStart + quotient(cell, columns) * width
     const second = rightStart + cell % columns
 
-    let sum = x[first] * y[second]
-
-    for k of 1..<width
-      sum += x[first + k] * y[second + k * columns]
-    end
-
-    return sum
+    return cellProduct(x, y, first, second, width, columns)
   end
 
   return tensor(shape, values)
