@@ -30,6 +30,12 @@ The [normalization generator](../tools/unicode-forms.blast) also reads `DerivedN
 ./blast tools/check-unicode.blast /path/to/ucd
 ```
 
+The [grapheme generator](../tools/unicode-graphemes.blast) combines `auxiliary/GraphemeBreakProperty.txt`, `DerivedCoreProperties.txt` and `emoji/emoji-data.txt` into [ranges](../library/unicode/boundaries.blast). Keep the original subdirectories. The checker reads `auxiliary/GraphemeBreakTest.txt` to verify each boundary and count.
+
+```sh
+./blast tools/unicode-graphemes.blast /path/to/ucd | cmp - library/unicode/boundaries.blast
+```
+
 When updating the Unicode version, review the license and context rules, update the digests and rerun the [Unicode tests](../tests/compiler/unicode.blast).
 
 ## Commercial releases

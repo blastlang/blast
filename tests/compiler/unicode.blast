@@ -1,4 +1,5 @@
-import "std:unicode" { NormalForm, lower, upper, caseFold, normalize }
+import "std:perf" { heapAllocs }
+import "std:unicode" { NormalForm, lower, upper, caseFold, normalize, graphemes, graphemeCount }
 
 test "case conversion can change the number of scalars" do
   expect("Straße".upper()).toEqual("STRASSE")
@@ -77,4 +78,36 @@ test "composition obeys blocking and canonical order" do
 
   expect(input.normalize()).toEqual(ordered)
   expect(ordered.normalize()).toEqual(ordered)
+end
+
+test "grapheme boundaries keep the input spelling and scalar indexes" do
+  const items = ["e\u0301", "🇨🇱", "👩🏽‍💻", "\r\n", "각", "क्ष", "🪐"]
+  const value = items.join("")
+
+  expect(graphemes(value)).toEqual(items)
+  expect(graphemeCount(value)).toEqual(7)
+  expect(value.length).toEqual(15)
+  expect(value[1]).toEqual("\u0301")
+  expect(value.graphemes().join("")).toEqual(value)
+  expect("🇨🇱🇵🇪🇦".graphemes()).toEqual(["🇨🇱", "🇵🇪", "🇦"])
+  expect("\u094dक".graphemeCount()).toEqual(1)
+  expect("👩\u0301‍🚀".graphemeCount()).toEqual(1)
+  expect("x‍🚀".graphemeCount()).toEqual(2)
+  expect("a\u0000\u0301".graphemeCount()).toEqual(3)
+  expect("".graphemes().empty?).toEqual(true)
+  expect("".graphemeCount()).toEqual(0)
+  expect(items.first?.graphemeCount()).toEqual(1)
+end
+
+test "counting graphemes keeps constant state without building a list" do
+  const text = "e\u0301🇨🇱👩🏽‍💻".repeat(8192)
+  const long = "A" + "\u0301".repeat(65_536)
+  const before = heapAllocs()
+  const total = text.graphemeCount()
+  const joined = long.graphemeCount()
+  const calls = heapAllocs() - before
+
+  expect(total).toEqual(24_576)
+  expect(joined).toEqual(1)
+  expect(calls).toEqual(0)
 end

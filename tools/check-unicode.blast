@@ -1,7 +1,7 @@
 import "std:text" { codePoint }
 import "std:unicode" { NormalForm }
 
-import "./unicode-data" { lines, sequence }
+import "./unicode-data" { lines, scalar, sequence }
 
 func sample(field: text): text
   return sequence(field).map { |point| codePoint(point) }.join("")
@@ -91,8 +91,56 @@ func normalization(root: text)
   print(`Checked ${unchanged} unlisted scalars.`)
 end
 
+func checkClusters(root: text)
+  const cases = lines(
+    root,
+    "auxiliary/GraphemeBreakTest",
+    "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"
+  )
+
+  let rows = 0
+
+  for line, i of cases
+    const data = line.split("#")[0].trim()
+
+    if data.empty? || data.startsWith?("@")
+      continue
+    end
+
+    let expected: text[] = []
+    let item = ""
+
+    for token of data.split()
+      if token === "÷"
+        if !item.empty?
+          mut expected.push(item)
+
+          item = ""
+        end
+      else if token !== "×"
+        item += codePoint(scalar(token))
+      end
+    end
+
+    const input = expected.join("")
+
+    if !item.empty? || input.graphemes() !== expected || input.graphemeCount() !== expected.length
+      throw `Unexpected grapheme boundary on GraphemeBreakTest line ${i + 1}.`
+    end
+
+    rows += 1
+  end
+
+  if rows !== 853
+    throw "Unexpected Unicode 18 grapheme case count."
+  end
+
+  print(`Checked ${rows} grapheme break rows.`)
+end
+
 if args.length !== 1
   throw "Pass the path to the Unicode 18.0.0 ucd directory."
 end
 
 normalization(args[0])
+checkClusters(args[0])

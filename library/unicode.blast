@@ -4,6 +4,7 @@ import "std:text" { byteAt, codePoint, scalarAtByte, sliceBytes }
 
 import "./unicode/data" { cased, ignored, lowerRanges, upperRanges, foldRanges, expansions }
 import "./unicode/forms" { classes, decompositions, additions, compositions }
+import "./unicode/boundaries" { boundaries }
 
 export enum NormalForm
   nfc
@@ -18,6 +19,20 @@ const syllables = 11172
 const leading = 0x1100
 const vowel = 0x1161
 const trailing = 0x11a7
+const cr = 1
+const lf = 2
+const control = 3
+const extend = 4
+const joiner = 5
+const prepend = 6
+const spacingMark = 7
+const regional = 8
+const jamoL = 9
+const jamoV = 10
+const jamoT = 11
+const lv = 12
+const lvt = 13
+const noClusters: text[] = []
 
 func ascii?(value: text)
   for i of 0..<value.byteLength
@@ -324,6 +339,110 @@ export func normalize(value: text, form: NormalForm = NormalForm.nfc): text
   end
 
   return result
+end
+
+// The low four bits hold the grapheme break class. The remaining
+// flags represent Extended_Pictographic and Indic_Conjunct_Break.
+func boundaryFlags(point: int): int
+  if point >= 32 && point < 127
+    return 0
+  end
+
+  if point >= hangul && point < hangul + syllables
+    return (point - hangul) % 28 === 0 ? lv : lvt
+  end
+
+  const at = locate(boundaries, 3, point)
+
+  return at < 0 ? 0 : boundaries[at + 2]
+end
+
+func joined?(left: int, right: int, odd: bool, pictograph: bool, conjunct: bool)
+  if left === cr && right === lf
+    return true
+  end
+
+  if (left >= cr && left <= control) || (right >= cr && right <= control)
+    return false
+  end
+
+  if left === jamoL && (right === jamoL || right === jamoV || right === lv || right === lvt)
+    return true
+  end
+
+  if (left === lv || left === jamoV) && (right === jamoV || right === jamoT)
+    return true
+  end
+
+  if (left === lvt || left === jamoT) && right === jamoT
+    return true
+  end
+
+  return right === extend || right === joiner || right === spacingMark || left === prepend ||
+    conjunct || pictograph || (odd && right === regional)
+end
+
+func clusters(value: text, collect: bool, mut output: text[]): int
+  let start = 0
+  let count = 0
+  let pos = 0
+  let previous = 0
+  let odd = false
+  let emoji = false
+  let afterJoiner = false
+  let linked = false
+
+  while pos < value.byteLength
+    const point = scalarAtByte(value, pos)
+    const flags = boundaryFlags(point)
+    const next = bitAnd(flags, 15)
+    const picture = bitAnd(flags, 16) !== 0
+    const indic = bitAnd(flags, 96)
+
+    if pos === 0 || !joined?(previous, next, odd, afterJoiner && picture, linked && indic === 32)
+      if collect && pos > start
+        mut output.push(sliceBytes(value, start, pos))
+      end
+
+      start = pos
+      count += 1
+    end
+
+    // Carry only the context needed at the next boundary. A long
+    // run of marks or flags never requires a backward scan.
+    odd = next === regional && !odd
+    afterJoiner = next === joiner && emoji
+    emoji = picture || (next === extend && emoji)
+    linked = indic === 96 || (indic === 64 && linked)
+    previous = next
+    pos += width(point)
+  end
+
+  if collect && start < pos
+    mut output.push(sliceBytes(value, start, pos))
+  end
+
+  return count
+end
+
+export func graphemes(value: text): text[]
+  let items: text[] = []
+
+  clusters(value, true, mut items)
+
+  return items
+end
+
+export func graphemeCount(value: text): int
+  let unused = noClusters
+
+  return clusters(value, false, mut unused)
+end
+
+test "controls force a boundary except between CR and LF" do
+  expect(joined?(cr, lf, false, false, false)).toEqual(true)
+  expect(joined?(cr, extend, false, false, false)).toEqual(false)
+  expect(joined?(prepend, control, false, false, false)).toEqual(false)
 end
 
 test "the ASCII path stops at the first non-ASCII scalar" do

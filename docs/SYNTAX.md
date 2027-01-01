@@ -510,6 +510,18 @@ print("①".normalize(NormalForm.nfkc))
 
 The results are `true`, `①` and `1`. The default is `NormalForm.nfc`. Choose `NormalForm.nfd` or `NormalForm.nfkd` for decomposed text.
 
+For a counter or a selection in an editor, use `graphemeCount()` or `graphemes()` to keep letters with their accents and emoji with their modifiers.
+
+```blast
+const label = "e\u0301🇨🇱👩🏽‍💻"
+
+print(label.length)
+print(label.graphemeCount())
+printJSON(label.graphemes())
+```
+
+This counts eight scalars and three [extended grapheme clusters](https://www.unicode.org/reports/tr29/). The returned pieces keep the original bytes. A grapheme can occupy several terminal columns.
+
 ```blast
 import "std:bytes" { fromText }
 

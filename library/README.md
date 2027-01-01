@@ -31,7 +31,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:tls` | `mutualTLS` | [Load a server identity and client issuers](../docs/APPS.md#require-client-certificates) for `Server.serveTLS`. |
 | `std:url` | `encodeComponent`, `decodeComponent`, `encodeForm`, `decodeForm` | Encode and decode UTF-8 [components and form fields](url.blast). Only form decoding converts a literal plus to a space. |
 | `std:text` | [Text operations](#text) | Index text by scalar or work with byte offsets explicitly. |
-| `std:unicode` | `lower`, `upper`, `caseFold`, `normalize`, `NormalForm` | Convert [Unicode text](#text) or compare labels across case and normalization differences. |
+| `std:unicode` | `lower`, `upper`, `caseFold`, `normalize`, `NormalForm`, `graphemes`, `graphemeCount` | [Group, convert or compare Unicode text](#text). |
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
@@ -252,6 +252,7 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `s.lowerASCII()`, `s.upperASCII()` | Change only the letters A–Z or a–z. Other scalars are preserved. |
 | `s.contains?(part)`, `s.startsWith?(part)`, `s.endsWith?(part)` | Check exact text. |
 | `s.codePoints()` | Return Unicode scalar values as an integer list. `"A🚀".codePoints()` yields `[65, 128640]`. |
+| `s.graphemes()`, `s.graphemeCount()` | Split at extended grapheme boundaries or count the groups in one pass without storing the pieces. |
 | `s.chars()`, `s.lines()` | Split into scalars or lines. LF, CRLF and CR are accepted. A final line break adds no phantom line. |
 | `s.split()`, `s.split(separator)` | Split on runs of whitespace or a nonempty literal separator. The latter preserves empty fields. |
 | `parts.join()`, `parts.join(separator)` | Join a list of text values with an optional separator. |
