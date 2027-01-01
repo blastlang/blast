@@ -44,7 +44,7 @@ ok=true
 comma=
 : >"$dir/results"
 if [ "$mode" = challenge ] || [ "$mode" = challenge-entry ]; then
-  while read -r index name value <&3; do
+  while read -r index name value site <&3; do
     status=0
     export BLAST_TEST_DIR="$dir/fixtures-$index"
     mkdir "$BLAST_TEST_DIR"
@@ -64,10 +64,12 @@ if [ "$mode" = challenge ] || [ "$mode" = challenge-entry ]; then
     fi
     if [ "$verdict" != caught ]; then ok=false; fi
     if [ "$json" = no ]; then
-      printf '  %s returning %s · %s\n' "$name" "$value" "$verdict"
+      printf '  %s returning %s · %s%s\n' "$name" "$value" "$verdict" "${site:+ · $site}"
       if [ "$verdict" = wrong_failure ]; then cat "$dir/errors" >&2; fi
+    else
+      printf '%s{"name":"%s","returns":%s,"verdict":"%s","failure":%s,"definition":%s}' \
+        "$comma" "$name" "$value" "$verdict" "$failure" "${site:-null}" >>"$dir/results"
     fi
-    printf '%s{"name":"%s","returns":%s,"verdict":"%s","failure":%s}' "$comma" "$name" "$value" "$verdict" "$failure" >>"$dir/results"
     comma=,
   done
   if [ -z "$comma" ]; then

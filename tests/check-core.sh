@@ -266,6 +266,50 @@ for action in test verify; do
   test "$result" = 1
   grep -Fq '"name":"approved?","returns":true,"verdict":"survived"' "$work/all.json"
 done
+
+# A surviving substitution has no failing assertion to identify its module.
+scope="$work/site-wide"
+mkdir "$scope"
+cat > "$scope/Stock level.blast" <<'BLAST'
+export func ready?(n: int)
+  return n > 0
+end
+BLAST
+cat > "$scope/Below zéro.blast" <<'BLAST'
+const limit = 0
+
+export func ready?(n: int)
+  return n < limit
+end
+BLAST
+cat > "$scope/main.blast" <<'BLAST'
+import "./Stock level" { ready? as inStock? }
+import "./Below zéro" { ready? as belowZero? }
+
+test "one side of each rule" do
+  expect(inStock?(2)).toEqual(true)
+  expect(belowZero?(2)).toEqual(false)
+end
+BLAST
+cat > "$work/sites" <<'EXPECTED'
+1 test block(s) passed.
+  ready? returning true · survived · Stock level.blast:1:13
+  ready? returning false · caught · Stock level.blast:1:13
+  ready? returning true · caught · Below zéro.blast:3:13
+  ready? returning false · survived · Below zéro.blast:3:13
+EXPECTED
+result=0
+./blast test --mutate "$scope/main.blast" > "$work/human" || result=$?
+test "$result" = 1
+cmp "$work/sites" "$work/human"
+for action in test verify; do
+  result=0
+  ./blast "$action" --mutate --json "$scope/main.blast" > "$work/sites.json" || result=$?
+  test "$result" = 1
+  grep -Fq '"name":"ready?","returns":true,"verdict":"survived","failure":null,"definition":{"file":"Stock level.blast","line":1,"column":13}' "$work/sites.json"
+  grep -Fq '"name":"ready?","returns":false,"verdict":"survived","failure":null,"definition":{"file":"Below zéro.blast","line":3,"column":13}' "$work/sites.json"
+done
+
 printf '%s\n' 'test "dependency failure" do' '  expect(approved?(1)).toEqual(false)' 'end' >> "$work/scope/lib.blast"
 result=0
 ./blast test --mutate=entry --json "$work/scope/main.blast" > "$work/entry.json" || result=$?

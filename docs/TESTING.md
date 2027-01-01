@@ -126,7 +126,11 @@ Changing the spelling of an argument or adding a fee to both sides still repeats
 
 For a list of prices `[2, 7, 1]`, check `prices.sum` against `10`. Saving the [same sum](../tests/ui/testing/saved-sum.blast) or [renaming a block parameter](../tests/ui/testing/renamed-block.blast) gives the test no independent answer. Blast recognizes simple queries on fixed inputs, including a [selection with a fixed threshold](../tests/ui/testing/saved-selection.blast). When the threshold or list changes, check each observation against the result for that input.
 
-`--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
+`--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. `verify` also builds an optimized program and checks that both passes saw the same sources.
+
+Two modules may each define `ready?`. Each result points to the original function, even if you imported it under another name. For example, `ready? returning true · survived · Stock level.blast:1:13` means the tests passed when that function always returned `true`. Add a case where the stock check must fail.
+
+In JSON, `definition` gives the file and one-based line and column of the function name. A caught substitution also has a `failure` that points to the assertion. A surviving substitution has `"failure":null`.
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
 

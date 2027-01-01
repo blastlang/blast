@@ -18,6 +18,7 @@ import "../lower/hosted" { generate }
 import "../project/modules" { Source, sources }
 import "../project/standard" { testSource? }
 import "../project/workspace" { Project }
+import "../syntax/diagnostics" { Token, character }
 import "./graph" { graph }
 import "./navigation" { Navigation, navigation }
 import "./recovery" { repairs }
@@ -35,6 +36,22 @@ func inputBytes(files: Source[]): text
   end
 
   return bytes
+end
+
+// Different modules may export the same name. Point at its declaration,
+// even when a caller imports it under a different name.
+func mutationSite(at: Token, json: bool): text
+  const column = character(at) + 1
+
+  if json
+    return toJSON({ file: at.file, line: at.line, column })
+  end
+
+  // Keep control characters in a filename on one terminal line.
+  const quoted = toJSON(at.file)
+  const file = sliceBytes(quoted, 1, byteLength(quoted) - 1)
+
+  return `${file}:${at.line}:${column}`
 end
 
 func declarations(mut files: Source[], mut config: Options): Decl[]
@@ -341,7 +358,10 @@ export func compile(
           (item.params?.origin ?? -1) < 0 &&
           item.result === "bool" &&
           testSource?(item.token.file, entry, config.challengeEntry)
-          variants += `${id * 2 + 1} ${item.name} true\n${id * 2 + 2} ${item.name} false\n`
+          const site = mutationSite(item.token, json)
+
+          variants += `${id * 2 + 1} ${item.name} true ${site}\n`
+          variants += `${id * 2 + 2} ${item.name} false ${site}\n`
         end
       end
 
