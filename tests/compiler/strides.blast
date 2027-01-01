@@ -1,0 +1,72 @@
+func weighted(
+  values: float[], weights: float[], first: int, second: int, count: int, stride: int
+): float
+  let total = 0f
+
+  for i of 0..<count
+    total += values[first + i] * weights[second + i * stride]
+  end
+
+  return total
+end
+
+func outcome(
+  x: float[], y: float[], a: int, b: int, count: int, stride: int
+): text
+  try
+    return text(weighted(x, y, a, b, count, stride))
+  catch error
+    return `${error.code} ${error.line} ${error.column}`
+  end
+end
+
+test "both sides of the range guard follow the same positions" do
+  const values = (0..<64).map { |i| float(i + 1) }
+  const weights = (0..<130).map { |i| float(i) }
+
+  expect(weighted(values, weights, 0, 3, 31, 2)).toEqual(21328f)
+  expect(weighted(values, weights, 0, 3, 32, 2)).toEqual(23408f)
+  expect(weighted(values, weights, 0, 3, 33, 2)).toEqual(25619f)
+  expect(weighted(values, weights, 0, 3, 64, 2)).toEqual(180960f)
+  expect(weighted(values, weights, 0, 127, 64, -2)).toEqual(89440f)
+  expect(weighted(values, weights, 0, 4, 64, 0)).toEqual(8320f)
+  expect(weighted(values, weights, 32, 0, 32, 0)).toEqual(0f)
+  expect(weighted([], [], -1, -1, 0, 1)).toEqual(0f)
+  expect(weighted([], [], -1, -1, -3, 1)).toEqual(0f)
+  expect(values[0]).toEqual(1f)
+end
+
+test "a failed guard replays from the first iteration in source order" do
+  const values = (0..<64).map { |i| 1e308f }
+  const one = (0..<64).map { |i| 1f }
+  const huge = 9223372036854775807
+
+  expect(outcome(values, [2f, 1f], 0, 0, 64, 1)).toEqual("BLAST_OVERFLOW 7 32")
+  expect(outcome(values, one, 0, 0, 64, 1)).toEqual("BLAST_OVERFLOW 7 11")
+  expect(outcome(values, one, 0, 0, 64, -1)).toEqual("BLAST_INDEX 7 41")
+  expect(outcome(values, one, 64, 1, 64, huge)).toEqual("BLAST_INDEX 7 20")
+  expect(outcome(values, one, 0, 1, 64, huge)).toEqual("BLAST_OVERFLOW 7 49")
+  expect(outcome(one, one, 1, 0, 64, 1)).toEqual("BLAST_INDEX 7 20")
+  expect(outcome(one, one, 0, 1, 64, 1)).toEqual("BLAST_INDEX 7 41")
+  expect(outcome(one, one, 0, 62, 64, -1)).toEqual("BLAST_INDEX 7 41")
+  expect(outcome(one, one, -1, -1, 64, 1)).toEqual("BLAST_INDEX 7 20")
+  expect(outcome(one, one, 0, -1, 64, 1)).toEqual("BLAST_INDEX 7 41")
+  expect(outcome(one, one, 0, 0, huge, 2)).toEqual("BLAST_INDEX 7 41")
+end
+
+test "the unchecked address calculation keeps each floating operation checked" do
+  const values = (0..<64).map { |i| i === 63 ? 1e308f : 1f }
+  const weights = (0..<64).map { |i| i === 0 ? 2f : 1f }
+
+  expect(outcome(values, weights, 0, 63, 64, -1)).toEqual("BLAST_OVERFLOW 7 32")
+  expect(weighted(values, weights, 0, 0, 64, 1)).toEqual(1e308f)
+end
+
+const values = (0..<64).map { |i| float(i + 1) }
+const weights = (0..<130).map { |i| float(i) }
+
+print(weighted(values, weights, 0, 3, 64, 2))
+print(weighted(values, weights, 0, 127, 64, -2))
+print(weighted(values, weights, 0, 4, 64, 0))
+print(outcome(values, weights, 0, 4, 64, 2))
+print(outcome(values, weights, 1, 0, 64, 1))

@@ -245,6 +245,10 @@ The Arm64 backend can [load constants before a loop](../compiler/src/codegen/inv
 
 On hosted x86-64 targets, the allocator can reuse `rdi`, `rsi`, `r8` and `r9` after the prologue copies incoming arguments. It keeps every register used by the widest outgoing call free for argument setup. A value needed across a returning call still needs a preserved register or a stack slot. See the [allocator checks](../compiler/src/codegen/allocation_tests.blast) and the [eight-argument example](../tests/compiler/registers.blast).
 
+For a [strided product](../compiler/src/codegen/strides.blast), the compiler can check two ranges before entering the loop. It recognizes a straight sequence of floating multiplies and adds with an index starting at zero or one. Both lists must come from parameters. The origins, stride and exclusive upper bound must stay constant throughout the loop.
+
+When the upper bound is at least 32, the guard checks `first + i` and `second + i * stride` at zero and at the last index. Checked integer operations catch overflow. Unsigned comparisons reject negative offsets and indices beyond either list. These endpoints cover every intermediate index, including a descending run. The inner loop keeps the original multiply and add order. If any check fails, the [scalar loop](../tests/compiler/strides.blast) still reports the first failing operation at its source location. See the [matrix measurements](PERFORMANCE.md#matrix-products).
+
 ## Source boundaries
 
 | Directory | Responsibility | Dependency rule |

@@ -14,6 +14,9 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
+for value in true false; do
+  grep -Fq '"name":"productLoop?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
+done
 ./blast test --mutate --json compiler/src/ir/platform_tests.blast > "$work/platform.json"
 for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?' 'platformMath?'; do
   for value in true false; do
@@ -164,6 +167,16 @@ done
 ./blast test tests/compiler/fractions.blast
 ./blast test tests/compiler/wide-numbers.blast
 ./blast test tests/compiler/float-errors.blast
+example=tests/compiler/strides.blast
+./blast test "$example"
+./blast "$example" > "$work/strides"
+printf '%s\n' '180960' '89440' '8320' 'BLAST_INDEX 7 41' 'BLAST_INDEX 7 20' | cmp - "$work/strides"
+./blast build --emit asm "$example" -o "$work/strides.s" > /dev/null
+grep -Fq '___strideBody:' "$work/strides.s"
+cc -x assembler -c "$work/strides.s" -o "$work/strides.o"
+cc "$work/strides.o" $blast_link -o "$work/assembled-strides"
+"$work/assembled-strides" | cmp - "$work/strides"
+
 example=tests/compiler/float-products.blast
 ./blast test "$example"
 ./blast "$example" > "$work/products"

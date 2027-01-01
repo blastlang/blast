@@ -1,0 +1,111 @@
+import "../ir/program" { Instruction, Slot, Routine, routine }
+import "./strides" { checkedStrides }
+
+func step(op: text, args: text[], result: text = "", target: text = ""): Instruction
+  return Instruction(op, args, result, target)
+end
+
+export func dotLoop(): Routine
+  let fn = routine("dot", ["x", "y", "a", "b", "count", "stride"])
+
+  fn.slots = [Slot(name: "i", words: 1), Slot(name: "sum", words: 1)]
+
+  fn.steps = [
+    step("store", ["i", "0"]),
+    step("jump", [], target: "entry"),
+    step("label", [], target: "entry"),
+    step("slt", ["0", "count"], "any"),
+    Instruction(op: "branch", args: ["any"], target: "body", otherwise: "done"),
+    step("label", [], target: "body"),
+    step("load", ["i"], "index"),
+    step("load", ["sum"], "previous"),
+    step("checkedAdd", ["a", "index"], "first", "badFirst"),
+    step("checkedItem", ["x", "first"], "left", "badX"),
+    step("checkedMul", ["index", "stride"], "offset", "badStep"),
+    step("checkedAdd", ["b", "offset"], "second", "badSecond"),
+    step("checkedItem", ["y", "second"], "right", "badY"),
+    step("floatMul", ["left", "right"], "term", "badProduct"),
+    step("floatAdd", ["previous", "term"], "updated", "badSum"),
+    step("store", ["sum", "updated"]),
+    step("jump", [], target: "next"),
+    step("label", [], target: "next"),
+    step("add", ["index", "1"], "after"),
+    step("store", ["i", "after"]),
+    step("slt", ["after", "count"], "more"),
+    Instruction(op: "branch", args: ["more"], target: "body", otherwise: "done"),
+    step("label", [], target: "done"),
+    step("load", ["sum"], "answer"),
+    step("return", ["answer"])
+  ]
+
+  return fn
+end
+
+test "the original loop stays available when the endpoint proof fails" do
+  const source = dotLoop()
+  const result = checkedStrides(source)
+  const body = result.steps
+
+  expect(body.length > source.steps.length).toEqual(true)
+  expect(body[(body.length - 24)..<body.length]).toEqual(source.steps[1..<25])
+  expect(body.count { |s| s.op === "ult" }).toEqual(4)
+  expect(body.count { |s| s.op === "loadIndex" }).toEqual(2)
+  expect(body.count { |s| s.op === "floatMul" && s.target === "badProduct" }).toEqual(2)
+  expect(body.count { |s| s.op === "floatAdd" && s.target === "badSum" }).toEqual(2)
+  expect(source.steps.length).toEqual(25)
+
+  const bounded = source.with(bounded: true)
+  const debug = source.with(source: "example.blast")
+
+  expect(checkedStrides(bounded)).toEqual(bounded)
+  expect(checkedStrides(debug)).toEqual(debug)
+end
+
+test "different induction, storage, operands or exits keep every index check" do
+  const source = dotLoop()
+
+  for i of [0, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20]
+    let other = source
+
+    other.steps[i].args[0] = "unknown"
+
+    expect(checkedStrides(other)).toEqual(other)
+  end
+
+  for i of [1, 4, 16, 21]
+    let other = source
+
+    other.steps[i].target = "done"
+
+    expect(checkedStrides(other)).toEqual(other)
+  end
+
+  for name of ["entry", "body", "next"]
+    let other = source
+
+    mut other.steps.push(step("jump", [], target: name))
+
+    expect(checkedStrides(other)).toEqual(other)
+  end
+
+  let changed = source
+
+  changed.steps[24] = step("return", ["term"])
+
+  expect(checkedStrides(changed)).toEqual(changed)
+
+  changed = source
+  changed.steps[18].args[1] = "2"
+
+  expect(checkedStrides(changed)).toEqual(changed)
+
+  changed = source
+  changed.steps[10].args[1] = "previous"
+
+  expect(checkedStrides(changed)).toEqual(changed)
+
+  changed = source
+  changed.steps[19] = step("call", ["i", "after"], target: "observe")
+
+  expect(checkedStrides(changed)).toEqual(changed)
+end

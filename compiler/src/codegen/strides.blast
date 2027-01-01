@@ -1,0 +1,201 @@
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./predicates" { incoming }
+
+// Match a counted dot product after instruction selection. Only two
+// local words change. The input lists and both origins are invariant.
+func productLoop?(fn: Routine, at: int)
+  const ops = [
+    "store", "jump", "label", "slt", "branch", "label", "load", "load",
+    "checkedAdd", "checkedItem", "checkedMul", "checkedAdd", "checkedItem",
+    "floatMul", "floatAdd", "store", "jump", "label", "add", "store", "slt",
+    "branch", "label"
+  ]
+
+  for op, i of ops
+    if fn.steps[at + i].op !== op
+      return false
+    end
+  end
+
+  const s = fn.steps[at..<(at + 23)]
+  const index = s[0].args[0]
+  const start = s[0].args[1]
+  const stop = s[3].args[1]
+  const sum = s[7].args[0]
+
+  if (start !== "0" && start !== "1") || sum === index ||
+    (immediate(stop) && int(stop) < 32) ||
+    !fn.slots.any? { |slot| slot.name === sum && slot.words === 1 } ||
+    !fn.slots.any? { |slot| slot.name === index && slot.words === 1 }
+    return false
+  end
+
+  // There must be no alternate entry to the header, body or increment.
+  const edges = incoming(fn.steps)
+
+  if edges.getOr(s[2].target, 0) !== 1 || edges.getOr(s[5].target, 0) !== 2 ||
+    edges.getOr(s[17].target, 0) !== 1 ||
+    s[1].target !== s[2].target || s[3].args[0] !== start ||
+    s[4].args !== [s[3].result] || s[4].target !== s[5].target ||
+    s[4].otherwise !== s[22].target || s[16].target !== s[17].target ||
+    s[21].target !== s[5].target || s[21].otherwise !== s[22].target
+    return false
+  end
+
+  const i = s[6].result
+
+  if s[6].args !== [index] || s[8].args[1] !== i || s[9].args[1] !== s[8].result ||
+    s[10].args[0] !== i || s[11].args[1] !== s[10].result ||
+    s[12].args[1] !== s[11].result || s[13].args !== [s[9].result, s[12].result] ||
+    s[14].args !== [s[7].result, s[13].result] || s[15].args !== [sum, s[14].result]
+    return false
+  end
+
+  if s[18].args !== [i, "1"] || s[19].args !== [index, s[18].result] ||
+    s[20].args !== [s[18].result, stop] || s[21].args !== [s[20].result]
+    return false
+  end
+
+  if !fn.parameters.contains?(s[9].args[0]) || !fn.parameters.contains?(s[12].args[0])
+    return false
+  end
+
+  for name of [s[8].args[0], s[10].args[1], s[11].args[0], stop]
+    if !fn.parameters.contains?(name) && !immediate(name)
+      return false
+    end
+  end
+
+  // The fast path writes back both slots. No intermediate result may
+  // escape from the body, even along a cold error edge.
+  let temps: bool[by text] = []
+
+  for step of s
+    if !step.result.empty?
+      mut temps.setAt(step.result, true)
+    end
+  end
+
+  for step, pos of fn.steps
+    if pos < at || pos > at + 22
+      for arg of step.args
+        if temps.has?(arg)
+          return false
+        end
+      end
+    end
+  end
+
+  return true
+end
+
+func label(target: text): Instruction
+  return Instruction(op: "label", target, args: [])
+end
+
+func word(op: text, result: text, left: text, right: text, target: text = ""): Instruction
+  return Instruction(op, result, args: [left, right], target)
+end
+
+func read(target: text, result: text, base: text): Instruction
+  return Instruction(op: "call", target, result, args: [base])
+end
+
+func requireRange(mut out: Instruction[], prefix: text, list: text, base: text, endIndex: text)
+  const length = prefix + "Length"
+
+  mut out.push(read("bl_len", length, list))
+
+  for index, i of [base, endIndex]
+    const name = prefix + text(i)
+
+    mut out.push(word("ult", name, index, length))
+
+    mut out.push(Instruction(
+      op: "branch", args: [name], target: name + "Fits", otherwise: "__strideSlow"
+    ))
+
+    mut out.push(label(name + "Fits"))
+  end
+end
+
+// Both index expressions are affine on the integer interval [0, stop).
+// Checking the last multiplication also covers all smaller nonnegative
+// factors, including when the stride is negative. Unsigned comparisons
+// reject either endpoint below zero. A failed proof takes the original
+// loop so the earliest arithmetic or indexing failure still wins.
+func version(fn: Routine, at: int): Routine
+  const s = fn.steps[at..<(at + 23)]
+  const x = s[9].args[0]
+  const y = s[12].args[0]
+  const first = s[8].args[0]
+  const second = s[11].args[0]
+  const stride = s[10].args[1]
+  const stop = s[3].args[1]
+  const slow = "__strideSlow"
+  const body = "__strideBody"
+  const index = "__strideIndex"
+  const sum = "__strideSum"
+
+  let out = fn.steps[0..<(at + 1)]
+
+  mut out.push(word("slt", "__strideLong", "31", stop))
+
+  mut out.push(Instruction(
+    op: "branch", args: ["__strideLong"], target: "__strideCheck", otherwise: slow
+  ))
+
+  mut out.push(label("__strideCheck"))
+  mut out.push(word("sub", "__strideEnd", stop, "1"))
+  mut out.push(word("checkedMul", "__strideDistance", "__strideEnd", stride, slow))
+  mut out.push(word("checkedAdd", "__strideLastX", first, "__strideEnd", slow))
+  mut out.push(word("checkedAdd", "__strideLastY", second, "__strideDistance", slow))
+  requireRange(mut out, "__strideX", x, first, "__strideLastX")
+  requireRange(mut out, "__strideY", y, second, "__strideLastY")
+
+  mut out.push(read("bl_data", "__strideX", x))
+  mut out.push(read("bl_data", "__strideY", y))
+  mut out.push(word("offset", "__strideRow", "__strideX", first))
+  mut out.push(word("offset", "__strideCol", "__strideY", second))
+  mut out.push(Instruction(op: "jump", args: [], target: body))
+  mut out.push(label(body))
+  mut out.push(s[6].with(result: index))
+  mut out.push(s[7].with(result: sum))
+  mut out.push(word("loadIndex", "__strideLeft", "__strideRow", index))
+  mut out.push(word("mul", "__strideOffset", index, stride))
+  mut out.push(word("loadIndex", "__strideRight", "__strideCol", "__strideOffset"))
+  mut out.push(s[13].with(result: "__strideProduct", args: ["__strideLeft", "__strideRight"]))
+  mut out.push(s[14].with(result: "__strideValue", args: [sum, "__strideProduct"]))
+  mut out.push(s[15].with(args: [s[15].args[0], "__strideValue"]))
+  mut out.push(word("add", "__strideNext", index, "1"))
+  mut out.push(s[19].with(args: [s[0].args[0], "__strideNext"]))
+  mut out.push(word("slt", "__strideMore", "__strideNext", stop))
+
+  mut out.push(Instruction(
+    op: "branch", args: ["__strideMore"], target: body, otherwise: s[22].target
+  ))
+
+  mut out.push(label(slow))
+
+  for i of (at + 1)..<fn.steps.length
+    mut out.push(fn.steps[i])
+  end
+
+  return fn.with(steps: out)
+end
+
+export func checkedStrides(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 23
+    return fn
+  end
+
+  for step, i of fn.steps
+    if step.op === "floatMul" && i >= 13 && i + 9 < fn.steps.length &&
+      productLoop?(fn, i - 13)
+      return version(fn, i - 13)
+    end
+  end
+
+  return fn
+end

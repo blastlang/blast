@@ -174,6 +174,18 @@ The same benchmark ran before and after this change on an Apple M4 Max, macOS 27
 
 The wide product had a slower maximum despite its lower mean. Both builds used three managed allocations per product, copied no buffers and retained no managed bytes. The [report checker](../tests/oracles/matrices.blast) verifies these counts and recomputes the timing summaries from the observations.
 
+The [loop guard](ARCHITECTURE.md#checked-native-loops) checks both index ranges once for a long inner product. A second comparison used the same host, inputs, flags, linker, audit settings and 42 ns clock. The two compilers differ by the guard. Each ran first in eight of 16 pairs, with four warmups and 51 timed observations per process. Each cell shows **mean / slowest in microseconds** across 816 observations.
+
+| Input | Original loop | With guard |
+|---|---:|---:|
+| Short | 185.67 / 533.42 | 189.87 / 453.96 |
+| Wide | 1,211.57 / 1,671.71 | 810.27 / 1,814.29 |
+| Paired | 206.23 / 247.88 | 204.63 / 572.96 |
+| Crossed | 207.57 / 1,133.50 | 204.57 / 1,060.00 |
+| Gaps | 334.87 / 1,209.42 | 337.13 / 406.04 |
+
+Only the wide input reached the threshold. Its mean fell by 33%, while its slowest run took 9% longer. The four shorter inputs used the scalar loop. Their means moved in both directions by less than 3%.
+
 ## Packed pixels
 
 ```sh
