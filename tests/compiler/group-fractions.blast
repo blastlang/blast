@@ -128,3 +128,99 @@ test "storage follows the number of keys across a large batch" do
   expect(amounts).toEqual(["X": 64.0, "Y": 256.0])
   expect(after - start <= 9).toEqual(true)
 end
+
+func balances(rows: Charge[]): decimal[by text]
+  return rows.groupBy { |r| r.account }.mapValues { |group| group.sum { |r| r.price } }
+end
+
+test "a single contribution per account keeps only the table and its columns" do
+  const charges = (0..<2048).map { |i| Charge(account: text(i), price: decimal(i - 1) / 100.0) }
+  const before = liveObjects()
+  const bytes = managedBytes()
+  const amounts = balances(charges)
+  const held = liveObjects() - before
+  const retained = managedBytes() - bytes
+
+  expect(amounts.length).toEqual(2048)
+  expect(amounts["0"]).toEqual(-0.01)
+  expect(amounts["1"]).toEqual(0.0)
+  expect(amounts["2047"]).toEqual(20.46)
+  expect(charges[4].price).toEqual(0.03)
+
+  // A table, two word columns and a packed index with two buckets per key.
+  expect(held).toEqual(4)
+  expect(retained).toEqual(156 + 2048 * 16 + 4096 * 4)
+end
+
+func sale(account: text, price: decimal): Charge
+  return Charge(account, price)
+end
+
+test func splitPayment(cents: int, expected: decimal): decimal[by text]
+  const amount = decimal(cents) / 100.0
+
+  const rows = [
+    sale("A", amount), sale("B", amount), sale("C", 0.0), sale("D", amount),
+    sale("A", 0.0), sale("B", 0.01), sale("C", amount), sale("A", amount),
+    sale("D", 0.0), sale("A", -0.04)
+  ]
+
+  const result = balances(rows)
+
+  expect(rows[0].price).toEqual(expected)
+  expect(rows[1].price).toEqual(expected)
+  expect(rows[2].price).toEqual(0.0)
+  expect(rows[3].price).toEqual(expected)
+
+  return result
+end
+
+test "a shared first payment survives its input and changes in one account stay local" do
+  const start = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    let amounts = splitPayment(15, 0.15)
+
+    const snapshot = amounts
+
+    mut amounts.setAt("D", 9.0)
+
+    expect(snapshot.keys()).toEqual(["A", "B", "C", "D"])
+    expect(snapshot.values()).toEqual([0.26, 0.16, 0.15, 0.15])
+    expect(amounts.values()).toEqual([0.26, 0.16, 0.15, 9.0])
+    expect(splitPayment(-25, -0.25).values()).toEqual([-0.54, -0.24, -0.25, -0.25])
+  end
+
+  expect(liveObjects()).toEqual(start)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "workers can share the first amount without writing through another group" do
+  const before = liveObjects()
+
+  for cents of [15, -25]
+    const amount = decimal(cents) / 100.0
+
+    const rows = [
+      sale("keep", amount), sale("change", amount), sale("change", 0.01), sale("keep", 0.0)
+    ]
+
+    const expected = cents > 0 ? [0.15, 0.16] : [-0.25, -0.24]
+
+    const results = await parallel(0..<128, limit: 8) do |_|
+      return balances(rows)
+    end
+
+    expect(results.length).toEqual(128)
+
+    for totals of results
+      expect(totals.values()).toEqual(expected)
+    end
+
+    expect(rows[0].price).toEqual(expected[0])
+    expect(rows[1].price).toEqual(expected[0])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end

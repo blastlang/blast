@@ -1,10 +1,10 @@
 import "std:internal" {
-  callerFailure, scratchWords, readWord, writeWord, highProduct, unsignedQuotient,
+  callerFailure, scratchWords, readWord, writeWord, acquireWord, retainWord, releaseWord,
+  highProduct, unsignedQuotient,
   wordProduct, wordDifference, wordSum, wordFlag, wordBelow
 }
 
 import "./slots" { bl_get }
-import "./fractions" { bl_make_fraction }
 import "./wide" { bl_magnitude, bl_divide_wide }
 import "./normalization" { bl_narrow, bl_normalize, deferOverflow }
 
@@ -146,23 +146,46 @@ export func bl_exact(operation: int, left: int, right: int, decimal: int): int
   return bl_compute_exact(operation, left, right, decimal, 0)
 end
 
-// Each group owns a fresh number, even if all rows share the same input.
-// Adding representable decimals cannot increase their maximum scale.
-// A range failure must wait until the original groupBy has finished.
+// A group can share its first amount. Only write through an exclusive
+// reference. A range failure still waits for groupBy to finish.
 export func bl_add_subtotal(address: int, item: int): int
   const total = readWord(address, 0)
 
   if total === 0
-    const first = bl_make_fraction(bl_get(item, 0), bl_get(item, 1), 0)
-
-    writeWord(address, 0, first)
+    retainWord(item)
+    writeWord(address, 0, item)
 
     return 0
   end
 
-  const next = bl_compute_exact(add, total, item, deferOverflow, total)
+  if bl_get(item, 0) === 0
+    return 0
+  end
 
-  return next === 0 ? -1 : 0
+  if acquireWord(total) === 1
+    const updated = bl_compute_exact(add, total, item, deferOverflow, total)
+
+    return updated === 0 ? -1 : 0
+  end
+
+  if bl_get(total, 0) === 0
+    retainWord(item)
+    writeWord(address, 0, item)
+    releaseWord(total)
+
+    return 0
+  end
+
+  const next = bl_compute_exact(add, total, item, deferOverflow, 0)
+
+  if next === 0
+    return -1
+  end
+
+  writeWord(address, 0, next)
+  releaseWord(total)
+
+  return 0
 end
 
 export func bl_exact_into(
