@@ -40,7 +40,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
-| `std:process` | `envOr`, `exit` | Read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
+| `std:process` | `run`, `runBytes`, `ProcessResult`, `envOr`, `exit` | [Run a program](#running-a-program), read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
 | `std:random` | `Random`, `random`, `randomStreams` | [Replay a simulation](#reproducible-sampling) or sample a list without changing it. |
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
 | `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
@@ -52,6 +52,30 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.
 
 Use `readChunk(limit)` for a stream on standard input. It returns up to `min(limit, 65536)` bytes after one successful read. An empty result means end of input. A nonpositive limit raises `BLAST_CHUNK`. A read can split a UTF-8 character. The [editor protocol](../compiler/src/driver/protocol.blast) joins bytes before decoding text.
+
+## Running a program
+
+Use [run](process.blast) to send text to a program and collect its two output streams.
+
+```blast
+import "std:process" { run }
+
+const report = run("/bin/cat", input: "Ready\n", timeoutMs: 2000)
+
+if report.success?
+  print(report.stdout.trim())
+else
+  print(report.stderr)
+end
+```
+
+Pass each argument as a separate item in a list, as in `run("/bin/echo", ["one word", "$HOME"])`. Blast uses the path as given, skips the `PATH` search and starts the program directly. Spaces, dollar signs and wildcards stay literal. Use an absolute path to choose the executable independently of the current directory. The child starts in that directory with an empty environment by default. Pass `env: ["LANG": "C"]` to set specific variables.
+
+`ProcessResult<T>` has `stdout`, `stderr`, `exitCode` and `signal`. Check `result.success?` for a normal exit with code zero. A nonzero exit still returns both streams. A signal leaves `exitCode` at `nil`. Use `runBytes` for binary input or output. The text form raises `BLAST_UNICODE` if either stream contains invalid UTF-8.
+
+The call waits while exchanging data in both directions. The default `maxBytes` is 8 MiB across both output streams together. Zero permits only silent programs. The default `timeoutMs` is 30,000 and the accepted range is 1 through 2,147,483,647. The clock includes startup, transfer and waiting for exit. An operating system call during launch or cleanup can delay return.
+
+Invalid settings raise `process.invalid`. Startup and transfer errors raise `process.start` and `process.io`. Linux requires access to `/proc/self/fd` at startup so inherited files can be closed. On `process.timeout` or `process.outputLimit` Blast stops the child's process group and waits for the direct child. Run trusted programs only. They run with your permissions and can start other processes outside that group.
 
 ## Terminal input
 

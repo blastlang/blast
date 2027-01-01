@@ -1,0 +1,48 @@
+import "std:io" { fail }
+
+export func childCall?(name: text)
+  return match name
+    "socketpair", "posix_spawn", "posix_spawnattr_init", "posix_spawnattr_destroy",
+      "posix_spawnattr_setflags", "posix_spawnattr_setpgroup", "posix_spawn_file_actions_init",
+      "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+      "posix_spawn_file_actions_addclose", "kill", "waitpid" => true
+
+    _ => false
+  end
+end
+
+export func portableChild(name: text, inputs: text[]): text
+  const a = inputs[0]
+  const attrs = `(posix_spawnattr_t *)(intptr_t)${a}`
+  const actions = `(posix_spawn_file_actions_t *)(intptr_t)${a}`
+
+  if name === "socketpair"
+    return `socketpair((int)${a}, (int)${inputs[1]}, (int)${inputs[2]}, (int *)(intptr_t)${inputs[3]})`
+  else if name === "posix_spawnattr_init" || name === "posix_spawnattr_destroy"
+    return `${name}(${attrs})`
+  else if name === "posix_spawnattr_setflags"
+    return `posix_spawnattr_setflags(${attrs}, (short)${inputs[1]})`
+  else if name === "posix_spawnattr_setpgroup"
+    return `posix_spawnattr_setpgroup(${attrs}, (pid_t)${inputs[1]})`
+  else if name === "posix_spawn_file_actions_init" || name === "posix_spawn_file_actions_destroy"
+    return `${name}(${actions})`
+  else if name === "posix_spawn_file_actions_adddup2"
+    return `${name}(${actions}, (int)${inputs[1]}, (int)${inputs[2]})`
+  else if name === "posix_spawn_file_actions_addclose"
+    return `${name}(${actions}, (int)${inputs[1]})`
+  else if name === "posix_spawn"
+    const child = `(pid_t *)(intptr_t)${a}, (const char *)(intptr_t)${inputs[1]}`
+    const setup = `(const posix_spawn_file_actions_t *)(intptr_t)${inputs[2]}, (const posix_spawnattr_t *)(intptr_t)${inputs[3]}`
+    const lists = `(char *const *)(intptr_t)${inputs[4]}, (char *const *)(intptr_t)${inputs[5]}`
+
+    return `posix_spawn(${child}, ${setup}, ${lists})`
+  else if name === "kill"
+    return `kill((pid_t)${a}, (int)${inputs[1]})`
+  else if name === "waitpid"
+    return `waitpid((pid_t)${a}, (int *)(intptr_t)${inputs[1]}, (int)${inputs[2]})`
+  end
+
+  fail("BLAST_CODEGEN Unknown child process operation.")
+
+  return ""
+end

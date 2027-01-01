@@ -1,0 +1,159 @@
+import "std:bytes" { pack }
+import "std:io" { fail }
+import "std:perf" { liveObjects, managedBytes }
+import "std:process" { ProcessResult, envOr, run, runBytes }
+
+func require(ok: bool, message: text)
+  if !ok
+    fail(message)
+  end
+end
+
+func checkFailure(child: text, name: text): text
+  try
+    if name === "path"
+      run(child + "\u0000tail")
+    else if name === "argument"
+      run(child, ["skip\u0000this"])
+    else if name === "variable"
+      run(child, env: ["BAD=KEY": ""])
+    else if name === "key"
+      run(child, env: ["": "unused"])
+    else if name === "nul"
+      run(child, env: ["A\u0000B": "unused"])
+    else if name === "value"
+      run(child, env: ["NAME": "a\u0000b"])
+    else if name === "empty"
+      run("")
+    else if name === "start"
+      run(child + "-missing")
+    else if name === "timeout"
+      run(child, ["wait"], timeoutMs: 100)
+    else if name === "closed"
+      run("/bin/sh", ["-c", "exec 0<&- 1>&- 2>&-; exec /bin/sleep 10"], timeoutMs: 100)
+    else if name === "limit"
+      run(child, ["failure"], maxBytes: 6)
+    else if name === "large"
+      run(child, ["duplex"], input: "a".repeat(524288), maxBytes: 100000)
+    else if name === "budget"
+      run(child, timeoutMs: 0)
+    else if name === "huge"
+      run(child, timeoutMs: 2147483648)
+    else if name === "stdout"
+      run("/bin/sh", ["-c", "printf '\\377'"])
+    else if name === "stderr"
+      run("/bin/sh", ["-c", "printf '\\377' >&2"])
+    else if name === "size"
+      run(child, maxBytes: -1)
+    end
+  catch error
+    return error.code
+  end
+
+  return "accepted"
+end
+
+func basic(child: text)
+  const words = ["two words", "", "東京", "$HOME", "*", "x | y", "a\nb"]
+  const result: ProcessResult<text> = run(child, ["echo"] + words)
+
+  require(result.success?, "failed command")
+  require(result.stdout === toJSON(words) + "\n" && result.stderr.empty?, "changed arguments")
+  require(result.exitCode === 0 && result.signal.nil?, "lost exit status")
+
+  const bad = run(child, ["failure"], maxBytes: 7)
+
+  require(!bad.success? && bad.exitCode === 23 && bad.signal.nil?, "ordinary failure")
+  require(bad.stdout === "out" && bad.stderr === "err\n", "mixed output")
+
+  const stopped = run("/bin/sh", ["-c", "kill -TERM $$"])
+
+  require(!stopped.success? && stopped.signal === 15 && stopped.exitCode.nil?, "lost signal")
+
+  const silent = run(child, ["idle"], maxBytes: 0)
+
+  require(silent.success? && silent.stdout.empty?, "empty output")
+
+  const env: text[by text] = ["BLAST_CHILD_MARKER": "child=ok"]
+  const isolated = run(child, ["environment"], env: env)
+
+  require(envOr("BLAST_PARENT_MARKER", "") === "parent", "missing fixture")
+  require(isolated.stdout === "absent" && isolated.stderr === "child=ok\n", "environment")
+
+  const privateFile = run("/bin/sh", ["-c", "if ( : <&9 ) 2>/dev/null; then exit 91; fi"])
+
+  require(privateFile.success?, "inherited parent descriptor")
+end
+
+func transfers(child: text)
+  const data = pack([0, 255, 1, 128, 0, 13, 10])
+  const binary = runBytes("/bin/cat", input: data, maxBytes: data.length)
+
+  require(binary.success? && binary.stdout === data && binary.stderr.empty?, "binary input")
+
+  const input = "語x".repeat(131072)
+  const reply = run(child, ["duplex"], input, maxBytes: 1572865)
+
+  require(reply.success? && reply.stdout === "o".repeat(524288) + input, "duplex stdout")
+  require(reply.stderr === "e".repeat(524288) + "\n", "duplex stderr")
+
+  const prefix = run(child, ["failure"], input)
+
+  require(prefix.exitCode === 23 && prefix.stdout === "out", "closed input")
+end
+
+async func concurrent(child: text)
+  const results = await parallel(0..<32) do |i|
+    const label = `test ${i}`
+
+    return run(child, [label]).stdout
+  end
+
+  for value, i of results
+    require(value === `test ${i}`, "wrong process output")
+  end
+end
+
+const child = args[0]
+const bytes = managedBytes()
+const before = liveObjects()
+
+basic(child)
+transfers(child)
+
+for name of [
+  "path",
+  "argument",
+  "variable",
+  "key",
+  "nul",
+  "value",
+  "empty",
+  "budget",
+  "huge",
+  "size"
+]
+  require(checkFailure(child, name) === "process.invalid", "accepted " + name)
+end
+
+require(checkFailure(child, "start") === "process.start", "missing executable")
+require(checkFailure(child, "timeout") === "process.timeout", "missed deadline")
+require(checkFailure(child, "closed") === "process.timeout", "missed deadline on closed streams")
+require(checkFailure(child, "limit") === "process.outputLimit", "combined limit")
+require(checkFailure(child, "large") === "process.outputLimit", "excess output")
+require(checkFailure(child, "stdout") === "BLAST_UNICODE", "accepted invalid stdout")
+require(checkFailure(child, "stderr") === "BLAST_UNICODE", "accepted invalid stderr")
+
+await concurrent(child)
+
+for i of 0..<24
+  require(checkFailure(child, "start") === "process.start", "start recovery")
+  require(checkFailure(child, "limit") === "process.outputLimit", "limit recovery")
+end
+
+basic(child)
+
+require(liveObjects() === before, "retained process values")
+require(managedBytes() === bytes, "retained process storage")
+
+print("Processes passed")

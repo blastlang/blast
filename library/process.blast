@@ -1,0 +1,85 @@
+import "std:bytes" { fromText, toText }
+import "std:internal" { processCapture }
+import "std:time" { monotonicNanos }
+
+export type ProcessResult<T>
+  stdout: T
+  stderr: T
+  exitCode: int?
+  signal: int?
+
+  func success?
+    return this.exitCode === 0 && this.signal.nil?
+  end
+end
+
+func environment(env: text[by text]): text[]
+  let entries: text[] = []
+
+  for value, name of env
+    if name.empty? || name.contains?("=") || name.contains?("\u0000") || value.contains?("\u0000")
+      throw Error("Invalid process environment entry.", code: "process.invalid")
+    end
+
+    mut entries.push(`${name}=${value}`)
+  end
+
+  return entries
+end
+
+export func runBytes(
+  path: text,
+  arguments: text[] = [],
+  input: bytes? = nil,
+  env: text[by text] = [],
+  timeoutMs: int = 30000,
+  maxBytes: int = 8388608
+): ProcessResult<bytes>
+  if path.empty? || path.contains?("\u0000") || arguments.any? { |arg| arg.contains?("\u0000") }
+    throw Error("Supply an executable path and arguments without NUL.", code: "process.invalid")
+  end
+
+  if timeoutMs < 1 || timeoutMs > 2147483647 || maxBytes < 0
+    throw Error("Invalid process deadline or output size.", code: "process.invalid")
+  end
+
+  const command = [path] + arguments
+  const variables = environment(env)
+  const data = input ?? fromText("")
+  const until = monotonicNanos() + timeoutMs * 1_000_000
+  const parts = processCapture(command, variables, data, maxBytes, until)
+  const status = parts[0]
+
+  if status[0] === 1
+    throw Error("Could not start the process.", code: "process.start")
+  else if status[0] === 2
+    throw Error("Process exceeded its deadline.", code: "process.timeout")
+  else if status[0] === 3
+    throw Error("Process output exceeded maxBytes.", code: "process.outputLimit")
+  else if status[0] !== 0
+    throw Error("Could not finish the process.", code: "process.io")
+  end
+
+  const signal = status[1] === 0 ? nil : status[1]
+  const exitCode = signal.nil? ? status[2] : nil
+
+  return ProcessResult(stdout: parts[1], stderr: parts[2], exitCode, signal)
+end
+
+export func run(
+  path: text,
+  arguments: text[] = [],
+  input: text = "",
+  env: text[by text] = [],
+  timeoutMs: int = 30000,
+  maxBytes: int = 8388608
+): ProcessResult<text>
+  const result = runBytes(path, arguments, fromText(input), env, timeoutMs, maxBytes)
+
+  return ProcessResult(
+    stdout: toText(result.stdout),
+    stderr: toText(result.stderr),
+    exitCode: result.exitCode,
+    signal: result.signal
+  )
+end

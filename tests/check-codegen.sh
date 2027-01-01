@@ -13,8 +13,20 @@ trap 'exit 1' INT TERM HUP
 for symbol in bl_start bl_print bl_error bl_finish; do
   grep -Eq "^_?${symbol}:" "$work/hello.s"
 done
-if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together):' "$work/hello.s"; then
-  printf '%s\n' 'Unused math, file or worker code in the greeting.' >&2
+if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together|bl_process_capture):|posix_spawn' "$work/hello.s"; then
+  printf '%s\n' 'Unused math, file, process or worker code in the greeting.' >&2
+  exit 1
+fi
+./blast build --emit asm tests/runtime/process.blast -o "$work/process.s" >/dev/null
+./blast build --emit asm tests/runtime/process-child.blast -o "$work/env.s" >/dev/null
+if grep -q posix_spawn "$work/env.s"; then
+  printf '%s\n' 'Reading an environment variable pulled in process creation.' >&2
+  exit 1
+fi
+grep -Eq '^_?bl_process_capture:' "$work/process.s"
+grep -Eq '[[:space:]]_?posix_spawn([@[:space:]]|$)' "$work/process.s"
+if grep -Eq '[[:space:]]_?(posix_spawnp|popen|system|execvp)([@[:space:]]|$)' "$work/process.s"; then
+  printf '%s\n' 'Unexpected shell or PATH lookup in process capture.' >&2
   exit 1
 fi
 ./blast build --emit asm examples/async.blast -o "$work/workers.s" >/dev/null
@@ -50,7 +62,7 @@ for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?' 'platformMath?'; do
   done
 done
 ./blast test --mutate --json compiler/src/codegen/system_tests.blast > "$work/system.json"
-for name in 'systemCall?' 'returnsInt?'; do
+for name in 'systemCall?' 'returnsInt?' 'childCall?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/system.json"
   done

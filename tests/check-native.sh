@@ -187,6 +187,7 @@ done
 /bin/sh tests/check-files.sh self
 /bin/sh tests/check-streams.sh
 /bin/sh tests/check-terminal.sh
+/bin/sh tests/check-process.sh
 /bin/sh tests/check-store.sh
 /bin/sh tests/check-database.sh
 /bin/sh tests/check-http.sh

@@ -221,6 +221,8 @@ module() {
   core_format=$format
   if [ "$format" = debug ]; then core_format=obj; fi
   runtime="$dir/$library"
+  processes=no
+  if [ -s "$2.process" ]; then processes=yes; fi
   # A verification build and its tests can use different runtime entries.
   if [ -f "$2.needs" ]; then
     runtime="$2-$library"
@@ -231,6 +233,10 @@ module() {
   if [ "$http" = yes ]; then
     runtime="$runtime-http"
     set -- "$@" --http
+  fi
+  if [ "$processes" = yes ]; then
+    runtime="$runtime-process"
+    set -- "$@" --process
   fi
   if [ "$tls" = yes ]; then
     runtime="$runtime-tls"

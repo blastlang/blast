@@ -1,6 +1,41 @@
 import "./system" { systemSymbol, systemCall?, portableSystemCall, returnsInt? }
 import "./transport" { tlsCall?, tlsStatus? }
 import "./provider" { providerCall?, providerStatus? }
+import "./children" { childCall? }
+
+test "process operations are limited to declared status calls" do
+  for name of [
+    "socketpair", "posix_spawn", "posix_spawnattr_init", "posix_spawnattr_destroy",
+    "posix_spawnattr_setflags", "posix_spawnattr_setpgroup", "posix_spawn_file_actions_init",
+    "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+    "posix_spawn_file_actions_addclose", "kill", "waitpid"
+  ]
+    expect(childCall?(name)).toEqual(true)
+    expect(systemCall?(name)).toEqual(true)
+    expect(returnsInt?(name)).toEqual(true)
+  end
+
+  for name of ["", "posix_spawnp", "posix_spawnattr", "bl_child_launch", "system", "popen"]
+    expect(childCall?(name)).toEqual(false)
+    expect(systemCall?(name)).toEqual(false)
+  end
+
+  expect(portableSystemCall("waitpid", ["child", "status", "options"])).toEqual(
+    "waitpid((pid_t)child, (int *)(intptr_t)status, (int)options)"
+  )
+end
+
+test "descriptor creation is atomic with respect to Linux exec" do
+  for arm of [true, false]
+    expect(systemSymbol("accept", false, arm)).toEqual("accept4")
+    expect(systemSymbol("mkstemp", false, arm)).toEqual("mkostemp")
+    expect(systemSymbol("accept", true, arm)).toEqual("accept")
+    expect(systemSymbol("mkstemp", true, arm)).toEqual("mkstemp")
+  end
+
+  expect(portableSystemCall("accept", ["fd", "p", "n"]).startsWith?("BLAST_ACCEPT(")).toEqual(true)
+  expect(portableSystemCall("mkstemp", ["p"]).startsWith?("BLAST_TEMPORARY(")).toEqual(true)
+end
 
 test "TLS and verification use separate entry points" do
   expect(tlsCall?("EVP_PKEY_get_size")).toEqual(false)

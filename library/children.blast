@@ -1,0 +1,463 @@
+import "std:bits" { bitAnd }
+import "std:internal" {
+  readWord, writeWord, wordSum, wordDifference, wordQuotient, wordAddress, nextWord, previousWord,
+  targetWord, scratchWords, read32, readOctet, writeOctet, newBuffer, releaseWord, wordProduct,
+  literalData, openDirectory, readDirectory, closeDirectory, clearBytes, errorAddress,
+  socketPair, closeDescriptor, descriptorFlags, receiveSocket, sendSocket, waitSocket,
+  spawnAttributes, dropAttributes, spawnFlags, spawnGroup, spawnActions, dropActions,
+  spawnRedirect, spawnClose, spawnChild, waitChild, signalChild
+}
+
+import "./buffers" { bl_append_span }
+import "./clocks" { bl_read_monotonic }
+import "./descriptors" { bl_errno, bl_filename }
+import "./slots" { bl_data, bl_len, bl_get, bl_put, bl_slot }
+import "./sockets" { bl_socket_client, bl_socket_retry }
+
+const launchError = -1
+const timedOut = -2
+const tooMuch = -3
+const streamError = -4
+const waitError = -5
+const interrupted = 4
+const chunk = 32768
+
+// The caller owns the text values until the child has its own copy.
+// Only the address vector and its final null pointer need new storage.
+func bl_child_vector(items: int): int
+  const count = bl_len(items)
+  const addresses = newBuffer(0, nextWord(count))
+
+  let i = 0
+
+  while i < count
+    const name = bl_filename(bl_get(items, i))
+
+    if name === 0
+      releaseWord(addresses)
+
+      return 0
+    end
+
+    bl_put(addresses, i, name)
+
+    i = nextWord(i)
+  end
+
+  bl_put(addresses, count, 0)
+
+  return addresses
+end
+
+// Slots 0..2 belong to the parent. Slots 3..5 supply the child's
+// standard descriptors. Retire a slot before closing its descriptor.
+func bl_child_close(pairs: int, slot: int): int
+  const fd = readWord(pairs, slot)
+
+  if fd >= 0
+    writeWord(pairs, slot, -1)
+    closeDescriptor(fd)
+  end
+
+  return 0
+end
+
+func bl_child_pair(pairs: int, slot: int): int
+  const pair = scratchWords(1)
+  const socketType = targetWord(1, 524289, 524289)
+
+  if socketPair(1, socketType, 0, pair) !== 0
+    return launchError
+  end
+
+  const parent = read32(pair, 0)
+  const child = read32(pair, 4)
+  const other = wordSum(slot, 3)
+
+  writeWord(pairs, slot, parent)
+  writeWord(pairs, other, child)
+
+  if bl_socket_client(parent) !== 0
+    return launchError
+  end
+
+  // A caller can enter with a closed standard descriptor. Move a low
+  // source out of the way before installing any dup2 actions.
+  if child < 3
+    const copy = descriptorFlags(child, targetWord(67, 1030, 1030), 3)
+
+    if copy < 0
+      return launchError
+    end
+
+    writeWord(pairs, other, copy)
+    closeDescriptor(child)
+  else if descriptorFlags(child, 2, 1) < 0
+    return launchError
+  end
+
+  return 0
+end
+
+// Linux dirent names in /proc/self/fd are decimal descriptor numbers
+// or the two navigation entries. Consume the name before the next read.
+func bl_child_descriptor(entry: int): int
+  let offset = 19
+  let fd = 0
+
+  while true
+    const digit = readOctet(entry, offset)
+
+    if digit === 0
+      return fd
+    else if digit < 48 || digit > 57
+      return -1
+    end
+
+    fd = wordSum(wordProduct(fd, 10), wordDifference(digit, 48))
+    offset = nextWord(offset)
+  end
+
+  return -1
+end
+
+// Blast opens its own descriptors with CLOEXEC on Linux. A caller may
+// also have passed open files to this program before it started. Add
+// close actions only for these inheritable descriptors, after dup2.
+func bl_child_private(actions: int): int
+  if targetWord(1, 0, 0) !== 0
+    return 0
+  end
+
+  const dir = openDirectory(literalData("/proc/self/fd"))
+
+  if dir === 0
+    return launchError
+  end
+
+  let result = launchError
+
+  while true
+    clearBytes(errorAddress(), 4)
+
+    const entry = readDirectory(dir)
+
+    if entry === 0
+      result = bl_errno() === 0 ? 0 : launchError
+
+      break
+    end
+
+    const fd = bl_child_descriptor(entry)
+
+    if fd >= 3
+      const flags = descriptorFlags(fd, 1, 0)
+
+      // A worker may have closed this descriptor since readdir.
+      if flags < 0
+        if bl_errno() === 9
+          continue
+        end
+
+        break
+      end
+
+      if bitAnd(flags, 1) === 0 && spawnClose(actions, fd) !== 0
+        break
+      end
+    end
+  end
+
+  return closeDirectory(dir) === 0 ? result : launchError
+end
+
+func bl_child_setup(actions: int, attributes: int, pairs: int): int
+  // Give the child its own process group. Darwin can close all other
+  // descriptors by default. Linux creates the pairs with SOCK_CLOEXEC.
+  const flags = targetWord(0x4002, 2, 2)
+
+  if spawnFlags(attributes, flags) !== 0 || spawnGroup(attributes, 0) !== 0
+    return launchError
+  end
+
+  let i = 0
+
+  while i < 3
+    if bl_child_pair(pairs, i) !== 0
+      return launchError
+    end
+
+    const source = readWord(pairs, wordSum(i, 3))
+
+    if spawnRedirect(actions, source, i) !== 0
+      return launchError
+    end
+
+    i = nextWord(i)
+  end
+
+  return bl_child_private(actions)
+end
+
+func bl_child_launch(pairs: int, arguments: int, environment: int): int
+  const actions = scratchWords(32)
+  const attributes = scratchWords(64)
+  const id = scratchWords(1)
+
+  if spawnActions(actions) !== 0
+    return launchError
+  end
+
+  if spawnAttributes(attributes) !== 0
+    dropActions(actions)
+
+    return launchError
+  end
+
+  let pid = launchError
+
+  if bl_child_setup(actions, attributes, pairs) === 0
+    const argv = bl_data(arguments)
+    const env = bl_data(environment)
+
+    if spawnChild(id, readWord(argv, 0), actions, attributes, argv, env) === 0
+      pid = read32(id, 0)
+    end
+  end
+
+  dropAttributes(attributes)
+  dropActions(actions)
+
+  return pid
+end
+
+const pending = -6
+
+func bl_child_join(pid: int, options: int): int
+  const status = scratchWords(1)
+
+  while true
+    const result = waitChild(pid, status, options)
+
+    if result === pid
+      return read32(status, 0)
+    else if result === 0
+      return pending
+    else if bl_errno() !== interrupted
+      return waitError
+    end
+  end
+
+  return waitError
+end
+
+func bl_child_drain(fd: int, slot: int, buffer: int, room: int): int
+  const amount = room < chunk ? nextWord(room) : chunk
+  const got = receiveSocket(fd, bl_data(buffer), amount, 0)
+
+  if got < 0
+    return bl_socket_retry(bl_errno()) !== 0 ? pending : streamError
+  else if got > room
+    return tooMuch
+  end
+
+  if got > 0
+    bl_append_span(slot, buffer, 0, got)
+  end
+
+  return got
+end
+
+func bl_child_feed(fd: int, input: int, at: int): int
+  const remaining = wordDifference(bl_len(input), at)
+  const amount = remaining < chunk ? remaining : chunk
+  const noSignal = targetWord(524288, 16384, 16384)
+  const sent = sendSocket(fd, wordSum(bl_data(input), at), amount, noSignal)
+
+  if sent < 0
+    const code = bl_errno()
+
+    if bl_socket_retry(code) !== 0
+      return at
+    end
+
+    // The child may intentionally consume only a prefix of its input.
+    // Both EPIPE and a reset mean the reader has already closed.
+    if code === 32 || code === targetWord(54, 104, 104)
+      return bl_len(input)
+    end
+
+    return streamError
+  end
+
+  return sent === 0 ? streamError : wordSum(at, sent)
+end
+
+// One bounded transfer per ready descriptor keeps both outputs draining
+// even when the child writes before reading its input.
+func bl_child_pump(
+  pid: int, pairs: int, input: int, output: int, buffer: int, budget: int, until: int
+): int
+  const events = scratchWords(3)
+
+  let at = 0
+  let room = budget
+
+  while true
+    if at === bl_len(input)
+      bl_child_close(pairs, 0)
+    end
+
+    let i = 0
+    let active = 0
+
+    while i < 3
+      const fd = readWord(pairs, i)
+
+      writeWord(events, i, fd)
+
+      if fd >= 0
+        writeOctet(wordAddress(events, i), 4, i === 0 ? 4 : 1)
+
+        active = nextWord(active)
+      end
+
+      i = nextWord(i)
+    end
+
+    const now = bl_read_monotonic()
+
+    if now < 0
+      return streamError
+    else if now >= until
+      return timedOut
+    end
+
+    if active === 0
+      const status = bl_child_join(pid, 1)
+
+      if status !== pending
+        return status
+      end
+    end
+
+    const ms = nextWord(wordQuotient(previousWord(wordDifference(until, now)), 1000000))
+    const delay = active === 0 && ms > 2 ? 2 : ms
+    const ready = waitSocket(events, 3, delay)
+
+    if ready < 0 && bl_errno() === interrupted
+      continue
+    else if ready < 0
+      return streamError
+    else if ready === 0
+      continue
+    end
+
+    i = 0
+
+    while i < 3
+      const fd = readWord(pairs, i)
+      const flags = readOctet(wordAddress(events, i), 6)
+
+      if fd >= 0 && flags !== 0
+        if bitAnd(flags, 32) !== 0
+          return streamError
+        else if i === 0
+          at = bl_child_feed(fd, input, at)
+
+          if at < 0
+            return streamError
+          end
+        else
+          const n = bl_child_drain(fd, bl_slot(output, i), buffer, room)
+
+          if n === 0
+            bl_child_close(pairs, i)
+          else if n > 0
+            room = wordDifference(room, n)
+          else if n !== pending
+            return n
+          end
+        end
+      end
+
+      i = nextWord(i)
+    end
+  end
+
+  return streamError
+end
+
+func bl_child_exchange(
+  arguments: int, environment: int, input: int, output: int, budget: int, until: int
+): int
+  const pairs = scratchWords(6)
+
+  let i = 0
+
+  while i < 6
+    writeWord(pairs, i, -1)
+
+    i = nextWord(i)
+  end
+
+  const buffer = newBuffer(-2, chunk)
+  const pid = bl_child_launch(pairs, arguments, environment)
+
+  bl_child_close(pairs, 3)
+  bl_child_close(pairs, 4)
+  bl_child_close(pairs, 5)
+
+  let status = launchError
+
+  if pid > 0
+    status = bl_child_pump(pid, pairs, input, output, buffer, budget, until)
+  end
+
+  bl_child_close(pairs, 0)
+  bl_child_close(pairs, 1)
+  bl_child_close(pairs, 2)
+  releaseWord(buffer)
+
+  // The pump reaps only on normal completion. A wait failure can mean
+  // that another handler already reaped the child. Never signal it then.
+  if pid > 0 && status < 0 && status !== waitError
+    signalChild(wordDifference(0, pid), 9)
+    bl_child_join(pid, 0)
+  end
+
+  return status
+end
+
+// Return a small status header followed by stdout and stderr. The public
+// wrapper can raise an error only after all native resources are gone.
+export func bl_process_capture(
+  command: int, variables: int, input: int, budget: int, until: int
+): int
+  const result = newBuffer(1, 3)
+  const header = newBuffer(-2, 3)
+
+  bl_put(result, 0, header)
+  bl_put(result, 1, newBuffer(-2, 0))
+  bl_put(result, 2, newBuffer(-2, 0))
+
+  const arguments = bl_child_vector(command)
+  const environment = bl_child_vector(variables)
+
+  let status = launchError
+
+  if arguments !== 0 && environment !== 0 && bl_len(command) > 0 && budget >= 0
+    status = bl_child_exchange(arguments, environment, input, result, budget, until)
+  end
+
+  releaseWord(arguments)
+  releaseWord(environment)
+
+  const data = bl_data(header)
+
+  writeOctet(data, 0, status < 0 ? wordDifference(0, status) : 0)
+  writeOctet(data, 1, bitAnd(status, 127))
+  writeOctet(data, 2, wordQuotient(bitAnd(status, 65280), 256))
+
+  return result
+end
