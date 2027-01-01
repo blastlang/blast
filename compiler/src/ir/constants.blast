@@ -1,6 +1,7 @@
 import "../check/collections" { element }
 import "../check/constant_values" { Literal }
 import "../check/numbers" { exact }
+import "../check/optional" { payload }
 import "../check/symbols" { Decl, managed }
 import "../syntax/diagnostics" { Token }
 import "./builder" { State, Value, stringConstant, value }
@@ -11,6 +12,10 @@ func prefix(index: int, core: bool): text
 end
 
 func operand(item: Literal, name: text, part: int): text
+  if item.missing
+    return "0"
+  end
+
   if managed(item.kind)
     return "&" + name + text(part)
   end
@@ -31,7 +36,12 @@ export func constant(decls: Decl[], index: int, core: bool): Value
     item = parts[parts.length - 1]
   end
 
-  return resultOf(item, prefix(id, core), parts.length - 1)
+  let result = resultOf(item, prefix(id, core), parts.length - 1)
+
+  // A managed alias can add optionality without changing the pointer.
+  result.kind = decls[index].result
+
+  return result
 end
 
 func resultOf(item: Literal, name: text, part: int): Value
@@ -96,13 +106,14 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
 
     mut values.push(operand(item, base, i))
 
-    if !managed(item.kind)
+    if item.missing || !managed(item.kind)
       continue
     end
 
     const name = base + text(i)
+    const stored = payload(item.kind)
 
-    if item.kind === "text"
+    if stored === "text"
       mut unit.data.push(Data(name, kind: "text", text: item.content))
 
       continue
@@ -111,10 +122,12 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
     let words: text[] = []
     let kind = "words"
 
-    if exact(item.kind)
+    if !managed(stored)
+      words = [text(item.number)]
+    else if exact(stored)
       words = [text(item.number), text(item.denominator)]
     else
-      if item.kind !== "Range" && managed(element(item.kind))
+      if stored !== "Range" && managed(element(stored))
         kind = "refs"
       end
 

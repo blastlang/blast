@@ -149,6 +149,18 @@ cc -x assembler -c "$work/defaults.s" -o "$work/defaults.o"
 cc "$work/defaults.o" $blast_link -o "$work/assembled-defaults"
 "$work/assembled-defaults" | cmp - "$work/defaults"
 
+example=tests/compiler/optional-constants.blast
+./blast "$example" > "$work/optional-constants"
+numbers='[-9223372036854775808,-1,0,null,9223372036854775807,5,null,4096,5]'
+printf '%s\n' "$numbers" '[[null,true,false],[false,null,false]]' '[null,"","seed"]' \
+  null "[null,[],[null,0],$numbers]" '[0,null,-0.25]' '[null,0,2.25]' 5 | cmp - "$work/optional-constants"
+./blast emit "$example" > "$work/optional-constants.ir"
+grep -Eq '^refs user_const_[0-9_]+ \[0, &user_const_' "$work/optional-constants.ir"
+./blast build --emit asm "$example" -o "$work/optional-constants.s" > /dev/null
+cc -x assembler -c "$work/optional-constants.s" -o "$work/optional-constants.o"
+cc "$work/optional-constants.o" $blast_link -o "$work/assembled-optionals"
+"$work/assembled-optionals" | cmp - "$work/optional-constants"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

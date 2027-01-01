@@ -8,9 +8,9 @@ import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element }
 import "./constant_values" { Literal, calculate }
 import "./numbers" {
-  Fraction, exact, literalFloat, literalRatio, numericKind, product, scale, unitScale
+  Fraction, literalFloat, literalRatio, numericKind, product, scale, unitScale
 }
-import "./optional" { payload }
+import "./optional" { optional, payload }
 import "./parameters" { label }
 
 export type Earlier
@@ -141,7 +141,7 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
           addition = true
         else if at.raw === "."
           literal = literal && unitScale(tokens[i + 1].raw).present?
-        else if at.raw === "nil" || at.raw === "null" ||
+        else if at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
             at.kind !== "string" && at.raw !== "," && precedence(at.raw) < 5)
@@ -219,6 +219,10 @@ func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
     return Literal(kind: "float", items: [], number: literalFloat(at, negative))
   end
 
+  if at.raw === "nil"
+    return Literal(kind: "nil", items: [], missing: true)
+  end
+
   if at.kind === "string"
     return Literal(kind: "text", items: [], content: decoded(at))
   end
@@ -266,7 +270,12 @@ func list(
   let items: int[] = []
 
   while peek(src.cursor) !== "]"
+    const start = token(src.cursor)
     const entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
+
+    if entry.kind === "nil"
+      complain(start, "BLAST_OPTIONAL Give the collection a type such as int?[].")
+    end
 
     mut parts.push(entry)
 
@@ -322,7 +331,7 @@ func primary(
   const at = token(src.cursor)
 
   if at.raw === "["
-    return list(mut src, known, mut parts, hint, depth)
+    return list(mut src, known, mut parts, payload(hint), depth)
   end
 
   if at.raw === "("
@@ -330,7 +339,7 @@ func primary(
 
     // A suffix or operator after the group can change its type. Only
     // an empty list needs its element type before the group is closed.
-    const context = hint.endsWith?("[]") ? hint : ""
+    const context = payload(hint).endsWith?("[]") ? hint : ""
     const item = calculation(mut src, known, mut parts, context, depth + 1, 5)
 
     need(mut src.cursor, ")")
@@ -374,11 +383,7 @@ func calculation(
     complain(at, "BLAST_LAYOUT Constant expression nesting exceeds 64 levels.")
   end
 
-  // An optional default is wrapped at the call site. Nested list
-  // entries still need exactly the declared element layout.
-  const target = depth === 0 ? payload(hint) : hint
-
-  let item = primary(mut src, known, mut parts, target, depth)
+  let item = primary(mut src, known, mut parts, hint, depth)
 
   if peek(src.cursor) === "." && (item.kind === "int" || item.kind === "decimal")
     advance(mut src.cursor)
@@ -413,7 +418,15 @@ func calculation(
     end
   end
 
-  if target !== "" && target !== item.kind
+  if optional(hint) && (item.kind === "nil" || item.kind === payload(hint))
+    // A scalar needs its own one-word buffer. Other present values
+    // already have an address, so an imported buffer can stay shared.
+    const scalar = ["int", "bool", "float"].contains?(item.kind)
+
+    return item.with(kind: hint, reference: scalar ? -1 : item.reference)
+  end
+
+  if hint !== "" && hint !== item.kind
     complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got " + label(item.kind) + ".")
   end
 
@@ -423,7 +436,12 @@ end
 export func constantData(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
   let parts: Literal[] = []
 
+  const at = token(src.cursor)
   const item = calculation(mut src, known, mut parts, hint, 0, 5)
+
+  if item.kind === "nil"
+    complain(at, "BLAST_OPTIONAL Give a missing value a type such as text?.")
+  end
 
   mut parts.push(item)
 
@@ -431,19 +449,8 @@ export func constantData(mut src: Source, hint: text, known: Earlier[by text]): 
 end
 
 export func initializer(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
-  let scalar = hint
-
-  while scalar.endsWith?("[]")
-    scalar = element(scalar)
-  end
-
-  if !exact(scalar) && !["", "text", "bool", "int", "float", "Range"].contains?(scalar)
-    complain(
-      token(src.cursor),
-      "BLAST_INITIALIZER Constants hold scalar literals, ranges and lists of them."
-    )
-  end
-
+  // The shape of a value determines what can be built statically.
+  // An empty list or typed nil may name a user-defined payload type.
   need(mut src.cursor, "=")
 
   const parts = constantData(mut src, hint, known)

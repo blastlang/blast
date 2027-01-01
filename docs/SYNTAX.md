@@ -2006,6 +2006,22 @@ describe()
 
 This prints `4080` and `0.01 s`. The compiler stores [the results](../tests/compiler/constant-math.blast) as ordinary constant data. Every operation must fit its type. For example, `1 / 3` needs rounding and fails with `BLAST_INEXACT`. The duration `1 / 3.hz` can store an exact third of a second. Use a function when you need to choose how to round a decimal.
 
+Give `nil` its expected type. The position of `?` says which part can be missing, just as it does for a function argument.
+
+```blast
+const readings: int?[] = [nil, 0, 7, nil]
+const offline: int[]? = nil
+
+func report(values: int?[] = readings)
+  printJSON(values.compact)
+  print(offline.nil?)
+end
+
+report()
+```
+
+This prints `[0,7]` and `true`. An `int?[]` can have gaps. An `int[]?` can be missing as a whole. An empty list and a missing value can also name a record type, as in [the team example](../tests/compiler/optional-constants.blast). Use `Team[] = []` when there are no members and `Team? = nil` when the team is unknown.
+
 A range stores its endpoints and whether it includes the upper one. Reading it allocates no heap storage. Either endpoint can name an earlier integer constant, including one from another module.
 
 ```blast
