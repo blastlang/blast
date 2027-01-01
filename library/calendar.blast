@@ -4,7 +4,7 @@ import "std:text" { byteAt }
 import "std:time" { unixSeconds }
 
 import "./calendar/gregorian" {
-  checkDate, dayNumber, january, leapYear?, monthDays, weekday as isoDay, wholeDays, yearOf
+  checkDate, dayNumber, january, leapYear?, monthDays, monthStarts, weekday as isoDay, wholeDays, yearOf
 }
 import "./calendar/rules" { Offset }
 import "./calendar/tzif" { Zone, decode, fixed }
@@ -162,21 +162,25 @@ end
 func fromDays(days: int): Date
   const year = yearOf(days)
 
-  let remaining = days - january(year)
-  let month = 1
+  let index = days - january(year)
 
-  while true
-    const length = monthDays(year, month)
-
-    if remaining < length
-      break
+  if index >= 59 && leapYear?(year)
+    if index === 59
+      return Date(year, month: 2, day: 29)
     end
 
-    remaining -= length
+    index -= 1
+  end
+
+  // Counting in 31-day months can put the estimate at most one month
+  // early. In a common year all shorter months together miss seven days.
+  let month = quotient(index, 31) + 1
+
+  if index >= monthStarts[month]
     month += 1
   end
 
-  return Date(year, month, day: remaining + 1)
+  return Date(year, month, day: index - monthStarts[month - 1] + 1)
 end
 
 export type DateTime

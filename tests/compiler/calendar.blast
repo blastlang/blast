@@ -46,6 +46,52 @@ test "dates use calendar days and clamp to the last valid day of a target month"
   expect(date(1, 1, 1).plusDays(3_652_058).iso()).toEqual("9999-12-31")
 end
 
+test "a full Gregorian cycle agrees with counting one day at a time" do
+  const first = date(1, 1, 1)
+  const lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+  let elapsed = 0
+
+  for year of 1..400
+    const leap = year % 4 === 0 && year !== 100 && year !== 200 && year !== 300
+
+    for month of 1..12
+      const last = month === 2 && leap ? 29 : lengths[month - 1]
+
+      for day of 1..last
+        const civil = Date(year, month, day)
+
+        expect(first.plusDays(elapsed)).toEqual(civil)
+        expect(first.daysUntil(civil)).toEqual(elapsed)
+        expect(civil.weekday()).toEqual(elapsed % 7 + 1)
+
+        elapsed += 1
+      end
+    end
+  end
+
+  expect(elapsed).toEqual(146_097)
+  expect(first.plusDays(elapsed)).toEqual(Date(year: 401, month: 1, day: 1))
+end
+
+test "day numbers cross the Unix epoch and the last day of a leap century" do
+  const origin = date(1970, 1, 1)
+
+  expect(origin.plusDays(-719_162).iso()).toEqual("0001-01-01")
+  expect(origin.plusDays(-134_775).iso()).toEqual("1600-12-31")
+  expect(origin.plusDays(-98_556).iso()).toEqual("1700-03-01")
+  expect(origin.plusDays(-25_508).iso()).toEqual("1900-03-01")
+  expect(origin.plusDays(-1).iso()).toEqual("1969-12-31")
+  expect(origin.plusDays(11_322).iso()).toEqual("2000-12-31")
+  expect(origin.plusDays(11_323).iso()).toEqual("2001-01-01")
+  expect(origin.plusDays(47_541).iso()).toEqual("2100-03-01")
+  expect(origin.plusDays(157_113).iso()).toEqual("2400-02-29")
+  expect(origin.plusDays(2_932_896).iso()).toEqual("9999-12-31")
+
+  expect { origin.plusDays(-719_163) }.toThrow(code: "BLAST_FAILURE")
+  expect { origin.plusDays(2_932_897) }.toThrow(code: "BLAST_FAILURE")
+end
+
 test "calendar formatting preserves leading zeroes and checks values before indexing digits" do
   expect(DateTime(
     date: date(1, 1, 1),

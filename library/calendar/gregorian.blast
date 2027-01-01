@@ -1,6 +1,7 @@
-import "std:math" { quotient }
+import "std:math" { min, quotient }
 
-const monthLengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+// Completed days before each month of a common year, through the next January.
+export const monthStarts = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365]
 
 export func leapYear?(year: int)
   return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
@@ -15,7 +16,7 @@ export func monthDays(year: int, month: int): int
     return 29
   end
 
-  return monthLengths[month - 1]
+  return monthStarts[month] - monthStarts[month - 1]
 end
 
 export func validDate?(year: int, month: int, day: int)
@@ -41,13 +42,9 @@ end
 export func dayNumber(year: int, month: int, day: int): int
   checkDate(year, month, day)
 
-  let days = january(year) + day - 1
+  const extra = month > 2 && leapYear?(year) ? 1 : 0
 
-  for i of 1..<month
-    days += monthDays(year, i)
-  end
-
-  return days
+  return january(year) + monthStarts[month - 1] + extra + day - 1
 end
 
 export func yearOf(days: int): int
@@ -55,20 +52,17 @@ export func yearOf(days: int): int
     throw "The date is outside years 1 through 9999."
   end
 
-  let first = 1
-  let stop = 10_000
+  // The last day of a leap cycle belongs to its final year. Cap the
+  // count of completed centuries and years before removing each part.
+  const elapsed = days + 719_162
+  const cycles = quotient(elapsed, 146_097)
+  const withinCycle = elapsed % 146_097
+  const centuries = min(3, quotient(withinCycle, 36_524))
+  const withinCentury = withinCycle - centuries * 36_524
+  const groups = quotient(withinCentury, 1461)
+  const years = min(3, quotient(withinCentury % 1461, 365))
 
-  while stop - first > 1
-    const mid = quotient(first + stop, 2)
-
-    if january(mid) <= days
-      first = mid
-    else
-      stop = mid
-    end
-  end
-
-  return first
+  return 1 + cycles * 400 + centuries * 100 + groups * 4 + years
 end
 
 export func wholeDays(seconds: int): int
