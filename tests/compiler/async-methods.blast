@@ -1,0 +1,162 @@
+import "std:async" { Outcome }
+import "std:perf" { liveObjects, managedBytes }
+
+interface Source<T>
+  async func read(): T
+end
+
+type Parcel<T>
+  item: T
+
+  async func read(): T
+    return this.item
+  end
+
+  async func transform<U>(change: (T) => U): U
+    return change(await this.read())
+  end
+
+  async func empty<U>(): U[]
+    return []
+  end
+
+  func copy(): Parcel<T>
+    return this
+  end
+end
+
+enum Signal
+  go
+  stop
+
+  async func ready?
+    return this === .go
+  end
+
+  async func read(): bool
+    return await this.ready?
+  end
+end
+
+type Queue
+  entries: text[]
+
+  private async func lookup(index: int): text?
+    return this.entries.get(index)
+  end
+
+  async func get(index: int = 0, suffix: text = ""): text
+    const name = await this.lookup(index) ?? throw Error("no item", code: "queue.missing")
+
+    return name + suffix
+  end
+
+  async func verify()
+    if this.entries.empty?
+      throw "empty queue"
+    end
+  end
+end
+
+async func read<T, S: Source<T>>(source: S): T
+  return await source.read()
+end
+
+async func both<T, S: Source<T>>(source: S): T[]
+  return await parallel(source.read(), source.read(), limit: 1)
+end
+
+func status(item: Outcome<text>): text
+  return match item
+    success(value) => value
+    failure(error) => `${error.code}@${error.task ?? -1}`
+  end
+end
+
+test "await consumes one method call and retains a returned field" do
+  const texts = Parcel(item: ["one", "two"])
+  const number = Parcel(item: 7)
+  const typed: text[] = await number.empty()
+
+  expect(await number.read() + 1).toEqual(8)
+  expect(await texts.copy().read()[1]).toEqual("two")
+  expect(await number.transform<text> { |n| text(n * n) }).toEqual("49")
+  expect(await Parcel(item: 4).transform { |n| n + 9 }).toEqual(13)
+  expect(typed).toEqual([])
+  expect(await Signal.go.ready?).toEqual(true)
+  expect(await read(Signal.stop)).toEqual(false)
+  expect(await read(Signal.go)).toEqual(true)
+  expect(await read(texts)).toEqual(["one", "two"])
+  expect(await both(number)).toEqual([7, 7])
+end
+
+test "an optional receiver skips arguments and the awaited operation" do
+  const present: Queue? = Queue(entries: ["a", "b"])
+  const absent: Queue? = nil
+
+  expect(await present?.get(index: 1, suffix: "!") ?? "missing").toEqual("b!")
+  expect(await absent?.get(index: int("never")) ?? "missing").toEqual("missing")
+end
+
+test "method receivers and arguments belong to the original task" do
+  const queue = Queue(entries: ["tea", "beans"])
+  const parcel = Parcel(item: 1)
+
+  const [word, count, ready] = await parallel(
+    queue.get(await parcel.read()),
+    Parcel(item: 8).read(),
+    Signal.go.ready?
+  )
+
+  expect(word).toEqual("beans")
+  expect(count).toEqual(8)
+  expect(ready).toEqual(true)
+
+  const outcomes = await parallel.settled(
+    queue.get(suffix: "!"), queue.get(2), Queue(entries: ["cake"]).get()
+  )
+
+  expect(outcomes.map { |item| status(item) }).toEqual(["tea!", "queue.missing@1", "cake"])
+
+  await parallel(queue.verify(), queue.verify())
+end
+
+test "a failed join preserves the first task number and drops captured receivers" do
+  const bytes = managedBytes()
+  const before = liveObjects()
+
+  for turn of 0..<16
+    try
+      const [a, b, c] = await parallel(
+        Queue(entries: ["tea"]).get(), Queue(entries: []).get(), Queue(entries: []).get()
+      )
+
+      expect([a, b, c]).toEqual(["unexpected"])
+    catch error
+      expect(error.code).toEqual("queue.missing")
+      expect(error.task).toEqual(1)
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "parallel collections await each receiver and release temporary storage" do
+  const tasks = [Queue(entries: ["a"]), Queue(entries: []), Queue(entries: ["c"])]
+  const parcels = [Parcel(item: "one"), Parcel(item: "two")]
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for turn of 0..<32
+    const [one, two] = await parallel(parcels[0].read(), parcels[1].read())
+    const names = await parallel(parcels, limit: 2) { |parcel| parcel.read() }
+    const rows = await parallel.settled(tasks) { |queue| queue.get() }
+
+    expect(names).toEqual([one, two])
+    expect(rows.map { |item| status(item) }).toEqual(["a", "queue.missing@1", "c"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

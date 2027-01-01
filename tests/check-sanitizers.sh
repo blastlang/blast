@@ -103,7 +103,7 @@ for sanitizer in address thread; do
     tests/compiler/sequences.blast tests/compiler/pairs.blast tests/compiler/windows.blast \
     tests/compiler/parallel-cursors.blast tests/compiler/cursor-groups.blast \
     tests/compiler/parallel-buffers.blast tests/compiler/type-defaults.blast \
-    tests/compiler/interfaces.blast tests/compiler/method-types.blast \
+    tests/compiler/interfaces.blast tests/compiler/method-types.blast tests/compiler/async-methods.blast \
     tests/compiler/concat.blast tests/compiler/number-parameters.blast \
     tests/compiler/case-bindings.blast tests/compiler/conditional-values.blast tests/compiler/branch-locals.blast \
     tests/compiler/fractions.blast tests/compiler/fraction-order.blast \

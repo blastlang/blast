@@ -260,7 +260,9 @@ func enumCases(
     const next = src.cursor.tokens[src.cursor.pos + 1]
 
     if at.raw === "func" || at.raw === "mut" ||
-      (at.raw === "private" && at.line === next.line && (next.raw === "func" || next.raw === "mut"))
+      (at.raw === "async" && (next.raw === "func" || next.raw === "mut")) ||
+      (at.raw === "private" && at.line === next.line &&
+        (next.raw === "func" || next.raw === "mut" || next.raw === "async"))
       break
     end
 
@@ -592,8 +594,13 @@ func collectOne(
   if asynchronous
     advance(mut src.cursor)
 
-    if peek(src.cursor) !== "func" || owner !== ""
-      complain(token(src.cursor), "BLAST_ASYNC Use async func for a top-level operation.")
+    if peek(src.cursor) === "mut"
+      complain(
+        token(src.cursor),
+        "BLAST_ASYNC An async method receives a value. Return an edited copy."
+      )
+    else if peek(src.cursor) !== "func"
+      complain(token(src.cursor), "BLAST_ASYNC Use async func to declare an operation.")
     end
   end
 
@@ -720,13 +727,19 @@ func collectOne(
       advance(mut src.cursor)
     end
 
-    if close === "end" && (peek(src.cursor) === "func" || peek(src.cursor) === "mut")
+    if close === "end" &&
+      (peek(src.cursor) === "func" || peek(src.cursor) === "mut" || peek(src.cursor) === "async")
       const changes = peek(src.cursor) === "mut"
 
       if changes
         advance(mut src.cursor)
 
-        if peek(src.cursor) !== "func"
+        if peek(src.cursor) === "async"
+          complain(
+            token(src.cursor),
+            "BLAST_ASYNC An async method receives a value. Return an edited copy."
+          )
+        else if peek(src.cursor) !== "func"
           complain(token(src.cursor), "Use mut func to declare a method.")
         end
       end
@@ -744,19 +757,12 @@ func collectOne(
     if role === "interface"
       complain(
         fieldToken,
-        "BLAST_INTERFACE Declare public method signatures with func or mut func."
+        "BLAST_INTERFACE Declare public method signatures with func, async func or mut func."
       )
     end
 
     if role === "enum"
       complain(fieldToken, "BLAST_ENUM Declare all cases before the methods of " + name + ".")
-    end
-
-    if close === "end" && fieldToken.raw === "async"
-      complain(
-        fieldToken,
-        "BLAST_ASYNC Declare an async function outside the type and pass the receiver as a value."
-      )
     end
 
     const editable = role === "func" && peek(src.cursor) === "mut"

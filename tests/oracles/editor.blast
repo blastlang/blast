@@ -925,6 +925,21 @@ end`
   completeAt(uri, 44, "[1].zi", 0, 6)
   completeAt(uri, 45, "[1].lazy.zi", 0, 11)
   completeAt(uri, 46, "[1].zip([\"x\"])[0].ri", 0, 20)
+
+  const source = `type Stream<T>
+  value: T
+
+  async func read(): T
+    return this.value
+  end
+end
+
+const stream = Stream(value: "hello")
+`
+
+  completeAt(uri, 47, source + "await stream.re", 9, 15)
+  completeAt(uri, 48, source + "await parallel(stream.re", 9, 24)
+  completeAt(uri, 49, source + "await stream.read().tr", 9, 22)
   close(uri)
   done()
 end
@@ -940,7 +955,7 @@ func edit(reply: JSON, name: text): JSON
 end
 
 func checkCompletions(rows: JSON[])
-  require(rows.length === 95, `Unexpected completion reply count ${rows.length}.`)
+  require(rows.length === 101, `Unexpected completion reply count ${rows.length}.`)
   initialized(rows[0])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
@@ -953,7 +968,7 @@ func checkCompletions(rows: JSON[])
 
   let choices: JSON[] = []
 
-  for i of 1..46
+  for i of 1..49
     const notification = rows[2 * i - 1]
 
     require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
@@ -1065,8 +1080,17 @@ func checkCompletions(rows: JSON[])
   require(labels(choices[43]) === ["zip", "zipExact"], "Missing list pairing.")
   require(labels(choices[44]) === ["zip", "zipExact"], "Missing sequence pairing.")
   require(edit(choices[45], "right").detail.text() === "right: text", "Lost the right item type.")
-  diagnostics(rows[93], "untitled:Members", 46, 0)
-  finished(rows[94])
+
+  for i of 46..47
+    const method = edit(choices[i], "read")
+
+    require(method.detail.text() === "async func Stream.read(): text", "Missing async signature.")
+    require(method.textEdit.newText.text() === "read()", "Missing async call parentheses.")
+  end
+
+  require(labels(choices[48]).contains?("trim"), "Missing awaited text result.")
+  diagnostics(rows[99], "untitled:Members", 49, 0)
+  finished(rows[100])
 end
 
 type ImportCase

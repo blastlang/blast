@@ -1897,11 +1897,37 @@ end
 
 `throw "message"` raises a failure. `catch error` binds an `Error` with `code`, `message`, `hint`, `file`, `line`, `column` and optional `task`. Use `throw error` to propagate it. Use `catch` alone to ignore the details. `finally` runs on normal completion, a return, a loop exit and a catchable failure. A failure in `finally` replaces the pending outcome. Test assertions and process exits cannot be converted into passing tests with `catch`.
 
-Use `await` in a script, a test, an `async func` or a [parallel statement block](#collect-every-result). A direct `await fileSize(path)` runs on the calling thread. Async functions take ordinary values. Mutable parameters and async methods are unsupported.
+Use `await` in a script, a test, an `async func` or a [parallel statement block](#collect-every-result). A direct `await fileSize(path)` runs on the calling thread. Async functions and methods take their inputs by value. Return an edited copy when the caller needs an update.
 
 The [file comparison example](../examples/async.blast) runs two reads together. Arguments are evaluated left to right before dispatch. Each result has its own type in a destructuring assignment. Use `const sizes = await parallel(fileSize(a), fileSize(b))` for a homogeneous list. Tasks that each return an `int[]` produce an `int[][]`. Use a standalone `await parallel(...)` for operations returning `void`.
 
 A group joins before returning to the caller. When a handler catches several task failures, the first failure in input order wins. Each error carries a zero-based task position. Siblings can finish their work even if one task fails. Nested groups run locally. See the [recovery tests](../tests/compiler/errors.blast).
+
+### Async methods
+
+Declare an `async func` on a record or enum when the operation belongs to a value. Write `await` before the receiver, as in `await east.total()`. To run independent calls together, give them to `parallel`.
+
+```blast
+type Report
+  rows: int[]
+
+  async func total(): int
+    return this.rows.sum
+  end
+end
+
+const east = Report(rows: [3, 4])
+const west = Report(rows: [2, 6])
+const [a, b] = await parallel(east.total(), west.total())
+
+printJSON({east: a, west: b})
+```
+
+This prints `{"east":7,"west":8}`. A list of reports works with `await parallel(reports) { |report| report.total() }`. Use `parallel.settled` to keep each outcome, including the position of a failed call.
+
+`this` is read-only. Each receiver and its arguments are evaluated once, in order, before a fixed group starts. For a single optional receiver, `await report?.total() ?? 0` skips the call and its arguments when the receiver is `nil`. Check optional receivers before passing individual calls to a fixed group.
+
+An interface can require an async method. The implementation must agree on `async`, parameter names, types and the result. The [method tests](../tests/compiler/async-methods.blast) include generic receivers, private helpers and predicates.
 
 ### Application errors
 
@@ -1991,7 +2017,7 @@ printJSON(values)
 
 This prints `[17,0]`. The failure at `jobs[1]` has code `BLAST_INPUT`. To keep a fallback for each failure, use `jobs.map { |job| job.valueOr(-1) }`. To handle both cases explicitly, see [the quantity example](../examples/settled.blast).
 
-Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. The brace form calls one async function directly. Use `do` for a sequence of statements on each worker. Inside it, write `await` for each async call and `return` for the item's result.
+Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. The brace form calls one async function or method directly. Use `do` for a sequence of statements on each worker. Inside it, write `await` for each async call and `return` for the item's result.
 
 ```blast
 const inputs = ["12", "oops", "0", "-1"]
