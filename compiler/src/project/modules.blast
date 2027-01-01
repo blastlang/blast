@@ -31,6 +31,7 @@ export type Source
   settled: bool = false
   sorting: bool = false
   sequence: bool = false
+  unicode: bool = false
 end
 
 // A file name can itself contain punctuation used in a type argument.
@@ -122,6 +123,21 @@ func sequenceQuery(tokens: Token[]): bool
       const name = tokens[i + 1].raw
 
       if name === "lazy" || name === "zip" || name === "zipExact" || name === "windows"
+        return true
+      end
+    end
+  end
+
+  return false
+end
+
+func unicodeCall(tokens: Token[]): bool
+  for i in tokens
+    if (tokens[i].raw === "." || tokens[i].raw === "?.") &&
+      i + 2 < tokens.length && tokens[i + 2].raw === "("
+      const name = tokens[i + 1].raw
+
+      if name === "lower" || name === "upper" || name === "caseFold"
         return true
       end
     end
@@ -334,6 +350,7 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
   const settled = settledGroup(c.tokens)
   const sorting = sortingQuery(c.tokens)
   const sequence = sequenceQuery(c.tokens)
+  const unicode = unicodeCall(c.tokens)
 
   if settled
     load(mut modules, mut pending, project, "std:async")
@@ -345,6 +362,10 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   if sequence
     load(mut modules, mut pending, project, "std:sequence")
+  end
+
+  if unicode
+    load(mut modules, mut pending, project, "std:unicode")
   end
 
   mut pending.dropLast()
@@ -359,7 +380,8 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     annotations: [],
     settled,
     sorting,
-    sequence
+    sequence,
+    unicode
   ))
 end
 
@@ -405,4 +427,11 @@ test "implicit dependencies require a query token sequence" do
   expect(sequenceQuery(scan("lazy { once() }", file))).toEqual(false)
   expect(sequenceQuery(scan("print(\".lazy\")", file))).toEqual(false)
   expect(sequenceQuery(sorted)).toEqual(false)
+  expect(unicodeCall(scan("name.lower()", file))).toEqual(true)
+  expect(unicodeCall(scan("name?.upper()", file))).toEqual(true)
+  expect(unicodeCall(scan("label.caseFold()", file))).toEqual(true)
+  expect(unicodeCall(scan("label.upperASCII()", file))).toEqual(false)
+  expect(unicodeCall(scan("bounds.lower", file))).toEqual(false)
+  expect(unicodeCall(scan("lower(name)", file))).toEqual(false)
+  expect(unicodeCall(scan("print(\".caseFold()\")", file))).toEqual(false)
 end

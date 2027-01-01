@@ -27,6 +27,7 @@ import "../check/members" {
   cursorItem,
   implicitLoop?,
   byteMethods,
+  emptyCall,
   enumMembers,
   jsonMethods,
   jsonQuestions,
@@ -3592,36 +3593,45 @@ func getItem(mut s: State, base: Value, at: Token, required: bool = false)
 end
 
 func textMethod(mut s: State, base: Value, t: Token)
+  if t.raw === "lower" || t.raw === "upper" || t.raw === "caseFold"
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) !== "("
+      complain(t, "BLAST_SYNTAX Use ." + t.raw + "() to convert text.")
+    end
+
+    const index = findDecl(s.decls, "std:unicode::" + t.raw)
+
+    if index < 0 || !s.decls[index].callable? || s.decls[index].hidden ||
+      s.decls[index].types !== ["text"] || s.decls[index].modes !== [false] ||
+      s.decls[index].result !== "text"
+      complain(t, "BLAST_PROVIDER The Unicode library does not match this compiler.")
+    end
+
+    functionCall(mut s, t, index, "", base)
+
+    return
+  end
+
   const methods = textMethods()
 
-  const names = [
-    "trim",
-    "split",
-    "lines",
-    "chars",
-    "codePoints",
-    "charAt",
-    "replaceAll",
-    "repeat",
-    "lowerASCII",
-    "upperASCII",
-    "blank",
-    "startsWith",
-    "endsWith",
-    "contains",
-    "indexOf"
-  ]
-
-  const id = indexOf(methods, t.raw)
-
-  if id < 0
+  if !methods.contains?(t.raw)
     misspelled(t, "BLAST_NAME", "Unknown text method " + t.raw + ".", methods)
   end
 
   advance(mut s.src.cursor)
 
   const noArgs = peek(s.src.cursor) === "(" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ")"
-  const name = noArgs && t.raw === "split" && !requested(s.src) ? "words" : names[id]
+
+  const name = match t.raw
+    "split" => noArgs && !requested(s.src) ? "words" : "split"
+    "get" => "charAt"
+    "blank?" => "blank"
+    "startsWith?" => "startsWith"
+    "endsWith?" => "endsWith"
+    "contains?" => "contains"
+    _ => t.raw
+  end
 
   primitiveCall(mut s, t, primitive("std:text::" + name), base)
 end
@@ -4991,6 +5001,16 @@ func member(mut s: State, hint: text, chained: bool)
         end
 
         misspelled(field, "BLAST_FIELD", "Use .length to count entries in a table.", ["length"])
+      else if base.kind === "text" && s.receiverDepth !== s.depth && emptyCall("text", fieldName)
+        const field = s.src.cursor.tokens[s.src.cursor.pos + 1]
+
+        propose(
+          field,
+          "types",
+          "BLAST_FIELD",
+          "Call ." + fieldName + "() on text.",
+          fieldName + "()"
+        )
       else if element(base.kind) !== "" && s.receiverDepth !== s.depth
         const field = s.src.cursor.tokens[s.src.cursor.pos + 1]
 

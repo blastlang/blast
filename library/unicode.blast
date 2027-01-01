@@ -1,0 +1,149 @@
+import "std:math" { quotient }
+import "std:text" { byteAt, codePoint, scalarAtByte, sliceBytes }
+
+import "./unicode/data" { cased, ignored, lowerRanges, upperRanges, foldRanges, expansions }
+
+func ascii?(value: text)
+  for i of 0..<value.byteLength
+    if byteAt(value, i) >= 128
+      return false
+    end
+  end
+
+  return true
+end
+
+func width(point: int): int
+  if point < 128
+    return 1
+  else if point < 2048
+    return 2
+  end
+
+  return point < 65536 ? 3 : 4
+end
+
+func locate(table: int[], row: int, point: int): int
+  let low = 0
+  let high = quotient(table.length, row)
+
+  while low < high
+    const mid = quotient(low + high, 2)
+    const at = mid * row
+
+    if point < table[at]
+      high = mid
+    else if point > table[at + 1]
+      low = mid + 1
+    else
+      return at
+    end
+  end
+
+  return -1
+end
+
+func mapped(point: int, table: int[]): int
+  const at = locate(table, 4, point)
+
+  if at < 0
+    return point
+  end
+
+  const offset = point - table[at]
+
+  return offset % table[at + 2] === 0 ? table[at + 3] + offset : point
+end
+
+// Only capital sigma depends on context in default lowercase.
+// Skip ignorable scalars first, including those that are also cased.
+func nearbyCased?(value: text, boundary: int, before: bool)
+  let pos = boundary
+
+  while before ? pos > 0 : pos < value.byteLength
+    if before
+      pos -= 1
+
+      while pos > 0 && byteAt(value, pos) >= 128 && byteAt(value, pos) < 192
+        pos -= 1
+      end
+    end
+
+    const point = scalarAtByte(value, pos)
+
+    if locate(ignored, 2, point) < 0
+      return locate(cased, 2, point) >= 0
+    end
+
+    if !before
+      pos += width(point)
+    end
+  end
+
+  return false
+end
+
+func change(value: text, table: int[], context: bool): text
+  let start = 0
+  let pos = 0
+  let result = ""
+
+  while pos < value.byteLength
+    const point = scalarAtByte(value, pos)
+    const endAt = pos + width(point)
+
+    let target = mapped(point, table)
+
+    if context && point === 0x03a3 &&
+      nearbyCased?(value, pos, true) && !nearbyCased?(value, endAt, false)
+      target = 0x03c2
+    end
+
+    if target !== point
+      if start < pos
+        result += sliceBytes(value, start, pos)
+      end
+
+      result += target < 0 ? expansions[-1 - target] : codePoint(target)
+      start = endAt
+    end
+
+    pos = endAt
+  end
+
+  if start === 0
+    return value
+  end
+
+  if start < value.byteLength
+    result += sliceBytes(value, start, value.byteLength)
+  end
+
+  return result
+end
+
+export func lower(value: text): text
+  return ascii?(value) ? value.lowerASCII() : change(value, lowerRanges, true)
+end
+
+export func upper(value: text): text
+  return ascii?(value) ? value.upperASCII() : change(value, upperRanges, false)
+end
+
+export func caseFold(value: text): text
+  return ascii?(value) ? value.lowerASCII() : change(value, foldRanges, false)
+end
+
+test "the ASCII path stops at the first non-ASCII scalar" do
+  expect(ascii?("")).toEqual(true)
+  expect(ascii?("A\u0000Z\u007f")).toEqual(true)
+  expect(ascii?("A\u0080")).toEqual(false)
+  expect(ascii?("Σ")).toEqual(false)
+end
+
+test "sigma context looks past ignorable scalars but stops at a space" do
+  expect(nearbyCased?("A\u0345", 3, true)).toEqual(true)
+  expect(nearbyCased?(" \u0345", 3, true)).toEqual(false)
+  expect(nearbyCased?("\u0301Σ", 0, false)).toEqual(true)
+  expect(nearbyCased?("\u0301 Σ", 0, false)).toEqual(false)
+end

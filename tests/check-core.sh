@@ -391,6 +391,14 @@ cat > "$work/expected" <<'RESULT'
 RESULT
 cmp "$work/expected" "$work/actual"
 ./blast test tests/compiler/scan.blast
+./blast test tests/compiler/unicode.blast
+./blast test --mutate --json library/unicode.blast > "$work/report"
+for name in 'ascii?' 'nearbyCased?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
+
 ./blast test --mutate --json tests/compiler/strings.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"Cart.empty?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

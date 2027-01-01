@@ -17,7 +17,9 @@ set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   bootstrap/seed/linux-aarch64.s.gz bootstrap/seed/linux-x86_64.s.gz bootstrap/seed/sha256 \
   compiler/src/main.blast compiler/src/syntax/*.blast compiler/src/project/*.blast \
   compiler/src/check/*.blast compiler/src/ir/*.blast compiler/src/codegen/*.blast compiler/src/lower/*.blast compiler/src/driver/*.blast \
-  library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast tools/crypto.blast \
+  library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast \
+  library/unicode/*.blast library/unicode/LICENSE.txt \
+  tools/crypto.blast tools/unicode.blast \
   tests/compiler/*.blast tests/runtime/*.blast tests/ui/*/*.blast tests/ui/*/*.stderr \
   examples/*.blast examples/workspace/dependencies.toml examples/workspace/dependencies.lock \
   examples/board/dependencies.toml examples/board/dependencies.lock examples/board/src/*.blast \

@@ -10,6 +10,9 @@ toolchain="$work/source distribution"
 ./blast build tools/guides.blast -o "$work/guides" >/dev/null
 (cd "$toolchain" && "$work/guides" . docs)
 cmp LICENSE "$toolchain/LICENSE"
+cmp library/unicode/LICENSE.txt "$toolchain/library/unicode/LICENSE.txt"
+cmp library/unicode/data.blast "$toolchain/library/unicode/data.blast"
+cmp tools/unicode.blast "$toolchain/tools/unicode.blast"
 grep -Fxq 'MIT License' "$toolchain/LICENSE"
 grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"

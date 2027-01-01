@@ -31,6 +31,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:tls` | `mutualTLS` | [Load a server identity and client issuers](../docs/APPS.md#require-client-certificates) for `Server.serveTLS`. |
 | `std:url` | `encodeComponent`, `decodeComponent`, `encodeForm`, `decodeForm` | Encode and decode UTF-8 [components and form fields](url.blast). Only form decoding converts a literal plus to a space. |
 | `std:text` | [Text operations](#text) | Index text by scalar or work with byte offsets explicitly. |
+| `std:unicode` | `lower`, `upper`, `caseFold` | Convert [Unicode text](#text) or compare labels across case differences. |
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
@@ -245,6 +246,8 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `s.empty?`, `s.blank?` | Check for zero length or only Unicode whitespace. |
 | `s.trim()`, `s.replaceAll(old, new)` | Return new text. An empty search pattern is invalid. |
 | `s.repeat(count)` | Repeat the entire string. Zero gives empty text and negative counts fail. |
+| `s.lower()`, `s.upper()` | Apply Unicode 18 default casing. The result can have a different number of scalars. |
+| `s.caseFold()` | Apply full default case folding to build keys for comparisons. |
 | `s.lowerASCII()`, `s.upperASCII()` | Change only the letters A–Z or a–z. Other scalars are preserved. |
 | `s.contains?(part)`, `s.startsWith?(part)`, `s.endsWith?(part)` | Check exact text. |
 | `s.codePoints()` | Return Unicode scalar values as an integer list. `"A🚀".codePoints()` yields `[65, 128640]`. |
@@ -253,6 +256,8 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `parts.join()`, `parts.join(separator)` | Join a list of text values with an optional separator. |
 
 `std:text` also exports `byteLength`, `byteAt`, `sliceBytes`, `findText`, `codePoint`, `codePoints`, `scalarAtByte`, `countScalars`, `startsWith`, `endsWith`, `contains`, `blank`, `trim`, `split`, `join`, `replaceAll`, `textLength`, `charAt`, `lastChar`, `chars`, `words` and `lines`. Byte slices exclude the end and must begin and end at UTF-8 boundaries. `findText` returns a byte position or −1. `scalarAtByte(s, i)` reads the integer code point at a UTF-8 byte boundary. `countScalars(s, first, stop)` counts scalars between two byte boundaries without creating a substring. `codePoint(n)` converts it back into text.
+
+The [Unicode functions](unicode.blast) follow the [default case algorithms](https://www.unicode.org/versions/Unicode18.0.0/core-spec/chapter-3/#G33992). They use no locale-specific rules. Folding preserves distinctions such as a precomposed `é` and an `e` followed by a combining acute accent. See [examples and edge cases](../tests/compiler/unicode.blast) and the [Unicode data notice](../docs/REUSE.md#unicode-data).
 
 The `repeat`, `lowerASCII` and `upperASCII` methods are also available as functions in `std:text`.
 

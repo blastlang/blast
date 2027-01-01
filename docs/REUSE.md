@@ -11,6 +11,20 @@ Blast’s original code and documentation use the [MIT License](../LICENSE). Thi
 
 Keep an interoperability test for each reused library. Updating an external implementation should leave the behavior of Blast code predictable.
 
+## Unicode data
+
+Blast maintainers generate the [case mapping tables](../library/unicode/data.blast) from the [Unicode 18.0.0 Character Database](https://www.unicode.org/Public/18.0.0/ucd/) by Unicode, Inc. Keep the [Unicode License v3 notice](../library/unicode/LICENSE.txt) with the data or its associated documentation, including when shipping a program containing these tables.
+
+The [generator](../tools/unicode.blast) reads `UnicodeData.txt`, `SpecialCasing.txt`, `CaseFolding.txt` and `DerivedCoreProperties.txt`. It verifies the input digests, combines related mappings into ranges and keeps multi-scalar replacements separately. The source distribution includes the generator, tables and notice. Building a program needs no download.
+
+To reproduce the tables, point the generator to the directory containing those four files.
+
+```sh
+./blast tools/unicode.blast /path/to/ucd | cmp - library/unicode/data.blast
+```
+
+When updating the Unicode version, review the license and context rules, update the digests and rerun the [case tests](../tests/compiler/unicode.blast).
+
 ## Commercial releases
 
 You can sell software built with Blast and keep your application source private. The MIT License imposes no royalty or on-screen credit requirement. Include Blast’s copyright and permission notices when distributing copies or substantial portions of Blast.

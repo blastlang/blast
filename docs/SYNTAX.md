@@ -485,6 +485,19 @@ print("🚀".byteLength)
 
 Use `for ch of word` for Unicode scalars or `for byte of data` for unsigned bytes. Both forms accept `in` to visit positions. The second parameter of `each` has the same meaning.
 
+Use `lower()` or `upper()` to change how a label looks. Use `caseFold()` to compare names while keeping the first spelling.
+
+```blast
+const names = ["Straße", "STRASSE", "Café", "CAFÉ"]
+const unique = names.uniqueBy { |name| name.caseFold() }
+
+print("ΟΣ".lower())
+print("Straße".upper())
+printJSON(unique)
+```
+
+This prints `ος`, `STRASSE` and `["Straße","Café"]`. These operations use [Unicode default casing](../library/README.md#text). For a protocol that names only ASCII letters, use `lowerASCII()` or `upperASCII()`.
+
 ```blast
 import "std:bytes" { fromText }
 
