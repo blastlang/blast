@@ -1,0 +1,49 @@
+import "./program" { Instruction, Routine }
+import "./roots" { cleanupPlaces }
+
+// A script that only needs the argument count can skip building the
+// list. Keep the UTF-8 check at the original location, and retain the
+// list if a callback, debugger or any other reader could inspect it.
+export func checkArguments(fn: Routine): Routine
+  if fn.name !== "blast_script" || !fn.source.empty?
+    return fn
+  end
+
+  const call = fn.steps.find { |step| step.op === "call" && step.target === "bl_args" }
+
+  if call === nil || call.result.empty?
+    return fn
+  end
+
+  const name = call.result
+  const cleanup = cleanupPlaces(fn)
+
+  let steps: Instruction[] = []
+  let counts: bool[by text] = []
+
+  for original of fn.steps
+    let step = original
+
+    if !counts.empty?
+      for arg, i of original.args
+        if counts.has?(arg)
+          step.args[i] = name
+        end
+      end
+    end
+
+    if step.result === name
+      mut steps.push(step.with(target: "bl_check_args"))
+    else if !original.args.contains?(name)
+      mut steps.push(step)
+    else if step.op === "call" && step.target === "bl_len" && !step.result.empty?
+      mut counts.setAt(step.result, true)
+    else if step.op === "store" && step.args[1] === name && cleanup.has?(step.args[0])
+      mut steps.push(step.with(args: [step.args[0], "0"]))
+    else if step.op !== "call" || step.target !== "bl_drop" || !step.result.empty?
+      return fn
+    end
+  end
+
+  return fn.with(steps)
+end

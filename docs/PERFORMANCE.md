@@ -191,6 +191,29 @@ The generator mean fell by 58.83% and 58.08% respectively. B had the lower mean 
 
 Only the generator uses the new arithmetic. The other means varied between builds, and B had larger delays than A in all three of those tasks. The scan mean rose by 6.04% while its median moved from 35.71 to 36.06 µs. Small differences on these workloads need more machines and quieter conditions.
 
+### Native runtime selection
+
+These two runs used the compiler with [runtime selection](ARCHITECTURE.md#small-native-calls) and the argument pass. Each run repeated `./blast bench kernels --compare` three times with fresh output directories. Each repetition rotated all six language orders over seeds 1, 17, 65521, 90000003, 12345 and 2147483600. The workloads and input sizes are listed [above](#checked-integer-workloads). All 7,776 result checks passed, including warmups.
+
+The shared host was an Apple M4 Max running macOS 27.2.1 arm64 with other builds and tests active. The system reported 42 ns clock resolution. Every process observed a minimum positive step of 41 ns. No timed samples were zero. Blast emitted native objects with managed accounting off, cache disabled and Apple Clang 21.0.0 driving the system linker. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+Time cells show **mean / slowest** in microseconds over 270 recorded samples per language and workload in each run. Each process warmed up three times and supplied 15 timed samples. Peak RSS cells show **mean / largest** in bytes over 18 processes rounded to whole bytes.
+
+| Run | Workload | Blast | Rust | Blood |
+| --- | --- | ---: | ---: | ---: |
+| First | Generate | 1,393.95 / 7,835.96 | 3,314.49 / 8,092.21 | 3,244.57 / 8,014.17 |
+| First | Scan | 35.68 / 75.42 | 99.19 / 376.46 | 97.28 / 275.67 |
+| First | Follow | 3,893.75 / 10,756.33 | 4,109.16 / 11,509.75 | 4,041.42 / 9,970.13 |
+| First | Update | 120.26 / 367.00 | 131.79 / 536.42 | 122.12 / 357.38 |
+| First | Peak RSS | 8,313,970 / 8,323,072 | 8,393,159 / 8,404,992 | 8,421,376 / 8,421,376 |
+| Repeat | Generate | 1,583.11 / 11,440.13 | 3,596.37 / 37,389.83 | 3,411.06 / 8,918.50 |
+| Repeat | Scan | 36.75 / 73.38 | 95.97 / 354.54 | 97.35 / 234.88 |
+| Repeat | Follow | 4,337.53 / 43,013.71 | 4,292.57 / 20,881.00 | 4,430.29 / 22,796.21 |
+| Repeat | Update | 126.27 / 3,312.33 | 122.79 / 356.96 | 132.59 / 370.58 |
+| Repeat | Peak RSS | 8,319,431 / 8,323,072 | 8,394,069 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+Generate and Scan had lower means for Blast in all 36 pairs of processes against each reference. The other two workloads were closer. The repeat includes a 43 ms Follow sample and a 3.3 ms Update sample. Rust had lower means on both in that run. These measurements do not isolate the effect of individual compiler changes or predict performance on another machine.
+
 ## Executable size
 
 These are complete executable files in bytes on an Apple M4 Max running macOS 27.2.1 arm64. Each cell shows **linked / stripped** for one build. Byte counts use `stat -f %z`. No timing is involved. All executables linked only to the system's `libSystem.B.dylib`.
@@ -201,6 +224,7 @@ These are complete executable files in bytes on an Apple M4 Max running macOS 27
 | Select error descriptions | 57,496 / 54,344 | 57,768 / 54,424 | 61,720 / 54,984 |
 | Fold startup flags | 39,912 / 36,856 | 40,184 / 36,936 | 60,648 / 54,024 |
 | Follow emitted references | 39,640 / 36,568 | 39,896 / 36,648 | 60,056 / 53,624 |
+| Validate unused arguments in place | 39,592 / 36,536 | 39,864 / 36,616 | 60,056 / 53,624 |
 | Blood 0.0.26 | 85,427 / 85,480 | 85,651 / 85,688 | 119,107 / 119,144 |
 | Rust 1.100.1 | 390,104 / 286,024 | 392,072 / 286,040 | 413,368 / 302,760 |
 
@@ -208,11 +232,13 @@ Blast changes are cumulative. Each used `./blast build` with the native backend,
 
 The no-output case uses `const n = 0` in Blast and empty entry points in Rust and Blood. The greeting prints one line through each language's standard output. The integer programs use the [comparison fixtures](../bench/kernels.sh) and seed 12345. Both forms of every program ran. The text outputs and the four checksums in each of 18 benchmark rows matched. The size advantage here depends on these programs, compiler settings and the platform's segment alignment.
 
-Hello World's instruction section fell from 20,380 to 16,168 bytes. Its constant section fell from 17,976 to 5,160 bytes. The compiler keeps descriptions for errors that can arise in the selected runtime as well as those in the program. A separate check compared the complete text and JSON diagnostics for all 63 defined codes and four unknown codes across all four Blast runtimes.
+Hello World's instruction section fell from 20,380 to 16,168 bytes. Its constant section fell from 17,976 to 5,160 bytes. The compiler keeps descriptions for errors that can arise in the selected runtime as well as those in the program. A separate check compared the complete text and JSON diagnostics for all 63 defined codes and four unknown codes across all five Blast runtimes.
 
 Using the entry point's startup flags removed worker shutdown and thread-local lookups from the greeting. Its 14,940 bytes of instructions and 180 bytes of import stubs fit into one 16 KiB text segment. The integer benchmark still needs two segments. Both programs retained their memory audits. The [runtime checks](../tests/check-core.sh) inject a nonzero object count and a nonzero byte count separately in sequential and parallel programs. Each must report `BLAST_MEMORY` and exit with status 70.
 
 Following [emitted references](ARCHITECTURE.md#small-native-calls) removed seven unused helper bodies from the greeting. The instruction section shrank by 564 bytes. The code still fit in the same segment. The file shrank by 288 bytes, all in `__LINKEDIT` where the linker records exports, function starts and symbols. The signature size stayed at 440 bytes.
+
+The [argument check](../tests/check-codegen.sh) uses the empty string, a two-word argument and a Unicode string. On this host, a separate run with `"e e"`, `""` and `"水"` went from four managed allocations and 162 live bytes to zero allocations and zero live bytes at script startup. The benchmark reads the argument list to choose a seed, so its file size stayed the same.
 
 ## Starting the compiler
 

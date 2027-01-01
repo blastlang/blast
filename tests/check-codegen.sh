@@ -1019,6 +1019,69 @@ printf '%s\n' '[]' | cmp - "$work/actual"
 "$work/arguments" '' 'two words' '☕' > "$work/actual"
 printf '%s\n' '["","two words","☕"]' | cmp - "$work/actual"
 
+# Counting and ignoring arguments still validate every byte, including
+# under a recovery frame. A captured list must keep independent strings.
+cat > "$work/count.blast" <<'BLAST'
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+print(heapAllocs())
+print(liveObjects())
+print(managedBytes())
+print(args.length + args.length)
+print(args.empty?)
+BLAST
+cat > "$work/unused.blast" <<'BLAST'
+import "std:perf" { heapAllocs }
+
+try
+  print(heapAllocs())
+catch error
+  print(error.code)
+end
+BLAST
+cat > "$work/captured.blast" <<'BLAST'
+func read(fetch: () => text[]): text[]
+  return fetch()
+end
+
+try
+  printJSON(read { || args })
+catch error
+  print(error.code)
+end
+BLAST
+for name in count unused captured; do
+  ./blast emit "$work/$name.blast" > "$work/$name.ir"
+  ./blast build "$work/$name.blast" -o "$work/$name-args" > /dev/null
+done
+for name in count unused; do
+  grep -q 'call bl_check_args(' "$work/$name.ir"
+  if grep -q 'call bl_args(' "$work/$name.ir"; then exit 1; fi
+done
+grep -q 'call bl_args(' "$work/captured.ir"
+"$work/count-args" > "$work/actual"
+printf '%s\n' 0 0 0 0 true | cmp - "$work/actual"
+"$work/count-args" '' 'two words' '☕' > "$work/actual"
+printf '%s\n' 0 0 0 6 false | cmp - "$work/actual"
+"$work/unused-args" '' 'two words' '☕' > "$work/actual"
+printf '%s\n' 0 | cmp - "$work/actual"
+"$work/captured-args" '' 'two words' '☕' > "$work/actual"
+printf '%s\n' '["","two words","☕"]' | cmp - "$work/actual"
+
+for name in count unused captured; do
+  result=0
+  BLAST_DIAGNOSTICS=json "$work/$name-args" valid "$(printf '\377')" \
+    > "$work/actual" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/actual" || exit 1
+  grep -Fq '"code":"BLAST_UNICODE"' "$work/error"
+  # The script starts after its imports and function declarations.
+  case "$name" in
+    count|unused) line=3 ;;
+    captured) line=5 ;;
+  esac
+  grep -Fq '"function":"<script>","file":"'"$name"'.blast","line":'"$line"',"column":1' "$work/error"
+done
+
 # The optimizer must see a barrier, but the native output needs no call.
 ./blast emit tests/compiler/exit.blast > "$work/exit.ir"
 grep -Fq 'call rt_blackBox(' "$work/exit.ir"
