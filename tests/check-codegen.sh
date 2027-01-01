@@ -69,7 +69,14 @@ for name in 'systemCall?' 'returnsInt?' 'childCall?'; do
 done
 printf '%s\n' 'IR control flow, runtime entries, system calls, inlining, loop constants and register allocation passed assertion-based mutation checks.'
 ./blast test compiler/src/codegen/windows_tests.blast
-./blast test tests/compiler/registers.blast
+example=tests/compiler/registers.blast
+./blast test "$example"
+./blast "$example" > "$work/registers"
+printf '%s\n' 170 173 171 | cmp - "$work/registers"
+./blast build --emit asm "$example" -o "$work/registers.s" > /dev/null
+cc -x assembler -c "$work/registers.s" -o "$work/registers.o"
+cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
+"$work/assembled-registers" | cmp - "$work/registers"
 
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"
