@@ -512,8 +512,10 @@ awk '
   END { if (unexpected || words!=5 || sizes[1]!=1 || sizes[2]!=2 || empty!=1 || workers!=1) exit 1 }
 ' "$work/captures" || { cat "$work/captures" >&2; exit 1; }
 test "$(./blast tests/compiler/captures.blast)" = '[17,13,43]'
+./blast test --mutate --json tests/compiler/selected-keys.blast > "$work/keys.json"
 ./blast test --mutate --json tests/compiler/query-blocks.blast > "$work/queries.json"
 for value in true false; do
+  grep -Fq '"name":"pending?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/keys.json"
   grep -Fq '"name":"found?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/queries.json"
 done
 ./blast build --emit ir tests/compiler/query-blocks.blast -o "$work/queries" >/dev/null

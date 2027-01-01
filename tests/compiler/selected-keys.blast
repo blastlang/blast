@@ -1,0 +1,103 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Entry
+  region: text
+  id: int
+end
+
+func pending?(n: int)
+  if n === -1
+    throw Error("Invalid entry.", code: "entry.invalid")
+  end
+
+  return n > 0
+end
+
+func key(n: int): int
+  if n === 3
+    throw Error("Key unavailable.", code: "key.missing")
+  end
+
+  return n
+end
+
+test "first accepted rows set key order and groups retain their own values" do
+  let entries: Entry[] = [
+    {region: "west", id: 0},
+    {region: "east", id: 2},
+    {region: "west", id: 3},
+    {region: "east", id: 5},
+    {region: "", id: 4}
+  ]
+
+  let groups = entries.select { |e| pending?(e.id) }.groupBy { |e| e.region }
+
+  const counts = entries.reject { |e| e.id === 0 }.tallyBy { |row| row.region }
+  const original = groups
+
+  expect(groups.keys()).toEqual(["east", "west", ""])
+
+  entries[1].id = 17
+  groups["east"][1].id = 19
+
+  expect(counts.keys()).toEqual(["east", "west", ""])
+  expect(counts.values()).toEqual([2, 1, 1])
+  expect(original["east"].map { |e| e.id }).toEqual([2, 5])
+  expect(groups["east"].map { |e| e.id }).toEqual([2, 19])
+  expect(groups["west"][0].id).toEqual(3)
+  expect(groups[""][0].id).toEqual(4)
+  expect(entries[3].id).toEqual(5)
+end
+
+test "positions in the second block start again at zero" do
+  const rows = [-8, 4, 7, -5, 3, 7]
+  const groups = rows.select { |n| n > 0 }.groupBy { |n, i| i % 2 }
+  const values = ["x": 0, "y": 3, "z": 3, "w": 2]
+
+  expect(groups[0]).toEqual([4, 3])
+  expect(groups[1]).toEqual([7, 7])
+  expect(rows.reject { |n, i| i === 0 }.tally.keys()).toEqual([4, 7, -5, 3])
+  expect(rows.select { |n| n > 0 }.tallyBy { |n| n }).toEqual([4: 1, 7: 2, 3: 1])
+  expect(values.reject { |n, k| k === "y" }.groupBy { |n| n }).toEqual([0: [0], 3: [3], 2: [2]])
+  expect(values.select { |n| n > 0 }.tally).toEqual([3: 2, 2: 1])
+  expect([10, 20, 30].sortBy { |n| 1 - n }.sum).toEqual(60)
+end
+
+test "a later predicate failure precedes an earlier key failure or duplicate" do
+  const rows = [3, 3, 0, -1]
+
+  expect { rows.select { |n| pending?(n) }.groupBy { |n| key(n) } }.toThrow(code: "entry.invalid")
+  expect { rows.select { |n| pending?(n) }.tallyBy(key) }.toThrow(code: "entry.invalid")
+  expect { rows.select { |n| pending?(n) }.indexBy { |n| n } }.toThrow(code: "entry.invalid")
+  expect { [3, 0].select { |n| pending?(n) }.groupBy { |n| key(n) } }.toThrow(code: "key.missing")
+  expect([0, 0].select { |n| pending?(n) }.tally).toEqual([])
+end
+
+test "a failed predicate releases keys, rows and partially built groups" do
+  const rows = (0..<97).map { |i| Entry(region: text(i % 13), id: i === 96 ? -1 : i) }
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect { rows.select { |e| pending?(e.id) }.groupBy { |e| e.region } }.toThrow(code: "entry.invalid")
+    expect { rows.reject { |e| !pending?(e.id) }.tallyBy { |e| e.region } }.toThrow(code: "entry.invalid")
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "two keys need table storage and their member lists without a selection buffer" do
+  const rows = (0..<1024).map { |i| Entry(region: i.even? ? "A" : "B", id: i) }
+  const before = heapAllocs()
+  const groups = rows.select { |e| e.id >= 0 }.groupBy { |e| e.region }
+  const middle = heapAllocs()
+  const counts = rows.reject { |e| e.id < 0 }.tallyBy { |e| e.region }
+  const after = heapAllocs()
+
+  expect(groups["A"].length).toEqual(512)
+  expect(groups["B"][511].id).toEqual(1023)
+  expect(counts).toEqual(["A": 512, "B": 512])
+  expect(after - middle <= 7).toEqual(true)
+  expect(middle - before <= 21).toEqual(true)
+end

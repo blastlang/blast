@@ -46,6 +46,7 @@ export type Query
   loopStart: int = -1
   loopSlots: int = 0
   bodyStart: int = 0
+  filtered: bool = false
 end
 
 export func queryState(
@@ -255,6 +256,29 @@ func selectedKind(q: Query): text
   end
 
   return q.source.kind
+end
+
+// A pure key reads the selected row directly. End the predicate's
+// scope before binding the new block, including on the skipped path.
+export func filterKeys(mut s: State, mut q: Query, at: Token)
+  const test = s.result
+  const yes = "key" + q.tag
+  const no = "skipKey" + q.tag
+
+  requireType(q.at, test.kind, "bool")
+  restore(mut s, q.depth)
+
+  if q.name === "reject"
+    branchTo(mut s, test.code, no, yes)
+  else
+    branchTo(mut s, test.code, yes, no)
+  end
+
+  mark(mut s, yes)
+
+  q.at = at
+  q.name = at.raw
+  q.filtered = true
 end
 
 func partitionItem(mut s: State, q: Query, test: text)
@@ -1224,6 +1248,11 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   end
 
   restore(mut s, q.depth)
+
+  if q.filtered
+    jump(mut s, "skipKey" + q.tag)
+    mark(mut s, "skipKey" + q.tag)
+  end
 
   if q.source.kind === "Range"
     rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag, q.backwards)
