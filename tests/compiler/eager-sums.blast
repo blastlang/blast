@@ -221,3 +221,41 @@ print(outcome([high, low, high, low]))
 print(invoice([high, 1, -1]))
 print(invoice([high, 1]))
 printJSON(totals([1, 2, 3, 4, 5, 6, 7, 8, 9, -1, -2, -3, -4, -5, -6, -7, -8, -9, 0], 3))
+
+test "range consumers preserve endpoints, positions and later failures" do
+  const span = (-4..<5)
+  const oversized = (low..high)
+
+  expect(span.map { |n, i| n + i }.sum).toEqual(36)
+  expect(span.select { |n| n <= 0 }.sum).toEqual(-10)
+  expect(span.reject { |n| n.even? }.length).toEqual(4)
+  expect(span.filterMap(amount).length).toEqual(5)
+  expect((high..high).filterMap(amount).sum).toEqual(high)
+  expect((low..low).filterMap(amount).empty?).toEqual(true)
+  expect((9..2).select { |n| n.positive? }.empty?).toEqual(true)
+  expect((high..<high).map { |n| n }.sum).toEqual(0)
+  expect { (high - 1..high).filterMap(amount).sum }.toThrow(code: "BLAST_OVERFLOW")
+  expect { (low..low + 1).select { |n| n.negative? }.sum }.toThrow(code: "BLAST_OVERFLOW")
+  expect { oversized.map(charge).sum }.toThrow(code: "price.currency")
+  expect { oversized.select(priced?).sum }.toThrow(code: "price.currency")
+  expect { oversized.reject(priced?).empty? }.toThrow(code: "price.currency")
+  expect { oversized.filterMap(price).sum }.toThrow(code: "price.currency")
+end
+
+test "a terminal property can consume a range without a result list" do
+  const span = (-1024..1024)
+  const before = heapAllocs()
+  const mapped = span.map { |n, i| n + i }.sum
+  const positive = span.select { |n| n > 0 }.sum
+  const size = span.reject { |n| n < 0 }.length
+  const absent = span.select { |n| n === 0 }.empty?
+  const total = span.filterMap(amount).sum
+  const allocations = heapAllocs() - before
+
+  expect(mapped).toEqual(2_098_176)
+  expect(positive).toEqual(524_800)
+  expect(size).toEqual(1025)
+  expect(absent).toEqual(false)
+  expect(total).toEqual(524_800)
+  expect(allocations).toEqual(0)
+end

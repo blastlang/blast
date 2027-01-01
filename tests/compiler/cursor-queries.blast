@@ -1,4 +1,4 @@
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 type Series<T>
   values: T[]
@@ -323,4 +323,45 @@ test "a reducer can retain a field while a nested cursor reads the next group" d
   const totals = data().reduce(0) { |sum, { sizes }, i| sum + sizes.sum + i }
 
   expect(totals).toEqual(35)
+end
+
+test "a terminal property reads the whole cursor and releases borrowed fields" do
+  const cursor = data()
+  const high = 9223372036854775807
+  const partial = Series(values: [high, 1, -1], limit: 2)
+  const complete = Series(values: [high, 1, -1])
+  const broken = Rows(remaining: 4, failAt: 1)
+  const initial = liveObjects()
+  const bytes = managedBytes()
+
+  expect(cursor.select { |row| row.note.present? }.length).toEqual(3)
+  expect(cursor.map { |row, i| row.id + i }.sum).toEqual(20)
+  expect(cursor.filterMap { |row| row.note }.length).toEqual(3)
+  expect(cursor.reject { |row| row.sizes.length === 2 }.empty?).toEqual(true)
+  expect(cursor.remaining).toEqual(5)
+
+  for pass of 1..8
+    expect { complete.map { |n| n }.sum }.toThrow(code: "BLAST_OVERFLOW")
+    expect { partial.map { |n| n }.sum }.toThrow(code: "BLAST_FAILURE")
+    expect { partial.select { |n| n > 0 }.sum }.toThrow(code: "BLAST_FAILURE")
+    expect { broken.select { |row| row.id >= 0 }.empty? }.toThrow(code: "BLAST_FAILURE")
+    expect { broken.filterMap { |row| row.note }.empty? }.toThrow(code: "BLAST_FAILURE")
+  end
+
+  expect(liveObjects()).toEqual(initial)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "summaries keep a private cursor without growing an output list" do
+  const input = Series(values: (-1024..1024).map { |n| n })
+  const before = heapAllocs()
+  const amount = input.map { |n| n + 1 }.sum
+  const total = input.select { |n| n > 0 }.sum
+  const size = input.reject { |n| n < 0 }.length
+  const allocations = heapAllocs() - before
+
+  expect(amount).toEqual(2049)
+  expect(total).toEqual(524_800)
+  expect(size).toEqual(1025)
+  expect(allocations <= 3).toEqual(true)
 end
