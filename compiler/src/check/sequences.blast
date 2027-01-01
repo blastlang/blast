@@ -190,6 +190,53 @@ export func sequenceTarget(mut decls: Decl[], at: Token, source: text, cursor: i
   return index
 end
 
+export func listWindows(mut decls: Decl[], at: Token, source: text): int
+  const base = "std:sequence::windowLists"
+  const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
+  const args = [element(source)]
+  const origin = findDecl(decls, base)
+
+  if origin < 0 || decls[origin].role !== "func" || (decls[origin].params?.names.length ?? 0) !== 1
+    complain(at, problem)
+  end
+
+  specialize(mut decls, origin, args, at)
+
+  const index = findDecl(decls, applied(base, args))
+
+  if index < 0 || decls[index].result !== source + "[]" || decls[index].asynchronous ||
+    decls[index].types !== [source, "int", "int"] || decls[index].modes !== [false, false, false]
+    complain(at, problem)
+  end
+
+  return index
+end
+
+// Resolve the terminal operation after adapting an ordinary collection
+// or cursor. A lazy receiver keeps the sequence itself.
+export func listTarget(mut decls: Decl[], at: Token, source: text): int
+  const base = "std:sequence::Sequence.toList"
+  const problem = "BLAST_PROVIDER The sequence library does not match this compiler."
+  const args = typeInputs(source)
+  const origin = findDecl(decls, base)
+
+  if baseName(source) !== "std:sequence::Sequence" || args.length !== 2 || origin < 0 ||
+    (decls[origin].params?.names.length ?? 0) !== 2
+    complain(at, problem)
+  end
+
+  specialize(mut decls, origin, args, at)
+
+  const index = findDecl(decls, applied(base, args))
+
+  if index < 0 || decls[index].types !== [source] || decls[index].modes !== [false] ||
+    decls[index].asynchronous || decls[index].result !== args[0] + "[]"
+    complain(at, problem)
+  end
+
+  return index
+end
+
 export func pairTarget(mut decls: Decl[], at: Token, left: text, right: text, lazyResult: bool): int
   const module = "std:sequence::"
   const problem = "BLAST_PROVIDER The sequence library does not match this compiler."

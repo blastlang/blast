@@ -181,6 +181,7 @@ printJSON(page)
 
 - `map`, `select`, `filterMap`, `flatMap` and `compact` process items on demand. `flatMap` finishes the current list before it asks for another.
 - [`scan`](#running-values) passes the last result to the next step. The lazy sequence keeps only the current result between steps.
+- [`windows(size, step: 1)`](#sliding-windows) yields complete groups and keeps the overlap for the next one.
 - `unique` and `uniqueBy` remember one key per distinct value seen. Their memory use grows with the number of keys.
 - `drop(n)` skips a prefix. `limit(n)` bounds the sequence without reading it. A negative count raises `BLAST_RANGE` immediately. `dropWhile` starts at the first item that fails its test. `takeWhile` reads and discards the first failing item, then stops.
 - `take(n)` returns up to `n` items as a list. `toList()` reads to the end. Loops, batches, searches and reductions work directly on a sequence. For an unbounded source, put a limit **before** a filter if you need to bound the number of input reads.
@@ -1442,6 +1443,28 @@ The [invoice example](../examples/invoices.blast) groups records, then uses `map
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
+
+### Sliding windows
+
+Use `windows` to compare adjacent readings or move a fixed distance between groups. The size tells you how many items belong to a group. The step tells you how far to move its starting position.
+
+```blast
+const readings = [3, 7, 11, 8, 2, 5]
+const changes = readings.windows(2).map { |pair| pair[1] - pair[0] }
+
+printJSON(changes)
+printJSON(readings.windows(3, step: 2))
+```
+
+This prints `[4,4,-3,-6,3]` and `[[3,7,11],[11,8,2]]`. The last two items cannot fill a third group of three. Use [`batches`](#batches) to keep a short final group. Both size and step must be positive. A step greater than the size leaves a gap between windows.
+
+```blast
+const pairs = (1..1000000000).lazy.windows(2, step: 3)
+
+printJSON(pairs.take(2))
+```
+
+This prints `[[1,2],[4,5]]`. The lazy form reads only through the last requested window. For a shared reader, the next read would get 6. On text, a window is a list of Unicode scalars. On bytes it contains integers. A table gives `Entry` records in insertion order. Each [window](../tests/compiler/windows.blast) keeps its values when later groups change.
 
 ### Pairing inputs
 

@@ -47,6 +47,14 @@ check '[]
 20
 [0,6,12]
 null' scan entries
+check '[]
+[[4,-7],[-7,8]]
+20
+[[10,6],[6,3]]
+null
+BLAST_RANGE
+[["4","-7"],["20","10"]]
+"6"' windows entries
 printf '🚀\r\n\nlonger\rallowed\nabc\n12345' > limits
 check '[]
 ["🚀",""]

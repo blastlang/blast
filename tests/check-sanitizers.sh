@@ -96,7 +96,7 @@ for sanitizer in address thread; do
     tests/compiler/cancellation.blast tests/compiler/batches.blast tests/compiler/captures.blast tests/compiler/functions.blast \
     tests/compiler/iteration.blast tests/compiler/cursors.blast tests/compiler/blocks.blast tests/compiler/block-fields.blast \
     tests/compiler/query-blocks.blast tests/compiler/cursor-queries.blast tests/compiler/steps.blast \
-    tests/compiler/sequences.blast tests/compiler/pairs.blast \
+    tests/compiler/sequences.blast tests/compiler/pairs.blast tests/compiler/windows.blast \
     tests/compiler/parallel-cursors.blast tests/compiler/cursor-groups.blast \
     tests/compiler/parallel-buffers.blast tests/compiler/type-defaults.blast \
     tests/compiler/interfaces.blast tests/compiler/method-types.blast \

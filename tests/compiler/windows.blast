@@ -1,0 +1,145 @@
+import "std:bytes" { fromText }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:sequence" { Step }
+
+type Readings<T>
+  items: T[]
+  index: int = 0
+  stopAt: int = -1
+
+  mut func next(): Step<T>?
+    if this.index === this.stopAt
+      throw "Unexpected input read"
+    end
+
+    if this.index === this.items.length
+      return nil
+    end
+
+    const value = this.items[this.index]
+
+    this.index += 1
+
+    return Step<T>(value)
+  end
+end
+
+test "windows contain complete consecutive groups at the requested spacing" do
+  const rows = [3, 7, 11, 8, 2, 5]
+  const empty: int[] = []
+
+  expect(rows.windows(3)).toEqual([[3, 7, 11], [7, 11, 8], [11, 8, 2], [8, 2, 5]])
+  expect(rows.windows(3, step: 2)).toEqual([[3, 7, 11], [11, 8, 2]])
+  expect(rows.windows(step: 3, size: 3)).toEqual([[3, 7, 11], [8, 2, 5]])
+  expect(rows.windows(2, 4)).toEqual([[3, 7], [2, 5]])
+  expect(rows.windows(6)).toEqual([rows])
+  expect(rows.windows(7)).toEqual([])
+  expect(empty.windows(1)).toEqual([])
+  expect((2..6).windows(2, step: 2)).toEqual([[2, 3], [4, 5]])
+  expect((3..5).windows(1)).toEqual([[3], [4], [5]])
+  expect("A🌍界".windows(2)).toEqual([["A", "🌍"], ["🌍", "界"]])
+  expect(fromText("éA").windows(2)).toEqual([[195, 169], [169, 65]])
+end
+
+test "lazy windows consume only what is needed for each result" do
+  const source = Readings(items: [1, 2, 3, 4, 5, 6], stopAt: 5)
+
+  let groups = source.lazy.windows(3, step: 2)
+
+  expect(groups.take(0)).toEqual([])
+
+  const first = mut groups.next()
+  const copy = groups
+  const second = mut groups.next()
+
+  expect(first?.value).toEqual([1, 2, 3])
+  expect(second?.value).toEqual([3, 4, 5])
+  expect(copy.take(1)).toEqual([[3, 4, 5]])
+  expect(source.index).toEqual(0)
+  expect((0..99).lazy.windows(2, step: 4).take(3)).toEqual([[0, 1], [4, 5], [8, 9]])
+end
+
+test "list windows need only the result and its slices" do
+  const items = (0..<4096).map { |i| i }
+  const before = heapAllocs()
+  const groups = items.windows(64)
+  const after = heapAllocs()
+
+  expect(groups.length).toEqual(4033)
+  expect(groups[4032][63]).toEqual(4095)
+  expect(after - before).toEqual(4034)
+end
+
+test "extreme sizes and steps do not allocate in advance or wrap" do
+  const high = 9223372036854775807
+  const low = -9223372036854775808
+
+  expect([1, 2].windows(high)).toEqual([])
+  expect([1, 2, 3].windows(2, step: high)).toEqual([[1, 2]])
+  expect((low..high).lazy.windows(2).take(1)).toEqual([[low, low + 1]])
+  expect((high - 1..high).windows(2)).toEqual([[high - 1, high]])
+end
+
+test "table keys, missing values and snapshots survive window edits" do
+  const orders = ["z": 3, "a": 8, "c": 4]
+  const keys = orders.windows(2).map { |pair| pair[0].key + pair[1].key }
+  const input: int?[] = [nil, 1, nil]
+  const source = Readings(items: input)
+  const rows = [["a"], ["b"], ["c"]]
+
+  let samples = rows.windows(2)
+
+  mut samples[0][1].push("changed")
+
+  expect(keys).toEqual(["za", "ac"])
+  expect(source.windows(2)).toEqual([[nil, 1], [1, nil]])
+  expect(input.lazy.windows(2).toList()).toEqual([[nil, 1], [1, nil]])
+  expect(samples[0][1]).toEqual(["b", "changed"])
+  expect(samples[1][0]).toEqual(["b"])
+  expect(rows[1]).toEqual(["b"])
+end
+
+func invalid(size: int, step: int, deferred: bool): text
+  const source = Readings(items: [1, 2], stopAt: 0)
+
+  try
+    if deferred
+      return text(source.lazy.windows(size, step).take(0).length)
+    end
+
+    return text(source.windows(size, step).length)
+  catch error
+    return error.code
+  end
+end
+
+test "an invalid count fails before requesting an input item" do
+  for deferred of [true, false]
+    for n of [0, -1, -9223372036854775808]
+      expect(invalid(n, 1, deferred)).toEqual("BLAST_RANGE")
+      expect(invalid(1, n, deferred)).toEqual("BLAST_RANGE")
+    end
+  end
+
+  expect(invalid(1, 1, true)).toEqual("0")
+  expect(invalid(1, 1, false)).toEqual("BLAST_FAILURE")
+end
+
+test "partial windows retain no data after a failing read" do
+  const before = liveObjects()
+  const size = managedBytes()
+
+  32.times do |i|
+    const input = Readings(items: ["a", "b", "c", text(i)], stopAt: 3)
+
+    try
+      printJSON(input.windows(2))
+      expect("ended").toEqual("failed")
+    catch error
+      expect(error.message).toEqual("Unexpected input read")
+    end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end

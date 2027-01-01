@@ -53,11 +53,12 @@ import "../check/presence" {
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" { checkQuery, cursorQuery?, queryExample, queryName }
 import "../check/sequences" {
-  pairTarget, positionCall, positionInput?, positionTarget, sequenceProperty?, sequenceTarget, withPosition
+  listTarget, listWindows, pairTarget, positionCall, positionInput?, positionTarget,
+  sequenceProperty?, sequenceTarget, withPosition
 }
 import "../check/sorting" { keyOrder, sortTarget }
 import "../check/signatures" {
-  batches as batchCall, pairing, callback, collection as collectionCall, constructor,
+  batches as batchCall, pairing, windowCall, callback, collection as collectionCall, constructor,
   declared as callSignature, indexed as indexCall, intrinsic, provided, requested
 }
 import "../check/numbers" { exact, literalRatio }
@@ -1113,6 +1114,18 @@ func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Valu
     end
 
     checkCount(mut s, t, values[1].code)
+  else if t.raw === "windows" && (baseName(receiver.kind) === "std:sequence::Sequence" ||
+    receiver.kind.endsWith?("[]"))
+    if decl.types !== [receiver.kind, "int", "int"] || decl.modes !== [false, false, false]
+      complain(t, "BLAST_PROVIDER The sequence library does not match this compiler.")
+    end
+
+    site(mut s, t)
+
+    for i of 1..2
+      instruction(mut s, "sgt", [values[i].code, "0"])
+      requireNonzero(mut s, s.reg, "57")
+    end
   end
 
   if s.options.indexed
@@ -4273,6 +4286,44 @@ func sequenceValue(mut s: State, at: Token, source: Value, cursor: int): Value
   return s.result
 end
 
+func windowInputs(mut s: State, base: Value, name: Token, cursor: int)
+  advance(mut s.src.cursor)
+  advance(mut s.src.cursor)
+
+  if base.kind.endsWith?("[]")
+    if requested(s.src)
+      throw toJSON({call: windowCall(element(base.kind))})
+    end
+
+    const index = listWindows(mut s.decls, name, base.kind)
+
+    functionCall(mut s, name, index, "", base)
+
+    return
+  end
+
+  const input = sequenceValue(mut s, name, base, cursor)
+
+  if requested(s.src)
+    throw toJSON({call: windowCall(typeInputs(input.kind)[0])})
+  end
+
+  const index = findDecl(s.decls, "std:sequence::Sequence.windows")
+
+  if index < 0 || !s.decls[index].callable? || s.decls[index].hidden
+    complain(name, "BLAST_PROVIDER The sequence library does not match this compiler.")
+  end
+
+  functionCall(mut s, name, index, "", input)
+
+  const list = listTarget(mut s.decls, name, s.result.kind)
+  const decl = s.decls[list]
+
+  let inputs = [s.result]
+
+  sendCall(mut s, name, target(s, list), decl.modes, decl.result, mut inputs)
+end
+
 func pairInputs(mut s: State, base: Value, name: Token, cursor: int)
   advance(mut s.src.cursor)
   advance(mut s.src.cursor)
@@ -4415,6 +4466,7 @@ func member(mut s: State, hint: text, chained: bool)
 
     if cursorQuery?(name.raw) ||
       name.raw === "lazy" ||
+      name.raw === "windows" ||
       name.raw === "zip" ||
       name.raw === "zipExact"
       const index = implicitCursor(s, base.kind, name.raw)
@@ -4441,6 +4493,12 @@ func member(mut s: State, hint: text, chained: bool)
 
     if name.raw === "zip" || name.raw === "zipExact"
       pairInputs(mut s, base, name, cursor)
+
+      return
+    end
+
+    if name.raw === "windows"
+      windowInputs(mut s, base, name, cursor)
 
       return
     end

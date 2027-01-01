@@ -1,3 +1,4 @@
+import "std:math" { quotient }
 import "std:text" { byteAt, sliceBytes }
 
 // A missing step ends traversal. A present step can hold any value,
@@ -159,6 +160,49 @@ type Window<T, S: Source<T>>
     end
 
     return mut this.source.next()
+  end
+end
+
+// Keep the last complete window until another one is requested. A
+// consumer that stops early leaves every later input untouched.
+type Windows<T, S: Source<T>>
+  source: S
+  size: int
+  step: int
+  pending: T[] = []
+  skip: int = 0
+  done: bool = false
+
+  mut func next(): Step<T[]>?
+    if this.done
+      return nil
+    end
+
+    if this.pending.length === this.size
+      if this.step < this.size
+        this.pending = this.pending[this.step..<this.size]
+      else
+        this.pending = []
+        this.skip = this.step - this.size
+      end
+    end
+
+    while this.pending.length < this.size
+      if const item = mut this.source.next()
+        if this.skip > 0
+          this.skip -= 1
+        else
+          mut this.pending.push(item.value)
+        end
+      else
+        this.pending = []
+        this.done = true
+
+        return nil
+      end
+    end
+
+    return Step(value: this.pending)
   end
 end
 
@@ -354,6 +398,10 @@ export type Sequence<T, S: Source<T>>
 
   func limit(count: int): Sequence<T, Window<T, S>>
     return Sequence(source: Window(source: this.source, remaining: count))
+  end
+
+  func windows(size: int, step: int = 1): Sequence<T[], Windows<T, S>>
+    return Sequence(source: Windows(source: this.source, size, step))
   end
 
   func takeWhile(keep: (T) => bool): Sequence<T, Prefix<T, S>>
@@ -646,6 +694,22 @@ func pairItems<L, R, A: Source<L>, B: Source<R>>(
   left: Sequence<L, A>, right: Sequence<R, B>, exact: bool, rightFirst: bool
 ): Pair<L, R>[]
   return pairSequence(left, right, exact, rightFirst).toList()
+end
+
+// For a list the number of full windows is known. A valid start can
+// never exceed items.length - size, even for a very large step.
+func windowLists<T>(items: T[], size: int, step: int = 1): T[][]
+  if items.length < size
+    return []
+  end
+
+  const count = quotient(items.length - size, step) + 1
+
+  return (0..<count).map do |i|
+    const first = i * step
+
+    return items[first..<(first + size)]
+  end
 end
 
 func pairLists<L, R>(left: L[], right: R[], exact: bool): Pair<L, R>[]
