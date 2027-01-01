@@ -97,7 +97,7 @@ This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes i
 
 Use `writeJSON(path, value)` or `writeJSONLines(path, rows)` to choose the format directly, even for a path without an extension. An empty list gives an empty CSV, TSV or JSON Lines file. For binary output, use `writeBytes` from `std:io`.
 
-For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. They read back as text. Choose an explicit representation for missing or nested data before writing. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
+For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. Use [typed records](#stream-csv-and-tsv) to read those values back. A dynamic read preserves each cell as text. Choose an explicit representation for missing or nested data before writing. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
 
 The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
 
@@ -198,7 +198,7 @@ This prints `[{"title":"Write tests","done":false,"note":null}]`. The explicit s
 
 The supported types are `text`, `bool`, `int`, `BigInt`, `decimal`, `float`, `JSON`, optional values, lists, tables, records with public fields and enums. A plain case is a string. A case with data uses a single key with its field object as the value. Integer table keys must use canonical decimal spelling. In a generic reader or store, declare `T: JSONData` to require a type with both an encoder and a decoder.
 
-Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. CSV and TSV cells remain text, so a column holding digits needs a text field and an explicit conversion. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
+Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. For CSV and TSV, a [record field](#stream-csv-and-tsv) selects the conversion for that column. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
 
 ### Exact JSON counts
 
@@ -379,11 +379,11 @@ import "std:streams" { records }
 
 type Order
   code: text
-  qty: text
+  qty: int
 end
 
 const orders = records<Order>(args[0])
-const units = orders.sum { |order| int(order.qty) }
+const units = orders.sum { |order| order.qty }
 
 print(units)
 ```
@@ -394,7 +394,13 @@ printf 'qty,code\n3,007\n2,008\n' > "$work/orders.csv"
 ./blast units.blast "$work/orders.csv"
 ```
 
-This prints `5`. Each cell starts as text, so `007` keeps its leading zeroes. `records<Order>` recognizes `.csv` and `.tsv`. Use `records<JSON>` for dynamic headers. For files without a header, `csvRows(path)` and `tsvRows(path)` yield every row as a `text[]`, including the first.
+This prints `5`. The `qty` column becomes an integer and `code` keeps the leading zeroes in `007`. Use `records<Order>(file)` for one row at a time, `readRecords<Order[]>(file)` or `path(file).readRecords<Order[]>()` for the whole list. All three recognize `.csv` and `.tsv`.
+
+- `int`, `decimal`, `float` and `bool` fields follow the same [parsing rules](SYNTAX.md#text-and-numbers) as their text conversions. A `BigInt` field reads an [exact whole number](../library/README.md#large-integers). A plain enum field matches a case name.
+- An empty numeric or Boolean cell gives `nil` for an optional field and an error for a required field. An empty text cell stays `""`, even for `text?`. A missing column uses the declared default or an optional field’s `nil`. A present but invalid value raises an error.
+- A `text` or `JSON` field keeps the original cell text after CSV quoting is removed. Use `records<JSON>` or an untyped `readRecords(file)` for dynamic headers. Decoding that JSON later follows ordinary JSON rules, so a quoted number stays a string.
+
+For files without a header, `csvRows(path)` and `tsvRows(path)` yield every row as a `text[]`, including the first.
 
 Each `next()` reads one logical row. Doubled quotes yield one quote. Line endings inside quoted fields stay intact, including CRLF. Copies share the cursor. Use [`eachBatch`](SYNTAX.md#batches) to bound the number of rows processed together or `find` to stop early.
 
@@ -407,13 +413,18 @@ An invalid header raises `stream.header`. A width or decoding error raises `stre
 ```blast
 import "std:files" { readRecords }
 
-const rows = readRecords(args[0]).values()
-const units = rows.sum { |row| int(row.qty.text()) }
+type Supply
+  code: text
+  qty: int
+end
+
+const rows: Supply[] = readRecords(args[0])
+const units = rows.sum { |row| row.qty }
 
 printJSON({rows: rows.length, units})
 ```
 
-Use a CSV or TSV with a `qty` header. Headers must be nonempty and unique, and every data row must have the same number of fields. The [delimited reader](../library/formats/delimited.blast) preserves empty cells, doubled quotes, delimiters and newlines inside quoted fields. Values like postal codes retain their leading zeroes.
+Use the orders file from the [streaming example](#stream-csv-and-tsv) with `qty` and `code` headers. Headers must be nonempty and unique, and every data row must have the same number of fields. The [delimited reader](../library/formats/delimited.blast) preserves empty cells, doubled quotes, delimiters and newlines inside quoted fields. Values like postal codes retain their leading zeroes.
 
 For spreadsheets use `readData("book.xlsx")["Sales"][2][1]` to read cell B3. Missing rows between values become `[]`. Missing cells before the final cell become `null`. Numbers and Booleans retain their types. Rich text runs are joined. Formatting is ignored, including date formatting on numeric serials. The readers use stored formula results and do not evaluate formulas. An uncached numeric XLSX formula yields `null`. Include hidden sheets and rows when deciding whether to share the output.
 

@@ -336,6 +336,12 @@ false
 {"id":"03","state":"sold","note":"none"}
 true' record-recover width.csv
 
+printf 'paid\ttotal\tid\tprice\trate\tunits\tnote\r\nfalse\t18446744073709551616\t007\t1.50\t2e-2\t000\t\r\ntrue\t1\t008\tprivate\t1\t1\tx\ntrue\t-1\t009\t0.0\t0\t\t"two\nlines"' > sales.TSV
+check '{"id":"007","total":18446744073709551616,"units":0,"paid":false,"price":1.5,"rate":0.02,"note":""}
+stream.record
+Delimited row 3. Expected decimal at $.price.
+{"id":"009","total":-1,"units":null,"paid":true,"price":0,"rate":0,"note":"two\u000alines"}' sales sales.TSV
+
 # The sparse input is larger than the reader's whole address-space budget.
 dd if=/dev/zero of=large bs=1048576 count=1 seek=127 2>/dev/null
 if [ "$#" = 0 ] && [ "$(uname -s)" = Linux ]; then

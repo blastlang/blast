@@ -39,22 +39,24 @@ func read(
   input: text,
   path: text,
   position: text = "-1",
-  field: text = ""
+  field: text = "",
+  cells: bool = false
 )
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
   else if kind === largeInteger
-    const index = largeTarget(
-      s, at, "std:bigint::readInteger", ["JSON", "text", "int", "text"], largeInteger
-    )
+    const name = cells ? "std:bigint::readCell" : "std:bigint::readInteger"
+    const index = largeTarget(s, at, name, ["JSON", "text", "int", "text"], largeInteger)
 
     stringConstant(mut s, field)
     invoke(mut s, callTarget(s, index), ["frame", "from", input, path, position, s.reg])
   else if scalars.contains?(kind)
+    const prefix = cells && kind !== "text" ? "bl_cell_" : "bl_value_"
+
     stringConstant(mut s, field)
-    invoke(mut s, "bl_value_" + kind, ["frame", "from", input, path, position, s.reg])
+    invoke(mut s, prefix + kind, ["frame", "from", input, path, position, s.reg])
   else
-    const name = decoder(mut s, at, kind, false)
+    const name = decoder(mut s, at, kind, false, cells)
 
     if field.empty? && (position === "-1" || acceptsIndex?(s, kind))
       invoke(mut s, name, ["frame", "from", input, path, position])
@@ -78,14 +80,17 @@ func returnResult(mut s: State, result: Value)
   exitCode(mut s, result.code)
 end
 
-func optionalBody(mut s: State, at: Token, kind: text)
-  stringConstant(mut s, "null")
+func optionalBody(mut s: State, at: Token, kind: text, cells: bool)
+  const item = payload(kind)
+  const blank = cells && (item === largeInteger || (scalars.contains?(item) && item !== "text"))
+
+  stringConstant(mut s, blank ? "\"\"" : "null")
   invoke(mut s, "bl_equal", ["input", s.reg])
   branchTo(mut s, s.reg, "missing", "present")
   mark(mut s, "missing")
   exitCode(mut s, "0")
   mark(mut s, "present")
-  read(mut s, at, payload(kind), "input", "path", "position")
+  read(mut s, at, item, "input", "path", "position", cells: cells)
   present(mut s, s.result)
   returnResult(mut s, s.result)
 end
@@ -121,7 +126,8 @@ func fields(
   target: text,
   input: text,
   path: text,
-  position: text
+  position: text,
+  cells: bool = false
 )
   const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
   const offset = member < 0 ? 0 : 1
@@ -164,7 +170,7 @@ func fields(
     end
 
     mark(mut s, "present" + tag)
-    read(mut s, at, kind, field, path, position, "." + name)
+    read(mut s, at, kind, field, path, position, "." + name, cells)
     keep(mut s, s.result)
     effect(mut s, "bl_put", [target, dest, s.result.code])
 
@@ -177,7 +183,7 @@ func fields(
   drop(mut s, data)
 end
 
-func recordBody(mut s: State, at: Token, index: int)
+func recordBody(mut s: State, at: Token, index: int, cells: bool)
   const decl = s.decls[index]
 
   if !decl.privateFields.empty?
@@ -189,7 +195,7 @@ func recordBody(mut s: State, at: Token, index: int)
 
   const record = s.result
 
-  fields(mut s, at, decl, -1, record.code, "input", "path", "position")
+  fields(mut s, at, decl, -1, record.code, "input", "path", "position", cells)
   returnResult(mut s, record)
 end
 
@@ -236,7 +242,7 @@ end
 
 // Decode one child at a time. The caller already owns the compact
 // document. On failure discard just the child and the completed prefix.
-func arrayBody(mut s: State, at: Token, kind: text)
+func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = element(kind)
 
   invoke(mut s, "bl_array_bytes", ["frame", "from", "input", "path"])
@@ -273,7 +279,7 @@ func arrayBody(mut s: State, at: Token, kind: text)
 
     const raw = s.result
 
-    read(mut s, at, item, raw.code, "path", index)
+    read(mut s, at, item, raw.code, "path", index, cells: cells)
     drop(mut s, raw)
   end
 
@@ -295,7 +301,7 @@ func arrayBody(mut s: State, at: Token, kind: text)
   exitCode(mut s, s.reg)
 end
 
-func collectionBody(mut s: State, at: Token, kind: text)
+func collectionBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = element(kind)
   const key = keyType(kind)
   const table = key !== ""
@@ -368,7 +374,7 @@ func collectionBody(mut s: State, at: Token, kind: text)
   end
 
   invoke(mut s, "bl_get", [values, i])
-  read(mut s, at, item, s.reg, path.code, table ? "-1" : i)
+  read(mut s, at, item, s.reg, path.code, table ? "-1" : i, cells: cells)
 
   if table
     setEntry(mut s, at, output, name, s.result, true)
@@ -396,8 +402,10 @@ end
 
 // Emit one routine per concrete type. Each has its own unwind roots so
 // an invalid nested field releases the completed prefix at every level.
-func decoder(mut s: State, at: Token, kind: text, rows: bool): text
-  const key = rows ? "#rows:" + kind : kind
+func decoder(mut s: State, at: Token, kind: text, rows: bool, cells: bool): text
+  // A program can read the same type from JSON and delimited text.
+  // Keep their scalar conversion rules separate in either call order.
+  const key = rows ? "#rows:" + kind : cells ? "#cells:" + kind : kind
   const prior = indexOf(s.decoders, key)
 
   if prior >= 0
@@ -420,21 +428,21 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
   effect(mut s, "bl_enter", ["frame", "parent", "from", s.reg])
 
   if optional(kind)
-    optionalBody(mut s, at, kind)
+    optionalBody(mut s, at, kind, cells)
   else if element(kind) !== ""
     if rows || !keyType(kind).empty?
-      collectionBody(mut s, at, kind)
+      collectionBody(mut s, at, kind, cells)
     else
-      arrayBody(mut s, at, kind)
+      arrayBody(mut s, at, kind, cells)
     end
   else if scalars.contains?(kind) || kind === "JSON" || kind === largeInteger
-    read(mut s, at, kind, "input", "path", "position")
+    read(mut s, at, kind, "input", "path", "position", cells: cells)
     returnResult(mut s, s.result)
   else
     const index = s.lookup(kind)
 
     if index >= 0 && s.decls[index].role === "type"
-      recordBody(mut s, at, index)
+      recordBody(mut s, at, index, cells)
     else if index >= 0 && s.decls[index].role === "enum"
       enumBody(mut s, at, index)
     else
@@ -451,7 +459,7 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
   return name
 end
 
-export func decode(mut s: State, at: Token, kind: text, input: Value)
+export func decode(mut s: State, at: Token, kind: text, input: Value, cells: bool = false)
   if kind.contains?("~")
     requireData(s.decls, kind, at)
     drop(mut s, input)
@@ -461,7 +469,7 @@ export func decode(mut s: State, at: Token, kind: text, input: Value)
     return
   end
 
-  const name = decoder(mut s, at, kind, input.kind === "JSON[]")
+  const name = decoder(mut s, at, kind, input.kind === "JSON[]", cells)
 
   site(mut s, at)
   stringConstant(mut s, "$")

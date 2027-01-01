@@ -975,6 +975,12 @@ func sendCall(
 
     invoke(mut s, callee, inputs)
     take(mut s, result, s.reg)
+  else if callee === "#streamRecord"
+    const row = snapshot(mut s, values[0])
+
+    s.result = row
+
+    return
   else if callee === "#fromText" || callee === "#toText"
     if callee === "#toText"
       invoke(mut s, "rt_validUtf8", inputs)
@@ -1748,7 +1754,7 @@ func commandOptions(mut s: State, t: Token)
 end
 
 func structured(key: text): bool
-  if key === "std:json::parseJSON"
+  if key === "std:json::parseJSON" || key === "std:internal::streamRecord"
     return true
   end
 
@@ -1815,7 +1821,13 @@ func readStructured(mut s: State, t: Token, row: text[], hint: text)
   primitiveCall(mut s, t, row, value("", ""), kind)
 
   if kind !== "" && kind !== row[2]
-    decode(mut s, t, kind, s.result)
+    const cells = row[0] === "std:files::readRecords" || row[1] === "#streamRecord"
+
+    if cells
+      includeReaders(mut s, 1)
+    end
+
+    decode(mut s, t, kind, s.result, cells)
   end
 end
 

@@ -74,6 +74,118 @@ test "files and line streams preserve counts beyond the signed machine range" do
   expect(readJSONLines<BigInt[]>("counts.jsonl")).toEqual(values)
 end
 
+type Quantity
+  code: text
+  units: int
+  amount: decimal
+  mass: float
+  active: bool
+  count: BigInt
+  source: text = "orders"
+end
+
+type Blank
+  number: int?
+  ratio: float?
+  amount: decimal?
+  ready: bool?
+  total: BigInt?
+  note: text?
+end
+
+func badQuantity(path: text): text
+  try
+    const rows = readRecords<Quantity[]>(path)
+
+    printJSON(rows)
+  catch error
+    return error.message
+  end
+
+  return "Accepted invalid row"
+end
+
+test "a record schema converts only the requested columns in CSV and TSV" do
+  const count = bigInt(9223372036854775807) + 1
+
+  const row = Quantity(
+    code: "007", units: 0, amount: -12.25, mass: 0.005f, active: false, count
+  )
+
+  const expected = [row, row.with(code: "two,\nlines", units: 42, active: true, count: -count)]
+
+  for path of ["quantities.csv", "quantities.TSV"]
+    writeData(path, expected)
+
+    const rows: Quantity[] = readRecords(path)
+    const raw = readRecords(path)
+
+    expect(rows).toEqual(expected)
+    expect(raw[0].code.text()).toEqual("007")
+    expect(raw[0].units.text()).toEqual("0")
+    expect(raw[1].active.text()).toEqual("true")
+
+    try
+      raw.decode<Quantity[]>()
+
+      throw "Accepted quoted numeric fields"
+    catch error
+      expect(error.message).toEqual("Expected int at $[0].units.")
+    end
+  end
+
+  writeData("mixed.csv", [
+    ["count", "active", "units", "code", "mass", "amount"],
+    ["009223372036854775808", "false", "000", "007", "5e-3", "-12.25"]
+  ])
+
+  expect(readRecords<Quantity[]>("mixed.csv")).toEqual([row])
+end
+
+test "optional numbers and Booleans distinguish empty cells from zero and false" do
+  writeData("options.csv", [
+    ["number", "ratio", "amount", "ready", "total", "note"],
+    ["", "", "", "", "", ""],
+    ["-0", "0e2", "0.0", "false", "000", "null"]
+  ])
+
+  const rows = readRecords<Blank[]>("options.csv")
+
+  expect(rows[0]).toEqual(Blank(note: ""))
+
+  expect(rows[1]).toEqual(Blank(
+    number: 0, ratio: 0f, amount: 0.0, ready: false, total: bigInt(0), note: "null"
+  ))
+end
+
+test "late scalar errors release the prefix and identify only the field" do
+  const header = ["code", "units", "amount", "mass", "active", "count"]
+  const good = ["007", "2", "3.50", "2e-1", "true", "12345678901234567890"]
+  const problems = ["9223372036854775808", "private", "1e309", "False", "1.2"]
+  const kinds = ["int", "decimal", "float", "bool", "BigInt"]
+
+  for problem, i of problems
+    let invalid = good
+
+    invalid[i + 1] = problem
+
+    const path = `rejected-${i}.csv`
+
+    writeData(path, [header, good, invalid])
+
+    const expected = `Expected ${kinds[i]} at $[1].${header[i + 1]}.`
+    const objects = liveObjects()
+    const bytes = managedBytes()
+
+    12.times do
+      expect(badQuantity(path)).toEqual(expected)
+    end
+
+    expect(liveObjects()).toEqual(objects)
+    expect(managedBytes()).toEqual(bytes)
+  end
+end
+
 test "YAML preserves record order, text labels and optional values" do
   const rows = [
     Reading(name: "0012", count: 0, active: false),
