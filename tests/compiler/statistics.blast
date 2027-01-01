@@ -1,11 +1,7 @@
-import "std:math" { abs, sqrt }
+import "std:math" { near?, sqrt }
 import "std:statistics" {
   Observation, distribution, fitLine, mean, median, quantile, sampleDeviation, stridedMean
 }
-
-func near?(actual: float, expected: float)
-  return abs(actual - expected) <= 1e-12f
-end
 
 func failure(operation: () => float): text
   try
@@ -16,22 +12,22 @@ func failure(operation: () => float): text
 end
 
 test "a small observation remains visible between opposite large values" do
-  expect(near?(1f, 1.00001f)).toEqual(false)
-  expect(near?(mean([1e16f, 1f, -1e16f]), 1f / 3f)).toEqual(true)
-  expect(near?(mean([-1e16f, 1e16f, 1f]), 1f / 3f)).toEqual(true)
+  expect(near?(1f, 1.00001f, within: 1e-12f)).toEqual(false)
+  expect(mean([1e16f, 1f, -1e16f])).toEqual(1f / 3f, within: 1e-12f)
+  expect(mean([-1e16f, 1e16f, 1f])).toEqual(1f / 3f, within: 1e-12f)
   expect(mean([1e308f, 1e308f])).toEqual(1e308f)
   expect(mean([-1e308f, 1e308f])).toEqual(0f)
   expect(mean([13f])).toEqual(13f)
   expect(sampleDeviation([8f, 8f, 8f])).toEqual(0f)
-  expect(near?(sampleDeviation([1f, 3f, 5f]), 2f)).toEqual(true)
-  expect(near?(sampleDeviation([-1e200f, 0f, 1e200f]) / 1e200f, 1f)).toEqual(true)
+  expect(sampleDeviation([1f, 3f, 5f])).toEqual(2f, within: 1e-12f)
+  expect(sampleDeviation([-1e200f, 0f, 1e200f]) / 1e200f).toEqual(1f, within: 1e-12f)
 end
 
 test "step across measurements without building another list" do
   const values = [1e16f, 1e308f, 1f, -1e308f, -1e16f]
   const limit = 9223372036854775807
 
-  expect(near?(stridedMean(values, 0, 3, 2), 1f / 3f)).toEqual(true)
+  expect(stridedMean(values, 0, 3, 2)).toEqual(1f / 3f, within: 1e-12f)
   expect(stridedMean(values, 1, 2, 2)).toEqual(0f)
   expect(stridedMean(values, 4, 1, limit)).toEqual(-1e16f)
   expect(stridedMean([1e12f, 0f, 1e12f + 2f], 0, 2, 2)).toEqual(1e12f + 1f)
@@ -52,12 +48,12 @@ test "translating x by one trillion preserves slope, residuals and local predict
   const fit = fitLine(data)
 
   expect(fit.count).toEqual(5)
-  expect(near?(fit.slope, 2f)).toEqual(true)
-  expect(near?(fit.predict(base + 1.5f), 9.6f)).toEqual(true)
-  expect(near?(fit.squaredError, 9.2f)).toEqual(true)
-  expect(near?(fit.residualDeviation, sqrt(9.2f / 3f))).toEqual(true)
-  expect(near?(fit.slopeError, sqrt(9.2f / 30f))).toEqual(true)
-  expect(near?(fit.rSquared ?? -1f, 100f / 123f)).toEqual(true)
+  expect(fit.slope).toEqual(2f, within: 1e-12f)
+  expect(fit.predict(base + 1.5f)).toEqual(9.6f, within: 1e-12f)
+  expect(fit.squaredError).toEqual(9.2f, within: 1e-12f)
+  expect(fit.residualDeviation).toEqual(sqrt(9.2f / 3f), within: 1e-12f)
+  expect(fit.slopeError).toEqual(sqrt(9.2f / 30f), within: 1e-12f)
+  expect(fit.rSquared ?? -1f).toEqual(100f / 123f, within: 1e-12f)
 end
 
 test "flat x has no fit, flat y has no fraction of variance explained" do

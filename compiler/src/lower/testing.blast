@@ -153,10 +153,13 @@ func obvious(s: State, first: int, last: int, expected: int, limit: int): bool
   return false
 end
 
-func compare(mut s: State, t: Token, actual: Value, wanted: Value)
+func compare(mut s: State, t: Token, actual: Value, wanted: Value, tolerance: Value?)
   store(mut s, s.assertion, "1")
 
-  if managed(actual.kind)
+  if tolerance !== nil
+    site(mut s, t)
+    invoke(mut s, "rt_near", ["frame", s.location, actual.code, wanted.code, tolerance.code])
+  else if managed(actual.kind)
     invoke(mut s, "bl_equal", [actual.code, wanted.code])
   else
     instruction(mut s, "eq", [actual.code, wanted.code])
@@ -169,7 +172,9 @@ func compare(mut s: State, t: Token, actual: Value, wanted: Value)
   mark(mut s, error)
   site(mut s, t)
 
-  if actual.kind === "bool" ||
+  if tolerance !== nil
+    invoke(mut s, "bl_expected_within", ["0", "0", actual.code, wanted.code, tolerance.code])
+  else if actual.kind === "bool" ||
     actual.kind === "int" ||
     actual.kind === "float" ||
     exact(actual.kind)
@@ -293,12 +298,37 @@ export func expectation(mut s: State)
   expression(mut s, 1, actual.kind)
 
   const secondEnd = s.src.cursor.pos
+  const wanted = s.result
+  const unchanged = effects === s.effects
 
-  requireType(t, s.result.kind, actual.kind)
+  requireType(t, wanted.kind, actual.kind)
+
+  let tolerance: Value? = nil
+
+  if peek(s.src.cursor) === ","
+    advance(mut s.src.cursor)
+
+    const option = token(s.src.cursor)
+
+    if actual.kind !== "float"
+      complain(option, "BLAST_TYPE Only float comparisons accept a tolerance.")
+    end
+
+    need(mut s.src.cursor, "within")
+    need(mut s.src.cursor, ":")
+
+    const at = token(s.src.cursor)
+
+    expression(mut s, 1, "float")
+    requireType(at, s.result.kind, "float")
+
+    tolerance = s.result
+  end
+
   need(mut s.src.cursor, ")")
   need(mut s.src.cursor, ";")
 
-  if effects === s.effects
+  if unchanged
     if (fingerprint(s, first, firstEnd) === fingerprint(s, second, secondEnd) || obvious(
       s,
       first,
@@ -313,5 +343,5 @@ export func expectation(mut s: State)
     end
   end
 
-  compare(mut s, t, actual, s.result)
+  compare(mut s, t, actual, wanted, tolerance)
 end

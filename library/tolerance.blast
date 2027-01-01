@@ -1,0 +1,47 @@
+import "std:math" { abs }
+
+export func near?(actual: float, expected: float, within: float)
+  if within < 0f
+    throw Error("Use a nonnegative absolute tolerance.", code: "math.tolerance")
+  end
+
+  const a = abs(actual)
+  const b = abs(expected)
+  const large = a >= b ? a : b
+  const small = a >= b ? b : a
+
+  // Compare the largest magnitude against a sum without forming that
+  // sum. Subtract its larger term so the difference is exact whenever
+  // the decision is close. Both operands stay finite even at the limit.
+  if (actual < 0f) !== (expected < 0f)
+    return within >= large && within - large >= small
+  end
+
+  if within >= large
+    return true
+  end
+
+  return small >= within ? large - small <= within : large - within <= small
+end
+
+test "a tolerance includes both endpoints" do
+  expect(near?(1.25f, 1f, within: 0.25f)).toEqual(true)
+  expect(near?(1f, 1.25f, within: 0.249f)).toEqual(false)
+  expect(near?(-1f, -1.25f, within: 0.25f)).toEqual(true)
+  expect(near?(-1f, 1f, within: 2f)).toEqual(true)
+  expect(near?(1f, -1f, within: 1.99f)).toEqual(false)
+  expect(near?(0f, 0f, within: 0f)).toEqual(true)
+  expect(near?(0f, 5e-324f, within: 0f)).toEqual(false)
+  expect { near?(0f, 0f, within: -1f) }.toThrow(code: "math.tolerance")
+end
+
+test "finite endpoints with a difference outside the float range" do
+  const largest = 1.7976931348623157e308f
+  const tiny = 5e-324f
+
+  expect(near?(largest, -largest, within: largest)).toEqual(false)
+  expect(near?(-largest, 0f, within: largest)).toEqual(true)
+  expect(near?(largest, -tiny, within: largest)).toEqual(false)
+  expect(near?(tiny, largest, within: largest)).toEqual(true)
+  expect(near?(-tiny, tiny, within: 1e-323f)).toEqual(true)
+end

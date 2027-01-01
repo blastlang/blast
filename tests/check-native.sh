@@ -120,6 +120,15 @@ for value in true false; do
   grep -Fq '"name":"valid?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/expect-errors.json"
 done
 grep -Fq '"message":"Expected quantity.invalid but got no error."' "$work/expect-errors.json"
+reject_test '"code":"BLAST_ASSERT","message":"Expected -1e308 within 1e308 but got 1e308."' 'test "opposite limits" do
+  expect(1e308f).toEqual(-1e308f, within: 1e308f)
+end'
+reject_test '"code":"BLAST_ASSERT","message":"Expected -5e-324 within 1 but got 1."' 'test "rounding must not erase the excess" do
+  expect(1f).toEqual(-5e-324f, within: 1f)
+end'
+reject_test '"code":"math.tolerance"' 'test "a tolerance cannot be negative" do
+  expect(0f).toEqual(1f, within: -1f)
+end'
 reject_test '"code":"BLAST_EMPTY_TEST"' 'test "none" do if(false) expect(3+4).toEqual(7); end end'
 reject_test '"verdict":"survived"' 'func ok(n:int):bool return n>0; end test "one side" do expect(ok(4)).toEqual(true); end'
 reject_test '"verdict":"wrong_failure","failure":{"schema":1,"stage":"runtime","code":"BLAST_INPUT"' 'func ok(n:int):bool return n>0; end test "crash" do if(ok(-1)) print(int("oops")); end expect(ok(4)).toEqual(true); end'

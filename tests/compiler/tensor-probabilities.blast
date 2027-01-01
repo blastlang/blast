@@ -1,12 +1,8 @@
-import "std:math" { abs, log }
+import "std:math" { abs, log, near? }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
 import "std:tensor" {
   crossEntropy, crossEntropyGradient, logSoftmax, softmax, sum, tensor
 }
-
-func near?(actual: float, expected: float)
-  return abs(actual - expected) <= 1e-12f
-end
 
 func failure(operation: () => int): text
   try
@@ -24,23 +20,23 @@ test "normalize independently across a strided class axis" do
   const losses = crossEntropy(scores, labels, axis: 0)
   const changes = crossEntropyGradient(scores, labels, axis: -2)
 
-  expect(near?(1f, 1.0001f)).toEqual(false)
+  expect(near?(1f, 1.0001f, within: 1e-12f)).toEqual(false)
   expect(chances.shape()).toEqual([3, 2])
   expect(changes.shape()).toEqual([3, 2])
   expect(losses.shape()).toEqual([2])
-  expect(near?(chances.at([0, 0]), 0.2f)).toEqual(true)
-  expect(near?(chances.at([1, 0]), 0.3f)).toEqual(true)
-  expect(near?(chances.at([2, 0]), 0.5f)).toEqual(true)
-  expect(near?(chances.at([1, 1]), 1f / 3f)).toEqual(true)
-  expect(near?(logs.at([1, 0]), -1.2039728043259361f)).toEqual(true)
-  expect(near?(losses.at([0]), 1.2039728043259361f)).toEqual(true)
-  expect(near?(losses.at([1]), 1.0986122886681098f)).toEqual(true)
-  expect(near?(changes.at([1, 0]), -0.7f)).toEqual(true)
-  expect(near?(changes.at([0, 1]), 1f / 3f)).toEqual(true)
-  expect(near?(changes.at([2, 1]), -2f / 3f)).toEqual(true)
+  expect(chances.at([0, 0])).toEqual(0.2f, within: 1e-12f)
+  expect(chances.at([1, 0])).toEqual(0.3f, within: 1e-12f)
+  expect(chances.at([2, 0])).toEqual(0.5f, within: 1e-12f)
+  expect(chances.at([1, 1])).toEqual(1f / 3f, within: 1e-12f)
+  expect(logs.at([1, 0])).toEqual(-1.2039728043259361f, within: 1e-12f)
+  expect(losses.at([0])).toEqual(1.2039728043259361f, within: 1e-12f)
+  expect(losses.at([1])).toEqual(1.0986122886681098f, within: 1e-12f)
+  expect(changes.at([1, 0])).toEqual(-0.7f, within: 1e-12f)
+  expect(changes.at([0, 1])).toEqual(1f / 3f, within: 1e-12f)
+  expect(changes.at([2, 1])).toEqual(-2f / 3f, within: 1e-12f)
 
   for value of sum(changes, axis: 0).values()
-    expect(near?(value, 0f)).toEqual(true)
+    expect(value).toEqual(0f, within: 1e-12f)
   end
 end
 
@@ -53,10 +49,10 @@ test "preserve a loss and gradient smaller than the spacing around one" do
 
   expect(loss.rank()).toEqual(0)
   expect(softmax(scores).at([0])).toEqual(1f)
-  expect(near?(loss.at([]) / tail, 1f)).toEqual(true)
-  expect(near?(changes.at([0]) / tail, -1f)).toEqual(true)
-  expect(near?(changes.at([1]) / tail, 1f)).toEqual(true)
-  expect(near?(logSoftmax(scores).at([0]) / tail, -1f)).toEqual(true)
+  expect(loss.at([]) / tail).toEqual(1f, within: 1e-12f)
+  expect(changes.at([0]) / tail).toEqual(-1f, within: 1e-12f)
+  expect(changes.at([1]) / tail).toEqual(1f, within: 1e-12f)
+  expect(logSoftmax(scores).at([0]) / tail).toEqual(-1f, within: 1e-12f)
 end
 
 test "a zero probability can still have a finite logarithm and loss" do
@@ -67,7 +63,7 @@ test "a zero probability can still have a finite logarithm and loss" do
   expect(softmax(scores).values()).toEqual([1f, 0f, 0.5f, 0.5f])
   expect(logSoftmax(scores).at([0, 1])).toEqual(-2000f)
   expect(losses.at([0])).toEqual(2000f)
-  expect(near?(losses.at([1]), 0.6931471805599453f)).toEqual(true)
+  expect(losses.at([1])).toEqual(0.6931471805599453f, within: 1e-12f)
   expect(crossEntropyGradient(scores, labels).values()).toEqual([1f, -1f, -0.5f, 0.5f])
 
   const lone = tensor([2, 1], [1e308f, -1e308f])

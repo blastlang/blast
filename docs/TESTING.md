@@ -39,6 +39,22 @@ end
 
 The second check catches a queue that returned the first job without removing it. For a call with several arguments, see the [evaluation order](SYNTAX.md#records-and-methods).
 
+## Compare floats
+
+Give `toEqual` an absolute tolerance when your calculation can introduce rounding.
+
+```blast
+test "three tenths to a known precision" do
+  const total = 0.1f + 0.2f
+
+  expect(total).toEqual(0.3f, within: 1e-16f)
+end
+```
+
+The difference between the stored floats must be at most the tolerance. Both endpoints count. Use the units of your measurement and choose the tolerance independently of the result. [Statistics](../tests/compiler/statistics.blast) and [classifier tests](../tests/compiler/tensor-probabilities.blast) use this check.
+
+Without `within:`, equality stays exact. A negative tolerance raises `math.tolerance`. Use [`near?`](../library/README.md#numbers) for the same comparison outside a test.
+
 ## Check an error
 
 Put one expression inside braces and name the expected [error code](SYNTAX.md#application-errors).

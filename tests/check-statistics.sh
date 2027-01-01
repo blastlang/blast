@@ -8,7 +8,8 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 export BLAST_NO_CACHE=1 BLAST_MEMORY_AUDIT=1 BLAST_DIAGNOSTICS=text
 
-./blast test --mutate --json tests/compiler/statistics.blast > "$work/tests"
+./blast test tests/compiler/statistics.blast
+./blast test --mutate --json library/tolerance.blast > "$work/tests"
 for value in true false; do
   grep -Fq '"name":"near?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/tests"
 done
