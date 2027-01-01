@@ -693,7 +693,7 @@ for name in 'ascii?' 'nearbyCased?' 'joined?'; do
 done
 
 ./blast test --mutate --json tests/compiler/flat-equality.blast > "$work/report"
-for name in 'same?' 'different?'; do
+for name in 'same?' 'different?' 'rocketPair?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

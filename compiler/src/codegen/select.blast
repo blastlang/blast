@@ -1,9 +1,54 @@
+import "std:bytes" { fromText }
 import "std:text" { startsWith }
 
-import "../ir/program" { Instruction, Routine, routine }
+import "../ir/program" { Data, Instruction, Routine, routine }
 import "../ir/verify" { floatOperation, immediate }
 import "./division" { smallDivisor }
 import "./limits" { prove }
+
+// Pack a word only when the whole read fits. A second word at the end
+// can overlap the first. Both targets read little-endian words.
+func piece(data: bytes, width: int, offset: int): int
+  return match width
+    0 => 0
+    1 => data[offset]
+    2 => data.u16LE(offset)
+    4 => data.u32LE(offset)
+    _ => data.i64LE(offset)
+  end
+end
+
+// Record the length, access width and one or two expected words. Keep
+// every byte, including zeroes and words with the high bit set.
+export func shortTexts(data: Data[]): text[][by text]
+  let patterns: text[][by text] = []
+
+  for item of data
+    if item.kind !== "text" || item.text.byteLength > 8
+      continue
+    end
+
+    const value = fromText(item.text)
+    const n = value.length
+    const width = n < 3 ? n : n < 4 ? 2 : n < 8 ? 4 : 8
+
+    let pattern = [text(n), text(width), text(piece(value, width, 0))]
+
+    if width < n
+      mut pattern.push(text(piece(value, width, n - width)))
+    end
+
+    mut patterns.setAt("&" + item.name, pattern)
+  end
+
+  return patterns
+end
+
+func literalTest(step: Instruction, input: text, pattern: text[]): Instruction
+  return Instruction(
+    op: "equalLiteral", args: [input] + pattern, result: step.result, line: step.line
+  )
+end
 
 // Both operands have already run. Prefer a literal on the right so
 // either spelling can use a machine instruction with an immediate.
@@ -107,7 +152,9 @@ end
 // for the whole routine and a source location is immutable static data.
 // Instrumented builds share arithmetic and byte indexing. Keep the Blast
 // implementations of multi-byte reads as a separate path through the checks.
-export func selectInstructions(fn: Routine, portable: bool = false): Routine
+export func selectInstructions(
+  fn: Routine, portable: bool = false, literals: text[][by text] = []
+): Routine
   if fn.bounded
     return fn
   end
@@ -129,6 +176,18 @@ export func selectInstructions(fn: Routine, portable: bool = false): Routine
 
   for step of fn.steps
     if !portable
+      if step.op === "call" && step.target === "bl_same_key" && !step.result.empty?
+        if const right = literals.get(step.args[1])
+          mut out.steps.push(literalTest(step, step.args[0], right))
+
+          continue
+        else if const left = literals.get(step.args[0])
+          mut out.steps.push(literalTest(step, step.args[1], left))
+
+          continue
+        end
+      end
+
       if step.op === "countBelowI8x64" &&
         step.args[1] === "0" &&
         zeroTestsOnly?(fn.steps, step.result)

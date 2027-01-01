@@ -1127,6 +1127,30 @@ Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index]
 
 The [benchmark](../bench/text.blast) counts Unicode scalars in one MiB of ASCII, mixed UTF-8 and four-byte scalars. It reads one scalar near the end of each input and takes a six-scalar slice across two repetitions of the mixed pattern. It also tests three searches that must fail and a named capture at the end of a mixed input. Each pattern is compiled before the clock starts. Each workload checks all 55 answers. The first four are warmups. The [independent checker](../tests/oracles/text.blast) verifies the remaining 51 observations against the reported mean, median, p95 and maximum without calling the benchmark’s statistics code. A reading of zero can be below the resolution of the clock.
 
+### Matching short literals
+
+For a present value compared with a known text literal of up to eight bytes, both native targets check the length first. An empty literal needs no further read. One or two reads cover every other byte. For a seven-byte literal the two four-byte reads overlap by one byte. If only the next branch consumes the answer, the comparison can branch directly. Longer literals and dynamic comparisons keep the [shared operation](../library/tables.blast).
+
+The `literal tokens` workload visits 65,536 tokens (249,856 bytes) per batch. Each group contains eight matching strings of lengths one through eight and eight misses. The strings are copied before timing. A match contributes its length and a miss contributes zero. The total must be 147,456.
+
+We used an Apple M4 Max on macOS 27.2.1 Arm64, Blast native objects, the system linker and a monotonic clock with 42 ns resolution. Builds and guest tests ran concurrently. The benchmark used managed accounting. Each process kept 51 timed batches after four warmups. The pilot used process order A B B A B A A B. Each three-way comparison used all six orders once. Each cell gives mean / slowest batch in microseconds, including interruptions.
+
+| Run and observations per build | Shared operation | Inline lengths 0, 1, 2, 4, 8 | Inline lengths 0 through 8 | Also branch directly |
+|---|---:|---:|---:|---:|
+| Pilot, 204 | 778.111 / 1,882.083 | 543.134 / 958.541 | | |
+| All lengths, 306 | 797.035 / 2,114.834 | 570.253 / 667.958 | 349.676 / 538.417 | |
+| Branches, 306 | 1,000.039 / 24,200.125 | | 388.531 / 3,222.208 | 247.645 / 757.500 |
+
+We also ran `./blast check --frozen compiler` with caching and managed accounting off on the same host. Each row used one input tree for all builds. The pilot used four rounds of the eight-process order after four warmups per build. Later rows used four rounds of all six orders after six warmups per build. Cells give mean / slowest check in milliseconds.
+
+| Run and observations per build | Shared operation | Inline lengths 0, 1, 2, 4, 8 | Inline lengths 0 through 8 | Also branch directly |
+|---|---:|---:|---:|---:|
+| Pilot, 32 | 904.8 / 969.4 | 871.3 / 977.0 | | |
+| All lengths, 24 | 909.2 / 1,034.4 | 865.4 / 963.5 | 833.3 / 936.0 | |
+| Branches, 24 | 928.7 / 1,100.6 | | 861.8 / 1,053.3 | 847.1 / 1,143.8 |
+
+In the last comparison the compiler’s `__text` section grew from 2,135,876 to 2,200,400 bytes with inline comparisons. Branching directly reduced that to 2,190,168 bytes. The final build had the lowest mean and the slowest single check in that run.
+
 ### Checking the ends of text
 
 `startsWith?` and `endsWith?` compare only the requested bytes after checking the length. A valid nonempty UTF-8 suffix starts at a leading byte. A byte comparison with a continuation byte must fail. The [tests](../tests/compiler/strings.blast) include zero bytes, combining marks, empty strings and a mismatch in every position of a 257-byte string.

@@ -15,6 +15,7 @@ import "./allocation" {
   intrinsic,
   carriesProduct?,
   fuses,
+  literalBranch?,
   indexedWrite,
   dynamicWrite,
   checkedWrite?,
@@ -2073,6 +2074,78 @@ func enter(mut m: Machine, step: Instruction)
   end
 end
 
+func comparePart(mut m: Machine, base: int, at: int, width: int, word: int)
+  const load = match width
+    1 => 0x38400010
+    2 => 0x78400010
+    4 => 0xb8400010
+    _ => 0xf8400010
+  end
+
+  emit(mut m, load + at * 4096 + base * 32)
+
+  if m.listing
+    const op = width === 1 ? "ldurb" : width === 2 ? "ldurh" : "ldur"
+    const out = width === 8 ? "x16" : "w16"
+
+    line(mut m, `${op} ${out}, [${reg(base)}, #${at}]`)
+  end
+
+  if word >= 0 && word <= 4095
+    emit(mut m, 0xf100021f + word * 1024)
+
+    if m.listing
+      line(mut m, `cmp x16, #${word}`)
+    end
+  else
+    const other = constantRegister(mut m, 17, word)
+
+    emit(mut m, 0xeb00021f + other * 65536)
+
+    if m.listing
+      line(mut m, `cmp x16, ${reg(other)}`)
+    end
+  end
+end
+
+// A length mismatch leaves Z clear and skips the whole payload read.
+func literalFlags(mut m: Machine, step: Instruction, done: text)
+  const args = step.args
+  const base = read(mut m, args[0], 0)
+  const size = int(args[1])
+
+  memory(mut m, true, 16, base, 8)
+  emit(mut m, 0xf100021f + size * 1024)
+
+  if m.listing
+    line(mut m, `cmp x16, #${size}`)
+  end
+
+  if size > 0
+    const width = int(args[2])
+
+    condition(mut m, 1, done)
+    comparePart(mut m, base, 32, width, int(args[3]))
+
+    if width < size
+      condition(mut m, 1, done)
+      comparePart(mut m, base, 32 + size - width, width, int(args[4]))
+    end
+  end
+end
+
+func equalLiteral(mut m: Machine, step: Instruction, dst: int)
+  const done = "__literal" + step.result
+
+  literalFlags(mut m, step, done)
+  mark(mut m, done)
+  emit(mut m, 0x9a9f17e0 + dst)
+
+  if m.listing
+    line(mut m, `cset ${reg(dst)}, eq`)
+  end
+end
+
 func instruction(mut m: Machine, step: Instruction, next: text)
   const op = step.op
   const args = step.args
@@ -2086,6 +2159,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     end
 
     inlineCall(mut m, step, dst)
+  else if op === "equalLiteral"
+    equalLiteral(mut m, step, dst)
   else if op === "endLocal" || op === "retireLocal"
     return
   else if op === "enter"
@@ -2412,18 +2487,24 @@ export func arm64(mut m: Machine, fn: Routine)
     end
 
     const fused = fuses(m.frame, fn.steps, i)
+    const literalEdge = literalBranch?(m.frame, fn.steps, i)
     const paired = fused && fn.source === "" && pairable(m.frame, fn.steps, edges, i)
     const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
     const pc = m.image.code.length
 
-    let after = i + (paired ? 5 : (fused || write ? 2 : 1))
+    let after = i + (paired ? 5 : (fused || literalEdge || write ? 2 : 1))
     let next = ""
 
     if after < fn.steps.length && fn.steps[after].op === "label"
       next = fn.steps[after].target
     end
 
-    if fused
+    if literalEdge
+      const edge = fn.steps[i + 1]
+
+      literalFlags(mut m, fn.steps[i], edge.otherwise)
+      decide(mut m, 0, edge, next)
+    else if fused
       compare(mut m, fn.steps[i])
 
       if paired

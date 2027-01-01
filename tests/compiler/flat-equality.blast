@@ -9,6 +9,25 @@ func different?(left: bytes, right: bytes)
   return left !== right
 end
 
+func rocketPair?(input: text)
+  return "🚀🚀" === input
+end
+
+func keyword(input: text): int
+  return match input
+    "" => 0
+    "." => 1
+    "if" => 2
+    "end" => 3
+    "else" => 4
+    "const" => 5
+    "return" => 6
+    "default" => 7
+    "continue" => 8
+    _ => -1
+  end
+end
+
 func classify(input: text?): int
   return match input
     "" => 0
@@ -85,6 +104,35 @@ test "missing values, empty values and embedded zeros remain distinct" do
   checkPair("é漢🚀", ("#é漢🚀")[1..], true)
 end
 
+test "short branches inspect every byte and reject shorter and longer inputs" do
+  const words = ["", ".", "if", "end", "else", "const", "return", "default", "continue"]
+
+  for word of words
+    const copy = ("!" + word)[1..]
+
+    expect(keyword(copy)).toEqual(word.length)
+    expect(keyword(copy + "\u0000")).toEqual(-1)
+
+    for i of 0..<word.length
+      expect(keyword(copy[..<i] + "\u0000" + copy[i + 1..])).toEqual(-1)
+      expect(keyword(copy[..<i])).toEqual(i === 0 ? 0 : -1)
+    end
+  end
+end
+
+test "high bits and zero bytes survive literal comparisons on either side" do
+  const copy = ("!🚀🚀")[1..]
+  const equal = rocketPair?(copy)
+  const different = rocketPair?("🚀🛰")
+
+  expect(equal).toEqual(true)
+  expect(different).toEqual(false)
+  expect(rocketPair?("🚀")).toEqual(false)
+  expect(("!éé")[1..] !== "éé").toEqual(false)
+  expect(fromText("\u0000b") === pack([0, 98])).toEqual(true)
+  expect(pack([0, 255]) === fromText("\u0000b")).toEqual(false)
+end
+
 test "present text and byte comparisons allocate and copy nothing" do
   const name = "α".repeat(512)
   const copy = ("!" + name)[1..]
@@ -113,3 +161,7 @@ print(same?("héllo", "hello"))
 print(different?(pack([255, 0]), pack([255, 1])))
 print(classify("a\u0000b"))
 print(classify(nil))
+print(rocketPair?("🚀🚀"))
+print(rocketPair?("🚀🛰"))
+print(keyword("default"))
+print(keyword("defauls"))

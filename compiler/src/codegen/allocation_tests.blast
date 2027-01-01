@@ -1,10 +1,11 @@
-import "../ir/program" { Instruction, Slot, routine }
+import "../ir/program" { Data, Instruction, Slot, routine }
 import "../ir/verify_tests" { problem }
 import "./allocation" {
   variadicSystem?,
   allocate,
   carriesProduct?,
   fuses,
+  literalBranch?,
   indexedWrite,
   dynamicWrite,
   checkedWrite?,
@@ -20,7 +21,7 @@ import "./loop_views" { loopViews }
 import "./products_tests" { reduction }
 import "./remainders" { foldRemainders }
 import "./remainders_tests" { recurrence }
-import "./select" { selectInstructions }
+import "./select" { selectInstructions, shortTexts }
 import "./strides" { checkedStrides }
 import "./strides_tests" { dotLoop }
 
@@ -30,6 +31,76 @@ end
 
 func read(cell: text, result: text): Instruction
   return Instruction(op: "load", args: [cell], result)
+end
+
+test "a short literal uses one or two reads within the exact byte count" do
+  const literals = shortTexts([
+    Data(name: "empty", kind: "text", text: ""),
+    Data(name: "tiny", kind: "text", text: "abc"),
+    Data(name: "seven", kind: "text", text: "abcdefg"),
+    Data(name: "word", kind: "text", text: "abcdefgh"),
+    Data(name: "long", kind: "text", text: "abcdefghi"),
+    Data(name: "number", kind: "float", text: "3")
+  ])
+
+  expect(literals["&empty"]).toEqual(["0", "0", "0"])
+  expect(literals["&tiny"]).toEqual(["3", "2", "25185", "25442"])
+  expect(literals["&seven"]).toEqual(["7", "4", "1684234849", "1734763876"])
+  expect(literals["&word"]).toEqual(["8", "8", "7523094288207667809"])
+  expect(literals.has?("&long")).toEqual(false)
+  expect(literals.has?("&number")).toEqual(false)
+end
+
+test "only an immediate and final use can take a literal branch" do
+  const literals = shortTexts([Data(name: "tiny", kind: "text", text: "abc")])
+
+  let fn = routine("tokens", ["x"])
+
+  fn.steps = [
+    Instruction(op: "call", target: "bl_same_key", args: ["x", "&tiny"], result: "hit", line: 7),
+    Instruction(op: "branch", args: ["hit"], target: "left", otherwise: "right"),
+    Instruction(op: "label", args: [], target: "left"),
+    Instruction(op: "return", args: ["1"]),
+    Instruction(op: "label", args: [], target: "right"),
+    Instruction(op: "return", args: ["0"])
+  ]
+
+  const selected = selectInstructions(fn, literals: literals)
+  const steps = selected.steps
+
+  expect(steps[0].op).toEqual("equalLiteral")
+  expect(steps[0].args).toEqual(["x", "3", "2", "25185", "25442"])
+  expect(steps[0].result).toEqual("hit")
+  expect(steps[0].line).toEqual(7)
+
+  for arm of [true, false]
+    const frame = allocate(selected, arm)
+
+    expect(literalBranch?(frame, steps, 0)).toEqual(true)
+    expect(literalBranch?(frame, steps, 1)).toEqual(false)
+    expect(fuses(frame, steps, 0)).toEqual(false)
+  end
+
+  expect(selectInstructions(fn, portable: true, literals: literals).steps).toEqual(fn.steps)
+
+  fn.steps[0].args = ["&tiny", "x"]
+
+  expect(selectInstructions(fn, literals: literals).steps).toEqual(steps)
+
+  fn.steps[3].args = ["hit"]
+
+  const kept = selectInstructions(fn, literals: literals)
+
+  expect(literalBranch?(allocate(kept, true), kept.steps, 0)).toEqual(false)
+
+  fn.steps[0].args = ["x", "x"]
+
+  expect(selectInstructions(fn, literals: literals).steps).toEqual(fn.steps)
+
+  fn.steps[0].args = ["x", "&tiny"]
+  fn.bounded = true
+
+  expect(selectInstructions(fn, literals: literals).steps).toEqual(fn.steps)
 end
 
 test "the sign of the first product stays live through the remaining iterations" do

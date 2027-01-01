@@ -47,7 +47,7 @@ BLAST
 ./blast verify "$work/two-entries.blast"
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite 'checkedWrite?' 'sameElement?' fuses 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite 'checkedWrite?' 'sameElement?' fuses 'branchOnly?' 'literalBranch?' 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -180,11 +180,12 @@ cc "$work/list-patterns.o" $blast_link -o "$work/assembled-patterns"
 
 example=tests/compiler/flat-equality.blast
 ./blast "$example" > "$work/flat-equality"
-printf '%s\n' false true 1 -1 | cmp - "$work/flat-equality"
+printf '%s\n' false true 1 -1 true false 7 -1 | cmp - "$work/flat-equality"
 ./blast emit "$example" > "$work/flat-equality.ir"
 grep -Fq 'call bl_same_key(' "$work/flat-equality.ir"
 if grep -Fq 'call bl_equal(' "$work/flat-equality.ir"; then exit 1; fi
 ./blast build --emit asm "$example" -o "$work/flat-equality.s" > /dev/null
+grep -Eq '__literal[^:]*:$' "$work/flat-equality.s"
 cc -x assembler -c "$work/flat-equality.s" -o "$work/flat-equality.o"
 cc "$work/flat-equality.o" $blast_link -o "$work/assembled-equality"
 "$work/assembled-equality" | cmp - "$work/flat-equality"

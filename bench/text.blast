@@ -87,6 +87,56 @@ func lookup(name: text, pattern: text, index: int, expected: text): Series
   return series(name, input, times)
 end
 
+func classify(word: text): int
+  return match word
+    "." => 1
+    "if" => 2
+    "end" => 3
+    "else" => 4
+    "const" => 5
+    "return" => 6
+    "default" => 7
+    "continue" => 8
+    _ => 0
+  end
+end
+
+func tokens(): Series
+  const sample = [
+    ".", "if", "end", "else", "const", "return", "default", "continue",
+    "none", ":=", "ui", "module", "when", "set", "abc", "x"
+  ]
+
+  const copies = sample.map { |word| ("#" + word)[1..] }
+  const words = (0..<65_536).map { |i| copies[i % 16] }
+  const size = words.sum { |word| word.byteLength }
+
+  let times: int[] = []
+
+  55.times do
+    let total = 0
+
+    const start = monotonicNanos()
+
+    for word of words
+      total += classify(word)
+    end
+
+    const observed = blackBox(total)
+    const elapsed = monotonicNanos() - start
+
+    if observed !== 147_456
+      fail("The eight matching tokens should add up to 36 per group.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return Series(
+    operation: "literal tokens", inputBytes: size, ns: describe(times, 4, 1), observations: times
+  )
+end
+
 func countPrefixes(words: text[], target: text): int
   let count = 0
 
@@ -273,7 +323,8 @@ const results = [
   boundary(16, false),
   boundary(16, true),
   boundary(4096, false),
-  boundary(4096, true)
+  boundary(4096, true),
+  tokens()
 ]
 
 const host = args[1]

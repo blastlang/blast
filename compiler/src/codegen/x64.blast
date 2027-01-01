@@ -13,6 +13,7 @@ import "./allocation" {
   intrinsic,
   carriesProduct?,
   fuses,
+  literalBranch?,
   indexedWrite,
   dynamicWrite,
   checkedWrite?,
@@ -22,7 +23,7 @@ import "./allocation" {
 import "./division" { Division, division, smallDivisor }
 import "./products" { runningTotals }
 import "./select" { factors }
-import "./encoding" { wide, word }
+import "./encoding" { half, wide, word }
 import "./image" { Machine, symbol, label, line, reference, mark, branch, recordLine }
 
 func reg(n: int): text
@@ -1858,8 +1859,10 @@ func decide(mut m: Machine, step: Instruction, edge: Instruction, next: text)
     pair(mut m, 0x39, "cmpq", a, b)
   end
 
-  const code = comparison(step.op)
+  branchOnFlags(mut m, comparison(step.op), edge, next)
+end
 
+func branchOnFlags(mut m: Machine, code: int, edge: Instruction, next: text)
   if next === edge.target
     condition(mut m, bitXor(code, 1), edge.otherwise)
   else
@@ -1931,6 +1934,66 @@ func enter(mut m: Machine, step: Instruction)
   end
 end
 
+func comparePart(mut m: Machine, at: int, width: int, bits: int)
+  if width === 1
+    bytesOf(mut m, [0x80, 0x78, at, bits])
+  else if width === 2
+    bytesOf(mut m, [0x66, 0x81, 0x78, at])
+    half(mut m.image.code, bits)
+  else if width === 4
+    bytesOf(mut m, [0x81, 0x78, at])
+    word(mut m.image.code, bits)
+  else
+    literal(mut m, 1, bits)
+    bytesOf(mut m, [0x48, 0x39, 0x48, at])
+  end
+
+  if m.listing
+    const op = width === 1 ? "cmpb" : width === 2 ? "cmpw" : width === 4 ? "cmpl" : "cmpq"
+    const rhs = width === 8 ? "%rcx" : "$" + text(bits)
+
+    line(mut m, `${op} ${rhs}, ${at}(%rax)`)
+  end
+end
+
+// A failed length test skips the whole payload read and leaves ZF clear.
+func literalFlags(mut m: Machine, step: Instruction, done: text)
+  const args = step.args
+  const size = int(args[1])
+
+  loadInto(mut m, args[0], 0)
+  bytesOf(mut m, [0x48, 0x83, 0x78, 8, size])
+
+  if m.listing
+    line(mut m, `cmpq $${size}, 8(%rax)`)
+  end
+
+  if size > 0
+    const width = int(args[2])
+
+    condition(mut m, 5, done)
+    comparePart(mut m, 32, width, int(args[3]))
+
+    if width < size
+      condition(mut m, 5, done)
+      comparePart(mut m, 32 + size - width, width, int(args[4]))
+    end
+  end
+end
+
+func equalLiteral(mut m: Machine, step: Instruction)
+  const done = "__literal" + step.result
+
+  literalFlags(mut m, step, done)
+  mark(mut m, done)
+  bytesOf(mut m, [0x0f, 0x94, 0xc0, 0x0f, 0xb6, 0xc0])
+
+  if m.listing
+    line(mut m, "sete %al")
+    line(mut m, "movzbl %al, %eax")
+  end
+end
+
 func instruction(mut m: Machine, step: Instruction, next: text)
   const op = step.op
   const args = step.args
@@ -1941,6 +2004,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     else
       call(mut m, step)
     end
+  else if op === "equalLiteral"
+    equalLiteral(mut m, step)
   else if op === "endLocal" || op === "retireLocal"
     return
   else if op === "enter"
@@ -2203,9 +2268,10 @@ export func x64(mut m: Machine, fn: Routine)
     end
 
     const fused = fuses(m.frame, fn.steps, i)
+    const literalEdge = literalBranch?(m.frame, fn.steps, i)
     const write = fn.source === "" && indexedWrite(m.frame, fn.steps, i)
 
-    let after = i + (fused || write ? 2 : 1)
+    let after = i + (fused || literalEdge || write ? 2 : 1)
 
     const pc = m.image.code.length
 
@@ -2215,7 +2281,12 @@ export func x64(mut m: Machine, fn: Routine)
       next = fn.steps[after].target
     end
 
-    if fused
+    if literalEdge
+      const edge = fn.steps[i + 1]
+
+      literalFlags(mut m, fn.steps[i], edge.otherwise)
+      branchOnFlags(mut m, 4, edge, next)
+    else if fused
       decide(mut m, fn.steps[i], fn.steps[i + 1], next)
     else if fn.steps[i].op === "floatMul" && totals.sums.has?(i)
       const sum = totals.sums[i]

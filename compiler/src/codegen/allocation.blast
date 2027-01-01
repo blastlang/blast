@@ -568,21 +568,24 @@ export func singleReservation?(step: Instruction)
 end
 
 // A comparison consumed only by its immediate branch can stay in flags.
-export func fuses(frame: Frame, steps: Instruction[], index: int): bool
+func branchOnly?(frame: Frame, steps: Instruction[], index: int)
   if index + 1 >= steps.length || steps[index + 1].op !== "branch"
     return false
   end
 
-  const step = steps[index]
-  const op = step.op
+  const result = steps[index].result
 
-  if step.result === "" ||
-    steps[index + 1].args[0] !== step.result ||
-    frame.last[step.result] !== index + 1
-    return false
-  end
+  return result !== "" && steps[index + 1].args[0] === result && frame.last[result] === index + 1
+end
 
-  return wordTest?(op)
+export func fuses(frame: Frame, steps: Instruction[], index: int): bool
+  return branchOnly?(frame, steps, index) && wordTest?(steps[index].op)
+end
+
+// A length check has its own exit. It cannot participate in a pair
+// of conditional comparisons, even when both results feed branches.
+export func literalBranch?(frame: Frame, steps: Instruction[], index: int)
+  return steps[index].op === "equalLiteral" && branchOnly?(frame, steps, index)
 end
 
 // The product must feed exactly one operand of the next sum. Keep a
