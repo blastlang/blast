@@ -1,5 +1,5 @@
 import "std:perf" { bufferCopies, heapAllocs, liveObjects }
-import "std:text" { indexOf }
+import "std:text" { indexOf, lastIndexOf }
 
 type Order
   id: int
@@ -147,18 +147,90 @@ test "text positions count Unicode scalars and preserve exact spelling" do
   end
 end
 
+func locateLast<T>(items: T[], value: T): int?
+  return items.lastIndexOf(value)
+end
+
+func latest<T, K: Key>(table: T[by K], value: T): K?
+  return table.lastKeyOf(value)
+end
+
+test "a reverse search returns the original position or table key" do
+  const empty: int[] = []
+  const vacant: int[by int] = []
+  const flags: bool?[] = [false, nil, true, false, nil]
+  const item = Order(id: 1, items: ["tea"])
+  const other = Order(id: 2, items: ["cake"])
+
+  expect(empty.lastIndexOf(2)).toEqual(nil)
+  expect(vacant.lastKeyOf(1)).toEqual(nil)
+  expect(flags.lastIndexOf(nil)).toEqual(4)
+  expect(flags.lastIndexOf(false)).toEqual(3)
+  expect(flags.lastIndexOf(value: true)).toEqual(2)
+  expect([3, 4].lastIndexOf(3)).toEqual(0)
+  expect(locateLast([item, other, item], Order(id: 1, items: ["tea"]))).toEqual(2)
+  expect(locateLast([[1], [2], [1]], [3])).toEqual(nil)
+  expect(latest(["a": item, "": item], item)).toEqual("")
+  expect([3: false, 0: true, -1: false].lastKeyOf(false)).toEqual(-1)
+
+  let rows: int?[by text] = ["left": nil, "right": nil]
+
+  const snapshot = rows
+
+  mut rows.remove("left")
+  mut rows.setAt("left", nil)
+
+  expect(rows.lastKeyOf(value: nil)).toEqual("left")
+  expect(snapshot.lastKeyOf(nil)).toEqual("right")
+end
+
+test "the last text hit can overlap another and counts Unicode scalars" do
+  expect("🌍ababa".lastIndexOf("aba")).toEqual(3)
+  expect("a🌍é🌍".lastIndexOf(needle: "🌍")).toEqual(3)
+  expect("e\u0301".lastIndexOf("é")).toEqual(nil)
+  expect("a🌍\u0000a🌍\u0000".lastIndexOf("🌍\u0000")).toEqual(4)
+  expect("a🌍e\u0301".lastIndexOf("")).toEqual(4)
+  expect("".lastIndexOf("")).toEqual(0)
+  expect("".lastIndexOf("a")).toEqual(nil)
+  expect("aaa".lastIndexOf("aaaa")).toEqual(nil)
+  expect(lastIndexOf(needle: "aba", text: "ababa")).toEqual(2)
+
+  const repeated = "a".repeat(32768)
+  const needle = "b" + "a".repeat(512)
+  const word = "🌍123🌍"
+
+  expect((word + word + "x").lastIndexOf(word)).toEqual(5)
+  expect(repeated.lastIndexOf(needle)).toEqual(nil)
+  expect(("b" + repeated).lastIndexOf(needle)).toEqual(0)
+  expect(("ab".repeat(800) + "ababa").lastIndexOf("ababababa")).toEqual(1596)
+end
+
+test "range offsets stay checked even when the full length would overflow" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const whole = low..high
+
+  expect(whole.lastIndexOf(-1)).toEqual(high)
+  expect(whole.lastIndexOf(value: low)).toEqual(0)
+  expect((low..<high).lastIndexOf(high)).toEqual(nil)
+  expect((4..2).lastIndexOf(4)).toEqual(nil)
+  expect { whole.lastIndexOf(0) }.toThrow(code: "BLAST_OVERFLOW")
+end
+
 test "a miss walks existing values without allocating, copying or counting the range" do
   const items = (0..<100000).map { |i| i }
   const before = heapAllocs()
   const copies = bufferCopies()
   const index = items.findIndex { |n| n < 0 }
   const same = items.indexOf(-1)
+  const reverse = items.lastIndexOf(-1)
   const walked = (0..<100000).findIndex { |n| n > 99999 }
   const used = heapAllocs() - before
   const detached = bufferCopies() - copies
 
   expect(index).toEqual(nil)
   expect(same).toEqual(nil)
+  expect(reverse).toEqual(nil)
   expect(walked).toEqual(nil)
   expect(used).toEqual(0)
   expect(detached).toEqual(0)

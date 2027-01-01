@@ -322,6 +322,7 @@ The [text tests](../tests/compiler/strings.blast) use Unicode input, blank lines
 | `s.normalize()` | Use canonical composition (NFC). Pass `NormalForm.nfd`, `NormalForm.nfkc` or `NormalForm.nfkd` for the other [normalization forms](https://www.unicode.org/reports/tr15/). |
 | `s.lowerASCII()`, `s.upperASCII()` | Change only the letters A–Z or a–z. Other scalars are preserved. |
 | `s.contains?(part)`, `s.startsWith?(part)`, `s.endsWith?(part)` | Check exact text. |
+| `s.indexOf(needle)`, `s.lastIndexOf(needle)` | Find the first or last match in Unicode scalar positions. A miss returns `nil`. An empty needle matches at either end. |
 | `s.codePoints()` | Return Unicode scalar values as an integer list. `"A🚀".codePoints()` yields `[65, 128640]`. |
 | `s.graphemes()`, `s.graphemeCount()` | Split at extended grapheme boundaries or count the groups in one pass without storing the pieces. |
 | `s.chars()`, `s.lines()` | Split into scalars or lines. LF, CRLF and CR are accepted. A final line break adds no phantom line. |

@@ -1631,6 +1631,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.take(n)`, `items.drop(n)` | Keep or skip the first `n` items. The count can exceed the number of available items. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
 | `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
+| `items.lastIndexOf(value)`, `table.lastKeyOf(value)` | Last matching position or key in the original order, or `nil`. |
 | `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
 | `items.reject { \|x\| test(x) }` | Drop matching values. A table keeps its remaining keys. |
@@ -1832,6 +1833,23 @@ printJSON(jobs.findKey { |remaining, name| remaining === 0 && name !== "render" 
 This prints `0`, `3`, `"render"` and `"send"`. These searches stop at the first match. A table returns its original key, including an empty string or a negative integer. Use `if const` to work with the result or `??` to supply a fallback.
 
 On a range, `(10..20).indexOf(12)` gives `2` by subtraction after checking the bounds. A matching offset beyond `int` raises `BLAST_OVERFLOW`. On text, `"🌍 fox".indexOf("fox")` gives `2` in Unicode scalars. The empty string matches at position zero. The [search tests](../tests/compiler/search.blast) cover repeated matches, exact Unicode spelling, optional values and errors inside a predicate.
+
+Use `lastIndexOf` or `lastKeyOf` when later matches take precedence.
+
+```blast
+const name = "家.notes.blast"
+
+if const dot = name.lastIndexOf(".")
+  print(name[dot + 1..])
+end
+
+printJSON([2, 5, 2].lastIndexOf(2))
+printJSON(["morning": 3, "noon": 0, "evening": 3].lastKeyOf(3))
+```
+
+This prints `blast`, `2` and `"evening"`. A list or table checks entries from the end and stops on the first hit. A range has no repeated values, so both searches use the same checked subtraction. A forward-only cursor supports `indexOf`.
+
+Text counts overlapping matches. `"🌍ababa".lastIndexOf("aba")` returns `3`. An empty needle matches at the end, so `"🌍".lastIndexOf("")` returns `1`. Both methods are also available as functions in `std:text`.
 
 ### Taking and dropping items
 

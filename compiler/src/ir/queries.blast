@@ -27,6 +27,7 @@ export type Query
   at: Token
   input: text
   method: int
+  backwards: bool = false
   initial: Value? = nil
   accumulator: text = ""
   result: text = ""
@@ -135,7 +136,9 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   end
 
   if !range
-    store(mut s, q.index, q.name === "drop" ? q.size : (cursor.empty? ? "0" : "-1"))
+    const fromEnd = q.name === "drop" || q.backwards
+
+    store(mut s, q.index, fromEnd ? q.size : (cursor.empty? ? "0" : "-1"))
   end
 
   jump(mut s, "beginQuery" + q.tag)
@@ -189,9 +192,22 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
 
     q.current = s.reg
 
-    op(mut s, "ult", [q.current, q.size])
-    branchTo(mut s, s.reg, "inspect" + q.tag, "doneQuery" + q.tag)
-    mark(mut s, "inspect" + q.tag)
+    if q.backwards
+      // Keep the exclusive upper bound until we know an item remains.
+      // The callback and a successful search see the original position.
+      branchTo(mut s, q.current, "inspect" + q.tag, "doneQuery" + q.tag)
+      mark(mut s, "inspect" + q.tag)
+      op(mut s, "sub", [q.current, "1"])
+
+      q.current = s.reg
+
+      store(mut s, q.index, q.current)
+    else
+      op(mut s, "ult", [q.current, q.size])
+      branchTo(mut s, s.reg, "inspect" + q.tag, "doneQuery" + q.tag)
+      mark(mut s, "inspect" + q.tag)
+    end
+
     invoke(mut s, "bl_slot", [items, q.current])
 
     q.item = s.reg
@@ -927,7 +943,7 @@ export func closeQuery(mut s: State, q: Query)
 
   restore(mut s, q.depth)
 
-  if q.method >= 0
+  if q.method >= 0 || q.backwards
     jump(mut s, "query" + q.tag)
   else if q.source.kind === "Range"
     rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)

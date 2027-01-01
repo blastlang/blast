@@ -3867,8 +3867,8 @@ func tableMethod(mut s: State, base: Value, t: Token)
     misspelled(
       t,
       "BLAST_NAME",
-      "Unknown table method " + name + ". Use has, get, getOr, keyOf, keys, values, setAt or remove.",
-      ["has", "get", "getOr", "keyOf", "keys", "values"]
+      "Unknown table method " + name + ". Use has, get, getOr, keyOf, lastKeyOf, keys, values, setAt or remove.",
+      ["has", "get", "getOr", "keyOf", "lastKeyOf", "keys", "values"]
     )
   end
 
@@ -4291,9 +4291,12 @@ func searchItem(mut s: State, base: Value, t: Token, shape: text, method: int = 
   need(mut s.src.cursor, ")")
 
   const item = s.result
-  const name = t.raw === "contains?" ? "any?" : t.raw === "keyOf" ? "findKey" : "findIndex"
+  const key = t.raw === "keyOf" || t.raw === "lastKeyOf"
+  const name = t.raw === "contains?" ? "any?" : key ? "findKey" : "findIndex"
 
   let q = queryState(name, text(s.serial), base, t, method, shape)
+
+  q.backwards = t.raw === "lastIndexOf" || t.raw === "lastKeyOf"
 
   s.serial += 1
 
@@ -4407,7 +4410,8 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
   const table = keyType(base.kind) !== ""
 
   if element(base.kind) !== "" &&
-    (table ? name === "keyOf" : name === "contains?" || name === "indexOf")
+    (table ? name === "keyOf" || name === "lastKeyOf" :
+      name === "contains?" || name === "indexOf" || name === "lastIndexOf")
     searchItem(mut s, base, t, base.kind)
 
     return
@@ -4996,7 +5000,7 @@ func rangeMember(mut s: State, base: Value)
     getItem(mut s, base, at)
 
     return
-  else if name === "contains?" || name === "indexOf"
+  else if name === "contains?" || name === "indexOf" || name === "lastIndexOf"
     let walk = Walk()
     let values: Value[] = []
     let solved: text[] = []
@@ -5010,7 +5014,7 @@ func rangeMember(mut s: State, base: Value)
 
     walk.current = values[1].code
 
-    searchRange(mut s, at, walk, name === "indexOf")
+    searchRange(mut s, at, walk, name !== "contains?")
 
     return
   end
