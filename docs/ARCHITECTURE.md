@@ -243,6 +243,8 @@ Run `/bin/sh tests/check-codegen.sh` with a fresh `BLASTC` to cross-check native
 
 The Arm64 backend can [load constants before a loop](../compiler/src/codegen/invariants.blast) into free registers from `x3` through `x7`. The allocator can reuse argument registers that no call in the routine needs. It assigns them from `x8` downwards, leaving the lower registers available for constants. The compiler checks that only the adjacent entry and a single back edge lead to the header. Initial entry runs the loads and the back edge skips them. A call, branch inside the body or alternate entry rules this out. Debug and freestanding functions keep their usual register rules. When more than five words compete, the compiler ranks them by the number of instructions repeated in the loop. [Execution tests](../tests/compiler/loop-constants.blast) cover signed remainders, snapshots and the first failing write.
 
+On hosted x86-64 targets, the allocator can reuse `rdi`, `rsi`, `r8` and `r9` after the prologue copies incoming arguments. It keeps every register used by the widest outgoing call free for argument setup. A value needed across a returning call still needs a preserved register or a stack slot. See the [allocator checks](../compiler/src/codegen/allocation_tests.blast) and the [eight-argument example](../tests/compiler/registers.blast).
+
 ## Source boundaries
 
 | Directory | Responsibility | Dependency rule |

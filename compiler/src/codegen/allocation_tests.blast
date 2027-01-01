@@ -125,6 +125,67 @@ test "nonreturning errors do not keep registers alive into other failure blocks"
   expect(returning.saved.empty?).toEqual(false)
 end
 
+test "hosted x86-64 functions reuse only registers beyond their widest call" do
+  const available = [
+    [10, 11, 7, 6, 8, 9], [10, 11, 6, 8, 9], [10, 11, 8, 9],
+    [10, 11, 8, 9], [10, 11, 8, 9], [10, 11, 9], [10, 11], [10, 11]
+  ]
+
+  for registers, width of available
+    let fn = routine("work", [])
+    let values: text[] = []
+
+    for i of 0..<8
+      const name = "value" + text(i)
+
+      mut fn.steps.push(Instruction(op: "add", args: [text(i), "1"], result: name))
+      mut values.push(name)
+    end
+
+    for value of values
+      mut fn.steps.push(Instruction(op: "call", args: ["data", "0", value], target: "bl_put"))
+    end
+
+    mut fn.steps.push(Instruction(op: "call", args: values[0..<width], target: "observe"))
+
+    const frame = allocate(fn, false)
+
+    for register, i of registers
+      expect(frame.locations[values[i]]).toEqual(register)
+    end
+
+    expect(frame.locations[values[registers.length]]).toEqual(3)
+  end
+end
+
+test "incoming arguments survive the prologue and values across a call use preserved storage" do
+  const params = ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+  let fn = routine("read", params)
+
+  for name of params
+    mut fn.steps.push(Instruction(op: "call", args: ["data", "0", name], target: "bl_put"))
+  end
+
+  const frame = allocate(fn, false)
+
+  for name of params
+    const home = frame.locations[name]
+
+    expect(home < 6 || home > 9).toEqual(true)
+  end
+
+  fn.steps = [Instruction(op: "call", args: [], target: "observe")] + fn.steps
+
+  const after = allocate(fn, false)
+
+  for name of params
+    const home = after.locations[name]
+
+    expect(home < 0 || home === 3 || home >= 12).toEqual(true)
+  end
+end
+
 test "calls use the right register rules and only disposable comparisons stay in flags" do
   expect(intrinsic("bl_get")).toEqual(true)
   expect(intrinsic("rt_blackBox")).toEqual(true)

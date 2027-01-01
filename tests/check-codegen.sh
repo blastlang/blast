@@ -28,6 +28,7 @@ for name in 'systemCall?' 'returnsInt?'; do
 done
 printf '%s\n' 'IR control flow, runtime entries, system calls, inlining, loop constants and register allocation passed assertion-based mutation checks.'
 ./blast test compiler/src/codegen/windows_tests.blast
+./blast test tests/compiler/registers.blast
 
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"

@@ -248,14 +248,49 @@ func armRegisters(fn: Routine): int[]
   return regs
 end
 
+// Calls fill the six integer argument registers from left to right.
+// Exclude any register that a call could write while it is still
+// reading its arguments. RAX, RCX and RDX are emitter temporaries.
+func x64Registers(fn: Routine): int[]
+  let used = 0
+
+  for step of fn.steps
+    if step.op === "call" && step.args.length > used && !intrinsic(step.target)
+      used = step.args.length
+    end
+  end
+
+  let regs = [10, 11]
+
+  if used === 0
+    mut regs.push(7)
+  end
+
+  if used <= 1
+    mut regs.push(6)
+  end
+
+  if used <= 4
+    mut regs.push(8)
+  end
+
+  if used <= 5
+    mut regs.push(9)
+  end
+
+  return regs + [3, 12, 13, 14, 15]
+end
+
 export func allocate(fn: Routine, arm: bool, darwin: bool = false): Frame
-  let regs = arm && !fn.bounded ? armRegisters(fn) : [10, 11, 3, 12, 13, 14, 15]
+  let regs: int[] = []
 
   // A bounded function never calls out. Keep its leading parameters in
   // their incoming registers and use the rest as scratch after last use.
   if fn.bounded
     regs = arm ? [0, 1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 15, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28] :
       [7, 6, 10, 11, 8, 9, 3, 12, 13, 14, 15]
+  else
+    regs = arm ? armRegisters(fn) : x64Registers(fn)
   end
 
   const inputs = arm ? 8 : 6
@@ -265,8 +300,12 @@ export func allocate(fn: Routine, arm: bool, darwin: bool = false): Frame
     tails: [], callsBefore: [], saved: 0, locations: [], base: 0
   )
 
+  // Parameter copies are emitted in declaration order. Keep incoming
+  // registers out of the destination pool until the prologue is done.
   for r of regs
-    mut a.busy.push(-2)
+    const input = !arm && !fn.bounded && r >= 6 && r <= 9
+
+    mut a.busy.push(input ? 0 : -2)
   end
 
   let labels: int[by text] = []
