@@ -33,7 +33,7 @@ import "./constants" { Earlier, beforeDeclaration, initializer, measured }
 import "./numbers" { Fraction, exact, literalRatio, literalFloat }
 import "./defaults" { preview }
 import "./symbols" {
-  Decl, Default, Variant, findDecl, indexOf, nativeType, readType, readTypeArguments, reserved, skipBody
+  Decl, DeclarationIndex, Default, Variant, findDecl, indexOf, nativeType, readType, readTypeArguments, reserved, skipBody
 }
 
 func simpleReturn(c: Cursor, start: int, modes: bool[]): bool
@@ -112,7 +112,9 @@ end
 
 // Defaults are values. Resolve names here, in the defining module, before
 // the caller introduces aliases or locals of its own.
-func readDefault(mut src: Source, decls: Decl[], kind: text, parameter: bool): Default
+func readDefault(
+  mut src: Source, decls: Decl[], symbols: DeclarationIndex, kind: text, parameter: bool
+): Default
   need(mut src.cursor, "=")
 
   const negative = peek(src.cursor) === "-"
@@ -182,7 +184,7 @@ func readDefault(mut src: Source, decls: Decl[], kind: text, parameter: bool): D
   if !negative && first.kind === "name" && first.raw !== "true" &&
     first.raw !== "false" && first.raw !== "nil"
     const key = qualify(src, first.raw)
-    const index = findDecl(decls, key)
+    const index = findDecl(decls, key, symbols)
 
     if index >= 0 && decls[index].role === "const"
       const actual = decls[index].result
@@ -453,7 +455,7 @@ end
 // A default can mention an alias declared later. Index just these
 // headers before reading values. The regular pass still owns exports,
 // duplicates, declaration order and the start of the script.
-func collectAliases(mut src: Source, mut decls: Decl[])
+func collectAliases(mut src: Source, mut decls: Decl[], mut symbols: DeclarationIndex)
   const tokens = src.cursor.tokens
   const first = src.cursor.pos
   const scope = src.bindings.length
@@ -481,7 +483,9 @@ func collectAliases(mut src: Source, mut decls: Decl[])
     const name = at.raw
     const key = moduleKey(src.file, name)
 
-    if optional(name) || findDecl(decls, key) >= 0 || qualify(src, name) !== key || reserved(name)
+    mut symbols.extend(decls)
+
+    if optional(name) || symbols.positions.has?(key) || qualify(src, name) !== key || reserved(name)
       complain(at, "BLAST_NAME Duplicate or reserved declaration " + name + ".")
     end
 
@@ -570,6 +574,7 @@ end
 func collectOne(
   mut src: Source,
   mut decls: Decl[],
+  mut symbols: DeclarationIndex,
   owner: text,
   mutableReceiver: bool,
   hidden: bool,
@@ -623,7 +628,10 @@ func collectOne(
   const short = identifier(src.cursor)
   const name = owner === "" ? short : owner + "." + short
   const key = moduleKey(src.file, name)
-  const existing = findDecl(decls, key)
+
+  mut symbols.extend(decls)
+
+  const existing = symbols.positions.getOr(key, -1)
 
   if existing >= 0 &&
     decls[existing].role === "alias" &&
@@ -745,7 +753,7 @@ func collectOne(
       end
 
       collectOne(
-        mut src, mut decls, name, changes, restricted, params, mut known,
+        mut src, mut decls, mut symbols, name, changes, restricted, params, mut known,
         required: role === "interface"
       )
 
@@ -813,7 +821,7 @@ func collectOne(
       end
 
       const resolved = preview(decls, kind, fieldToken)
-      const initial = readDefault(mut src, decls, resolved, role === "func")
+      const initial = readDefault(mut src, decls, symbols, resolved, role === "func")
 
       mut defaults.push(initial)
 
@@ -892,7 +900,7 @@ func collectOne(
   return decls.length - 1
 end
 
-func collectTest(mut c: Cursor, mut decls: Decl[], probing: bool)
+func collectTest(mut c: Cursor, mut decls: Decl[], mut symbols: DeclarationIndex, probing: bool)
   const t = token(c)
 
   advance(mut c)
@@ -900,7 +908,9 @@ func collectTest(mut c: Cursor, mut decls: Decl[], probing: bool)
   const name = decoded(token(c))
   const key = t.file + "::test::" + name
 
-  if trim(name) === "" || findDecl(decls, key) >= 0
+  mut symbols.extend(decls)
+
+  if trim(name) === "" || symbols.positions.has?(key)
     complain(t, "Use a unique, nonempty test name.")
   end
 
@@ -950,9 +960,11 @@ end
 
 // Inline defaults and a separate "export default Name" select the same
 // declaration. A named export is independent of that choice.
-export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
-  bindImports(mut src, decls, core)
-  collectAliases(mut src, mut decls)
+export func collect(
+  mut src: Source, mut decls: Decl[], mut symbols: DeclarationIndex, main: bool, core: bool
+)
+  bindImports(mut src, decls, symbols, core)
+  collectAliases(mut src, mut decls, mut symbols)
 
   let chosen: Token? = nil
   let known: Earlier[by text] = []
@@ -965,7 +977,12 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
   )
     if peek(src.cursor) === "test"
-      collectTest(mut src.cursor, mut decls, src.callOffset >= 0 || src.memberOffset >= 0)
+      collectTest(
+        mut src.cursor,
+        mut decls,
+        mut symbols,
+        src.callOffset >= 0 || src.memberOffset >= 0
+      )
 
       continue
     end
@@ -1003,7 +1020,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
       end
     end
 
-    const index = collectOne(mut src, mut decls, "", false, false, nil, mut known)
+    const index = collectOne(mut src, mut decls, mut symbols, "", false, false, nil, mut known)
     const collected = decls[index]
 
     if collected.primary
@@ -1013,7 +1030,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
 
   if const at = chosen
     const key = moduleKey(src.file, at.raw)
-    const index = findDecl(decls, key)
+    const index = findDecl(decls, key, symbols)
 
     if index < 0
       complain(
@@ -1037,7 +1054,7 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
     const word = peek(c)
 
     if word === "test" && c.tokens[c.pos + 1].kind === "string"
-      collectTest(mut c, mut decls, src.callOffset >= 0 || src.memberOffset >= 0)
+      collectTest(mut c, mut decls, mut symbols, src.callOffset >= 0 || src.memberOffset >= 0)
     else if !main
       complain(
         token(c),
@@ -1054,6 +1071,8 @@ export func collect(mut src: Source, mut decls: Decl[], main: bool, core: bool)
       end
     end
   end
+
+  mut symbols.extend(decls)
 end
 
 func publicNames(module: text, decls: Decl[]): text[]
@@ -1142,7 +1161,7 @@ end
 
 // Dependencies have already been collected. Resolve local names before
 // reading signatures so every use, including a type, gets the same key.
-func bindImports(mut src: Source, decls: Decl[], core: bool)
+func bindImports(mut src: Source, decls: Decl[], symbols: DeclarationIndex, core: bool)
   for slot in src.bindings
     const binding = src.bindings[slot]
     const local = binding.alias ?? binding.token
@@ -1197,7 +1216,7 @@ func bindImports(mut src: Source, decls: Decl[], core: bool)
 
       result = fields[2]
     else
-      const i = findDecl(decls, binding.key)
+      const i = findDecl(decls, binding.key, symbols)
 
       if i < 0 || !decls[i].exposed
         if i >= 0 && decls[i].primary

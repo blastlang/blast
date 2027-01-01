@@ -60,24 +60,32 @@ export type Decl
   end
 end
 
-// Once signatures have been checked, lowering only appends new entries.
-// Keep the original declaration order and share this prefix across modules,
-// including the separate states used to check generic function bodies.
+// Collection appends declarations, including aliases found ahead of their
+// definitions. Keep the first position for every key. Lowering shares a
+// snapshot and checks its own specializations beyond that prefix.
 export type DeclarationIndex
   count: int
   positions: int[by text]
+
+  mut func extend(decls: Decl[])
+    for i of this.count..<decls.length
+      const key = decls[i].key
+
+      if !this.positions.has?(key)
+        mut this.positions.setAt(key, i)
+      end
+    end
+
+    this.count = decls.length
+  end
 end
 
 export func indexDeclarations(decls: Decl[]): DeclarationIndex
-  let positions: int[by text] = []
+  let names = DeclarationIndex(count: 0, positions: [])
 
-  for item, i of decls
-    if !positions.has?(item.key)
-      mut positions.setAt(item.key, i)
-    end
-  end
+  mut names.extend(decls)
 
-  return DeclarationIndex(count: decls.length, positions)
+  return names
 end
 
 export func findDecl(decls: Decl[], key: text, known: DeclarationIndex? = nil): int
@@ -451,9 +459,20 @@ test "indexed lookups include declarations added by specialization" do
 
   const empty = indexDeclarations([])
 
+  let refreshed = known
+
+  mut refreshed.extend(decls)
+  mut refreshed.extend(decls)
+
+  expect(refreshed.count).toEqual(5)
+  expect(known.count).toEqual(3)
+  expect(known.positions.has?("other::Box")).toEqual(false)
+  expect(refreshed.positions["other::Box"]).toEqual(3)
+
   for name of [box.key, color.key, "other::Box", "other::Color", "missing"]
     expect(findDecl(decls, name, empty)).toEqual(findDecl(decls, name))
     expect(findDecl(decls, name, known)).toEqual(findDecl(decls, name))
+    expect(findDecl(decls, name, refreshed)).toEqual(findDecl(decls, name))
   end
 end
 

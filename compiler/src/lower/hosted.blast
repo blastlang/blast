@@ -6,7 +6,7 @@ import "../check/instances" { template }
 import "../check/layout" { validateLayouts, validateErrorLayout }
 import "../check/hints" { eligible, suggestions }
 import "../check/references" { Reference, annotations }
-import "../check/symbols" { Decl, indexDeclarations, managed }
+import "../check/symbols" { Decl, managed }
 import "../ir/builder" {
   State, Options, state, finish, target, recordLayout, bind, stack, store, slot, readerSet,
   op, invoke, effect, branchTo, mark, exitCode, unreachable, releaseTo, stringConstant, site
@@ -343,8 +343,7 @@ func moduleCode(
   mut output: Output,
   src: Source,
   mut registered: Decl[],
-  first: int,
-  stop: int,
+  bodies: int[],
   prefix: text,
   main: bool,
   options: Options
@@ -360,30 +359,28 @@ func moduleCode(
     s.options.challenge = false
   end
 
-  for i of first..<stop
+  for i of bodies
     const decl = registered[i]
 
-    if decl.token.file === src.file
-      if decl.role === "func" && template(decl)
-        // Type-check even unused templates with opaque parameters. Their
-        // temporary instructions and specializations never reach a program.
-        let check = state(src, registered, prefix, config)
+    if decl.role === "func" && template(decl)
+      // Type-check even unused templates with opaque parameters. Their
+      // temporary instructions and specializations never reach a program.
+      let check = state(src, registered, prefix, config)
 
-        check.src.annotations = []
-        check.options.challenge = false
-        check.options.suggest = false
+      check.src.annotations = []
+      check.options.challenge = false
+      check.options.suggest = false
 
-        functionBody(mut check, i)
-        annotations(check.src, registered, mut s.references)
+      functionBody(mut check, i)
+      annotations(check.src, registered, mut s.references)
 
-        for item of check.references
-          mut s.references.push(item)
-        end
-      else if decl.role === "func"
-        functionBody(mut s, i)
-      else if decl.role === "test"
-        testBody(mut s, i)
+      for item of check.references
+        mut s.references.push(item)
       end
+    else if decl.role === "func"
+      functionBody(mut s, i)
+    else if decl.role === "test"
+      testBody(mut s, i)
     end
   end
 
@@ -431,17 +428,20 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
   )
 
   let registered = decls
+  let bodies: int[] = []
 
   for i in decls
     if decls[i].role === "enum" && !template(decls[i])
       emitCases(mut output.unit, decls[i], options.core, i)
     else if decls[i].role === "const"
       emitConstant(mut output.unit, decls, i, options.core)
+    else if decls[i].role === "func" || decls[i].role === "test"
+      mut bodies.push(i)
     end
   end
 
   const prefix = options.core ? "core_" : "user_"
-  const indexed = options.with(symbols: indexDeclarations(decls))
+  const grouped = bodies.groupBy { |i| decls[i].token.file }
 
   for i in files
     const main = !options.core && i === files.length - 1
@@ -450,38 +450,32 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
       mut output,
       files[i],
       mut registered,
-      0,
-      decls.length,
+      grouped.getOr(files[i].file, []),
       prefix + text(i) + "_",
       main,
-      indexed
+      options
     )
   end
 
   // A call can request another body from an earlier module. The queue
   // grows only when a new combination of declaration and types is used.
+  const sources = files.indexBy { |src| src.file }
+
   let next = decls.length
 
   while next < registered.length
     const item = registered[next]
 
     if item.role === "func"
-      for src of files
-        if src.file === item.token.file
-          moduleCode(
-            mut output,
-            src,
-            mut registered,
-            next,
-            next + 1,
-            prefix + "instance" + text(next) + "_",
-            false,
-            indexed
-          )
-
-          break
-        end
-      end
+      moduleCode(
+        mut output,
+        sources[item.token.file],
+        mut registered,
+        [next],
+        prefix + "instance" + text(next) + "_",
+        false,
+        options
+      )
     end
 
     next += 1
@@ -500,7 +494,7 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
   end
 
   if !options.core
-    entry(mut output, files[files.length - 1], registered, indexed)
+    entry(mut output, files[files.length - 1], registered, options)
   end
 
   return output
