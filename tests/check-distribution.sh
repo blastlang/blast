@@ -351,6 +351,8 @@ verify="$work/verify-counts"
 "$verify" < "$work/series"
 reject_series 's/"rows":131072/"rows":7/' 'Unexpected count workload'
 reject_series 's/"name":"equal"/"name":"remainder"/' 'Unexpected count operation'
+reject_series 's/"name":"absent"/"name":"selected"/' 'Unexpected count operation'
+reject_series 's/"allocations":0/"allocations":1/5' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/2' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 

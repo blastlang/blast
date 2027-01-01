@@ -62,7 +62,9 @@ import "../check/presence" {
   written
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
-import "../check/queries" { checkQuery, cursorQuery?, forwardQuery, queryExample, queryName }
+import "../check/queries" {
+  checkQuery, cursorQuery?, forwardQuery, queryExample, queryName, selectionQuery?
+}
 import "../check/sequences" {
   listTarget, listWindows, pairTarget, positionCall, positionInput?, positionTarget,
   sequenceProperty?, sequenceTarget, withPosition
@@ -4887,6 +4889,26 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
   drop(mut s, fn)
 end
 
+// An immediate size check needs every predicate result, but none of the
+// selected items. Keep calls, blocks and editor requests on the usual path.
+func sizeProperty(s: State): text
+  const tokens = s.src.cursor.tokens
+  const i = s.src.cursor.pos
+
+  if i + 2 >= tokens.length || tokens[i].raw !== "." || tokens[i].offset + 1 === s.src.memberOffset
+    return ""
+  end
+
+  const name = tokens[i + 1].raw
+  const next = tokens[i + 2].raw
+
+  if (name === "length" || name === "empty?") && next !== "(" && !blockOpening(next)
+    return name
+  end
+
+  return ""
+end
+
 func query(mut s: State, base: Value, hint: text, method: int, shape: text)
   advance(mut s.src.cursor)
 
@@ -5039,10 +5061,21 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
     need(mut s.src.cursor, "}")
   end
 
-  closeQuery(mut s, q)
+  const size = q.size !== "" && selectionQuery?(at.raw) ? sizeProperty(s) : ""
+
+  closeQuery(mut s, q, countOnly: size !== "")
   drop(mut s, fn)
 
-  if sorting
+  if size !== ""
+    advance(mut s.src.cursor)
+    advance(mut s.src.cursor)
+
+    if size === "empty?"
+      instruction(mut s, "eq", [s.result.code, "0"])
+
+      s.result = value("bool", s.reg)
+    end
+  else if sorting
     sortValues(mut s, at, base, s.result, descending)
   end
 end

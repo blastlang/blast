@@ -72,6 +72,34 @@ test "only a complete comparison count becomes a single instruction" do
   expect(original.steps.length).toEqual(27)
 end
 
+test "counting the false edge complements each signed relation after swapping operands" do
+  const original = query()
+  const branch = original.steps[11].with(target: "advance", otherwise: "matched")
+  const source = change(original, 11, branch)
+  const ops = ["eq", "ne", "slt", "sgt", "sle", "sge"]
+  const kept = ["ne", "eq", "sge", "sle", "sgt", "slt"]
+  const swapped = ["ne", "eq", "sle", "sge", "slt", "sgt"]
+
+  for op, i of ops
+    const front = step(op, ["item", "limit"], "match")
+    const back = step(op, ["limit", "item"], "match")
+    const a = reduceWords(change(source, 10, front))
+    const b = reduceWords(change(source, 10, back))
+    const done = step("return", ["answer"])
+
+    expect(a.steps).toEqual([step("countWords", ["xs", "limit"], "answer", kept[i]), done])
+    expect(b.steps).toEqual([step("countWords", ["xs", "limit"], "answer", swapped[i]), done])
+  end
+
+  for name of ["advance", "matched", "elsewhere"]
+    const broken = branch.with(target: name, otherwise: name)
+    const result = reduceWords(change(source, 11, broken))
+
+    expect(result.steps.length).toEqual(27)
+    expect(result.steps[11].op).toEqual("branch")
+  end
+end
+
 test "a different calculation or path retains the original loop" do
   const source = query()
 

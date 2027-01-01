@@ -82,10 +82,30 @@ func reductionLoop?(s: Instruction[])
       !s[11].target.empty? && s[12].args === [total, s[11].result]
   end
 
-  return s[11].args === [s[10].result] && s[11].target === s[12].target &&
-    s[11].otherwise === s[17].target && s[13].args === [total] &&
+  const branch = s[11]
+  const hit = s[12].target
+  const skip = s[17].target
+  const forward = branch.target === hit && branch.otherwise === skip
+  const reverse = branch.target === skip && branch.otherwise === hit
+
+  return hit !== skip && (forward || reverse) && branch.args === [s[10].result] &&
+    s[13].args === [total] &&
     s[14].args === [s[13].result, "1"] && s[15].args === [total, s[14].result] &&
-    s[16].target === s[17].target
+    s[16].target === skip
+end
+
+// A reject block increments on the false edge. Complement the relation
+// after putting the element on the left, without adjusting its bound.
+func complement(op: text): text
+  return match op
+    "eq" => "ne"
+    "ne" => "eq"
+    "slt" => "sge"
+    "sle" => "sgt"
+    "sgt" => "sle"
+    "sge" => "slt"
+    _ => throw "Unknown word comparison."
+  end
 end
 
 func reduction(s: Instruction[]): Instruction?
@@ -100,8 +120,10 @@ func reduction(s: Instruction[]): Instruction?
   end
 
   if const test = testWord(s[10], s[9].result)
+    const op = s[11].target === s[12].target ? test.op : complement(test.op)
+
     return Instruction(
-      op: "countWords", args: [s[0].args[0], test.bound], result: s[25].result, target: test.op
+      op: "countWords", args: [s[0].args[0], test.bound], result: s[25].result, target: op
     )
   end
 

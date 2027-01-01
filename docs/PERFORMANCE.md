@@ -364,7 +364,7 @@ These results cover a choice between two constants. If either arm requires a cal
 
 ## Counting integers
 
-Run `./blast bench counts --json | ./blast tests/oracles/counts.blast` to time the [three queries](../bench/counts.blast). Each reads 131,072 signed 64-bit values. Setup and result checking are outside the timer.
+Run `./blast bench counts --json | ./blast tests/oracles/counts.blast` to time the [seven queries](../bench/counts.blast). Each reads 131,072 signed 64-bit values. Setup and result checking are outside the timer. The first three measure `count` directly.
 
 - The signed comparison counts negative entries. The list permutes the integers from −65,536 through 65,535. Two input indices produce outputs whose difference modulo 131,072 is their difference times an odd number. This keeps all entries distinct and gives exactly 65,536 matches.
 - Equality counts ones in a repeating cycle from 0 through 126. There are 1,032 full cycles plus eight elements, so 1,033 entries match.
@@ -379,6 +379,26 @@ The comparison used an Apple M4 Max on macOS 27.2.1 Arm64. Both builds used nati
 | Remainder | 143.39 / 1,164.75 | 145.81 / 1,808.04 | 24 of 36 |
 
 All results matched. Every measured query ran without managed allocations, copies or retained bytes. The equality mean fell while its slowest observation rose. Long observations also affected the control. All samples are included. These timings cover this Arm64 host only.
+
+### Measuring a selection
+
+A list or table followed immediately by `.select { ... }.length` or `.reject { ... }.empty?` can be measured without storing the selected items. Either operation accepts either property. The predicate still runs in order for every item up to the first error. Use `.any?` or `.none?` for a search that can stop early. A saved selection still produces a collection. See the [query checks](../tests/compiler/queries.blast).
+
+The [count benchmark](../bench/counts.blast) also measures three selections over the same permutation. The first keeps values above 16,383, giving 49,152 items. The second discards values below −8,192, leaving 73,728. The last checks whether the selection of 65,536 is empty. That value lies just beyond the maximum. A separate loop counts values above 16,383.
+
+The same benchmark source ran with the previous compiler and the new compiler on a shared Apple M4 Max running macOS 27.2.1 Arm64. Both produced native objects with Apple Clang 21.0.0 as the linker driver, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The clock reported 42 ns resolution. Both sets alternated which compiler's program ran first over 36 pairs, reversing the initial order in the repeat. Each process skipped four warmups and recorded 51 observations per query. Each cell shows **mean / slowest in microseconds** over 1,836 observations per build per set. No observations were discarded after warmup.
+
+| Query | First before | First after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| Select, length | 211.595 / 801.625 | 10.774 / 53.375 | 218.838 / 14417.125 | 10.892 / 88.042 |
+| Reject, length | 255.360 / 870.166 | 10.804 / 86.042 | 256.591 / 1023.000 | 10.853 / 33.542 |
+| Select, empty? | 65.220 / 93.042 | 10.755 / 62.750 | 65.047 / 440.041 | 10.882 / 30.000 |
+| Explicit loop | 36.456 / 57.916 | 36.261 / 129.916 | 36.596 / 106.958 | 36.468 / 101.792 |
+| Count negative | 10.876 / 48.833 | 10.805 / 54.750 | 11.005 / 160.416 | 10.933 / 39.750 |
+| Count ones | 11.041 / 66.792 | 10.663 / 68.375 | 11.029 / 66.041 | 10.811 / 28.334 |
+| Count multiples | 149.055 / 1309.125 | 143.951 / 369.167 | 147.437 / 544.833 | 144.729 / 429.417 |
+
+Each of the three selections had a lower mean in every pair. Their managed allocations per query fell from 14, 15 and 1 respectively to zero. Buffer copies and retained bytes stayed at zero. The explicit loop's mean changed little and its slowest sample rose in the first set. The repeat includes a 14.417 ms pause in the earlier build. This comparison concerns these fixed list queries on one machine.
 
 ## Checked integer sums
 

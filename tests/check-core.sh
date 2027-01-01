@@ -827,7 +827,7 @@ for name in 'queued?' 'keep?' 'available?'; do
   done
 done
 ./blast test --mutate --json tests/compiler/queries.blast > "$work/report"
-for name in Order.free? Order.costsMoreThan? decision?; do
+for name in 'Order.free?' 'Order.costsMoreThan?' 'decision?' 'chargeable?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

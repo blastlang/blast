@@ -53,6 +53,69 @@ test "queries preserve order and carry their result type into the next operation
   expect(sample().get(3)).toEqual(nil)
 end
 
+func chargeable?(amount: int)
+  if amount < 0
+    throw Error("Negative charge.", code: "charge.negative")
+  end
+
+  if amount > 100
+    throw Error("Charge over limit.", code: "charge.limit")
+  end
+
+  return amount > 0
+end
+
+test "measuring a selection still runs the whole predicate in order" do
+  const prices = [1, 0, 0, 3, 7]
+  const broken = [4, 0, -1, 101]
+
+  expect(prices.select(chargeable?).length).toEqual(3)
+  expect(prices.reject(chargeable?).length).toEqual(2)
+  expect(prices.select(chargeable?).empty?).toEqual(false)
+  expect([0, 0].select(chargeable?).empty?).toEqual(true)
+  expect([2, 3].reject(chargeable?).empty?).toEqual(true)
+  expect { broken.select(chargeable?).empty? }.toThrow(code: "charge.negative")
+  expect { broken.reject(chargeable?).empty? }.toThrow(code: "charge.negative")
+  expect { broken.select(chargeable?).length }.toThrow(code: "charge.negative")
+  expect { [1, 101, -1].reject(chargeable?).length }.toThrow(code: "charge.limit")
+end
+
+test "selection sizes need no temporary lists or tables" do
+  const prices = [0, 1, 2, 3, 0, 3, 9, 0, -4, 0, 1]
+  const rooms = ["A": 2, "B": 0, "C": 0, "D": 8]
+  const flags: bool?[] = [true, nil, false, true, nil]
+  const empty: int[] = []
+  const before = heapAllocs()
+  const many = prices.select { |n| n > 0 }.length
+  const few = prices.reject { |n| n > 0 }.length
+  const indexed = prices.select { |n, i| n === i }.length
+  const vacant = rooms.select { |seats| seats === 0 }.length
+  const left = rooms.reject { |seats, key| seats === 0 || key === "A" }.length
+  const missing = flags.select { |flag| flag.nil? }.length
+  const none = empty.reject { |n| n < 100 }.empty?
+  const full = prices.select { |n| n < 0 }.empty?
+  const allocated = heapAllocs() - before
+
+  expect(many).toEqual(6)
+  expect(few).toEqual(5)
+  expect(indexed).toEqual(4)
+  expect(vacant).toEqual(2)
+  expect(left).toEqual(1)
+  expect(missing).toEqual(2)
+  expect(none).toEqual(true)
+  expect(full).toEqual(false)
+  expect(allocated).toEqual(0)
+end
+
+test "a stored selection still has its items in order" do
+  const amounts = [80, 7, 0, 80, -1, 2]
+  const paid = amounts.select { |n| n > 0 }
+
+  expect(paid.length).toEqual(4)
+  expect(paid).toEqual([80, 7, 80, 2])
+  expect(amounts.reject { |n| n > 0 }).toEqual([0, -1])
+end
+
 test "the answer ends a search" do
   expect(sample().find { |order| decision?(order) }?.id).toEqual("B")
   expect(sample().any? { |order| decision?(order) }).toEqual(true)
@@ -395,7 +458,13 @@ test "a projection fills fixed storage without growing arrays or rebuilding the 
   const after = heapAllocs()
 
   expect(list[256]).toEqual(257)
-  expect(values).toEqual(list)
+  expect(values.length).toEqual(257)
+  expect(values[0]).toEqual(1)
+
+  for i of 1..<257
+    expect(values[i] - values[i - 1]).toEqual(1)
+  end
+
   expect(projection[256]).toEqual(257)
   expect(first - before).toEqual(1)
   expect(second - first).toEqual(1)
