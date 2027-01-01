@@ -32,6 +32,20 @@ print(Bonus(points: pointz).points)
 
 Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `points: pointz` so the result stays `7`. Replacing the whole shorthand with `points` would read the other local and print `99`. A fix is offered only when the corrected program type checks.
 
+### Tell a property from a method
+
+```blast
+import "std:collections" { stack }
+
+const jobs = ["compile", "test"]
+const pending = stack(jobs)
+
+print(jobs.length)
+print(pending.length())
+```
+
+Both lines print `2`. Add parentheses to the list property or remove them from the stack method. Try each change separately. The editor can correct the call in either direction. It keeps comments inside parentheses and leaves the decision to you if the method needs an argument, `mut` or `await`.
+
 ### Follow an error through an import
 
 Open the [time-trial app](../examples/workspace/apps/time-trial/src/main.blast), then open the [player rules](../examples/workspace/packages/players/src/lib.blast). In the player buffer, add a `pending` case to `Award`. Add `pending => nil` to the match in `player()`. Leave the changes unsaved.

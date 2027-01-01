@@ -246,6 +246,20 @@ export func implicitLoop?(owner: Decl, kind: text, decls: Decl[], name: text): b
   return !owner.names.contains?(name) && findDecl(decls, baseName(kind) + "." + name) < 0
 end
 
+// The receiver supplies the first argument. A predicate can be read by
+// name. Every other input must have a default for () to be enough.
+export func emptyMethod?(decl: Decl)
+  if !decl.callable? ||
+    decl.names.empty? ||
+    decl.names[0] !== "this" ||
+    decl.token.raw.endsWith?("?")
+    return false
+  end
+
+  return decl.names.length === 1 || (decl.defaults.length === decl.names.length &&
+    (1..<decl.names.length).all? { |i| decl.defaults[i].present? })
+end
+
 func declared(mut items: Member[], kind: text, file: text, decls: Decl[], writing: bool)
   const index = findDecl(decls, kind)
 
@@ -316,12 +330,7 @@ func declared(mut items: Member[], kind: text, file: text, decls: Decl[], writin
     const name = decl.token.raw
     const detail = describe(boundMethod(decl, kind))
 
-    const optional = decl.defaults.length === decl.names.length &&
-      (1..<decl.names.length).all? { |i| decl.defaults[i].present? }
-
-    const call = (decl.names.length === 1 || optional) && !name.endsWith?("?")
-
-    mut items.push(Member(name, detail, method: true, emptyCall: call))
+    mut items.push(Member(name, detail, method: true, emptyCall: emptyMethod?(decl)))
   end
 end
 

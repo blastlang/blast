@@ -1,5 +1,6 @@
+import "../check/members" { emptyMethod? }
 import "../check/optional" { optional, payload }
-import "../check/parameters" { label }
+import "../check/parameters" { baseName, label }
 import "../check/patterns" { Coverage, Pattern, coverFields, itemPattern, literalItem? }
 import "../check/presence" { Presence, combined, given, proofOf }
 import "../check/references" { member as propertyUse }
@@ -21,7 +22,7 @@ import "../ir/builder" {
 }
 import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, peek, token }
-import "../syntax/diagnostics" { Token, complain, misspelled }
+import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 
 type Field
   name: Token
@@ -126,9 +127,35 @@ export func recordFields(mut s: State, conditional: bool = false): Fields
   return fields
 end
 
-// A pattern has the same visibility, spelling suggestions and editor
-// target as an ordinary field access.
-export func fieldIndex(mut s: State, decl: Decl, at: Token, input: text): int
+// A missing field can be a method read without its parentheses. Only
+// suggest an accessible call that needs no new value, mut or await.
+func suggestCall(s: State, owner: Decl, at: Token)
+  const index = s.lookup(baseName(owner.key) + "." + at.raw)
+
+  if index < 0
+    return
+  end
+
+  const method = s.decls[index]
+
+  if !emptyMethod?(method) || method.modes[0] || method.asynchronous || method.result === "void" ||
+    (method.hidden && method.token.file !== s.src.file) || (method.testOnly && !s.inTest)
+    return
+  end
+
+  const call = at.raw + "()"
+
+  propose(at, "types", "BLAST_FIELD", "Call ." + call + " on " + owner.name + ".", call)
+end
+
+// A pattern can only bind stored fields. An expression can call a method.
+export func fieldIndex(
+  mut s: State,
+  decl: Decl,
+  at: Token,
+  input: text,
+  expression: bool = false
+): int
   const name = at.raw
   const index = indexOf(decl.names, name)
   const outside = decl.token.file !== s.src.file
@@ -138,6 +165,10 @@ export func fieldIndex(mut s: State, decl: Decl, at: Token, input: text): int
   end
 
   if index < 0
+    if expression
+      suggestCall(s, decl, at)
+    end
+
     const visible = decl.names.select { |item| !outside || !decl.privateFields.contains?(item) }
 
     misspelled(at, "BLAST_FIELD", "No field named " + name + " on " + decl.name + ".", visible)

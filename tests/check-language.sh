@@ -184,6 +184,63 @@ test "$result" = 1
 grep -Fq '"code":"BLAST_FIELD"' "$work/error"
 if grep -Fq 'readings' "$work/error"; then exit 1; fi
 
+cat > "$work/sample.blast" <<'END'
+export type Sample
+  value: int
+
+  func scale(by: int = 3): int
+    return this.value * by
+  end
+
+  func offset(amount: int): int
+    return this.value + amount
+  end
+
+  private func secret(): int
+    return this.value
+  end
+
+  mut func increment(): int
+    this.value += 1
+
+    return this.value
+  end
+
+  async func fetch(): int
+    return this.value
+  end
+end
+END
+
+check_method_edit() {
+  printf '%s\n' 'import "./sample" { Sample }' 'import "std:collections" { stack, queue, set }' \
+    'const row = Sample(value: 7)' "$1" > "$work/method.blast"
+  result=0
+  ./blast check --json "$work/method.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_FIELD"' "$work/error"
+  if [ -n "$2" ]; then
+    grep -Fq '"text":"'"$2"'","verified":"types"' "$work/error"
+  elif grep -Eq '"fix":|Call \.' "$work/error"; then
+    cat "$work/error" >&2
+    exit 1
+  fi
+}
+check_method_edit 'print(row.scale)' 'scale()'
+check_method_edit 'print(stack([1, 2]).length)' 'length()'
+check_method_edit 'print(set([2, 2]).length)' 'length()'
+check_method_edit 'printJSON(queue([1]).peek)' 'peek()'
+check_method_edit 'print(row.offset)' ''
+check_method_edit 'print(row.secret)' ''
+check_method_edit 'print(row.increment)' ''
+check_method_edit 'print(row.fetch)' ''
+check_method_edit 'const { scale } = row' ''
+
+printf '%s\n' 'import "./sample" { Sample }' 'print(Sample(value: 7).scale())' > "$work/method.blast"
+./blast "$work/method.blast" > "$work/out"
+printf '21\n' | cmp - "$work/out"
+
 check_bad_label() {
   result=0
   ./blast check --json "$work/label.blast" > "$work/out" 2> "$work/error" || result=$?

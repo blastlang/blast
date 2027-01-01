@@ -546,7 +546,7 @@ test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
-for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant concatenates 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
+for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant concatenates 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall 'emptyMethod?' requested tagged nativeType managed simpleReturn reserved; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
   done
