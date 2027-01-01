@@ -104,6 +104,20 @@ Use `await` inside the braces for an async call. [Edits](../tests/compiler/expec
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
 
+### Testing a family of programs
+
+The [argument generator](../tests/compiler/call-pressure.blast) exercises calls that need more live values than the processor has free registers. To see the first few cases, run `./blast tests/compiler/call-pressure.blast` and look for `weight3`. It multiplies each argument by its position, then subtracts all the arguments. For `[19, 21, 23]` the result is `0 × 19 + 1 × 21 + 2 × 23 = 67`. Calling it with reversed arguments gives 59.
+
+The generator also computes the answers from the sum of a progression. It never calls the generated functions to get an expected value. The [compiler suite](../tests/check-codegen.sh) compares all 9,650 answers across direct objects, assembled output and the portable backend.
+
+```sh
+work="$(mktemp -d)"
+./blast tests/compiler/call-pressure.blast > "$work/calls.blast"
+./blast tests/compiler/call-pressure.blast expected > "$work/answers"
+./blast "$work/calls.blast" > "$work/results"
+cmp "$work/answers" "$work/results"
+```
+
 ### Which tests run
 
 `test` and `verify` include tests from the entry point and the project files and workspace packages it imports. A project with no tests gets `BLAST_NO_TESTS` even when a bundled standard library has its own tests.

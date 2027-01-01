@@ -80,6 +80,23 @@ cc -x assembler -c "$work/registers.s" -o "$work/registers.o"
 cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
 "$work/assembled-registers" | cmp - "$work/registers"
 
+./blast test tests/compiler/call-pressure.blast
+./blast build tests/compiler/call-pressure.blast -o "$work/pressure" > /dev/null
+"$work/pressure" > "$work/generated.blast"
+"$work/pressure" expected > "$work/weights"
+test "$(wc -l < "$work/weights")" -eq 9650
+./blast "$work/generated.blast" > "$work/actual"
+cmp "$work/weights" "$work/actual"
+./blast build --emit asm "$work/generated.blast" -o "$work/generated.s" > /dev/null
+cc -x assembler -c "$work/generated.s" -o "$work/generated.o"
+cc "$work/generated.o" $blast_link -o "$work/assembled-calls"
+"$work/assembled-calls" > "$work/actual"
+cmp "$work/weights" "$work/actual"
+./blast build --emit c "$work/generated.blast" -o "$work/generated.c" > /dev/null
+cc -std=c11 -O2 -fno-strict-aliasing "$work/generated.c" $blast_link -o "$work/portable-calls"
+"$work/portable-calls" > "$work/actual"
+cmp "$work/weights" "$work/actual"
+
 example=tests/compiler/indexed-loops.blast
 ./blast test "$example"
 ./blast "$example" > "$work/indexed-loops"
