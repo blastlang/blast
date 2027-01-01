@@ -9,17 +9,37 @@ import "./optional" { optional, payload }
 export type ListPattern
   names: Token[]
   rest: int = -1
+  conditions: Pattern[by int] = []
 
   func minimum(): int
     return this.rest < 0 ? this.names.length : this.names.length - 1
   end
 end
 
-export func listPattern(mut c: Cursor): ListPattern
+// In a conditional binding the list expression follows the pattern.
+// Parse each literal first and check its type once the input is known.
+func itemPattern(mut c: Cursor): Pattern
+  const at = token(c)
+
+  if at.kind === "string"
+    return readPattern(mut c, "text")
+  else if at.raw === "true" || at.raw === "false"
+    return readPattern(mut c, "bool")
+  else if at.raw === "nil"
+    advance(mut c)
+
+    return Pattern(at, kind: "nil")
+  end
+
+  return readPattern(mut c, "int")
+end
+
+export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
   need(mut c, "[")
 
   let names: Token[] = []
   let rest = -1
+  let conditions: Pattern[by int] = []
 
   while peek(c) !== "]"
     const at = token(c)
@@ -33,16 +53,28 @@ export func listPattern(mut c: Cursor): ListPattern
 
       advance(mut c)
 
-      if token(c).kind !== "name"
+      if token(c).kind !== "name" || ["true", "false", "nil"].contains?(peek(c))
         complain(at, "BLAST_MATCH Give ... a name or use ..._ to ignore the remaining items.")
       end
     else if at.raw === ".."
       complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
     end
 
-    identifier(c)
-    mut names.push(token(c))
-    advance(mut c)
+    if at.kind === "string" || at.kind === "number" || at.kind === "decimalLiteral" ||
+      at.raw === "+" || at.raw === "-" || at.raw === "true" || at.raw === "false" || at.raw === "nil"
+      if !conditional
+        complain(at, "BLAST_MATCH Check a list item with match, if const or while const.")
+      end
+
+      const test = itemPattern(mut c)
+
+      mut conditions.setAt(names.length, test)
+      mut names.push(at)
+    else
+      identifier(c)
+      mut names.push(token(c))
+      advance(mut c)
+    end
 
     if peek(c) === ","
       advance(mut c)
@@ -53,7 +85,7 @@ export func listPattern(mut c: Cursor): ListPattern
 
   advance(mut c)
 
-  return ListPattern(names, rest)
+  return ListPattern(names, rest, conditions)
 end
 
 export type Pattern
@@ -75,6 +107,7 @@ export type Coverage
   missing: bool = false
   words: bool[by text] = []
   spans: Span[] = []
+  lists: ListPattern[] = []
 end
 
 export type Choices
@@ -121,7 +154,7 @@ func readPattern(mut c: Cursor, kind: text): Pattern
       complain(at, "BLAST_MATCH Use a list pattern such as [head, ...tail] or _ to match a list.")
     end
 
-    const list = listPattern(mut c)
+    const list = listPattern(mut c, conditional: true)
     const first = list.minimum()
     const last = list.rest < 0 ? first : 9223372036854775807
 
@@ -266,6 +299,47 @@ func coversValues(seen: Coverage, kind: text): bool
     seen.spans[0].last === 9223372036854775807
 end
 
+// A suffix has a fixed distance from the end. When the later arm
+// has an exact length we can also compare it with a prefix position.
+func position(pattern: ListPattern, index: int, exact: int): int
+  if pattern.rest < 0 || index < pattern.rest
+    return index
+  end
+
+  const trailing = index - pattern.names.length
+
+  return exact < 0 ? trailing : trailing + exact
+end
+
+func coversList?(prior: ListPattern, candidate: ListPattern)
+  const exact = candidate.rest < 0 ? candidate.minimum() : -1
+
+  if prior.rest < 0 ? prior.minimum() !== exact : prior.minimum() > candidate.minimum()
+    return false
+  end
+
+  for expected, i of prior.conditions
+    const at = position(prior, i, exact)
+
+    let matched = false
+
+    for actual, j of candidate.conditions
+      if position(candidate, j, exact) === at && expected.kind === actual.kind &&
+        expected.word === actual.word && expected.first <= actual.first && expected.last >= actual.last
+        matched = true
+
+        break
+      end
+    end
+
+    if !matched
+      return false
+    end
+  end
+
+  return true
+end
+
 func include(mut seen: Coverage, group: Pattern[])
   for item of group
     if item.kind === "_"
@@ -274,7 +348,25 @@ func include(mut seen: Coverage, group: Pattern[])
       end
 
       seen.complete = true
-    else if item.kind === "int" || item.kind === "list"
+    else if const list = item.list
+      if list.conditions.empty?
+        cover(mut seen.spans, item)
+      else
+        // A constrained arm can be unreachable by length alone, but
+        // it cannot establish coverage for every list of that size.
+        let spans = seen.spans
+
+        cover(mut spans, item)
+
+        for prior of seen.lists
+          if coversList?(prior, list)
+            complain(item.at, "BLAST_MATCH An earlier arm already handles these list items.")
+          end
+        end
+
+        mut seen.lists.push(list)
+      end
+    else if item.kind === "int"
       cover(mut seen.spans, item)
     else if item.kind === "nil"
       if seen.missing
@@ -443,6 +535,48 @@ test "list lengths merge across exact cases and rest patterns, separately from n
 
   expect(final.unconditional).toEqual(true)
   expect(final.present).toEqual(false)
+end
+
+test func list(source: text): ListPattern
+  let cursor = Cursor(tokens: scan(source, "list"), pos: 0)
+
+  return listPattern(mut cursor, conditional: true)
+end
+
+test "a constrained arm compares positions and ranges at both ends" do
+  const ends = list("[1..5, ..._, 7]")
+  const last = list("[...xs, 7]")
+
+  expect(coversList?(ends, list("[2, 7]"))).toEqual(true)
+  expect(coversList?(ends, list("[2..<6, ...items, 7]"))).toEqual(true)
+  expect(coversList?(ends, list("[2, ...items, 8]"))).toEqual(false)
+  expect(coversList?(ends, list("[0..2, 7]"))).toEqual(false)
+  expect(coversList?(ends, list("[2, 7, ..._]"))).toEqual(false)
+  expect(coversList?(ends, last)).toEqual(false)
+  expect(coversList?(last, list("[7]"))).toEqual(true)
+  expect(coversList?(list("[7]"), last)).toEqual(false)
+  expect(coversList?(list("[true]"), list("[false]"))).toEqual(false)
+  expect(coversList?(list("[nil]"), list("[x]"))).toEqual(false)
+  expect(coversList?(list("[nil]"), list("[nil]"))).toEqual(true)
+end
+
+test "an item test or guard cannot close the gap for that length" do
+  let seen = Coverage()
+
+  for input of ["[]", "[1, ..._] if allow", "[1, ..._]", "[2, ..._]"]
+    let cursor = Cursor(tokens: scan(input, "list"), pos: 0)
+
+    const arm = patterns(mut cursor, "int[]", mut seen)
+
+    expect(arm.unconditional).toEqual(false)
+    expect(seen.complete).toEqual(false)
+  end
+
+  expect(seen.lists.length).toEqual(2)
+
+  let fallback = Cursor(tokens: scan("[x, ..._]", "list"), pos: 0)
+
+  expect(patterns(mut fallback, "int[]", mut seen).unconditional).toEqual(true)
 end
 
 test "guards check their own groups without consuming later choices" do

@@ -17,17 +17,42 @@ func compare(mut s: State, item: Pattern, code: text, body: text, next: text)
   else if item.last === 9223372036854775807
     op(mut s, "sge", [code, text(item.first)])
   else
+    const upper = "upper" + text(s.serial)
+
     op(mut s, "sge", [code, text(item.first)])
-    branchTo(mut s, s.reg, "upper" + next, next)
-    mark(mut s, "upper" + next)
+    branchTo(mut s, s.reg, upper, next)
+    mark(mut s, upper)
     op(mut s, "sle", [code, text(item.last)])
   end
 
   branchTo(mut s, s.reg, body, next)
 end
 
-// The subject lives until the selected result is retained. Never read
-// a scalar box on a path where the optional can still be absent.
+// Never open a scalar box on a path where the optional can be absent.
+// Several list positions may share the same exit for a failed test.
+export func testLiteral(
+  mut s: State, subject: Value, item: Pattern, body: text, next: text, handledNil: bool = false
+)
+  if item.kind === "nil"
+    branchTo(mut s, subject.code, next, body)
+  else if optional(subject.kind)
+    if !handledNil
+      const read = "readItem" + text(s.serial)
+
+      s.serial += 1
+
+      branchTo(mut s, subject.code, read, next)
+      mark(mut s, read)
+    end
+
+    unwrap(mut s, subject)
+    compare(mut s, item, s.result.code, body, next)
+  else
+    compare(mut s, item, subject.code, body, next)
+  end
+end
+
+// The subject lives until the selected result is retained.
 export func literalCase(mut s: State, subject: Value, group: Choices, body: text): text
   let next = ""
 
@@ -45,19 +70,9 @@ export func literalCase(mut s: State, subject: Value, group: Choices, body: text
       jump(mut s, body)
 
       break
-    else if item.kind === "nil"
-      branchTo(mut s, subject.code, next, body)
-    else if optional(subject.kind)
-      if !group.handledNil
-        branchTo(mut s, subject.code, "read" + next, next)
-        mark(mut s, "read" + next)
-      end
-
-      unwrap(mut s, subject)
-      compare(mut s, item, s.result.code, body, next)
-    else
-      compare(mut s, item, subject.code, body, next)
     end
+
+    testLiteral(mut s, subject, item, body, next, group.handledNil)
   end
 
   mark(mut s, body)

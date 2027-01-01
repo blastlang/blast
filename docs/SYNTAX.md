@@ -1323,7 +1323,7 @@ Keep spelling out each case of an enum. Adding a case then points to every decis
 
 ### Matching lists
 
-Use [list patterns](#bind-list-items) to choose a result by length. Each arm can name the items it needs. A guard can read those names before the arm runs.
+Use [list patterns](#bind-list-items) to choose a result by length and by value. Write the values you expect and name the items you need.
 
 ```blast
 func route(parts: text[]?): text
@@ -1331,7 +1331,7 @@ func route(parts: text[]?): text
     nil => "offline"
     [] => "home"
     [page] => page
-    [section, ...pages] if section === "docs" => pages.join(".")
+    ["docs", ...pages] => pages.join(".")
     [first, ..._, last] => first + "/" + last
   end
 end
@@ -1340,9 +1340,21 @@ print(route(["docs", "io", "files"]))
 print(route(["shop", "shoes", "blue"]))
 ```
 
-This prints `io.files` and `shop/blue`. The first three arms handle a missing list, an empty list and a single item. The guard can fail, so the last arm covers every length from two up. Use `..._` to skip the middle without building another list.
+This prints `io.files` and `shop/blue`. The first three arms handle a missing list, an empty list and a single item. The fourth arm handles paths that start with `"docs"`. The last arm handles other paths with at least two parts. Use `..._` to skip the middle without building another list.
 
-Blast reports the [first missing length](../tests/ui/list-patterns/gap.blast) and rejects an arm if earlier unguarded patterns already cover every length it could match. Give each pattern its own arm. The names are [local to that arm](../tests/compiler/list-patterns.blast) and read-only. Use `_` alone for a fallback.
+An item can match text, a Boolean, an integer, an integer range such as `-2..<5` or `nil` for an optional item. Each value must fit the list's item type. Blast checks the length and all these values before it binds names or builds a list for the rest. A guard can then read the names.
+
+```blast
+for parts of [["set", "color", "blue"], ["set", "", "red"], ["get", "size"]]
+  if const ["set", key, value] = parts when !key.blank?
+    printJSON({key, value})
+  end
+end
+```
+
+This prints `{"key":"color","value":"blue"}`. A missing item, a different command or a blank key skips the body. You can also use [these tests](../tests/compiler/list-literals.blast) in an `if` expression or a `while` binding. A plain list declaration takes names only.
+
+Give each pattern its own arm. The names are [local to that arm](../tests/compiler/list-patterns.blast) and read-only. To cover a length in a `match`, include an unguarded pattern for it without value tests, or use `_` for a fallback. Blast reports the [first missing length](../tests/ui/list-patterns/gap.blast) and rejects a pattern already covered by a broader unguarded arm such as [an earlier suffix check](../tests/ui/list-literals/covered-suffix.blast).
 
 ### Cases with data
 

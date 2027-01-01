@@ -1,0 +1,158 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func page(parts: text[]?): text
+  return match parts
+    nil => "offline"
+    ["api", ...names, "json"] => names.join(".")
+    ["docs", ...names] if !names.empty? => names.join("/")
+    [page] => page
+    _ => "other"
+  end
+end
+
+func pair(pair: int?[]): int
+  if const [0..<10, x, ..._, nil] = pair when x.present?
+    return x
+  end
+
+  return -1
+end
+
+func enabled?(values: bool?[])
+  return match values
+    [true, nil, false] => true
+    _ => false
+  end
+end
+
+test "literal checks distinguish absent items, zero, false and missing lists" do
+  expect(enabled?([true, nil, false])).toEqual(true)
+  expect(enabled?([nil, nil, false])).toEqual(false)
+  expect(enabled?([true, false, false])).toEqual(false)
+  expect(enabled?([true, nil, nil])).toEqual(false)
+  expect(enabled?([true, nil])).toEqual(false)
+  expect(pair([0, 0, nil])).toEqual(0)
+  expect(pair([9, 4, 5, nil])).toEqual(4)
+  expect(pair([10, 3, nil])).toEqual(-1)
+  expect(pair([nil, 3, nil])).toEqual(-1)
+  expect(pair([2, nil, nil])).toEqual(-1)
+  expect(pair([2, 3, 0])).toEqual(-1)
+  expect(page(nil)).toEqual("offline")
+  expect(page(["api", "json"])).toEqual("")
+  expect(page(["docs"])).toEqual("docs")
+  expect(page(["docs", "learn"])).toEqual("learn")
+  expect(page(["api", "v1", "xml"])).toEqual("other")
+end
+
+func score(items: int[]): int
+  return if const [-3..-1, ...middle, +1..<4] = items
+    middle.sum
+  else if const [0, last] = items
+    last
+  else
+    -1
+  end
+end
+
+test "each end can check a range before a branch uses the middle" do
+  expect(score([-3, 6, 7, 1])).toEqual(13)
+  expect(score([-1, 3])).toEqual(0)
+  expect(score([-4, 2])).toEqual(-1)
+  expect(score([-1, 0])).toEqual(-1)
+  expect(score([-2, 4])).toEqual(-1)
+  expect(score([0, 42])).toEqual(42)
+  expect(score([])).toEqual(-1)
+end
+
+func commands(rows: text[][]): text[]
+  let result: text[] = []
+
+  for row of rows
+    match row
+      ["skip", ..._] => continue
+      ["stop"] => break
+      ["set", key, value] => mut result.push(key + "=" + value)
+      _ => mut result.push("?")
+    end
+  end
+
+  return result
+end
+
+test "literals can select a loop action or a mutable snapshot" do
+  const rows = [["skip", "a"], ["set", "b", "3"], ["set"], ["stop"], ["set", "c", "4"]]
+
+  expect(commands(rows)).toEqual(["b=3", "?"])
+
+  let parts = ["é\u0000!", "middle", "end"]
+
+  if let ["é\u0000!", name, "end"] = parts
+    parts[1] = "new"
+    name += "!"
+
+    expect(name).toEqual("middle!")
+  else
+    throw "escaped text did not match"
+  end
+
+  expect(parts[1]).toEqual("new")
+
+  let input = [1, 1, 1, 0, 1]
+
+  while const [1, ...tail] = input
+    input = tail
+  end
+
+  expect(input).toEqual([0, 1])
+end
+
+func body(items: text[]): int
+  return match items
+    ["open", ...content, "close"] => content.length
+    _ => -1
+  end
+end
+
+test "a failing suffix leaves the middle unallocated" do
+  const items = ["open", "a", "b", "skip"]
+  const before = heapAllocs()
+
+  let total = 0
+
+  256.times do
+    total += body(items)
+  end
+
+  const allocations = heapAllocs() - before
+
+  expect(allocations).toEqual(0)
+  expect(total).toEqual(-256)
+  expect(body(["open", "a", "close"])).toEqual(1)
+end
+
+test "temporary sources are released after either a literal or a guard fails" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do |i|
+    if const ["set", ...names, "end"] = ["set", text(i), "skip"]
+      throw names.join("/")
+    end
+
+    if const ["set", ...names, "end"] = ["set", text(i), "end"] when names.empty?
+      throw "expected one name"
+    end
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+print(page(["api", "v1", "users", "json"]))
+print(page(["docs", "a", "b"]))
+print(page(["docs"]))
+print(page(["other", "path"]))
+print(page(nil))
+print(pair([5, 13, nil]))
+print(pair([5, nil, nil]))
+print(pair([5, 0, 3]))

@@ -178,6 +178,14 @@ cc -x assembler -c "$work/list-patterns.s" -o "$work/list-patterns.o"
 cc "$work/list-patterns.o" $blast_link -o "$work/assembled-patterns"
 "$work/assembled-patterns" | cmp - "$work/list-patterns"
 
+example=tests/compiler/list-literals.blast
+./blast "$example" > "$work/list-literals"
+printf '%s\n' v1.users a/b docs other offline 13 -1 -1 | cmp - "$work/list-literals"
+./blast build --emit asm "$example" -o "$work/list-literals.s" > /dev/null
+cc -x assembler -c "$work/list-literals.s" -o "$work/list-literals.o"
+cc "$work/list-literals.o" $blast_link -o "$work/assembled-literals"
+"$work/assembled-literals" | cmp - "$work/list-literals"
+
 example=tests/compiler/flat-equality.blast
 ./blast "$example" > "$work/flat-equality"
 printf '%s\n' false true 1 -1 true false 7 -1 | cmp - "$work/flat-equality"

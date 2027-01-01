@@ -9,6 +9,7 @@ import "../ir/builder" {
   State, Value, local, bind, branchTo, copyFields, drop, invoke, jump, keep, mark, op,
   requireNonzero, requireType, site, slot, store, value
 }
+import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 
@@ -21,6 +22,21 @@ func listItem(at: Token, input: Value): text
   end
 
   return item
+end
+
+func checkItems(pattern: ListPattern, kind: text)
+  for part of pattern.conditions
+    if part.kind === "nil"
+      if !optional(kind)
+        complain(part.at, "BLAST_MATCH Only an optional list item can be nil.")
+      end
+    else if part.kind !== payload(kind)
+      complain(
+        part.at,
+        "BLAST_MATCH Expected list items of type " + label(kind) + ". Got " + part.kind + "."
+      )
+    end
+  end
 end
 
 // Count only fixed positions. Keep the length as well as the predicate
@@ -36,6 +52,47 @@ func listSize(mut s: State, pattern: ListPattern, input: Value): text
   return length
 end
 
+func readItem(mut s: State, pattern: ListPattern, input: Value, length: text, i: int)
+  let position = text(i)
+
+  if pattern.rest >= 0 && i > pattern.rest
+    op(mut s, "sub", [length, text(pattern.names.length - i)])
+
+    position = s.reg
+  end
+
+  invoke(mut s, "bl_get", [input.code, position])
+end
+
+// Check the shape before any subscript. Reject all mismatches before
+// a binding acquires an owner or a rest slice needs a buffer.
+func checkList(
+  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, yes: text, no: text
+)
+  if pattern.conditions.empty?
+    branchTo(mut s, s.reg, yes, no)
+
+    return
+  end
+
+  let next = yes + "Items"
+  let remaining = pattern.conditions.length
+
+  branchTo(mut s, s.reg, next, no)
+
+  for condition, i of pattern.conditions
+    mark(mut s, next)
+    readItem(mut s, pattern, input, length, i)
+
+    const entry = value(item, s.reg)
+
+    remaining -= 1
+    next = remaining === 0 ? yes : yes + "Item" + text(i)
+
+    testLiteral(mut s, entry, condition, next, no)
+  end
+end
+
 // Each local keeps its own value before the source can be replaced.
 // A slice owns its result. Ignoring the middle needs no buffer at all.
 func bindItems(
@@ -47,7 +104,7 @@ func bindItems(
   for i in names
     const name = names[i]
 
-    if name.raw === "_"
+    if name.raw === "_" || pattern.conditions.has?(i)
       continue
     end
 
@@ -63,15 +120,7 @@ func bindItems(
       op(mut s, "sub", [length, text(names.length - i - 1)])
       invoke(mut s, "bl_slice", [input.code, text(i), s.reg])
     else
-      let position = text(i)
-
-      if pattern.rest >= 0 && i > pattern.rest
-        op(mut s, "sub", [length, text(names.length - i)])
-
-        position = s.reg
-      end
-
-      invoke(mut s, "bl_get", [input.code, position])
+      readItem(mut s, pattern, input, length, i)
 
       if !borrow
         keep(mut s, value(item, s.reg))
@@ -97,9 +146,12 @@ export func listCase(mut s: State, subject: Value, pattern: ListPattern, body: t
   end
 
   const item = element(payload(subject.kind))
+
+  checkItems(pattern, item)
+
   const length = listSize(mut s, pattern, subject)
 
-  branchTo(mut s, s.reg, body, next)
+  checkList(mut s, pattern, subject, item, length, body, next)
   mark(mut s, body)
   bindItems(mut s, pattern, subject.with(owned: false), item, length, false, borrow: true)
 
@@ -137,6 +189,8 @@ export func selectList(
   const item = listItem(at, input)
   const tag = text(s.serial)
 
+  checkItems(pattern, item)
+
   s.serial += 1
 
   if optional(input.kind)
@@ -149,12 +203,12 @@ export func selectList(
   if input.owned
     const skip = "skipList" + tag
 
-    branchTo(mut s, s.reg, yes, skip)
+    checkList(mut s, pattern, input, item, length, yes, skip)
     mark(mut s, skip)
     drop(mut s, input)
     jump(mut s, no)
   else
-    branchTo(mut s, s.reg, yes, no)
+    checkList(mut s, pattern, input, item, length, yes, no)
   end
 
   mark(mut s, yes)
