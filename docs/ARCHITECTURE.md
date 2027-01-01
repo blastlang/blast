@@ -115,6 +115,12 @@ The [validator](../library/formats/json.blast) checks the complete document and 
 
 A row owns its value fragments until all the fields have been read. An empty slot means the key was omitted. The fragment `null` is a value, so it never selects a default. The decoder checks unknown names first, reads fields in declaration order and formats scalar error paths only on failure. The [reader tests](../tests/compiler/decoding.blast) exercise all 120 permutations of five overlapping names and read separate rows in parallel.
 
+### Typed CSV and TSV streams
+
+The [stream reader](../library/streams.blast) checks header uniqueness once and row width on each read. For a declared record, it matches the header to the field names before converting any cells. A reordered column uses the compiler's sorted field positions. An omitted column leaves an empty slot for a default, an optional field or a missing-field diagnostic.
+
+The [decoder](../compiler/src/ir/decoding.blast) keeps the source row alive through the last field. Text fields retain their original contents. Numbers, dates and Booleans parse the cell directly. JSON and enum fields still follow the quoted string rules. A dynamic JSON row keeps header order. The [stream tests](../tests/check-streams.sh) cover mixed field types, malformed input, recovery and allocation counts.
+
 ## Field bindings
 
 The [field parser](../compiler/src/lower/fields.blast) reads record and enum patterns before it knows their subject type. The checker evaluates the subject once and resolves record fields with the same visibility and editor targets as a field access. Each local keeps its field before a temporary record is released. A later change to the subject or a writable binding preserves the other values.

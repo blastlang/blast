@@ -1,9 +1,9 @@
 import "std:async" { cancellation }
 import "std:bigint" { BigInt }
-import "std:calendar" { Date }
 import "std:bytes" { pack }
+import "std:calendar" { Date }
 import "std:fs" { replaceTextFile }
-import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 import "std:streams" { Reader, Rows, csvRows, tsvRows, records, jsonLines, reader }
 
 enum State
@@ -30,6 +30,17 @@ end
 type Payment
   id: text
   paidOn: Date?
+end
+
+type Purchase
+  id: text
+  units: int?
+  paid: bool?
+  price: decimal?
+  rate: float?
+  total: BigInt?
+  note: text? = "missing"
+  raw: JSON
 end
 
 type Reading
@@ -662,6 +673,38 @@ func measureLineStorage(path: text)
   print(extra)
 end
 
+func measurePayments(path: text)
+  const source = records<Payment>(path)
+  const owners = liveObjects()
+  const before = heapAllocs()
+  const copied = bufferCopies()
+
+  let paid = 0
+  let unpaid = 0
+
+  for payment of source
+    if payment.id !== "007"
+      throw "Invalid customer"
+    end
+
+    if const day = payment.paidOn
+      paid += day.day
+    else
+      unpaid += 1
+    end
+  end
+
+  const allocations = heapAllocs() - before
+  const copies = bufferCopies() - copied
+  const extra = liveObjects() - owners
+
+  print(paid)
+  print(unpaid)
+  print(allocations)
+  print(copies)
+  print(extra)
+end
+
 func inspectReader(path: text, limit: text)
   const source = reader(path)
   const copy = source
@@ -735,6 +778,10 @@ else if mode === "sales"
   readRecords<Sale>(path)
 else if mode === "payments"
   readRecords<Payment>(path)
+else if mode === "payment-storage"
+  measurePayments(path)
+else if mode === "purchases"
+  readRecords<Purchase>(path)
 else if mode === "record-storage"
   measureRecordStorage(path)
 else if mode === "cells"

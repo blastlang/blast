@@ -190,6 +190,18 @@ check '8192
 8192
 0' storage short
 
+# Two columns and 2,048 rows fit in one read. Allow fewer allocations
+# while guarding the decoded values, buffer copies and retained owners.
+awk 'BEGIN {print "paidOn,id"; for(i=1;i<=1024;i++)print "2024-02-29,007\n,007"}' > amounts.csv
+"$program" payment-storage amounts.csv > actual 2> error || { cat error >&2; exit 1; }
+test ! -s error
+awk 'NR == 3 && /^[0-9]+$/ && $1 > 0 && $1 <= 20480 { ok=1 } END { exit !ok }' actual || {
+  cat actual >&2
+  exit 1
+}
+sed '3d' actual > summary
+printf '29696\n1024\n0\n0\n' | cmp - summary
+
 # Every row must survive shared reads exactly once, in any task order.
 awk 'BEGIN {for(i=1;i<=16384;i++)print i}' > ids
 awk '{printf "%s%s",$1,(NR%3==0 ? "\r\n" : (NR%3==1 ? "\r" : "\n"))}' ids > numbered
@@ -366,6 +378,18 @@ stream.record
 Delimited row 3. Expected Date at $.paidOn. Use YYYY-MM-DD.
 {"id":"03","paidOn":null}
 {"id":"04","paidOn":{"year":2027,"month":1,"day":1}}' payments payments.csv
+
+printf 'raw,id,paid,price,total,units,rate\n007,0001,,,,,\ntrue,08,false,0.00,000,0,0\n' > purchases.csv
+check '{"id":"0001","units":null,"paid":null,"price":null,"rate":null,"total":null,"note":"missing","raw":"007"}
+{"id":"08","units":0,"paid":false,"price":0,"rate":0,"total":0,"note":"missing","raw":"true"}' purchases purchases.csv
+printf 'id\traw\tnote\r\n02\t"say ""hi"""\t\r\n' > purchases.tsv
+check '{"id":"02","units":null,"paid":null,"price":null,"rate":null,"total":null,"note":"","raw":"say \"hi\""}' purchases purchases.tsv
+printf 'paidOn,extra,id\nwrong,n,23\n' > extra.csv
+check 'stream.record
+Delimited row 2. Unexpected field "extra" at $.' payments extra.csv
+printf 'paidOn\n2024-02-29\n' > missing.csv
+check 'stream.record
+Delimited row 2. Missing field at $.id.' payments missing.csv
 
 # The sparse input is larger than the reader's whole address-space budget.
 dd if=/dev/zero of=large bs=1048576 count=1 seek=127 2>/dev/null

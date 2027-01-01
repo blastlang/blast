@@ -3,9 +3,10 @@ import "std:internal" {
   streamRecord
 }
 import "std:json" { parseJSON }
+import "std:math" { quotient }
 import "std:text" { sliceBytes }
 
-import "./streams/delimited" { readRow, checkHeader, record }
+import "./streams/delimited" { readRow, checkHeader, checkWidth }
 
 type Line
   number: int
@@ -153,6 +154,53 @@ export func tsvRows(path: text): Rows
   return Rows(input: reader(path), separator: 9)
 end
 
+func column(fields: text[], order: int[], name: text): int
+  let low = 0
+  let high = order.length
+
+  while low < high
+    const mid = low + quotient(high - low, 2)
+    const i = order[mid]
+
+    if name === fields[i]
+      return i
+    end
+
+    if name > fields[i]
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+
+  throw `Unexpected field ${toJSON(name)} at $.`
+end
+
+// The header is already unique. Match it to the record before converting
+// any values so an unexpected column still wins over a bad cell.
+func columns(
+  names: text[], row: text[], position: int, fields: text[], order: int[]
+): text?[]
+  checkWidth(names, row, position)
+
+  const absent: text? = nil
+
+  let values = fields.map { |_| absent }
+  let next = 0
+
+  for name, i of names
+    if next >= fields.length || name !== fields[next]
+      next = column(fields, order, name)
+    end
+
+    mut values.setAt(next, row[i])
+
+    next += 1
+  end
+
+  return values
+end
+
 export type Records<T: JSONData>
   private rows: Rows
   private names: text[]
@@ -164,9 +212,7 @@ export type Records<T: JSONData>
   func nextWithin(limit: int): T?
     if const row = this.rows.read(limit)
       try
-        const fields = record(this.names, row.cells, row.width)
-
-        return streamRecord<T>(fields)
+        return streamRecord<T>(this.names, row.cells, row.width)
       catch error
         throw Error(`Delimited row ${row.number}. ${error.message}`, code: "stream.record")
       end

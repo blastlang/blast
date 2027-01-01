@@ -414,6 +414,18 @@ cp library/calendar.blast "$work/faults/library/"
 BLASTC="$compiler" "$work/faults/blast" check --json "$work/dates.blast" > "$work/report"
 grep -Fq '"ok":true' "$work/report"
 
+sed '/^func columns(/,/^): text?\[\]/s/^  names: text/  mut names: text/' library/streams.blast > "$work/faults/library/streams.blast"
+printf '%s\n' 'import "std:streams" { records }' 'type Row' '  id: text' 'end' \
+  'printJSON(records<Row>("items.csv").next())' > "$work/columns.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/columns.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'The stream library does not match this compiler.' "$work/error"
+cp library/streams.blast "$work/faults/library/"
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/columns.blast" > "$work/report"
+grep -Fq '"ok":true' "$work/report"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do
