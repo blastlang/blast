@@ -55,7 +55,13 @@ export func bl_mix_key(x: int): int
   return bitXor(mixed, shiftRight(mixed, 29))
 end
 
+// A table key and an ordinary text or byte value use the same byte
+// layout. Both operands are present. Even the last read stays in bounds.
 export func bl_same_key(left: int, right: int): bool
+  if left === right
+    return true
+  end
+
   const n = bl_len(left)
 
   if n !== bl_len(right)
@@ -65,8 +71,23 @@ export func bl_same_key(left: int, right: int): bool
   const a = bl_data(left)
   const b = bl_data(right)
 
-  if n < 8 || n > 32
-    return compareBytes(a, b, n) === 0
+  if n < 4
+    if n === 0
+      return true
+    end
+
+    if readOctet(a, 0) !== readOctet(b, 0)
+      return false
+    end
+
+    return n === 1 || (readOctet(a, 1) === readOctet(b, 1) &&
+      (n === 2 || readOctet(a, 2) === readOctet(b, 2)))
+  end
+
+  if n < 8
+    const last = wordDifference(n, 4)
+
+    return read32(a, 0) === read32(b, 0) && (n === 4 || read32(a, last) === read32(b, last))
   end
 
   const last = wordDifference(n, 8)
@@ -74,6 +95,10 @@ export func bl_same_key(left: int, right: int): bool
   const tail = bitXor(readWord(wordSum(a, last), 0), readWord(wordSum(b, last), 0))
 
   let diff = bitOr(head, tail)
+
+  if n > 32
+    return diff === 0 && compareBytes(wordSum(a, 8), wordSum(b, 8), wordDifference(n, 16)) === 0
+  end
 
   if n > 16
     diff = bitOr(diff, bitXor(readWord(a, 1), readWord(b, 1)))

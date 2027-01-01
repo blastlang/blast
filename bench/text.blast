@@ -87,6 +87,45 @@ func lookup(name: text, pattern: text, index: int, expected: text): Series
   return series(name, input, times)
 end
 
+func equalWords(words: text[], target: text): int
+  let count = 0
+
+  for word of words
+    if word === target
+      count += 1
+    end
+  end
+
+  return count
+end
+
+func equality(width: int, offset: int = -1, label: text = ""): Series
+  const target = "z".repeat(width)
+  const equal = ("!" + target)[1..]
+  const split = offset < 0 ? width - 1 : offset
+  const other = "z".repeat(split) + "a" + "z".repeat(width - split - 1)
+  const words = (0..<65_536).map { |i| i.even? ? equal : other }
+
+  let times: int[] = []
+
+  55.times do
+    const start = monotonicNanos()
+    const count = blackBox(equalWords(words, target))
+    const elapsed = monotonicNanos() - start
+
+    if count !== 32_768
+      fail("Exactly half the words should match.")
+    end
+
+    mut times.push(elapsed)
+  end
+
+  return Series(
+    operation: "equal " + text(width) + label, inputBytes: width * words.length,
+    ns: describe(times, 4, 1), observations: times
+  )
+end
+
 func window(pattern: text): Series
   const input = repeat(pattern, 65536)
 
@@ -166,7 +205,17 @@ const results = [
   lookup("ASCII index", "abcdefghijklmnop", 1048569, "j"),
   lookup("mixed index", mixed, 655352, "🚀"),
   lookup("four-byte index", "🚀🚀🚀🚀", 262142, "🚀"),
-  window(mixed)
+  window(mixed),
+  equality(1),
+  equality(4),
+  equality(13),
+  equality(32),
+  equality(64),
+  equality(64, 0, " first"),
+  equality(64, 32, " middle"),
+  equality(1024),
+  equality(1024, 0, " first"),
+  equality(1024, 512, " middle")
 ]
 
 const host = args[1]

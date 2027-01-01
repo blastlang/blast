@@ -1127,6 +1127,33 @@ Preloading the full 1 MiB corpus took 3,153,625 ns in that run. The [path index]
 
 The [benchmark](../bench/text.blast) counts Unicode scalars in one MiB of ASCII, mixed UTF-8 and four-byte scalars. It reads one scalar near the end of each input and takes a six-scalar slice across two repetitions of the mixed pattern. It also tests three searches that must fail and a named capture at the end of a mixed input. Each pattern is compiled before the clock starts. Each workload checks all 55 answers. The first four are warmups. The [independent checker](../tests/oracles/text.blast) verifies the remaining 51 observations against the reported mean, median, p95 and maximum without calling the benchmark’s statistics code. A reading of zero can be below the resolution of the clock.
 
+### Comparing text and bytes
+
+The compiler can compare two present `text` or `bytes` values directly. Equal addresses finish immediately. Otherwise the [comparison](../library/tables.blast) checks the byte lengths before reading. For inputs longer than 32 bytes it checks both ends before comparing the middle. The [tests](../tests/compiler/flat-equality.blast) change every byte of a 257-byte buffer in turn and distinguish missing values, zero bytes and empty text.
+
+The equality workloads in `./blast bench text` each compare 65,536 strings against one target. A separately constructed equal value alternates with a value of the same length differing in one byte. The input byte count includes each visit to these two values. The loop must report 32,768 matches.
+
+We used an Apple M4 Max on macOS 27.2.1 Arm64, Blast native objects, the system linker, managed accounting on and a 42 ns monotonic clock. Other builds and guest tests were active. An initial comparison used four processes per build in A B B A B A A B order. The 64-byte workload with a different last byte averaged 382.75 µs for structural comparison and 396.46 µs for direct comparison. The slowest of 204 timed batches per build took 1,008.13 and 2,982.00 µs.
+
+For the repeat we added mismatches near the start and middle and included longer inputs. We used each ordering of three builds once. Each process kept 51 observations after four warmups. Each cell gives mean / slowest batch in microseconds over 306 observations. The middle column of results uses whole-buffer comparison above 32 bytes. The final version checks both ends first and skips repeated reads of one-byte and four-byte inputs.
+
+| Width and mismatch | Structural | Direct | Ends first |
+|---|---:|---:|---:|
+| 1 byte | 406.45 / 2,768.63 | 170.70 / 3,362.67 | 152.29 / 951.50 |
+| 4 bytes, last | 336.46 / 621.08 | 160.61 / 549.71 | 163.39 / 1,440.96 |
+| 13 bytes, last | 344.83 / 598.25 | 253.93 / 1,382.21 | 194.17 / 205.96 |
+| 32 bytes, last | 288.61 / 776.71 | 185.07 / 643.71 | 185.30 / 476.63 |
+| 64 bytes, last | 386.96 / 4,410.33 | 320.32 / 2,658.42 | 225.34 / 990.00 |
+| 64 bytes, first | 317.56 / 693.67 | 252.50 / 609.63 | 233.39 / 511.67 |
+| 64 bytes, middle | 330.94 / 386.17 | 278.84 / 503.50 | 283.73 / 596.71 |
+| 1,024 bytes, last | 1,522.47 / 4,227.88 | 1,477.56 / 4,766.79 | 777.90 / 2,034.13 |
+| 1,024 bytes, first | 872.26 / 2,146.08 | 838.63 / 2,482.29 | 764.33 / 948.83 |
+| 1,024 bytes, middle | 1,216.77 / 3,111.25 | 1,093.05 / 2,563.46 | 1,121.94 / 2,635.92 |
+
+The largest improvement for long strings was at the last byte. Mismatches in the middle favored whole-buffer comparison. The final build had lower means than structural comparison on all ten inputs, with higher maxima on four-byte inputs and middle mismatches at 64 bytes.
+
+The [full compiler check](#checking-the-compiler-itself) used the same frozen compiler sources with caching and managed accounting off. Over 12 checks per build, the structural and direct implementations averaged 1.124 and 1.014 s with maxima of 1.187 and 1.100 s. Over a separate 16 checks per build, the structural and final implementations averaged 1.069 and 0.956 s with maxima of 1.478 and 1.233 s.
+
 ### Reading positions in UTF-8
 
 The [text implementation](../library/text.blast) advances by at most the number of remaining scalars in bytes. It moves back to a valid boundary, counts that block and repeats. The last few scalars use a direct walk. A lookup near the end still scans the preceding bytes.

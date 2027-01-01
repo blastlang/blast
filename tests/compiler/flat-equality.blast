@@ -1,0 +1,115 @@
+import "std:bytes" { fromText, pack }
+import "std:perf" { bufferCopies, heapAllocs }
+
+func same?(left: text, right: text)
+  return left === right
+end
+
+func different?(left: bytes, right: bytes)
+  return left !== right
+end
+
+func classify(input: text?): int
+  return match input
+    "" => 0
+    "a\u0000b" => 1
+    "🚀" => 2
+    "0123456789abcdef!" => 3
+    nil => -1
+    _ => 4
+  end
+end
+
+test func checkPair(left: text, right: text, equal: bool)
+  const a = fromText(left)
+  const b = fromText(right)
+
+  expect(same?(left, right)).toEqual(equal)
+  expect(left !== right).toEqual(!equal)
+  expect(a === b).toEqual(equal)
+  expect(different?(b, a)).toEqual(!equal)
+end
+
+test "text and bytes compare every position on both sides of each word boundary" do
+  for size of 0..73
+    const input = "x".repeat(size)
+
+    checkPair(input, ("!" + input)[1..], true)
+    checkPair(input, input + "\u0000", false)
+
+    for i of 0..<size
+      const changed = input[..<i] + "\u0000" + input[i + 1..]
+
+      checkPair(input, changed, false)
+    end
+  end
+end
+
+test "binary words can contain invalid text and zero bytes" do
+  const values = (0..<257).map { |i| (i * 37) % 256 }
+  const source = pack(values)
+
+  expect(different?(source, pack(values))).toEqual(false)
+
+  for i in values
+    let copy = values
+
+    mut copy.setAt(i, (values[i] + 1) % 256)
+
+    expect(different?(source, pack(copy))).toEqual(true)
+  end
+
+  expect(source === pack(values)).toEqual(true)
+end
+
+test "missing values, empty values and embedded zeros remain distinct" do
+  const absent: text? = nil
+  const empty: text? = ""
+  const noBytes: bytes? = nil
+  const emptyBytes: bytes? = pack([])
+
+  expect(absent === empty).toEqual(false)
+  expect(empty === "").toEqual(true)
+  expect(noBytes === emptyBytes).toEqual(false)
+  expect(pack([]) !== noBytes).toEqual(true)
+  expect(classify(absent)).toEqual(-1)
+  expect(classify(empty)).toEqual(0)
+  expect(classify("a\u0000b")).toEqual(1)
+  expect(classify("a\u0000x")).toEqual(4)
+  expect(classify("🚀")).toEqual(2)
+  expect(classify("0123456789abcdef!")).toEqual(3)
+  expect(classify("0123456789abcdef?")).toEqual(4)
+
+  checkPair("é", "e\u0301", false)
+  checkPair("🚀", "🛰", false)
+  checkPair("é漢🚀", ("#é漢🚀")[1..], true)
+end
+
+test "present text and byte comparisons allocate and copy nothing" do
+  const name = "α".repeat(512)
+  const copy = ("!" + name)[1..]
+  const a = fromText(name)
+  const b = fromText(copy)
+  const allocations = heapAllocs()
+  const copies = bufferCopies()
+
+  let matches = 0
+
+  256.times do
+    if same?(name, copy) && !different?(a, b)
+      matches += 1
+    end
+  end
+
+  const allocated = heapAllocs() - allocations
+  const moved = bufferCopies() - copies
+
+  expect(matches).toEqual(256)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+print(same?("héllo", "hello"))
+print(different?(pack([255, 0]), pack([255, 1])))
+print(classify("a\u0000b"))
+print(classify(nil))

@@ -178,6 +178,17 @@ cc -x assembler -c "$work/list-patterns.s" -o "$work/list-patterns.o"
 cc "$work/list-patterns.o" $blast_link -o "$work/assembled-patterns"
 "$work/assembled-patterns" | cmp - "$work/list-patterns"
 
+example=tests/compiler/flat-equality.blast
+./blast "$example" > "$work/flat-equality"
+printf '%s\n' false true 1 -1 | cmp - "$work/flat-equality"
+./blast emit "$example" > "$work/flat-equality.ir"
+grep -Fq 'call bl_same_key(' "$work/flat-equality.ir"
+if grep -Fq 'call bl_equal(' "$work/flat-equality.ir"; then exit 1; fi
+./blast build --emit asm "$example" -o "$work/flat-equality.s" > /dev/null
+cc -x assembler -c "$work/flat-equality.s" -o "$work/flat-equality.o"
+cc "$work/flat-equality.o" $blast_link -o "$work/assembled-equality"
+"$work/assembled-equality" | cmp - "$work/flat-equality"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do
