@@ -426,6 +426,22 @@ cp library/streams.blast "$work/faults/library/"
 BLASTC="$compiler" "$work/faults/blast" check --json "$work/columns.blast" > "$work/report"
 grep -Fq '"ok":true' "$work/report"
 
+# The normal library calls can still supply the default for the extra
+# parameter. A direct column writer has to reject this signature.
+printf '%s\n' 'import "std:files" { writeData }' 'type Row' '  title: text' '  tag: JSON' 'end' \
+  'writeData("names.csv", [Row(title: "Oak", tag: JSON(1))])' > "$work/export.blast"
+for helper in quoted cell; do
+  sed "/^func $helper(/s/): text/, extra: int = 0): text/" library/writers.blast > "$work/faults/library/writers.blast"
+  result=0
+  BLASTC="$compiler" "$work/faults/blast" check --json "$work/export.blast" > "$work/report" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+  grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+  grep -Fq 'The file library does not match this compiler.' "$work/error"
+done
+cp library/writers.blast "$work/faults/library/"
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/export.blast" > "$work/report"
+grep -Fq '"ok":true' "$work/report"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do

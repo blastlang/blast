@@ -538,7 +538,7 @@ for name in 'zeroMap?' 'ownsBest?' 'readsOnly?'; do
   done
 done
 ./blast test --mutate=entry --json compiler/src/ir/decoding.blast > "$work/decoding"
-for name in 'acceptsIndex?' 'columnList?'; do
+for name in 'acceptsIndex?' 'columnList?' 'blankCell?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/decoding"
   done

@@ -1,4 +1,5 @@
 import "std:fs" { commitText }
+import "std:internal" { columnText }
 
 import "./files/toml" { encodeTOML }
 import "./files/xml" { encodeXML }
@@ -139,9 +140,7 @@ func delimited(rows: JSON[], separator: text): text
   return contents
 end
 
-func writeEncoded(path: text, document: JSON)
-  const name = path.lowerASCII()
-
+func writeEncoded(path: text, name: text, document: JSON)
   if name.endsWith?(".json")
     writeJSON(path, document)
   else if name.endsWith?(".yaml") || name.endsWith?(".yml")
@@ -162,19 +161,31 @@ func writeEncoded(path: text, document: JSON)
     end
 
     writeJSONLines(path, document.values())
-  else if name.endsWith?(".csv") || name.endsWith?(".tsv")
-    if !document.array?
-      throw "Delimited text needs a list of rows or records."
-    end
-
-    const separator = name.endsWith?(".csv") ? "," : "\t"
-
-    publish(path, delimited(document.values(), separator))
   else
     throw "Use JSON, JSON Lines, YAML, TOML, XML, CSV, TSV or a plain text extension for writeData."
   end
 end
 
 export func writeData<T: JSONData>(path: text, value: T)
-  writeEncoded(path, JSON(value))
+  const name = path.lowerASCII()
+
+  if name.endsWith?(".csv") || name.endsWith?(".tsv")
+    const separator = name.endsWith?(".csv") ? "," : "\t"
+
+    if const rows = columnText(value, separator)
+      publish(path, rows)
+
+      return
+    end
+
+    const document = JSON(value)
+
+    if !document.array?
+      throw "Delimited text needs a list of rows or records."
+    end
+
+    publish(path, delimited(document.values(), separator))
+  else
+    writeEncoded(path, name, JSON(value))
+  end
 end

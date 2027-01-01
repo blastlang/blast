@@ -22,8 +22,25 @@ import "./records" { defaultValue, required }
 import "./tables" { newTable, setEntry }
 
 const scalars = ["text", "int", "bool", "float", "decimal"]
-const calendarDate = "std:calendar::Date"
-const parsedCells = ["int", "bool", "float", "decimal", largeInteger, calendarDate]
+
+export const calendarDate = "std:calendar::Date"
+export const parsedCells = ["int", "bool", "float", "decimal", largeInteger, calendarDate]
+
+// Only when the empty cell has no other meaning can it stand for nil.
+export func blankCell?(kind: text)
+  return optional(kind) && parsedCells.contains?(payload(kind))
+end
+
+test "only optional parsed scalars use blank cells for nil" do
+  for kind of ["bool", "int", "float", "decimal", "std:calendar::Date", "std:bigint::BigInt"]
+    expect(blankCell?(kind)).toEqual(false)
+    expect(blankCell?(kind + "?")).toEqual(true)
+  end
+
+  for kind of ["text?", "JSON?", "Date?", "Row?", "int[]?", "bool[by text]?"]
+    expect(blankCell?(kind)).toEqual(false)
+  end
+end
 
 // Records and optional readers can pass an array index through unchanged.
 // A nested collection or enum needs the path as a prefix for its children.
@@ -238,7 +255,7 @@ func fields(
     mark(mut s, "present" + tag)
 
     if columns
-      if optional(kind) && parsedCells.contains?(payload(kind))
+      if blankCell?(kind)
         invoke(mut s, "bl_len", [field])
         branchTo(mut s, s.reg, "filled" + tag, "blank" + tag)
         mark(mut s, "blank" + tag)

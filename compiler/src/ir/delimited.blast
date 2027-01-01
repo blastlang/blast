@@ -1,0 +1,158 @@
+import "../check/collections" { element }
+import "../check/optional" { optional }
+import "../syntax/diagnostics" { Token }
+import "./builder" {
+  State, Value, value, take, drop, op, invoke, effect, slot, store, branchTo, jump, mark,
+  libraryTarget, target, display, stringConstant, site
+}
+import "./decoding" { blankCell?, calendarDate, columnList?, parsedCells }
+import "./json" {
+  beginJSON as startText, finishJSON as finishText, jsonText as literal, encodeValue
+}
+import "./optional" { unwrap }
+
+// Borrow a cell from its row. Only a dynamic or nested value needs a JSON
+// representation for the library's scalar checks and location diagnostics.
+func appendCell(
+  mut s: State, at: Token, buffer: text, item: Value, separator: text, row: text, column: int
+)
+  site(mut s, at)
+
+  if item.kind === calendarDate
+    const iso = libraryTarget(s, at, calendarDate + ".iso", [calendarDate], "text", "calendar")
+
+    invoke(mut s, target(s, iso), ["frame", s.location, item.code])
+    take(mut s, "text", s.reg)
+  else if parsedCells.contains?(item.kind)
+    display(mut s, at, item)
+  else if item.kind === "text"
+    const quote = libraryTarget(s, at, "std:files::quoted", ["text", "text"], "text", "file")
+
+    invoke(mut s, target(s, quote), ["frame", s.location, item.code, separator])
+    take(mut s, "text", s.reg)
+  else
+    const types = ["JSON", "text", "int", "int"]
+    const cell = libraryTarget(s, at, "std:files::cell", types, "text", "file")
+
+    s.result = item
+
+    encodeValue(mut s, at, "JSON")
+
+    const encoded = s.result
+
+    invoke(
+      mut s,
+      target(s, cell),
+      ["frame", s.location, encoded.code, separator, row, text(column)]
+    )
+
+    take(mut s, "text", s.reg)
+    drop(mut s, encoded)
+  end
+
+  effect(mut s, "bl_append", [buffer, s.result.code])
+  drop(mut s, s.result)
+end
+
+func field(
+  mut s: State, at: Token, buffer: text, item: Value, separator: text, row: text, column: int
+)
+  if !optional(item.kind)
+    appendCell(mut s, at, buffer, item, separator, row, column)
+
+    return
+  end
+
+  const tag = text(s.serial)
+
+  s.serial += 1
+
+  branchTo(mut s, item.code, "value" + tag, "absent" + tag)
+  mark(mut s, "value" + tag)
+  unwrap(mut s, item)
+  appendCell(mut s, at, buffer, s.result, separator, row, column)
+  jump(mut s, "nextField" + tag)
+  mark(mut s, "absent" + tag)
+
+  // A blank text cell means the empty string. Reject missing text and
+  // other ambiguous cells exactly as the dynamic writer rejects null.
+  if !blankCell?(item.kind)
+    stringConstant(mut s, "null")
+    appendCell(mut s, at, buffer, value("JSON", s.reg), separator, row, column)
+  end
+
+  jump(mut s, "nextField" + tag)
+  mark(mut s, "nextField" + tag)
+end
+
+// Only a declared record list has a fixed layout. Return nil for other
+// shapes so the library can inspect the first dynamic row or matrix.
+export func columnText(mut s: State, at: Token, rows: Value, separator: text)
+  if !columnList?(s, rows.kind)
+    s.result = value("text?", "0")
+
+    return
+  end
+
+  const decl = s.decls[s.lookup(element(rows.kind))]
+
+  if decl.names.empty?
+    s.result = value("text?", "0")
+
+    return
+  end
+
+  const buffer = startText(mut s)
+  const tag = text(s.serial)
+
+  invoke(mut s, "bl_len", [rows.code])
+
+  const count = s.reg
+
+  slot(mut s)
+
+  const cursor = s.reg
+
+  store(mut s, cursor, "0")
+  branchTo(mut s, count, "header" + tag, "done" + tag)
+  mark(mut s, "header" + tag)
+
+  for i in decl.names
+    if i > 0
+      effect(mut s, "bl_append", [buffer, separator])
+    end
+
+    literal(mut s, buffer, decl.names[i])
+  end
+
+  literal(mut s, buffer, "\n")
+  jump(mut s, "row" + tag)
+  mark(mut s, "row" + tag)
+  op(mut s, "load", [cursor])
+
+  const index = s.reg
+
+  invoke(mut s, "bl_get", [rows.code, index])
+
+  const record = s.reg
+
+  op(mut s, "add", [index, "1"])
+
+  const number = s.reg
+
+  for i in decl.names
+    if i > 0
+      effect(mut s, "bl_append", [buffer, separator])
+    end
+
+    invoke(mut s, "bl_get", [record, text(i)])
+    field(mut s, at, buffer, value(decl.types[i], s.reg), separator, number, i + 1)
+  end
+
+  literal(mut s, buffer, "\n")
+  store(mut s, cursor, number)
+  op(mut s, "eq", [number, count])
+  branchTo(mut s, s.reg, "done" + tag, "row" + tag)
+  mark(mut s, "done" + tag)
+  finishText(mut s, buffer, "text?")
+end

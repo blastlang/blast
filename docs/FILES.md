@@ -97,9 +97,40 @@ This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes i
 
 Use `writeJSON(path, value)` or `writeJSONLines(path, rows)` to choose the format directly, even for a path without an extension. An empty list gives an empty CSV, TSV or JSON Lines file. For binary output, use `writeBytes` from `std:io`.
 
-For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. Use [typed records](#stream-csv-and-tsv) to read those values back. A dynamic read preserves each cell as text. Choose an explicit representation for missing or nested data before writing. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
+For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. A dynamic read preserves each cell as text. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
 
 The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
+
+### Dates and empty cells
+
+Pass a list of typed records directly to `writeData` to keep the field types available. For CSV and TSV, a [Date](CALENDAR.md) field becomes `YYYY-MM-DD`. The same record written to JSON keeps its year, month and day fields.
+
+```blast
+import "std:calendar" { Date, date }
+import "std:files" { readRecords, writeData }
+
+type Payment
+  id: text
+  amount: decimal
+  paidOn: Date?
+end
+
+const payments: Payment[] = [
+  {id: "007", amount: 12.50, paidOn: date(2024, 2, 29)},
+  {id: "008", amount: 0.00}
+]
+
+writeData("payments.csv", payments)
+
+const copy: Payment[] = readRecords("payments.csv")
+
+print(copy[0].paidOn?.iso() ?? "pending")
+print(copy[1].paidOn?.iso() ?? "pending")
+```
+
+This prints `2024-02-29` and then `pending`. The file ends with `008,0,` followed by a newline. The zero is a value. The last cell is empty.
+
+An empty cell means `nil` for optional dates, integers, big integers, decimals, floats and Booleans. Both `readRecords` and the [stream reader](#stream-csv-and-tsv) apply this rule. A missing column can select a field default. A blank cell in a text column always means `""`, so choose a representation for missing text before writing it. Dynamic JSON nulls and nested objects also need an explicit representation.
 
 ### YAML output
 

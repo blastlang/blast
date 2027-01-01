@@ -166,6 +166,104 @@ type Payment
   cleared: Day?
 end
 
+test "typed dates use ISO cells only in delimited output" do
+  const first = Day(year: 1, month: 1, day: 1)
+  const leap = Day(year: 2000, month: 2, day: 29)
+  const last = Day(year: 9999, month: 12, day: 31)
+  const rows = [Payment(posted: first), Payment(posted: leap, cleared: last)]
+  const empty: Payment[] = []
+
+  writeData("typed.CSV", rows)
+  writeData("typed.tsv", rows)
+  writeData("typed.json", rows)
+  writeData("no-dates.csv", empty)
+
+  expect(readText("typed.CSV")).toEqual("posted,cleared\n0001-01-01,\n2000-02-29,9999-12-31\n")
+  expect(readText("typed.tsv")).toEqual("posted\tcleared\n0001-01-01\t\n2000-02-29\t9999-12-31\n")
+  expect(readText("no-dates.csv")).toEqual("")
+
+  expect(readText("typed.json")).toEqual(
+    `[{"posted":{"year":1,"month":1,"day":1},"cleared":null},` +
+    `{"posted":{"year":2000,"month":2,"day":29},"cleared":{"year":9999,"month":12,"day":31}}]` + "\n"
+  )
+
+  expect(readRecords<Payment[]>("typed.CSV")).toEqual(rows)
+  expect(records<Payment>("typed.tsv").next()).toEqual(Payment(posted: first))
+
+  expect(rejected("untyped-date.csv", JSON(rows))).toEqual(
+    "Row 1, column 1 needs text, a number or a Boolean."
+  )
+end
+
+test "blank optional scalars stay distinct from false, zero and empty text" do
+  const large = bigInt(9223372036854775807) + 1
+
+  const rows = [
+    Blank(note: ""),
+    Blank(number: 0, ratio: 0.5f, amount: 0.00, ready: false, total: large, note: "one,\ntwo")
+  ]
+
+  writeData("amounts.csv", rows)
+
+  expect(readText("amounts.csv")).toEqual(
+    "number,ratio,amount,ready,total,note\n,,,,,\n0,0.5,0,false,9223372036854775808,\"one,\ntwo\"\n"
+  )
+
+  expect(readRecords<Blank[]>("amounts.csv")).toEqual(rows)
+end
+
+type Dispatch
+  title: text
+  sent: Day?
+  status: JSON
+end
+
+test "mixed date and JSON fields retain quoting and column locations" do
+  const day = Day(year: 2024, month: 2, day: 29)
+  const first = Dispatch(title: "\ufeffhi", sent: day, status: JSON(0))
+
+  writeData("public.tsv", [first, first.with(title: "a\tb", sent: nil, status: JSON("say \"ok\""))])
+
+  expect(readText("public.tsv")).toEqual(
+    "title\tsent\tstatus\n\"\ufeffhi\"\t2024-02-29\t0\n\"a\tb\"\t\t\"say \"\"ok\"\"\"\n"
+  )
+
+  const bad = first.with(status: JSON([1]))
+
+  expect(rejectedRows([first, bad])).toEqual("Row 2, column 3 needs text, a number or a Boolean.")
+end
+
+func rejectedRows<T: JSONData>(rows: T[]): text?
+  try
+    writeData("partial-date.tsv", rows)
+
+    return nil
+  catch error
+    return error.message
+  end
+end
+
+test "invalid dates and missing text reject the whole write and release the buffer" do
+  const day = Day(year: 2000, month: 2, day: 29)
+  const first = Payment(posted: day)
+  const invalid = first.with(cleared: day.with(year: 1900))
+  const missing = [Blank(note: "x"), Blank()]
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  12.times do
+    expect(rejectedRows([first, invalid])).toEqual(
+      "Expected a Gregorian date between 0001-01-01 and 9999-12-31."
+    )
+
+    expect(rejectedRows(missing)).toEqual("Row 2, column 6 needs text, a number or a Boolean.")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+  expect(pathKind("partial-date.tsv")).toEqual("missing")
+end
+
 test "delimited dates keep leap days and distinguish empty cells from missing columns" do
   const leap = Day(year: 2000, month: 2, day: 29)
   const first = Day(year: 1, month: 1, day: 1)
