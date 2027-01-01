@@ -1,4 +1,5 @@
-import "std:http" { Request, Response, Server, html, plain, json, redirect, escapeHTML }
+import "std:bytes" { fromText, pack, joinBytes }
+import "std:http" { parseReply, Request, Response, Server, html, plain, json, redirect, escapeHTML }
 import "std:perf" { liveObjects, managedBytes }
 
 type Reading
@@ -178,4 +179,138 @@ test "invalid server options are rejected before opening a listener" do
   end
 
   expect(rejected).toEqual(5)
+end
+
+func rejected(raw: text, limit: int = 1024): text
+  try
+    const response = parseReply(fromText(raw), maxBytes: limit)
+
+    return text(response.status)
+  catch error
+    return error.code
+  end
+end
+
+test "a reply keeps repeated fields in order and decodes a typed body on demand" do
+  const body = `{"label":"Tea ☕","count":4}`
+
+  const raw = "HTTP/1.1 100 Continue\r\nIgnored: no\r\n\r\n" +
+    "HTTP/1.1 201 Created\r\nContent-Type: Application/Example+JSON ; charset=utf-8\r\n" +
+    "X-Tag: one\r\nx-tag: two\r\n" +
+    `Content-Length: ${body.byteLength}\r\n\r\n${body}`
+
+  const response = parseReply(fromText(raw), maxBytes: body.byteLength)
+  const reading: Reading = response.requireOK().json()
+
+  expect(response.ok?).toEqual(true)
+  expect(response.status).toEqual(201)
+  expect(response.json?).toEqual(true)
+  expect(response.text()).toEqual(body)
+  expect(response.header("ignored")).toEqual(nil)
+  expect(response.header("X-TAG")).toEqual("one")
+  expect(response.headers["x-tag"]).toEqual(["one", "two"])
+  expect(reading).toEqual(Reading(label: "Tea ☕", count: 4))
+  expect(response.json().count.int()).toEqual(4)
+  expect(rejected(raw, body.byteLength - 1)).toEqual("http.limit")
+end
+
+test "chunks can split a scalar or carry binary data and trailers stay separate" do
+  const start = fromText("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n")
+
+  const body = joinBytes([
+    start, fromText("1;part=\"a;b\"\r\n"), pack([226]), fromText("\r\n2 ; id=tail\r\n"),
+    pack([152, 149]), fromText("\r\n0\r\nX-Tag: ignored\r\n\r\n")
+  ])
+
+  const reply = parseReply(body, maxBytes: 3)
+  const data = pack([0, 255, 1, 128])
+  const binary = joinBytes([fromText("HTTP/1.0 200 OK\r\n\r\n"), data])
+
+  expect(reply.text()).toEqual("☕")
+  expect(reply.header("x-tag")).toEqual(nil)
+  expect(reply.json?).toEqual(false)
+  expect(parseReply(binary, maxBytes: 4).body).toEqual(data)
+
+  for media of ["application/+json", "application/not valid+json", "application/x/y+json"]
+    const raw = `HTTP/1.1 200 OK\r\nContent-Type: ${media}\r\n\r\n{}`
+
+    expect(parseReply(fromText(raw)).json?).toEqual(false)
+  end
+end
+
+test "status and body handling are independent" do
+  const issue = "HTTP/1.1 404 Missing\r\nContent-Type: application/problem+json\r\n\r\n"
+  const failed = parseReply(fromText(issue + `{"name":"gone"}`))
+  const empty = parseReply(fromText("HTTP/1.1 204 No Content\r\n\r\n"), maxBytes: 0)
+  const missing = parseReply(fromText("HTTP/1.1 304 Not Modified\r\nContent-Length: 777\r\n\r\n"))
+  const head = parseReply(fromText("HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n"), head: true)
+
+  expect(failed.ok?).toEqual(false)
+  expect(failed.json().name.text()).toEqual("gone")
+  expect(empty.ok?).toEqual(true)
+  expect(empty.body.length).toEqual(0)
+  expect(missing.body.length).toEqual(0)
+  expect(head.body.length).toEqual(0)
+
+  let problems: text[] = []
+
+  try
+    failed.requireOK()
+  catch error
+    mut problems.push(error.code)
+  end
+
+  try
+    empty.json()
+  catch error
+    mut problems.push(error.code)
+  end
+
+  expect(problems).toEqual(["http.status", "http.media"])
+end
+
+test "framing errors, incomplete bodies and byte limits give different errors" do
+  const start = "HTTP/1.1 200 OK\r\n"
+  const chunks = start + "Transfer-Encoding: chunked\r\n"
+  const sized = start + "Content-Length: 3\r\n\r\n"
+
+  const invalid = [
+    "HTTP/1.1 20x OK\r\n\r\n", "HTTP/1.1 101 Switch\r\n\r\n", start + "Bad Name: x\r\n\r\n",
+    start + "Content-Length: +1\r\n\r\nx", start + "Content-Length: 1\r\nContent-Length: 1\r\n\r\nx",
+    start + "Content-Type: x\r\nContent-Type: y\r\n\r\n", start + "Transfer-Encoding: gzip\r\n\r\n",
+    chunks + "Content-Length: 0\r\n\r\n0\r\n\r\n", chunks + "\r\nZ\r\n",
+    chunks + "\r\n1;\r\nx\r\n0\r\n\r\n", chunks + "\r\n1\r\nxX\r\n0\r\n\r\n",
+    chunks + "\r\n0\r\nContent-Length: 1\r\n\r\n", sized + "abcd",
+    "HTTP/1.1 204 No Content\r\n\r\nbody"
+  ]
+
+  const incomplete = ["", start, sized + "ab", chunks + "\r\n3\r\nab", chunks + "\r\n0\r\n"]
+
+  const large = [
+    sized + "abc", chunks + "\r\n1\r\na\r\n2\r\nbc\r\n0\r\n\r\n", start + "\r\nabc",
+    start + "Content-Length: 999999999999999999999999999\r\n\r\n",
+    chunks + "\r\nFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\r\n"
+  ]
+
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for pass of 0..<4
+    for raw of invalid
+      expect(rejected(raw)).toEqual("http.protocol")
+    end
+
+    for raw of incomplete
+      expect(rejected(raw)).toEqual("http.incomplete")
+    end
+
+    for raw of large
+      expect(rejected(raw, 2)).toEqual("http.limit")
+    end
+  end
+
+  expect(rejected(start, -1)).toEqual("http.limit")
+  expect(rejected(start, 67108865)).toEqual("http.limit")
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(size)
 end

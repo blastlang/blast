@@ -9,6 +9,7 @@ trap 'stop_server; rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 if [ "$#" = 0 ]; then
+  ./blast test --mutate library/http_wire_tests.blast
   ./blast test tests/compiler/http.blast
   ./blast build tests/runtime/http.blast -o "$work/server" >/dev/null
   program=$work/server

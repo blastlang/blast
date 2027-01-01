@@ -5,9 +5,11 @@ import "std:internal" {
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
-import "std:text" { findText, sliceBytes }
+import "std:text" { byteAt, findText, sliceBytes }
 import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
+
+import "./http/wire" { Message, readMessage, tokenByte? }
 
 export type Request
   method: text
@@ -62,6 +64,69 @@ export type Request
 
     return decodeForm(this.body)
   end
+end
+
+export type Reply
+  status: int
+  headers: text[][by text]
+  body: bytes
+
+  func ok?
+    return this.status >= 200 && this.status < 300
+  end
+
+  func requireOK(): Reply
+    if !this.ok?
+      throw Error(`HTTP request returned ${this.status}.`, code: "http.status")
+    end
+
+    return this
+  end
+
+  func header(name: text): text?
+    return this.headers.get(name.lowerASCII())?.first
+  end
+
+  func text(): text
+    return this.body.text()
+  end
+
+  func json?
+    const contentType = this.header("Content-Type") ?? ""
+    const media = contentType.split(";")[0].trim().lowerASCII()
+
+    if media === "application/json"
+      return true
+    end
+
+    if !media.startsWith?("application/") || media.byteLength <= 17 || !media.endsWith?("+json")
+      return false
+    end
+
+    for i of 12..<media.byteLength - 5
+      if !tokenByte?(byteAt(media, i))
+        return false
+      end
+    end
+
+    return true
+  end
+
+  func json<T: JSONData = JSON>(): T
+    if !this.json?
+      throw Error("Expected a JSON reply.", code: "http.media")
+    end
+
+    return parseJSON<T>(this.text())
+  end
+end
+
+func reply(message: Message): Reply
+  return Reply(status: message.status, headers: message.headers, body: message.body)
+end
+
+export func parseReply(data: bytes, head: bool = false, maxBytes: int = 8388608): Reply
+  return reply(readMessage(data, { fromText("") }, head, maxBytes))
 end
 
 export type Response
@@ -211,8 +276,7 @@ func parseHeaders(lines: text[]): text[by text]
     end
 
     for c of field.codePoints()
-      if !((c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
-        [33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126].contains?(c))
+      if !tokenByte?(c)
         throw "Invalid header name."
       end
     end

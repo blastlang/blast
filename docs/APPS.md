@@ -122,6 +122,33 @@ The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https:/
 
 Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
 
+## Read an HTTP reply
+
+A `Reply` keeps the status, headers and body bytes together. Use `parseReply` for one complete HTTP/1.0 or HTTP/1.1 message.
+
+```blast
+import "std:bytes" { fromText }
+import "std:http" { parseReply }
+
+type Item
+  name: text
+end
+
+const data = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"
+const reply = parseReply(fromText(data + `{"name":"tea"}`))
+const item: Item = reply.requireOK().json()
+
+print(item.name)
+```
+
+This prints `tea`. A status from 200 through 299 makes `reply.ok?` true. Other statuses let you inspect an error body. Call `requireOK()` to raise `http.status` instead. `reply.header("X-Tag")` returns the first value or `nil`. The `headers` table stores every value under a lowercase name.
+
+Use `reply.body` for binary data, `reply.text()` for UTF-8 and `reply.json<T>()` for a [typed JSON value](FILES.md#read-a-typed-value). The JSON reader expects `application/json` or an `application/` subtype ending in `+json`. It raises `http.media` for other content types. The parser leaves content encodings such as gzip in the body.
+
+Blast reads [fixed lengths, chunks and bodies ending at the connection close](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3). For a response to HEAD, pass `head: true`. The parser skips up to eight informational replies, validates chunk trailers separately and accepts ASCII header fields. It rejects protocol switches, conflicting lengths, repeated length fields and unsupported transfer encodings with `http.protocol`. An incomplete length or chunk raises `http.incomplete`.
+
+`maxBytes` defaults to 8 MiB and accepts 0 through 64 MiB. The limit counts body bytes after removing chunk framing. Metadata has a separate 64 KiB budget with up to 128 fields per section and 8 KiB per line. Exceeding a limit raises `http.limit`. See the [reply checks](../tests/compiler/http.blast) and [split message tests](../library/http_wire_tests.blast).
+
 ## Require client certificates
 
 For two local programs that need to authenticate each other, use `serveTLS` with a server certificate chain, a matching private key and a separate set of trusted client issuers. Pass paths to PEM files kept outside the project. The key loader accepts an unencrypted key and never prompts for a password. Restrict file access to the server account.

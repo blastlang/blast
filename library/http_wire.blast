@@ -1,0 +1,410 @@
+import "std:bytes" { fromText, joinBytes, pack }
+import "std:text" { byteAt, findText, sliceBytes }
+
+export type Message
+  status: int
+  headers: text[][by text]
+  body: bytes
+end
+
+func invalid(message: text): Error
+  return Error(message, code: "http.protocol")
+end
+
+func limited(message: text): Error
+  return Error(message, code: "http.limit")
+end
+
+func incomplete(): Error
+  return Error("The HTTP reply ended early.", code: "http.incomplete")
+end
+
+// Keep unread bytes across the status line, fields, chunks and trailers.
+// A separate allowance bounds the overhead of tiny reads and many chunks.
+export type Input
+  receive: () => bytes
+  buffer: bytes
+  at: int = 0
+  reads: int = 0
+  overhead: int = 65536
+
+  mut func ready?()
+    if this.at < this.buffer.length
+      return true
+    end
+
+    this.reads += 1
+
+    if this.reads > 65536
+      throw limited("Too many fragments in the HTTP reply.")
+    end
+
+    this.buffer = this.receive()
+    this.at = 0
+
+    return this.buffer.length > 0
+  end
+
+  mut func octet(): int
+    const more = mut this.ready?()
+
+    if !more
+      throw incomplete()
+    end
+
+    const part = this.buffer[this.at]
+
+    this.at += 1
+
+    return part
+  end
+
+  mut func line(): text
+    let value: int[] = []
+
+    while true
+      const part = mut this.octet()
+
+      this.overhead -= 1
+
+      if this.overhead < 1 || value.length > 8192
+        throw limited("The HTTP reply metadata is too large.")
+      end
+
+      if part === 13
+        const endOfLine = mut this.octet()
+
+        if endOfLine !== 10
+          throw invalid("Expected CRLF after an HTTP line.")
+        end
+
+        this.overhead -= 1
+
+        return pack(value).text()
+      end
+
+      if (part < 32 && part !== 9) || part > 126
+        throw invalid("Expected ASCII in an HTTP line.")
+      end
+
+      mut value.push(part)
+    end
+
+    throw incomplete()
+  end
+
+  mut func take(count: int, mut parts: bytes[])
+    let left = count
+
+    while left > 0
+      const more = mut this.ready?()
+
+      if !more
+        throw incomplete()
+      end
+
+      const available = this.buffer.length - this.at
+      const n = left < available ? left : available
+
+      if this.at === 0 && n === this.buffer.length
+        mut parts.push(this.buffer)
+      else
+        mut parts.push(this.buffer.slice(this.at, this.at + n))
+      end
+
+      this.at += n
+      left -= n
+    end
+  end
+end
+
+export func tokenByte?(c: int)
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
+    [33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126].contains?(c)
+end
+
+func readFields(mut input: Input, trailers: bool): text[][by text]
+  let headers: text[][by text] = []
+
+  for i of 0..128
+    const line = mut input.line()
+
+    if line.empty?
+      return headers
+    end
+
+    if i === 128
+      throw limited("Too many HTTP fields.")
+    end
+
+    const split = findText(line, ":", 0)
+
+    if split < 1
+      throw invalid("Expected a name and colon in an HTTP field.")
+    end
+
+    for j of 0..<split
+      if !tokenByte?(byteAt(line, j))
+        throw invalid("Invalid HTTP field name.")
+      end
+    end
+
+    const name = sliceBytes(line, 0, split).lowerASCII()
+    const value = sliceBytes(line, split + 1, line.byteLength).trim()
+
+    if trailers
+      if ["content-length", "transfer-encoding", "host", "content-type", "content-encoding",
+        "connection", "trailer"].contains?(name)
+        throw invalid("Unexpected HTTP trailer field.")
+      end
+    else if headers.has?(name)
+      if ["content-length", "transfer-encoding", "content-type"].contains?(name)
+        throw invalid("Ambiguous HTTP reply headers.")
+      end
+
+      mut headers[name].push(value)
+    else
+      mut headers.setAt(name, [value])
+    end
+  end
+
+  throw limited("Too many HTTP fields.")
+end
+
+func statusCode(line: text): int
+  if !(line.startsWith?("HTTP/1.1 ") || line.startsWith?("HTTP/1.0 ")) ||
+    line.byteLength < 12 || (line.byteLength > 12 && byteAt(line, 12) !== 32)
+    throw invalid("Expected an HTTP/1.x status line.")
+  end
+
+  let code = 0
+
+  for i of 9..<12
+    const c = byteAt(line, i)
+
+    if c < 48 || c > 57
+      throw invalid("Expected three digits in the HTTP status.")
+    end
+
+    code = code * 10 + c - 48
+  end
+
+  if code < 100 || code > 599 || code === 101
+    throw invalid("Unsupported HTTP status.")
+  end
+
+  return code
+end
+
+func skipSpace(value: text, start: int): int
+  let i = start
+
+  while i < value.byteLength && (byteAt(value, i) === 32 || byteAt(value, i) === 9)
+    i += 1
+  end
+
+  return i
+end
+
+func tokenEnd(value: text, start: int): int
+  let i = start
+
+  while i < value.byteLength && tokenByte?(byteAt(value, i))
+    i += 1
+  end
+
+  if i === start
+    throw invalid("Expected an HTTP chunk extension token.")
+  end
+
+  return i
+end
+
+func quotedEnd(value: text, start: int): int
+  let i = start + 1
+
+  while i < value.byteLength
+    const c = byteAt(value, i)
+
+    if c === 34
+      return i + 1
+    end
+
+    i += c === 92 ? 2 : 1
+  end
+
+  throw invalid("Unterminated HTTP chunk extension.")
+end
+
+func extensions(value: text, start: int)
+  let i = start
+
+  while i < value.byteLength
+    i = skipSpace(value, i)
+
+    if i === value.byteLength || byteAt(value, i) !== 59
+      throw invalid("Expected an HTTP chunk extension.")
+    end
+
+    i = tokenEnd(value, skipSpace(value, i + 1))
+
+    const next = skipSpace(value, i)
+
+    if next < value.byteLength && byteAt(value, next) === 61
+      const first = skipSpace(value, next + 1)
+
+      i = first < value.byteLength && byteAt(value, first) === 34 ?
+        quotedEnd(value, first) : tokenEnd(value, first)
+    end
+  end
+end
+
+// Saturate after the largest accepted body. Keep checking the spelling
+// even when a HEAD reply describes a larger representation.
+func lengthOf(value: text, base: int): int
+  let n = 0
+  let i = 0
+
+  while i < value.byteLength
+    const c = byteAt(value, i)
+
+    let digit = -1
+
+    if c >= 48 && c <= 57
+      digit = c - 48
+    else if base === 16 && c >= 65 && c <= 70
+      digit = c - 55
+    else if base === 16 && c >= 97 && c <= 102
+      digit = c - 87
+    else
+      break
+    end
+
+    if n <= 67108864
+      n = n * base + digit
+    end
+
+    i += 1
+  end
+
+  if i === 0 || (base === 10 && i < value.byteLength)
+    throw invalid("Expected a nonnegative HTTP length.")
+  end
+
+  if base === 16
+    extensions(value, i)
+  end
+
+  return n
+end
+
+func chunkedBody(mut input: Input, limit: int): bytes
+  let parts: bytes[] = []
+  let remaining = limit
+
+  while true
+    const line = mut input.line()
+    const n = lengthOf(line, 16)
+
+    if n === 0
+      readFields(mut input, true)
+
+      return joinBytes(parts)
+    end
+
+    if n > remaining
+      throw limited("The HTTP body exceeds maxBytes.")
+    end
+
+    mut input.take(n, mut parts)
+
+    remaining -= n
+
+    const ending = mut input.line()
+
+    if ending !== ""
+      throw invalid("Expected CRLF after the HTTP chunk.")
+    end
+  end
+
+  throw incomplete()
+end
+
+func readBody(mut input: Input, length: int, limit: int): bytes
+  let parts: bytes[] = []
+
+  if length >= 0
+    if length > limit
+      throw limited("The HTTP body exceeds maxBytes.")
+    end
+
+    mut input.take(length, mut parts)
+  else
+    let remaining = limit
+
+    while mut input.ready?()
+      const n = input.buffer.length - input.at
+
+      if n > remaining
+        throw limited("The HTTP body exceeds maxBytes.")
+      end
+
+      mut input.take(n, mut parts)
+
+      remaining -= n
+    end
+  end
+
+  return joinBytes(parts)
+end
+
+export func checkLimit(limit: int)
+  if limit < 0 || limit > 67108864
+    throw limited("Choose maxBytes from 0 to 67108864.")
+  end
+end
+
+export func readMessage(
+  initial: bytes, receive: () => bytes, head: bool, limit: int
+): Message
+  checkLimit(limit)
+
+  let input = Input(receive, buffer: initial)
+
+  for i of 0..8
+    const line = mut input.line()
+    const status = statusCode(line)
+    const headers = readFields(mut input, false)
+    const chunked = headers.has?("transfer-encoding")
+    const sized = headers.has?("content-length")
+
+    if (chunked && sized) || ((status < 200 || status === 204) && (chunked || sized))
+      throw invalid("Unexpected HTTP body framing.")
+    end
+
+    if status < 200
+      continue
+    end
+
+    if chunked && (headers["transfer-encoding"][0].lowerASCII() !== "chunked" ||
+      line.startsWith?("HTTP/1.0"))
+      throw invalid("Unsupported HTTP transfer encoding.")
+    end
+
+    const length = sized ? lengthOf(headers["content-length"][0], 10) : -1
+
+    let body = fromText("")
+
+    if !head && status !== 204 && status !== 304
+      body = chunked ? chunkedBody(mut input, limit) : readBody(mut input, length, limit)
+    end
+
+    if input.at < input.buffer.length
+      throw invalid("Unexpected bytes after the HTTP reply.")
+    end
+
+    return Message(status, headers, body)
+  end
+
+  throw limited("Too many informational HTTP replies.")
+end
