@@ -1,7 +1,14 @@
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, findText, sliceBytes, split, startsWith, endsWith, trim }
 
-import "./cursor" { assignmentOperator, catchFilter, signedArm, startsInterface, startsMatch }
+import "./cursor" {
+  assignmentOperator,
+  catchFilter,
+  signedArm,
+  startsIf,
+  startsInterface,
+  startsMatch
+}
 import "./diagnostics" { Token, complain }
 import "./lexer" { scan }
 
@@ -117,17 +124,26 @@ func specialized(tokens: Token[], start: int, stop: int): bool
   return false
 end
 
-func endOfLine(tokens: Token[], start: int, matching: bool = false): int
+func endOfLine(tokens: Token[], start: int, matching: bool = false, condition: bool = false): int
   const last = tokens.length - 1
 
   let i = start
   let inMatch = matching
+  let inCondition = condition
 
   while i < last
     const token = tokens[i]
 
     if token.raw === "match" && startsMatch(tokens, i)
       inMatch = true
+    else if token.raw === "if" && startsIf(tokens, i, inMatch)
+      inCondition = true
+    end
+
+    if inCondition && i > start && token.line > tokens[i - 1].line &&
+      !continuation(tokens[i - 1].raw) &&
+      (token.raw === "." || token.raw === "-" || token.raw === "+" || token.raw === "(" || token.raw === "{")
+      return i
     end
 
     if i > start &&
@@ -325,7 +341,7 @@ func boundary(tokens: Token[], start: int, matching: bool = false): int
       end
     end
 
-    return endOfLine(tokens, i + 1, matching)
+    return endOfLine(tokens, i + 1, matching, head === "if" && i > start)
   end
 
   return endOfLine(tokens, start, matching)
@@ -405,7 +421,11 @@ func multiline(tokens: Token[], first: int, stop: int, indent: text, nl: text): 
 
   while i < stop
     const t = tokens[i]
-    const closes = t.raw === ")" || t.raw === "]" || t.raw === "}"
+
+    const delimiter = (t.raw === "else" || t.raw === "end") &&
+      tokens[i + 1].raw !== ":" && (i === first || (tokens[i - 1].raw !== "." && tokens[i - 1].raw !== "?."))
+
+    const closes = t.raw === ")" || t.raw === "]" || t.raw === "}" || delimiter
 
     if startsMatch(tokens, i) || t.raw === "do"
       return sliceBytes(source, tokens[first].offset, finish)
@@ -427,9 +447,10 @@ func multiline(tokens: Token[], first: int, stop: int, indent: text, nl: text): 
       continue
     end
 
-    if t.raw === "(" || t.raw === "[" || t.raw === "{"
+    if t.raw === "(" || t.raw === "[" || t.raw === "{" ||
+      (!levels.empty? && startsIf(tokens, i, false))
       mut levels.push(margin)
-    else if closes && !levels.empty?
+    else if closes && t.raw !== "else" && !levels.empty?
       mut levels.dropLast()
     end
 
@@ -522,8 +543,14 @@ end
 
 // A match can open in a return, a binding or another arm. Groups
 // consumed as one row already contain their corresponding end.
-func matchDepth(tokens: Token[], start: int, stop: int): int
-  let count = 0
+type Openings
+  matches: int
+  conditions: int
+end
+
+func openings(tokens: Token[], start: int, stop: int, matching: bool): Openings
+  let matches = 0
+  let conditions = 0
   let i = start
 
   while i < stop
@@ -535,14 +562,16 @@ func matchDepth(tokens: Token[], start: int, stop: int): int
       i = through(tokens, i, t.raw, t.raw === "(" ? ")" : t.raw === "[" ? "]" : "}")
     else
       if t.raw === "match" && i + 1 < stop && startsMatch(tokens, i)
-        count += 1
+        matches += 1
+      else if i > start && t.raw === "if" && startsIf(tokens, i, matching)
+        conditions += 1
       end
 
       i += 1
     end
   end
 
-  return count
+  return Openings(matches, conditions)
 end
 
 // Follow the writable path only. An equals sign inside a call,
@@ -593,11 +622,15 @@ func group(tokens: Token[], start: int, stop: int): Group
   return Group.statement
 end
 
-func classify(tokens: Token[], start: int, stop: int, indent: text, nl: text): Row
+func classify(tokens: Token[], start: int, stop: int, indent: text, nl: text, matching: bool): Row
   const first = tokens[start].raw
   const closes = first === "end" || first === "else" || first === "catch" || first === "finally"
-  const matches = matchDepth(tokens, start, stop)
-  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + matches + (opensCallback(tokens, stop) ? 1 : 0)
+  const blocks = openings(tokens, start, stop, matching)
+  const matches = blocks.matches
+
+  const opens = (opensBlock(tokens, start, stop) ? 1 : 0) + blocks.conditions + matches +
+    (opensCallback(tokens, stop) ? 1 : 0)
+
   const body = wrapped(tokens, start, stop, indent, nl)
   const wide = findText(body, nl, 0) >= 0
   const kind = group(tokens, start, stop)
@@ -1106,7 +1139,7 @@ export func formatSource(input: text, file: text): text
       indent = sliceBytes(indent, 2, byteLength(indent))
     end
 
-    let current = classify(tokens, start, stop, indent, nl)
+    let current = classify(tokens, start, stop, indent, nl, matching)
 
     const head = header(tokens, start)
 
@@ -1125,7 +1158,7 @@ export func formatSource(input: text, file: text): text
     // A callback inside an arm has ordinary statements. Remember the
     // indentation of the arms so its if and end stay in the callback.
     if current.matches > 0
-      const outer = byteLength(indent) + (opensBlock(tokens, start, stop) ? 2 : 0)
+      const outer = byteLength(indent) + 2 * (current.opens - current.matches - (opensCallback(tokens, stop) ? 1 : 0))
 
       for level of 1..current.matches
         mut matches.push(outer + level * 2)

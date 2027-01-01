@@ -119,6 +119,8 @@ The declaration pass resolves default names in the defining module. Calls, const
 
 ## Control flow
 
+Statement and value forms of `if` use the same guard checks. Each condition carries its successful bindings into one branch and its negative facts into the next condition. Only branches producing a value contribute to the facts after `end`. The [branch emitter](../compiler/src/ir/branch_values.blast) delays optional boxing for `if` and `match` until all paths agree on the type. A borrowed field survives its [temporary binding](../tests/compiler/conditional-values.blast) because the selected path retains it before leaving scope.
+
 For `condition ? yes : no` the [expression compiler](../compiler/src/lower/expressions.blast) checks each arm under its own presence facts. When neither arm emits instructions or needs storage and both have the same scalar type, the result can use a single selection. A comparison already yields zero or one, so `score >= 21 ? 1 : 0` needs only the comparison. The [choice tests](../tests/compiler/choices.blast) also check that an unselected call, invalid index or overflowing calculation stays unevaluated.
 
 The [return checker](../compiler/src/lower/hosted.blast) accepts a function when its statements already guarantee an exit. Otherwise it checks whether any path reaches the end of the body in the [control flow graph](../compiler/src/ir/flow.blast). A literal Boolean has just one outgoing edge. Both arms still undergo type checking. Each protected callback reports its [reachable control codes](../compiler/src/ir/handlers.blast), so a `try` inside a loop can only leave that loop when a `break` can actually run.

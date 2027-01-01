@@ -5,7 +5,7 @@ import "../check/constraints" { numberParameter }
 import "../check/numbers" { exact }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName }
-import "../check/presence" { Presence, Subject, common, either, given, proofOf, replaces?, written }
+import "../check/presence" { Subject, common, either, given, replaces?, written }
 import "../check/defaults" { resolved }
 import "../check/instances" { validateType }
 import "../check/signatures" { collection as collectionCall, requested }
@@ -52,7 +52,7 @@ import "../ir/handlers" {
   endHandler,
   resume
 }
-import "../ir/optional" { bindPayload, replaceLocal }
+import "../ir/optional" { replaceLocal }
 import "../ir/program" { routine }
 import "../ir/ranges" { Walk, prepareRange, rangeBounds, rangeHead, rangePosition, rangeStep }
 import "../ir/tables" { setEntry, writableItems }
@@ -72,9 +72,10 @@ import "../syntax/cursor" {
   missingSemicolon
 }
 import "../syntax/diagnostics" { Token, complain }
-import "./cases" { selectCase }
-import "./fields" { Fields, bindRecord, readFields, recordFields, selectRecord }
+import "./fields" { Fields, bindRecord, recordFields }
 import "./expressions" {
+  guard,
+  headerEnd,
   integerOp,
   readBatches,
   parallelInput,
@@ -546,110 +547,6 @@ func effect(mut s: State, terminator: text): bool
   need(mut s.src.cursor, terminator)
 
   return dispatch && target.kind === "void" && s.exits
-end
-
-func headerEnd(mut s: State, wrapped: bool)
-  if wrapped
-    need(mut s.src.cursor, ")")
-  else if !endsStatement(s.src.cursor) || peek(s.src.cursor) === ";"
-    complain(token(s.src.cursor), "BLAST_SYNTAX Start the block body on the next line.")
-  end
-end
-
-func bindingValue(mut s: State)
-  need(mut s.src.cursor, "=")
-
-  s.bindingInput = s.src.cursor.pos
-
-  while s.src.cursor.tokens[s.bindingInput].raw === "("
-    s.bindingInput += 1
-  end
-
-  directValue(mut s, "")
-
-  s.bindingInput = -1
-end
-
-func guard(mut s: State, yes: text, no: text): Presence?
-  const start = s.src.cursor.pos
-  const t = token(s.src.cursor)
-
-  if t.raw === "const" || t.raw === "let"
-    if s.options.bounded
-      complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
-    end
-
-    advance(mut s.src.cursor)
-
-    if peek(s.src.cursor) === "."
-      advance(mut s.src.cursor)
-
-      const name = token(s.src.cursor)
-
-      identifier(s.src.cursor)
-      advance(mut s.src.cursor)
-
-      const fields = readFields(mut s)
-
-      bindingValue(mut s)
-      headerEnd(mut s, false)
-
-      return selectCase(mut s, name, fields, t.raw, yes, no)
-    else if peek(s.src.cursor) === "{"
-      const fields = recordFields(mut s)
-
-      bindingValue(mut s)
-      headerEnd(mut s, false)
-
-      return selectRecord(mut s, fields, t.raw === "let", yes, no)
-    end
-
-    const binding = token(s.src.cursor)
-
-    identifier(s.src.cursor)
-    advance(mut s.src.cursor)
-
-    if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "."
-      complain(binding, "BLAST_MATCH Start a case binding with a dot, as in .found(value).")
-    end
-
-    bindingValue(mut s)
-
-    if !optional(s.result.kind)
-      complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
-    end
-
-    s.result.proof = proofOf(s.result.origin)
-  else
-    directValue(mut s, "bool")
-    requireType(t, s.result.kind, "bool")
-  end
-
-  if t.raw !== "("
-    headerEnd(mut s, false)
-  end
-
-  const proof = s.result.proof
-
-  branchTo(mut s, s.result.code, yes, no)
-  mark(mut s, yes)
-  bindPresent(mut s, start)
-
-  return proof
-end
-
-// This code runs only for a present payload. Keep a borrowed value
-// before the body can change its source. Release a scalar's box here.
-func bindPresent(mut s: State, start: int)
-  const keyword = s.src.cursor.tokens[start].raw
-
-  if keyword !== "let" && keyword !== "const"
-    return
-  end
-
-  const name = s.src.cursor.tokens[start + 1]
-
-  bindPayload(mut s, name, name.raw, keyword === "let")
 end
 
 func branch(mut s: State)

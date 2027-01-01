@@ -279,6 +279,43 @@ export func signedArm(tokens: Token[], at: int): bool
     at > 0 && tokens[at].line > tokens[at - 1].line && integerArm(tokens, at)
 end
 
+// A pattern can end in a name, a literal or a field list. The if that
+// follows it guards the arm. A value after the arrow opens its own block.
+export func startsIf(tokens: Token[], at: int, matching: bool): bool
+  if tokens[at].raw !== "if" || tokens[at + 1].raw === ":"
+    return false
+  end
+
+  if at === 0
+    return true
+  end
+
+  const previous = tokens[at - 1]
+
+  if previous.raw === "." || previous.raw === "?." ||
+    (previous.raw === "else" && previous.line === tokens[at].line)
+    return false
+  end
+
+  return !matching || previous.raw === "return" || previous.raw === "if" ||
+    (previous.kind !== "name" && previous.kind !== "number" &&
+      previous.kind !== "string" && previous.raw !== ")")
+end
+
+test "conditional values open a block and match guards stay in the arm" do
+  expect(startsIf(scan("if ready", "test"), 0, false)).toEqual(true)
+  expect(startsIf(scan("const x = if ready", "test"), 3, false)).toEqual(true)
+  expect(startsIf(scan("ok => if ready", "test"), 2, true)).toEqual(true)
+  expect(startsIf(scan("ok if ready", "test"), 1, true)).toEqual(false)
+  expect(startsIf(scan("ok(x)\nif ready", "test"), 4, true)).toEqual(false)
+  expect(startsIf(scan("1 if ready", "test"), 1, true)).toEqual(false)
+  expect(startsIf(scan("\"ok\" if ready", "test"), 1, true)).toEqual(false)
+  expect(startsIf(scan("else if ready", "test"), 1, false)).toEqual(false)
+  expect(startsIf(scan("else\nif ready", "test"), 1, false)).toEqual(true)
+  expect(startsIf(scan("row.if", "test"), 2, false)).toEqual(false)
+  expect(startsIf(scan("if: true", "test"), 0, false)).toEqual(false)
+end
+
 // Keep match available as a local, a method or an ordinary function.
 // A match expression starts with a subject on the same line.
 export func startsMatch(tokens: Token[], at: int): bool

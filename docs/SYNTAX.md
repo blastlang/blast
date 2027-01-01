@@ -198,6 +198,36 @@ This prints `["0. blue","1. green"]`. You can also pass a function that accepts 
 
 Each pass starts from a copy of the sequence. Editing the original list or table leaves the sequence unchanged. Readers share their position, so `rows.lazy.select { |row| row.ready? }.take(1)` leaves the following row for the next read. A block that throws stops the traversal at that item. See the [sequence tests](../tests/compiler/sequences.blast).
 
+### Choosing a value with if
+
+Write `if` where you need a value. Blast checks every branch and evaluates only the first one that applies.
+
+```blast
+func priceLabel(cents: int?): text
+  return if const amount = cents
+    amount === 0 ? "free" : "paid"
+  else
+    "unlisted"
+  end
+end
+
+const price = priceLabel(0)
+
+const label = if price === "free"
+  "Join now"
+else if price === "paid"
+  "Buy a ticket"
+else
+  "Ask the host"
+end
+
+print(label)
+```
+
+This prints `Join now`. Each branch gives one expression or throws. Include an `else` and close the whole chain with one `end`. An `if` used as a statement can still omit `else`.
+
+A branch may bind an optional value, record fields or an enum case. Its names stay in that branch. Returning `nil` on one path makes the result optional. Other values must [agree in type](../tests/ui/control/if-types.blast). See the [checked examples](../tests/compiler/conditional-values.blast) for nested choices, early errors and calls that edit a value.
+
 ### Changing a value in a condition
 
 A call that returns `bool` can change a value and choose a branch in one step. Here `add` returns `true` the first time each ID appears.

@@ -76,7 +76,8 @@ import "../check/symbols" {
   errorNames,
   errorTypes
 }
-import "../ir/enums" { Arm, caseAddress, enumValues, finishMatch, matchTag, newCase, parseCase }
+import "../ir/branch_values" { Arm, finishBranches }
+import "../ir/enums" { caseAddress, enumValues, matchTag, newCase, parseCase }
 import "../ir/ordering" { compareWords, orderedCall }
 import "../ir/patterns" { literalCase }
 import "../ir/platform" { checkedEntry?, rawEntry? }
@@ -100,6 +101,7 @@ import "../ir/builder" {
   bindingKind,
   bind,
   restore,
+  discardBindings,
   value,
   snapshot,
   preserveInputs,
@@ -128,6 +130,7 @@ import "../ir/builder" {
 import "../ir/json" { beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText }
 import "../ir/decoding" { decode }
 import "../ir/optional" {
+  bindPayload,
   present,
   promote,
   unwrap,
@@ -174,8 +177,8 @@ import "./blocks" {
   collectionInputs,
   queryPosition
 }
-import "./cases" { bindFields }
-import "./fields" { fieldIndex, readFields, recordFields }
+import "./cases" { bindFields, selectCase }
+import "./fields" { fieldIndex, readFields, recordFields, selectRecord }
 import "./control" { destination, transfer }
 
 func precedence(op: text): int
@@ -2700,6 +2703,10 @@ func namedCall(s: State, t: Token): bool
     return false
   end
 
+  if next === "(" && s.guardGroups === s.grouped && endsStatement(s.src.cursor)
+    return false
+  end
+
   if next === "(" || trailingBlock(s, s.src.cursor.pos)
     return !callsLocal(s, t.raw)
   end
@@ -2821,6 +2828,12 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
     receiver(mut s)
     change(mut s, s.result, hint)
+
+    return
+  end
+
+  if t.raw === "if"
+    conditional(mut s, hint, data, direct)
 
     return
   end
@@ -4835,6 +4848,11 @@ func postfix(mut s: State, hint: text, chained: bool = false)
       return
     end
 
+    if s.guardGroups === s.grouped && op.raw === "." && endsStatement(s.src.cursor) &&
+      (s.result.kind === "bool" || optional(s.result.kind) || s.bindingInput >= 0)
+      return
+    end
+
     if s.matching && op.raw === "."
       checkPatternDot(s, start)
     end
@@ -5300,7 +5318,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
     if at.raw === "throw"
       raise(mut s, at)
-      restore(mut s, depth)
+      discardBindings(mut s, depth)
     else if at.raw === "return" || at.raw === "break" || at.raw === "continue"
       if !actions
         complain(at, "BLAST_MATCH Use " + at.raw + " in a standalone match.")
@@ -5407,7 +5425,8 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
       place = s.reg
     end
 
-    finishMatch(mut s, subject, arms, kind, place, done)
+    finishBranches(mut s, arms, kind, place, done)
+    drop(mut s, subject)
   end
 
   if actions
@@ -5417,6 +5436,238 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
   restore(mut s, outer)
 
+  s.matching = enclosing
+end
+
+export func headerEnd(mut s: State, wrapped: bool)
+  if wrapped
+    need(mut s.src.cursor, ")")
+  else if !endsStatement(s.src.cursor) || peek(s.src.cursor) === ";"
+    complain(token(s.src.cursor), "BLAST_SYNTAX Start the block body on the next line.")
+  end
+end
+
+func bindingValue(mut s: State, direct: bool)
+  need(mut s.src.cursor, "=")
+
+  const outer = s.bindingInput
+
+  s.bindingInput = s.src.cursor.pos
+
+  while s.src.cursor.tokens[s.bindingInput].raw === "("
+    s.bindingInput += 1
+  end
+
+  parseExpression(mut s, 1, "", direct: direct)
+
+  s.bindingInput = outer
+end
+
+export func guard(mut s: State, yes: text, no: text, direct: bool = true): Presence?
+  const start = s.src.cursor.pos
+  const t = token(s.src.cursor)
+
+  if t.raw === "const" || t.raw === "let"
+    if s.options.bounded
+      complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
+    end
+
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) === "."
+      advance(mut s.src.cursor)
+
+      const name = token(s.src.cursor)
+
+      identifier(s.src.cursor)
+      advance(mut s.src.cursor)
+
+      const fields = readFields(mut s)
+
+      bindingValue(mut s, direct)
+      headerEnd(mut s, false)
+
+      return selectCase(mut s, name, fields, t.raw, yes, no)
+    else if peek(s.src.cursor) === "{"
+      const fields = recordFields(mut s)
+
+      bindingValue(mut s, direct)
+      headerEnd(mut s, false)
+
+      return selectRecord(mut s, fields, t.raw === "let", yes, no)
+    end
+
+    const binding = token(s.src.cursor)
+
+    identifier(s.src.cursor)
+    advance(mut s.src.cursor)
+
+    if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "."
+      complain(binding, "BLAST_MATCH Start a case binding with a dot, as in .found(value).")
+    end
+
+    bindingValue(mut s, direct)
+
+    if !optional(s.result.kind)
+      complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
+    end
+
+    s.result.proof = proofOf(s.result.origin)
+  else
+    parseExpression(mut s, 1, "bool", direct: direct)
+    requireType(t, s.result.kind, "bool")
+  end
+
+  if t.raw !== "("
+    headerEnd(mut s, false)
+  end
+
+  const proof = s.result.proof
+
+  branchTo(mut s, s.result.code, yes, no)
+  mark(mut s, yes)
+  bindPresent(mut s, start)
+
+  return proof
+end
+
+// This code runs only for a present payload. Keep a borrowed value
+// before the body can change its source. Release a scalar's box here.
+func bindPresent(mut s: State, start: int)
+  const keyword = s.src.cursor.tokens[start].raw
+
+  if keyword !== "let" && keyword !== "const"
+    return
+  end
+
+  const name = s.src.cursor.tokens[start + 1]
+
+  bindPayload(mut s, name, name.raw, keyword === "let")
+end
+
+// A guarded binding belongs to its true arm. A borrowed result must
+// survive that binding, including a field borrowed from a temporary.
+func conditional(mut s: State, hint: text, data: text, direct: bool)
+  const start = token(s.src.cursor)
+  const enclosing = s.matching
+  const groups = s.guardGroups
+
+  s.matching = false
+
+  slot(mut s)
+
+  const place = s.reg
+  const done = "ifDone" + text(s.serial)
+
+  let arms: Arm[] = []
+  let joined: Subject[] = []
+  let kind = ""
+  let otherwise = false
+  let writable = direct
+
+  while true
+    const tag = text(s.serial)
+    const no = "ifElse" + tag
+    const finish = "ifKeep" + tag
+    const depth = s.locals.length
+
+    s.serial += 1
+
+    let rejected = s.known
+
+    if !otherwise
+      need(mut s.src.cursor, "if")
+
+      s.guardGroups = s.grouped
+
+      const calls = s.mutatingCalls
+      const proof = guard(mut s, "ifThen" + tag, no, writable)
+
+      // A guard runs on both paths. A write in the value runs on just
+      // this path and leaves the permission intact for its siblings.
+      writable = writable && calls === s.mutatingCalls
+      rejected = given(s.known, proof, false)
+      s.known = given(s.known, proof, true)
+    end
+
+    s.guardGroups = -1
+
+    const at = token(s.src.cursor)
+
+    if at.raw === "throw"
+      raise(mut s, at)
+      discardBindings(mut s, depth)
+    else
+      if at.raw === "else" || at.raw === "end" || at.raw === "return" ||
+        at.raw === "break" || at.raw === "continue" || at.raw === "const" || at.raw === "let"
+        complain(at, "BLAST_SYNTAX Give each branch of this if a value or throw.")
+      end
+
+      const tokens = s.src.cursor.tokens
+      const pos = s.src.cursor.pos
+
+      // An empty literal can learn its type from any other branch.
+      if hint === "" && at.raw === "[" && tokens[pos + 1].raw === "]" &&
+        (tokens[pos + 2].raw === "else" || tokens[pos + 2].raw === "end")
+        advance(mut s.src.cursor)
+        advance(mut s.src.cursor)
+
+        s.result = value("", "0")
+      else
+        const context = caseHint(s, hint, kind)
+
+        parseExpression(mut s, 1, context, data, direct: writable)
+
+        if s.result.kind === "void" || assignmentOperator(peek(s.src.cursor))
+          complain(at, "BLAST_TYPE Give each branch of this if a value or throw.")
+        end
+
+        kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+      end
+
+      if s.locals.length > depth
+        const saved = snapshot(mut s, s.result)
+
+        s.result = saved
+      end
+
+      restore(mut s, depth)
+
+      joined = arms.empty? ? s.known : common(joined, s.known)
+
+      mut arms.push(Arm(at: at, result: s.result, finish: finish))
+      jump(mut s, finish)
+    end
+
+    if otherwise
+      break
+    end
+
+    mark(mut s, no)
+
+    s.known = rejected
+
+    const next = token(s.src.cursor)
+
+    if next.raw !== "else"
+      complain(next, "BLAST_SYNTAX An if expression needs an else value.")
+    end
+
+    advance(mut s.src.cursor)
+
+    otherwise = peek(s.src.cursor) !== "if" || token(s.src.cursor).line !== next.line
+  end
+
+  need(mut s.src.cursor, "end")
+
+  if arms.empty?
+    complain(start, "BLAST_TYPE At least one branch of this if must produce a value.")
+  end
+
+  finishBranches(mut s, arms, kind, place, done, data)
+
+  s.known = joined
+  s.guardGroups = groups
   s.matching = enclosing
 end
 
@@ -5655,6 +5906,12 @@ func expressionTail(mut s: State, start: int, level: int, hint: text, data: text
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)
+
+    if s.guardGroups === s.grouped &&
+      (op.raw === "-" || op.raw === "+") &&
+      endsStatement(s.src.cursor)
+      break
+    end
 
     if s.matching && signedArm(s.src.cursor.tokens, s.src.cursor.pos)
       break
