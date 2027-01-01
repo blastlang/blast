@@ -1,0 +1,313 @@
+import "std:math" { quotient }
+import "std:text" { byteAt }
+
+// Least significant group first. Each word holds nine decimal digits.
+// A product, a carry and an existing word sum to at most base² - 1.
+const base = 1000000000
+const width = 9
+const largest = 9223372036854775807
+
+export type BigInt
+  private sign: int
+  private words: int[]
+
+  func zero?
+    return this.sign === 0
+  end
+
+  func positive?
+    return this.sign > 0
+  end
+
+  func negative?
+    return this.sign < 0
+  end
+
+  func even?
+    return this.zero? || this.words[0].even?
+  end
+
+  func odd?
+    return !this.even?
+  end
+
+  func negated(): BigInt
+    return {sign: -this.sign, words: this.words}
+  end
+
+  func abs(): BigInt
+    return this.negative? ? this.negated() : this
+  end
+
+  func compare(other: BigInt): int
+    if this.sign !== other.sign
+      return this.sign < other.sign ? -1 : 1
+    end
+
+    return this.sign * order(this.words, other.words)
+  end
+
+  func add(other: BigInt): BigInt
+    if this.zero?
+      return other
+    else if other.zero?
+      return this
+    else if this.sign === other.sign
+      return {sign: this.sign, words: sumWords(this.words, other.words)}
+    end
+
+    const comparison = order(this.words, other.words)
+
+    if comparison === 0
+      return bigInt(0)
+    else if comparison < 0
+      return {sign: other.sign, words: difference(other.words, this.words)}
+    end
+
+    return {sign: this.sign, words: difference(this.words, other.words)}
+  end
+
+  func subtract(other: BigInt): BigInt
+    return this.add(other.negated())
+  end
+
+  func multiply(other: BigInt): BigInt
+    if this.zero? || other.zero?
+      return bigInt(0)
+    end
+
+    const sign = this.sign * other.sign
+    const words = product(this.words, other.words)
+
+    return {sign, words}
+  end
+
+  func toInt(): int?
+    if this.words.length > 3
+      return nil
+    end
+
+    let value = 0
+
+    for i in this.words
+      const part = this.words[this.words.length - i - 1]
+
+      // The negative endpoint has room for one more unit than the positive one.
+      if value >= quotient(largest, base)
+        const limit = largest % base + (this.negative? ? 1 : 0)
+
+        if value > quotient(largest, base) || part > limit
+          return nil
+        end
+
+        return this.sign * value * base + this.sign * part
+      end
+
+      value = value * base + part
+    end
+
+    return this.sign * value
+  end
+
+  func toText(): text
+    if this.zero?
+      return "0"
+    end
+
+    let i = this.words.length - 1
+    let groups = [this.negative? ? "-" : "", text(this.words[i])]
+
+    while i > 0
+      i -= 1
+
+      const digits = text(this.words[i])
+
+      mut groups.push("0".repeat(width - digits.length) + digits)
+    end
+
+    return groups.join("")
+  end
+end
+
+export func bigInt(value: int): BigInt
+  if value === 0
+    return {sign: 0, words: []}
+  end
+
+  let words: int[] = []
+  let rest = value
+
+  // Negating the input would overflow at the smallest signed integer.
+  while rest !== 0
+    const part = rest % base
+
+    mut words.push(part < 0 ? -part : part)
+
+    rest = quotient(rest, base)
+  end
+
+  return {sign: value < 0 ? -1 : 1, words}
+end
+
+export func parseBigInt(input: text): BigInt?
+  const negative = !input.empty? && byteAt(input, 0) === 45
+
+  let start = negative ? 1 : 0
+  let i = input.byteLength
+
+  if i <= start
+    return nil
+  end
+
+  while start < i && byteAt(input, start) === 48
+    start += 1
+  end
+
+  if start === i
+    return bigInt(0)
+  end
+
+  let words: int[] = []
+
+  while i > start
+    const first = i - start > width ? i - width : start
+
+    let word = 0
+
+    for index of first..<i
+      const digit = byteAt(input, index) - 48
+
+      if digit < 0 || digit > 9
+        return nil
+      end
+
+      word = word * 10 + digit
+    end
+
+    mut words.push(word)
+
+    i = first
+  end
+
+  return BigInt(sign: negative ? -1 : 1, words: words)
+end
+
+func trim(mut words: int[])
+  while !words.empty? && words[words.length - 1] === 0
+    mut words.dropLast()
+  end
+end
+
+func order(a: int[], b: int[]): int
+  if a.length !== b.length
+    return a.length < b.length ? -1 : 1
+  end
+
+  let i = a.length
+
+  while i > 0
+    i -= 1
+
+    if a[i] !== b[i]
+      return a[i] < b[i] ? -1 : 1
+    end
+  end
+
+  return 0
+end
+
+func zeros(length: int): int[]
+  return (0..<length).map { |i| 0 }
+end
+
+func sumWords(a: int[], b: int[]): int[]
+  const count = a.length > b.length ? a.length : b.length
+
+  let result = zeros(count)
+  let carry = 0
+
+  for i of 0..<count
+    const left = i < a.length ? a[i] : 0
+    const right = i < b.length ? b[i] : 0
+    const total = left + right + carry
+
+    carry = total >= base ? 1 : 0
+    result[i] = total - carry * base
+  end
+
+  if carry !== 0
+    mut result.push(carry)
+  end
+
+  return result
+end
+
+// The caller has established that a is larger in magnitude.
+func difference(a: int[], b: int[]): int[]
+  let result = zeros(a.length)
+  let borrow = 0
+
+  for i in a
+    const other = i < b.length ? b[i] : 0
+    const value = a[i] - other - borrow
+
+    borrow = value < 0 ? 1 : 0
+    result[i] = value + borrow * base
+  end
+
+  trim(mut result)
+
+  return result
+end
+
+func product(a: int[], b: int[]): int[]
+  let result = zeros(a.length + b.length)
+
+  for i in a
+    if a[i] === 0
+      continue
+    end
+
+    let carry = 0
+
+    for j in b
+      const value = result[i + j] + a[i] * b[j] + carry
+
+      carry = quotient(value, base)
+      result[i + j] = value - carry * base
+    end
+
+    result[i + b.length] = carry
+  end
+
+  trim(mut result)
+
+  return result
+end
+
+test "zero has one representation and no sign" do
+  for input of ["0", "000000000", "-0", "-000000000000000000"]
+    const value = parseBigInt(input) ?? bigInt(1)
+
+    expect(value.zero?).toEqual(true)
+    expect(value.negative?).toEqual(false)
+    expect(value.positive?).toEqual(false)
+    expect(value.even?).toEqual(true)
+    expect(value.odd?).toEqual(false)
+    expect(value.words).toEqual([])
+    expect(value.negated()).toEqual(bigInt(0))
+  end
+end
+
+test "predicates use the sign and the low word" do
+  const value = bigInt(-2000000001)
+
+  expect(value.zero?).toEqual(false)
+  expect(value.positive?).toEqual(false)
+  expect(value.negative?).toEqual(true)
+  expect(value.abs().positive?).toEqual(true)
+  expect(value.even?).toEqual(false)
+  expect(value.odd?).toEqual(true)
+  expect(value.words).toEqual([1, 2])
+  expect(value.add(bigInt(1)).even?).toEqual(true)
+end

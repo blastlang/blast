@@ -1,0 +1,147 @@
+import "std:bigint" { BigInt, bigInt, parseBigInt }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func number(input: text): BigInt
+  return parseBigInt(input) ?? throw "Invalid test number"
+end
+
+test "signed decimal input is canonical and narrows only when it fits" do
+  for value of [
+    -9223372036854775808, -1000000001, -1, 0, 1, 999999999, 1000000000, 1000000001,
+    999999999999999999, 1000000000000000000, 9223372036854775807
+  ]
+    const large = bigInt(value)
+
+    expect(large.toInt()).toEqual(value)
+    expect(large.toText()).toEqual(text(value))
+    expect(number(text(value))).toEqual(large)
+  end
+
+  expect(number("-" + "0".repeat(300) + "42").toText()).toEqual("-42")
+  expect(number("-0").toText()).toEqual("0")
+  expect(number("9223372036854775808").toInt()).toEqual(nil)
+  expect(number("-9223372036854775809").toInt()).toEqual(nil)
+  expect(number("9".repeat(1000)).toInt()).toEqual(nil)
+  expect(["007", "bad", "-30"].filterMap(parseBigInt)).toEqual([bigInt(7), bigInt(-30)])
+
+  for input of ["", "-", "+1", "--1", " 5", "1.0", "2e3", "0x1", "1_2", "１", "3\n", "0\u0000"]
+    expect(parseBigInt(input)).toEqual(nil)
+  end
+end
+
+test "narrowing does not format text and leading zeros do not fill the result" do
+  const input = "0".repeat(90000) + "42"
+  const bytes = managedBytes()
+  const small = number(input)
+
+  expect(managedBytes() - bytes < 1024).toEqual(true)
+  expect(small.toInt()).toEqual(42)
+
+  const low = bigInt(-9223372036854775808)
+  const high = bigInt(9223372036854775807)
+  const beyond = high.add(bigInt(1))
+  const allocations = heapAllocs()
+
+  128.times do |i|
+    expect(low.toInt() === -9223372036854775808).toEqual(true)
+    expect(high.toInt() === 9223372036854775807).toEqual(true)
+    expect(beyond.toInt() === nil).toEqual(true)
+  end
+
+  expect(heapAllocs()).toEqual(allocations)
+end
+
+test "comparison looks at sign, width and the first unequal part" do
+  const ordered = [
+    "-99999999999999999999999999999999", "-1000000000000000001", "-1000000000000000000",
+    "-42", "-1", "0", "1", "2", "1000000000000000000", "1000000000000000001",
+    "1000000000000000002", "1000000001000000000", "1000000001000000000000000001"
+  ].map(number)
+
+  for i in ordered
+    for j in ordered
+      expect(ordered[i].compare(ordered[j])).toEqual(i < j ? -1 : (i === j ? 0 : 1))
+    end
+  end
+end
+
+test "carries and borrows cross many groups without changing the inputs" do
+  const nines = "9".repeat(900)
+  const power = "1" + "0".repeat(900)
+  const a = number(nines)
+  const b = number(power)
+  const unit = bigInt(1)
+
+  expect(a.add(unit)).toEqual(b)
+  expect(b.subtract(unit)).toEqual(a)
+  expect(a.subtract(b)).toEqual(bigInt(-1))
+  expect(a.negated().subtract(unit)).toEqual(b.negated())
+  expect(b.negated().add(unit).abs()).toEqual(a)
+  expect(a.subtract(a)).toEqual(bigInt(0))
+  expect(a.negated().add(a)).toEqual(bigInt(0))
+  expect(bigInt(0).subtract(a)).toEqual(a.negated())
+  expect(a.toText()).toEqual(nines)
+  expect(b.toText()).toEqual(power)
+end
+
+test "long products retain interior zeros and signed endpoints" do
+  const a = number("999999999999999999999999999")
+  const b = number("1000000000000000000000000001")
+  const c = number("1000000000000000000000000002")
+
+  expect(a.multiply(a).toText()).toEqual("999999999999999999999999998000000000000000000000000001")
+  expect(b.multiply(c).toText()).toEqual("1000000000000000000000000003000000000000000000000000002")
+  expect(bigInt(-9223372036854775808).negated().toText()).toEqual("9223372036854775808")
+  expect(a.negated().multiply(bigInt(0))).toEqual(bigInt(0))
+  expect(bigInt(-2).multiply(bigInt(-3))).toEqual(bigInt(6))
+
+  const x = number("-123456789123456789123456789")
+  const y = number("75309254852013786880935019")
+
+  expect(x.add(y).toText()).toEqual("-48147534271443002242521770")
+  expect(x.subtract(y).toText()).toEqual("-198766043975470576004391808")
+  expect(x.multiply(y).toText()).toEqual("-9297438795309731107360293861456846075444553763393991")
+end
+
+func factorial(n: int): BigInt
+  let total = bigInt(1)
+
+  for value of 2..n
+    total = total.multiply(bigInt(value))
+  end
+
+  return total
+end
+
+test "independent jobs share inputs and produce exact counts" do
+  const jobs = [5, 21, 30, 50]
+
+  const counts = await parallel(jobs) do |n|
+    return factorial(n).toText()
+  end
+
+  expect(counts).toEqual([
+    "120", "51090942171709440000", "265252859812191058636308480000000",
+    "30414093201713378043612608166064768844377641568960512000000000000"
+  ])
+end
+
+test "repeated arithmetic releases its working storage" do
+  const a = number("9".repeat(450))
+  const b = number("8".repeat(450))
+  const objects = liveObjects()
+  const bytes = managedBytes()
+  const copies = bufferCopies()
+
+  24.times do |i|
+    const sum = a.add(b)
+    const product = a.multiply(b)
+
+    expect(sum.subtract(b)).toEqual(a)
+    expect(product.positive?).toEqual(true)
+  end
+
+  expect(bufferCopies()).toEqual(copies)
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

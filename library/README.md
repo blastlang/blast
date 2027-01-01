@@ -34,6 +34,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:unicode` | `lower`, `upper`, `caseFold`, `normalize`, `NormalForm`, `graphemes`, `graphemeCount` | [Group, convert or compare Unicode text](#text). |
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
+| `std:bigint` | `BigInt`, `bigInt`, `parseBigInt` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
 | `std:tensor` | `Tensor<T>`, `tensor`, `add`, `subtract`, `multiply`, `sum`, `mean`, `minimum`, `maximum`, `argmin`, `argmax`, `softmax`, `logSoftmax`, `crossEntropy`, `crossEntropyGradient`, `dot`, `matmul`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Reduce tensors, multiply matrices and run batched predictions](../docs/TENSORS.md) with an explicit budget for inference. |
 | `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
@@ -376,6 +377,32 @@ printJSON({distance, samples, weight})
 - `sqrt`, `pow`, `hypot`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `log2` and `log10` take floats. Angles use radians. `floor`, `ceil`, `trunc` and `round` return integral floats. `round` resolves ties away from zero. Use `int` to convert a whole float in range.
 
 Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted line](../examples/fit.blast).
+
+### Large integers
+
+How many ways can you arrange 21 different items? The answer is larger than a signed 64-bit integer. Start the count with `bigInt(1)` to keep every digit.
+
+```blast
+import "std:bigint" { bigInt, parseBigInt }
+
+let ways = bigInt(1)
+
+for n of 2..21
+  ways = ways.multiply(bigInt(n))
+end
+
+print(ways.toText())
+print(ways.toInt() === nil)
+print(ways === parseBigInt("51090942171709440000"))
+```
+
+This prints `51090942171709440000` followed by `true` twice. `int` arithmetic keeps its checked 64-bit limits. Convert operands before an operation that may exceed them.
+
+- `parseBigInt(input)` reads the same optional minus and ASCII digits as `int.parse`. It returns `nil` for invalid input. Leading zeros and a minus on zero disappear. Use `toText()` for a canonical decimal string, including when exchanging values through JSON. `toInt()` returns `nil` outside the signed range.
+- `a.add(b)`, `a.subtract(b)` and `a.multiply(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ.
+- Use `negated()` and `abs()` to change the sign. The predicates `zero?`, `negative?`, `positive?`, `even?` and `odd?` have the same meaning as for `int`.
+
+Storage grows with the digit count. Multiplication takes work proportional to the product of the two group counts, with nine digits per group. Limit the length of incoming data before starting a large calculation. See the [arithmetic tests](../tests/compiler/bigint.blast).
 
 ## Reproducible sampling
 

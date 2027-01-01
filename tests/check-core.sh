@@ -14,6 +14,13 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/handler-names.blast
 ./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/tolerances.blast
+./blast test tests/compiler/bigint.blast
+./blast test --mutate --json library/bigint.blast > "$work/bigint.json"
+for name in 'zero?' 'negative?' 'positive?' 'even?' 'odd?'; do
+  for value in true false; do
+    grep -Fq '"name":"BigInt.'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/bigint.json"
+  done
+done
 ./blast test tests/compiler/random.blast
 ./blast test --mutate --json library/random.blast > "$work/random.json"
 for value in true false; do
