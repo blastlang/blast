@@ -1,0 +1,108 @@
+import "std:bytes" { pack }
+import "std:perf" { liveObjects, managedBytes }
+
+func follow(next: int[], start: int, count: int): int
+  let at = start
+
+  for i of 0..<count
+    at = next[at]
+  end
+
+  return at
+end
+
+func twice(next: int[], start: int, count: int): int
+  let at = start
+
+  for i of 0..<count
+    const first = next[at]
+
+    at = next[first]
+  end
+
+  return at
+end
+
+func byteSteps(next: bytes, start: int, count: int): int
+  let at = start
+
+  for i of 0..<count
+    at = next[at]
+  end
+
+  return at
+end
+
+func grow(mut values: int[], rounds: int): int
+  let total = 0
+
+  for i of 0..<rounds
+    total += values[i]
+
+    mut values.push(i + 5)
+  end
+
+  return total
+end
+
+func result(input: int[], count: int): text
+  try
+    return text(twice(input, 0, count))
+  catch error
+    return error.code + "@" + text(error.line)
+  end
+end
+
+test "empty and skipped loops do not read an element" do
+  expect(follow([], -1, 0)).toEqual(-1)
+  expect(twice([], 9223372036854775807, -1)).toEqual(9223372036854775807)
+  expect(byteSteps(pack([]), -9223372036854775808, 0)).toEqual(-9223372036854775808)
+  expect { follow([], 0, 1) }.toThrow(code: "BLAST_INDEX")
+  expect { byteSteps(pack([]), 0, 1) }.toThrow(code: "BLAST_INDEX")
+end
+
+test "each traversal checks its new index before reading" do
+  const values = [2, 0, 3, 1]
+  const data = pack(values)
+
+  for i of 0..32
+    expect(follow(values, 0, i)).toEqual([0, 2, 3, 1][i % 4])
+    expect(byteSteps(data, 2, i)).toEqual([2, 3, 1, 0][i % 4])
+    expect(twice(values, 3, i)).toEqual(i.even? ? 3 : 0)
+  end
+
+  expect(result([1, 2], 1)).toEqual("2")
+  expect(result([1, 2], 2)).toEqual("BLAST_INDEX@18")
+  expect(result([1, 2, -1], 2)).toEqual("BLAST_INDEX@20")
+  expect(result([9223372036854775807], 1)).toEqual("BLAST_INDEX@20")
+  expect(byteSteps(pack([1, 255]), 0, 2)).toEqual(255)
+  expect { byteSteps(pack([1, 255]), 0, 3) }.toThrow(code: "BLAST_INDEX")
+end
+
+test "the next iteration observes a growing buffer and a shared copy keeps its length" do
+  const snapshot = [9]
+
+  let values = snapshot
+
+  expect(grow(mut values, 129)).toEqual(8777)
+  expect(values.length).toEqual(130)
+  expect(values[129]).toEqual(133)
+  expect(snapshot).toEqual([9])
+end
+
+test "failure on the second access releases temporary lists" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect { twice([1, 2, 3], 0, 2) }.toThrow(code: "BLAST_INDEX")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+print(follow([2, 0, 3, 1], 0, 513))
+print(byteSteps(pack([1, 255]), 0, 2))
+print(result([1, 2], 2))
+print(result([1, 2, -1], 2))

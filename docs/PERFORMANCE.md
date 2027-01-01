@@ -154,6 +154,19 @@ Each cell shows **mean / slowest** in microseconds over 360 timed samples per ta
 
 Blast had the lowest mean scan time for all 24 paired seeds. Its overall mean was lower on update and higher on generate and follow. The slowest follow sample took more than four times the mean. These numbers cover one machine under load.
 
+### Repeated indexed reads
+
+The [follow loop](../tests/compiler/indexed-loops.blast) makes 524,287 dependent reads from 262,144 integers. A reloads the length and forms the data address at every read. B does that work on loop entry. Both check every index and retain each original failure location. Both use the allocator with `x8` reserved for temporary results.
+
+Each comparison used `./blast bench kernels --compare` in order A B B A, then B A A B. We repeated the sequence with a compiler rebuilt from the new seed. The two B compilers emitted identical assembly. Both runs used the Apple M4 Max on macOS 27.2.1 arm64, native Blast with accounting off and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the runtime. Clock resolution was 42 ns and the minimum observed step was 41 ns. Guest tests and builds shared the host.
+
+| Run | A mean / slowest (µs) | B mean / slowest (µs) | Lower mean with B |
+| --- | ---: | ---: | ---: |
+| First | 5,034.43 / 27,140.46 | 4,663.81 / 42,642.58 | 19 of 24 pairs |
+| Repeat | 4,375.54 / 6,906.67 | 4,244.74 / 5,790.67 | 13 of 24 pairs |
+
+Each cell covers 360 recorded samples over 24 processes. Each build passed 1,728 result checks per run. The mean fell by 7.36% in the first run and 2.99% in the repeat. The largest delay occurred in B on the first run. Variation between runs exceeded the average gain.
+
 ## Conditional values
 
 Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.

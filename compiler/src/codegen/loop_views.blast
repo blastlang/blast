@@ -1,0 +1,163 @@
+import "../ir/program" { Instruction, Routine }
+import "../ir/relations" { wordTest? }
+import "./predicates" { enters?, incoming }
+
+type View
+  input: text
+  last: int
+end
+
+// Only the normal entry and the back edge may reach this header.
+// Before the first access, permit local work that cannot fail. A
+// write through an address or a call could change the buffer.
+func view(fn: Routine, edges: int[by text], head: int): View?
+  const steps = fn.steps
+  const label = steps[head].target
+
+  if steps[head].op !== "label" || edges.getOr(label, 0) !== 2 || !enters?(steps[head - 1], label)
+    return nil
+  end
+
+  let input = ""
+  let i = head + 1
+
+  while i < steps.length && i - head <= 48
+    const step = steps[i]
+
+    if step.op === "branch"
+      if input.empty? || !enters?(step, label)
+        return nil
+      end
+
+      return View(input, last: i)
+    else if step.op === "jump"
+      if i + 1 >= steps.length || steps[i + 1].op !== "label" || steps[i + 1].target !== step.target
+        return nil
+      end
+    else if step.op === "label"
+      if steps[i - 1].op !== "jump" || edges.getOr(step.target, 0) !== 1
+        return nil
+      end
+    else if step.op === "checkedItem" || step.op === "checkedByte"
+      if step.args.length !== 2 || step.target.empty?
+        return nil
+      end
+
+      if input.empty?
+        input = step.args[0]
+
+        if !fn.parameters.contains?(input)
+          return nil
+        end
+      end
+    else if step.op === "load" || step.op === "store"
+      if !fn.slots.any? { |slot| slot.name === step.args[0] && slot.words === 1 }
+        return nil
+      end
+    else if step.op === "checkedAdd" || step.op === "checkedSub" || step.op === "checkedMul"
+      if input.empty?
+        return nil
+      end
+    else if step.op !== "add" && step.op !== "sub" && step.op !== "mul" && !wordTest?(step.op)
+      return nil
+    end
+
+    i += 1
+  end
+
+  return nil
+end
+
+// Split the incoming edge so a skipped loop never reads a header.
+// Each index is still checked at the original site, before its load.
+func appendView(mut out: Instruction[], steps: Instruction[], head: int, span: View)
+  const entry = steps[head - 1]
+  const label = steps[head].target
+  const start = "__view" + text(head)
+  const length = start + "Length"
+  const data = start + "Data"
+
+  if entry.op === "branch"
+    if entry.target === label
+      mut out.push(entry.with(target: start))
+    else
+      mut out.push(entry.with(otherwise: start))
+    end
+
+    mut out.push(Instruction(op: "label", target: start, args: []))
+  end
+
+  mut out.push(Instruction(op: "call", target: "bl_len", args: [span.input], result: length))
+  mut out.push(Instruction(op: "call", target: "bl_data", args: [span.input], result: data))
+  mut out.push(Instruction(op: "jump", target: label, args: []))
+
+  for i of head..span.last
+    const step = steps[i]
+
+    if (step.op === "checkedItem" || step.op === "checkedByte") && step.args[0] === span.input
+      const index = step.args[1]
+      const load = step.op === "checkedItem" ? "loadIndex" : "load8"
+
+      mut out.push(step.with(op: "checkIndex", args: [index, length], result: ""))
+      mut out.push(step.with(op: load, args: [data, index], target: ""))
+    else
+      mut out.push(step)
+    end
+  end
+end
+
+export func loopViews(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 4 ||
+    !fn.steps.any? { |s| s.op === "checkedItem" || s.op === "checkedByte" }
+    return fn
+  end
+
+  let edges = incoming(fn.steps)
+
+  // A checked instruction can also transfer control. Its failure
+  // label must never bypass the two header reads.
+  for step of fn.steps
+    if step.op !== "jump" && step.op !== "branch" && step.op !== "label" && step.op !== "call"
+      if !step.target.empty? && edges.has?(step.target)
+        mut edges.setAt(step.target, edges[step.target] + 1)
+      end
+
+      if !step.otherwise.empty? && edges.has?(step.otherwise)
+        mut edges.setAt(step.otherwise, edges[step.otherwise] + 1)
+      end
+    end
+  end
+
+  let out: Instruction[] = []
+  let first = 0
+  let head = 1
+
+  while head < fn.steps.length
+    if fn.steps[head].op === "label"
+      if const span = view(fn, edges, head)
+        for i of first..<(head - 1)
+          mut out.push(fn.steps[i])
+        end
+
+        appendView(mut out, fn.steps, head, span)
+
+        first = span.last + 1
+        head = first + 1
+
+        continue
+      end
+    end
+
+    head += 1
+  end
+
+  if first === 0
+    return fn
+  end
+
+  for i of first..<fn.steps.length
+    mut out.push(fn.steps[i])
+  end
+
+  return fn.with(steps: out)
+end

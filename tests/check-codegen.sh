@@ -78,6 +78,16 @@ cc -x assembler -c "$work/registers.s" -o "$work/registers.o"
 cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
 "$work/assembled-registers" | cmp - "$work/registers"
 
+example=tests/compiler/indexed-loops.blast
+./blast test "$example"
+./blast "$example" > "$work/indexed-loops"
+printf '%s\n' 2 255 BLAST_INDEX@18 BLAST_INDEX@20 | cmp - "$work/indexed-loops"
+./blast build --emit asm "$example" -o "$work/indexed-loops.s" > /dev/null
+test "$(grep -Ec 'blast_f[0-9]+___view[0-9]+:$' "$work/indexed-loops.s")" -ge 3
+cc -x assembler -c "$work/indexed-loops.s" -o "$work/indexed-loops.o"
+cc "$work/indexed-loops.o" $blast_link -o "$work/assembled-indexed"
+"$work/assembled-indexed" | cmp - "$work/indexed-loops"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

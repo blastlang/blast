@@ -16,6 +16,7 @@ import "./predicates" { accumulator, incoming, pairable }
 import "./division" { division, smallDivisor }
 import "./inlining_tests" { twoProducts }
 import "./invariants_tests" { loop as literalLoop }
+import "./loop_views" { loopViews }
 import "./products_tests" { reduction }
 import "./select" { selectInstructions }
 import "./strides" { checkedStrides }
@@ -27,6 +28,130 @@ end
 
 func read(cell: text, result: text): Instruction
   return Instruction(op: "load", args: [cell], result)
+end
+
+test "a list header belongs to the initial entry and every subscript keeps its own check" do
+  const item = Instruction(
+    op: "checkedItem",
+    args: ["value", "again"],
+    result: "n",
+    target: "bad",
+    line: 7
+  )
+
+  const other = item.with(args: ["value", "n"], result: "answer", target: "later", line: 9)
+  const input = literalLoop([item, other])
+  const output = loopViews(input)
+  const length = output.steps[2]
+  const data = output.steps[3]
+
+  expect(output.steps[0]).toEqual(input.steps[0].with(target: output.steps[1].target))
+  expect(output.steps[1].op).toEqual("label")
+  expect(length.target).toEqual("bl_len")
+  expect(length.args).toEqual(["value"])
+  expect(data.target).toEqual("bl_data")
+  expect(data.args).toEqual(["value"])
+  expect(output.steps[4].target).toEqual("head")
+  expect(output.steps[5]).toEqual(input.steps[1])
+
+  expect(output.steps[6]).toEqual(item.with(
+    op: "checkIndex",
+    args: ["again", length.result],
+    result: ""
+  ))
+
+  expect(output.steps[7]).toEqual(item.with(
+    op: "loadIndex",
+    args: [data.result, "again"],
+    target: ""
+  ))
+
+  expect(output.steps[8]).toEqual(other.with(
+    op: "checkIndex",
+    args: ["n", length.result],
+    result: ""
+  ))
+
+  expect(output.steps[9]).toEqual(other.with(op: "loadIndex", args: [data.result, "n"], target: ""))
+  expect(output.steps[10..<15]).toEqual(input.steps[4..<9])
+
+  const frame = allocate(output, true)
+
+  expect(frame.locations[length.result] === frame.locations[data.result]).toEqual(false)
+  expect(frame.locations["n"] === frame.locations[length.result]).toEqual(false)
+  expect(frame.locations["n"] === frame.locations[data.result]).toEqual(false)
+end
+
+test "a byte loop with a reversed entry skips both header reads when empty" do
+  const byte = Instruction(op: "checkedByte", args: ["value", "again"], result: "n", target: "fail")
+
+  let input = literalLoop([byte])
+
+  input.steps[0] = input.steps[0].with(target: "done", otherwise: "head")
+
+  const output = loopViews(input)
+
+  expect(output.steps[0].target).toEqual("done")
+  expect(output.steps[0].otherwise).toEqual(output.steps[1].target)
+  expect(output.steps[7].op).toEqual("load8")
+
+  input.steps[0] = Instruction(op: "jump", target: "head", args: [])
+
+  const direct = loopViews(input)
+
+  expect(direct.steps[0].target).toEqual("bl_len")
+  expect(direct.steps[1].target).toEqual("bl_data")
+  expect(direct.steps[3]).toEqual(input.steps[1])
+  expect(direct.steps[4].target).toEqual("fail")
+  expect(direct.steps[5].op).toEqual("load8")
+end
+
+test "a mutable buffer, a possible earlier failure or another entry prevents a cached header" do
+  const item = Instruction(op: "checkedItem", args: ["value", "again"], result: "n", target: "fail")
+  const input = literalLoop([item])
+  const debug = input.with(source: "debug.blast")
+  const bounded = input.with(bounded: true)
+
+  expect(loopViews(debug)).toEqual(debug)
+  expect(loopViews(bounded)).toEqual(bounded)
+
+  for change of [
+    item.with(args: ["local", "n"]),
+    item.with(target: "step"),
+    item.with(target: "head"),
+    item.with(target: "")
+  ]
+    const modified = literalLoop([change])
+
+    expect(loopViews(modified)).toEqual(modified)
+  end
+
+  for step of [
+    write("other", "0"),
+    Instruction(op: "storeIndex", args: ["value", "0", "2"]),
+    Instruction(op: "call", args: ["value"], target: "resize"),
+    Instruction(op: "jump", args: [], target: "head"),
+    Instruction(op: "stop", args: [])
+  ]
+    const before = literalLoop([step, item])
+    const after = literalLoop([item, step])
+
+    expect(loopViews(before)).toEqual(before)
+    expect(loopViews(after)).toEqual(after)
+  end
+
+  const add = Instruction(
+    op: "checkedAdd",
+    args: ["again", "1"],
+    result: "next",
+    target: "overflow"
+  )
+
+  const first = literalLoop([add, item])
+  const last = literalLoop([item, add])
+
+  expect(loopViews(first)).toEqual(first)
+  expect(loopViews(last).steps[8]).toEqual(add)
 end
 
 test "a reconstructed failure frame cannot overlap its parent" do
