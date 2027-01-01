@@ -890,6 +890,23 @@ A passed the root through a one-element temporary to the child traversal. B rele
 
 On the same host we timed `./blast check --frozen compiler` with managed accounting and caching off. We kept every observation, including interruptions, and used the same eight-process order after four warmups per build. In eight rounds (32 checks per build) the mean / slowest time was 882.0 / 1,013.7 ms for A and 840.7 / 1,314.4 ms for B. In twelve more rounds (48 checks per build) it was 845.8 / 1,124.5 ms for A and 803.5 / 1,028.7 ms for B.
 
+#### Reading the length in the caller
+
+We repeated both label workloads after adding [inlining for checked reads](ARCHITECTURE.md#small-native-calls). Each batch reads 150,000 labels. The read helper returns one label, then its caller reads the length and releases it. The original list stays live. This permits the caller to skip the retain and release. The benchmark invokes the loop through a callback, so the caller must check depth before checking the index.
+
+We used the same Apple M4 Max on macOS 27.2.1 Arm64, native objects, the system linker, managed accounting on, a 42 ns monotonic clock and concurrent builds and guest tests. The pilot and repeat used the process orders above, with four warmups and 51 timed batches per process. Each cell gives mean / slowest batch in microseconds.
+
+| Operation | Pilot, call | Pilot, inline | Repeat, call | Repeat, inline |
+|---|---:|---:|---:|---:|
+| Numeric labels | 683.821 / 1,386.458 | 109.222 / 2,403.125 | 670.526 / 1,245.375 | 90.901 / 240.625 |
+| Literal states | 528.533 / 1,028.125 | 88.054 / 214.625 | 500.480 / 1,038.083 | 82.910 / 174.083 |
+
+The pilot kept 204 batches per build and workload. The repeat kept 408. The longest numeric label batch in the pilot was slower after inlining. Both means fell in both runs. Inspection of the generated assembly confirmed that the bounds and depth checks remain inside the loop.
+
+An earlier prototype required a known call depth. It produced byte-identical benchmark binaries. In 204 batches per copy the two mean / slowest readings were 740.823 / 5,928.333 and 706.701 / 1,605.250 µs for numeric labels, and 526.734 / 1,518.709 and 519.489 / 992.292 µs for literal states. These differences illustrate measurement noise.
+
+Building the compiler from the same sources with and without the new read optimization also produced identical executables. With caching and managed accounting off, 48 checks per copy of `./blast check --frozen compiler` averaged 766.6 and 768.6 ms. The slowest checks took 800.4 and 822.3 ms. The label results describe this particular access pattern.
+
 ### List growth and range maps
 
 Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer or to zero. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.

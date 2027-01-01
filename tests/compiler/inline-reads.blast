@@ -1,0 +1,123 @@
+import "std:bytes" { pack }
+import "std:perf" { liveObjects, managedBytes }
+
+type Row
+  name: text
+end
+
+func at(labels: text[], i: int): text
+  return labels[i]
+end
+
+func name(row: Row): text
+  return row.name
+end
+
+func pixel(input: bytes, offset: int): int
+  return input.u32BE(offset)
+end
+
+func read(labels: text[], i: int, depth: int): int
+  if depth === 0
+    return at(labels, i).byteLength
+  end
+
+  return read(labels, i, depth - 1)
+end
+
+func held(labels: text[], i: int, depth: int): int
+  const saved = text(depth) + "."
+
+  if depth === 0
+    return at(labels, i).byteLength
+  end
+
+  const result = held(labels, i, depth - 1)
+
+  if saved.empty?
+    throw "lost snapshot"
+  end
+
+  return result
+end
+
+func attempt(i: int, depth: int, keep: bool): text
+  try
+    const labels = ["", "🚀"]
+
+    return text(keep ? held(labels, i, depth) : read(labels, i, depth))
+  catch error
+    return `${error.code}@${error.line}`
+  end
+end
+
+func sample(input: bytes, index: int): text
+  try
+    return text(pixel(input, index))
+  catch error
+    return `${error.code}@${error.line}`
+  end
+end
+
+func first(labels: text[]): text
+  return labels[0]
+end
+
+func save(i: int): text[]
+  let labels = ["#" + text(i), "other"]
+  let row = Row(name: labels[0])
+
+  const saved = first(labels)
+  const original = name(row)
+
+  labels[0] = "changed"
+  row.name = "different"
+
+  return [saved, original, first(labels), name(row)]
+end
+
+test "an escaping label outlives changes to either input" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<256
+    const expected = "#" + text(i)
+
+    expect(save(i)).toEqual([expected, expected, "changed", "different"])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a read at the final depth checks call depth before indexing" do
+  for keep of [false, true]
+    expect(attempt(0, 252, keep)).toEqual("0")
+    expect(attempt(1, 252, keep)).toEqual("4")
+    expect(attempt(2, 252, keep)).toEqual("BLAST_INDEX@9")
+    expect(attempt(2, 253, keep)).toEqual(keep ? "BLAST_DEPTH@32" : "BLAST_DEPTH@22")
+  end
+end
+
+test "an unaligned big-endian read checks every byte of its original input" do
+  const data = pack([1, 254, 220, 186, 152])
+
+  expect(pixel(data, 1)).toEqual(0xfedcba98)
+  expect(sample(data, 1)).toEqual("4275878552")
+
+  for i of [-9223372036854775808, -1, 2, 5, 9223372036854775807]
+    expect(sample(data, i)).toEqual("BLAST_INDEX@17")
+  end
+end
+
+print(at(["a", "hello"], 1).byteLength)
+print(name(Row(name: "🚀")).byteLength)
+printJSON(save(4))
+print(pixel(pack([1, 254, 220, 186, 152]), 1))
+print(sample(pack([1, 2, 3, 4]), 1))
+
+for keep of [false, true]
+  print(attempt(1, 252, keep))
+  print(attempt(2, 252, keep))
+  print(attempt(2, 253, keep))
+end

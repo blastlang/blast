@@ -47,7 +47,7 @@ BLAST
 ./blast verify "$work/two-entries.blast"
 
 ./blast test --mutate --json compiler/src/codegen/allocation_tests.blast > "$work/flow.json"
-for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite 'checkedWrite?' 'sameElement?' fuses 'branchOnly?' 'literalBranch?' 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
+for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic wordTransform 'usesAddress?' indexedWrite dynamicWrite 'checkedWrite?' 'sameElement?' fuses 'branchOnly?' 'literalBranch?' 'carriesProduct?' 'straight?' pairable accumulator direct scalar 'checkedRead?' 'readsBuffer?' 'keepsResult?' 'readsLength?' 'enters?' 'localWriter?' 'readsNumber?' 'standardEntry?' 'privateFrame?' 'wordTest?' 'zeroTestsOnly?' 'singleReservation?' 'variadicSystem?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -523,6 +523,17 @@ for name in 'immortal?' 'privateUse?'; do
 done
 ./blast test tests/compiler/roots.blast
 ./blast test tests/compiler/frames.blast
+example=tests/compiler/inline-reads.blast
+./blast test "$example"
+./blast "$example" > "$work/inline-reads"
+printf '%s\n' 5 4 '["#4","#4","changed","different"]' 4275878552 BLAST_INDEX@17 \
+  4 BLAST_INDEX@9 BLAST_DEPTH@22 4 BLAST_INDEX@9 BLAST_DEPTH@32 | cmp - "$work/inline-reads"
+./blast build --emit asm "$example" -o "$work/inline-reads.s" > /dev/null
+grep -Eq '__leaf[0-9]+_Limit:$' "$work/inline-reads.s"
+grep -Eq '__leaf[0-9]+___failure0:$' "$work/inline-reads.s"
+cc -x assembler -c "$work/inline-reads.s" -o "$work/inline-reads.o"
+cc "$work/inline-reads.o" $blast_link -o "$work/assembled-reads"
+"$work/assembled-reads" | cmp - "$work/inline-reads"
 ./blast test tests/compiler/slots.blast
 ./blast test tests/compiler/parse-integer.blast
 ./blast test tests/compiler/buffer-views.blast

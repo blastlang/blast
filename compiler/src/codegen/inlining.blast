@@ -2,16 +2,18 @@ import "std:text" { sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Instruction, Routine, Slot }
 import "../ir/relations" { wordTest? }
+import "./frames" { checkDepth }
 import "./select" { selectInstructions }
 
 // A call begins by checking its depth. Only omit that check when all
 // paths into the function fit, including the longest path through a join.
-// Callbacks, unknown parents and cycles keep their original calls.
+// A direct call through a callback or a cycle still needs a depth check.
 type Node
   callers: int = 0
   pending: int = 0
   children: int[]
   depth: int = 0
+  indirect: bool = false
 end
 
 func entry(fn: Routine): text
@@ -34,7 +36,7 @@ func direct(step: Instruction): bool
     startsWith(step.args[1], "&")
 end
 
-func provenCalls(unit: Unit): int[by text]
+func provenCalls(unit: Unit, mut guarded: int[by text]): int[by text]
   let index: int[by text] = []
   let nodes: Node[] = []
   let ready: int[] = []
@@ -55,23 +57,27 @@ func provenCalls(unit: Unit): int[by text]
 
   let known: int[by text] = []
 
-  if index.empty? || ready.empty?
+  if index.empty?
     return known
   end
 
   // An incoming edge is retired only when its caller has a known
   // depth and uses the ordinary frame and a static source location.
   for i in unit.routines
+    const framed = !entry(unit.routines[i]).empty?
+
     for step of unit.routines[i].steps
       if step.op === "call" && index.has?(step.target)
         const child = index[step.target]
 
         nodes[child].pending += 1
 
-        if direct(step)
+        if framed && direct(step)
           nodes[child].callers += 1
 
           mut nodes[i].children.push(child)
+        else
+          nodes[child].indirect = true
         end
       end
 
@@ -81,6 +87,7 @@ func provenCalls(unit: Unit): int[by text]
 
           if index.has?(name)
             nodes[index[name]].pending += 1
+            nodes[index[name]].indirect = true
           end
         end
       end
@@ -109,7 +116,19 @@ func provenCalls(unit: Unit): int[by text]
     end
   end
 
+  // A direct read can still keep its own depth check when its parent
+  // was reached through a callback or recursion. All sites must agree.
+  for child, name of index
+    if nodes[child].callers > 0 && !nodes[child].indirect && !known.has?(name)
+      mut guarded.setAt(name, nodes[child].callers)
+    end
+  end
+
   return known
+end
+
+func checkedRead?(op: text)
+  return op === "checkedItem" || op === "checkedByte" || op === "readLE" || op === "readBE"
 end
 
 // A candidate has one return and no effect on caller storage. Checked
@@ -119,6 +138,7 @@ func scalar(op: text): bool
     op === "and" || op === "or" || op === "xor" || op === "select" ||
     op === "add" || op === "sub" || op === "mul" ||
     op === "checkedAdd" || op === "checkedSub" || op === "checkedMul" ||
+    checkedRead?(op) ||
     op === "shiftLeft" || op === "shiftRight" || op === "remainder" || op === "quotient" ||
     op === "floatOrder" || op === "floatAdd" || op === "floatSub" ||
     op === "floatMul" || op === "floatDiv"
@@ -130,26 +150,52 @@ export type Leaf
   body: Instruction[]
   failures: Instruction[]
   result: text
+  retained: bool = false
+  guarded: bool = false
 end
 
-func leaf(fn: Routine, sites: int): Leaf?
+func readsBuffer?(step: Instruction)
+  return step.op === "call" && !step.result.empty? &&
+    (step.target === "bl_len" || step.target === "bl_get")
+end
+
+// Only the final, effect-only retain of the exact return value can
+// travel with a call. Other ownership changes keep the original frame.
+func keepsResult?(step: Instruction, result: text)
+  return step.op === "call" && step.target === "bl_keep" && step.result.empty? &&
+    step.args.length === 1 && step.args[0] === result
+end
+
+func leaf(fn: Routine, sites: int, guarded: bool): Leaf?
   if fn.steps.length < 2 || fn.steps.length > 26 || fn.slots.length !== 1 || fn.slots[0].name !== "frame" ||
     fn.slots[0].words !== 6 || fn.steps[0].target !== "bl_enter" ||
     !startsWith(fn.steps[0].args[3], "&")
     return nil
   end
 
-  const steps = selectInstructions(fn).steps
   const last = fn.steps.length - 1
 
+  if guarded && last !== 2 && fn.steps[last - 1].target !== "bl_keep"
+    return nil
+  end
+
+  const steps = selectInstructions(fn).steps
+
   if steps.length < fn.steps.length || steps[last].op !== "return"
+    return nil
+  end
+
+  const result = steps[last].args[0]
+  const retained = last >= 2 && keepsResult?(steps[last - 1], result)
+
+  if guarded && !retained && !(last === 2 && checkedRead?(steps[1].op))
     return nil
   end
 
   for i of 1..last
     const step = steps[i]
 
-    if i !== last && !scalar(step.op)
+    if i !== last && !(retained && i === last - 1) && !scalar(step.op) && !readsBuffer?(step)
       return nil
     end
 
@@ -166,7 +212,7 @@ func leaf(fn: Routine, sites: int): Leaf?
   // copies beyond the original body and credit the removed call setup.
   const cost = last - 1 + failures.length * 2
 
-  if (cost - 4) * (sites - 1) > 48
+  if (cost - 4) * (sites - 1) + (guarded ? 8 * sites : 0) > 48
     return nil
   end
 
@@ -181,20 +227,25 @@ func leaf(fn: Routine, sites: int): Leaf?
   return Leaf(
     parameters: fn.parameters,
     name: fn.steps[0].args[3],
-    body: steps[1..<last],
+    body: steps[1..<(retained ? last - 1 : last)],
     failures,
-    result: steps[last].args[0]
+    result,
+    retained,
+    guarded
   )
 end
 
 export func leaves(unit: Unit): Leaf[by text]
   let found: Leaf[by text] = []
+  let guarded: int[by text] = []
 
-  const known = provenCalls(unit)
+  const known = provenCalls(unit, mut guarded)
 
   for fn of unit.routines
-    if known.has?(fn.name)
-      if const value = leaf(fn, known[fn.name])
+    const check = guarded.has?(fn.name)
+
+    if check || known.has?(fn.name)
+      if const value = leaf(fn, check ? guarded[fn.name] : known[fn.name], check)
         mut found.setAt(fn.name, value)
       end
     end
@@ -205,6 +256,19 @@ end
 
 func expand(mut steps: Instruction[], mut failures: Instruction[], call: Instruction, body: Leaf)
   const prefix = "__leaf" + text(steps.length) + "_"
+
+  // The caller frame exists even for a block. Recreate the original
+  // leaf frame on overflow so the runtime reports the same call site.
+  if body.guarded
+    checkDepth(mut steps, "frame", prefix)
+    mut failures.push(Instruction(op: "label", target: prefix + "Limit", args: []))
+
+    mut failures.push(Instruction(
+      op: "call", target: "bl_enter", args: ["leafFrame", "frame", call.args[1], body.name]
+    ))
+
+    mut failures.push(Instruction(op: "stop", args: []))
+  end
 
   let names: text[by text] = []
 
@@ -223,7 +287,7 @@ func expand(mut steps: Instruction[], mut failures: Instruction[], call: Instruc
       step.args[i] = names.getOr(arg, arg)
     end
 
-    if step.target !== ""
+    if step.op !== "call" && step.target !== ""
       step.target = prefix + step.target
     end
 
@@ -267,6 +331,22 @@ func expand(mut steps: Instruction[], mut failures: Instruction[], call: Instruc
   end
 end
 
+// The caller still owns the input across adjacent instructions. Reading
+// its length neither consumes nor exposes the returned element. A store,
+// a cleanup registration or any other intervening step keeps both calls.
+func readsLength?(steps: Instruction[], at: int)
+  if at + 2 >= steps.length
+    return false
+  end
+
+  const word = steps[at].result
+  const read = steps[at + 1]
+  const drop = steps[at + 2]
+
+  return read.op === "call" && read.target === "bl_len" && read.args[0] === word &&
+    drop.op === "call" && drop.target === "bl_drop" && drop.args[0] === word && drop.result.empty?
+end
+
 export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
   if candidates.empty? || fn.bounded
     return fn
@@ -275,8 +355,13 @@ export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
   let steps: Instruction[] = []
   let failures: Instruction[] = []
   let first = true
+  let omit = -1
 
   for i in fn.steps
+    if i === omit
+      continue
+    end
+
     const step = fn.steps[i]
 
     if step.op === "call" && candidates.has?(step.target)
@@ -285,7 +370,17 @@ export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
         first = false
       end
 
-      expand(mut steps, mut failures, step, candidates[step.target])
+      const body = candidates[step.target]
+
+      expand(mut steps, mut failures, step, body)
+
+      if body.retained
+        if readsLength?(fn.steps, i)
+          omit = i + 2
+        else
+          mut steps.push(Instruction(op: "call", target: "bl_keep", args: [step.result]))
+        end
+      end
     else if !first
       mut steps.push(step)
     end

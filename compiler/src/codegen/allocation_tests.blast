@@ -810,7 +810,12 @@ test "a read still checks its address before the arithmetic consumes its bound" 
   expect(steps[5].op).toEqual("sub")
   expect(steps[6].op).toEqual("checkedMul")
   expect(steps[1].line).toEqual(12)
-  expect(selectInstructions(fn, portable: true).steps[1].op).toEqual("checkedMul")
+
+  const portable = selectInstructions(fn, portable: true).steps
+
+  expect(portable[0].op).toEqual("byteSpan")
+  expect(portable[1]).toEqual(fn.steps[0])
+  expect(portable[2].op).toEqual("checkedMul")
 end
 
 test "a logical bound covers all possible bits and never follows a mutable slot" do
@@ -973,7 +978,7 @@ test "portable and native arithmetic agree on source sites and failure kinds" do
   end
 end
 
-test "a native read checks the entire width before loading either byte order" do
+test "both readers check the entire width at the caller before loading either byte order" do
   let fn = routine("read", ["input", "offset"])
 
   for name, i of ["rt_u16LE", "rt_u16BE", "rt_u32LE", "rt_u32BE", "rt_i64LE", "rt_i64BE"]
@@ -991,11 +996,20 @@ test "a native read checks the entire width before loading either byte order" do
     expect(steps[0].line).toEqual(21)
     expect(steps[0].target).toEqual(steps[1].target)
     expect(steps[2].args).toEqual(["frame", "&site", "1", "0"])
-    expect(selectInstructions(fn, portable: true).steps).toEqual(fn.steps)
+
+    const portable = selectInstructions(fn, portable: true).steps
+
+    expect(portable[0].op).toEqual("byteSpan")
+    expect(portable[0].args).toEqual(["input", "offset", expected])
+    expect(portable[0].line).toEqual(21)
+    expect(portable[0].target).toEqual(portable[2].target)
+    expect(portable[1]).toEqual(fn.steps[0])
+    expect(portable[3].args).toEqual(["frame", "&site", "1", "0"])
 
     fn.steps[0].args[1] = "site"
 
     expect(selectInstructions(fn).steps).toEqual(fn.steps)
+    expect(selectInstructions(fn, portable: true).steps).toEqual(fn.steps)
   end
 
   fn.steps = [Instruction(
