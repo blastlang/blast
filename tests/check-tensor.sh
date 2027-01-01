@@ -10,6 +10,7 @@ export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1 BLAST_DIAGNOSTICS=text
 
 ./blast test tests/compiler/tensor.blast
 ./blast test tests/compiler/tensor-arithmetic.blast
+./blast test tests/compiler/tensor-reductions.blast
 ./blast test --mutate --json examples/digits.blast > "$work/bars"
 for value in true false; do
   grep -Fq '"name":"validBars?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/bars"

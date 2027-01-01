@@ -19,6 +19,10 @@ The mean is 12. The line has intercept 9 and slope 2, so the prediction is 17. U
 
 The separate [two-point example](../examples/fit.blast) shows the underlying arithmetic and returns an optional model without uncertainty estimates. Use `fitLine` for calibration with repeated observations.
 
+## Average interleaved measurements
+
+For alternating sensor readings, `stridedMean([1f, 10f, 3f, 20f], start: 1, count: 2, stride: 2)` averages the second sensor's values, 10 and 20. It visits the original list directly. The start is zero-based. Count and stride must be positive, and every selected index must be in bounds. Use [tensor reductions](TENSORS.md#reduce-along-an-axis) to get every column average at once.
+
 ## Read measurements
 
 Run the [calibration example](../examples/calibration.blast) with a whitespace-separated file. Each row contains an input followed by its measured response. The reader streams the text and stores the observations for several passes.

@@ -25,6 +25,35 @@ When dimensions come from a file, call `add(left, right, maxElements: limit)`, `
 
 A `let` binding accepts `+=`, `-=` and `*=`. A successful operation can change the shape. If an element overflows, the destination keeps its previous value. See the [checked examples](../tests/compiler/tensor-arithmetic.blast).
 
+## Reduce along an axis
+
+Use `axis: 0` for the first axis. A negative axis counts from the end. The default, `-1`, visits each row of a matrix. Keep the reduced axis at length one to [broadcast](#apply-a-bias-across-a-batch) the result back over the input.
+
+```blast
+import "std:tensor" { argmax, mean, sum, tensor }
+
+const readings = tensor([2, 3], [1f, 2f, 3f, 9f, 5f, 7f])
+const averages = mean(readings, keepAxis: true)
+const centered = readings - averages
+
+printJSON(sum(readings, axis: 0).values())
+printJSON(averages.shape())
+printJSON(centered.values())
+printJSON(argmax(readings).values())
+```
+
+The column totals are `[10,7,10]`. Each row has its own average, so the averages have shape `[2,1]`. Subtracting them gives `[-1,0,1,2,-2,0]`. The largest reading occurs at position two in the first row and zero in the second, giving `[2,0]`.
+
+| Operation | Slice result |
+|---|---|
+| `sum` | Checked addition in index order for integers, decimals or floats |
+| `mean` | Scaled and compensated [floating-point average](STATISTICS.md) |
+| `minimum`, `maximum` | Smallest or largest ordered value |
+| `argmin`, `argmax` | Zero-based position of the first minimum or maximum in the slice |
+| `readings.reduce(1) { \|a, b\| a - b }` | Start with the first value, then subtract each remaining value in order |
+
+All return a tensor. Reducing a vector gives a scalar unless you set `keepAxis: true`. A scalar has no axis to reduce. Invalid axes throw before any callback runs. A slice with just one element needs no callback. See the [checked examples](../tests/compiler/tensor-reductions.blast).
+
 ## Multiply vectors and matrices
 
 ```blast

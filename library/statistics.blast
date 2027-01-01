@@ -1,6 +1,14 @@
-import "std:math" { abs, hypot, sqrt }
+import "std:math" { abs, hypot, quotient, sqrt }
 
 // Keep the small part lost to rounding when combining unequal terms.
+func rounding(main: float, n: float, next: float): float
+  if abs(main) >= abs(n)
+    return (main - next) + n
+  end
+
+  return (n - next) + main
+end
+
 type Sum
   main: float = 0f
   correction: float = 0f
@@ -8,12 +16,7 @@ type Sum
   mut func add(n: float)
     const next = this.main + n
 
-    if abs(this.main) >= abs(n)
-      this.correction += (this.main - next) + n
-    else
-      this.correction += (n - next) + this.main
-    end
-
+    this.correction += rounding(this.main, n, next)
     this.main = next
   end
 
@@ -42,27 +45,48 @@ type Axis
   end
 end
 
-func axis(low: float, high: float): Axis
-  if low === high
-    return Axis(origin: low, scale: 1f)
-  else if low >= 0f
-    return Axis(origin: low, scale: high - low)
-  else if high <= 0f
-    return Axis(origin: high, scale: high - low)
+func baseline(low: float, high: float): float
+  if low >= 0f
+    return low
   end
 
-  return Axis(origin: 0f, scale: high > -low ? high : -low)
+  return high <= 0f ? high : 0f
 end
 
-func normalized(values: float[]): Axis
-  if values.empty?
+func span(low: float, high: float): float
+  if low === high
+    return 1f
+  else if low >= 0f || high <= 0f
+    return high - low
+  end
+
+  return high > -low ? high : -low
+end
+
+func axis(low: float, high: float): Axis
+  return Axis(origin: baseline(low, high), scale: span(low, high))
+end
+
+// A matrix can contain millions of short rows. Keep each row's
+// running sum and coordinate system in scalar locals.
+func center(
+  values: float[],
+  start: int,
+  count: int,
+  stride: int,
+  mut origin: float,
+  mut scale: float
+): float
+  if count < 1
     throw "Expected at least one observation."
   end
 
-  let low = values[0]
+  let low = values[start]
   let high = low
 
-  for value of values
+  for i of 1..<count
+    const value = values[start + i * stride]
+
     if value < low
       low = value
     else if value > high
@@ -70,20 +94,45 @@ func normalized(values: float[]): Axis
     end
   end
 
-  let result = axis(low, high)
-  let total = Sum()
+  origin = baseline(low, high)
+  scale = span(low, high)
 
-  for value of values
-    mut total.add(result.relative(value))
+  let main = 0f
+  let correction = 0f
+
+  for i of 0..<count
+    const value = (values[start + i * stride] - origin) / scale
+    const next = main + value
+
+    correction += rounding(main, value, next)
+    main = next
   end
 
-  result.center = total.value() / float(values.length)
+  return (main + correction) / float(count)
+end
 
-  return result
+func average(values: float[], start: int, count: int, stride: int): float
+  let origin = 0f
+  let scale = 1f
+
+  const middle = center(values, start, count, stride, mut origin, mut scale)
+
+  return origin + scale * middle
 end
 
 export func mean(values: float[]): float
-  return normalized(values).average()
+  return average(values, 0, values.length, 1)
+end
+
+// Validate the final index without multiplying an unchecked count by
+// a stride. A single sample can have any positive stride.
+export func stridedMean(values: float[], start: int, count: int, stride: int): float
+  if start < 0 || start >= values.length || count < 1 || stride < 1 ||
+    count - 1 > quotient(values.length - 1 - start, stride)
+    throw "Expected a nonempty slice within the observations and a positive stride."
+  end
+
+  return average(values, start, count, stride)
 end
 
 export func sampleDeviation(values: float[]): float
@@ -91,7 +140,11 @@ export func sampleDeviation(values: float[]): float
     throw "Sample deviation needs at least two observations."
   end
 
-  const x = normalized(values)
+  let origin = 0f
+  let scale = 1f
+
+  const middle = center(values, 0, values.length, 1, mut origin, mut scale)
+  const x = Axis(origin, scale, center: middle)
 
   let total = Sum()
 

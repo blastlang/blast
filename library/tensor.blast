@@ -1,5 +1,6 @@
 import "std:internal" { zeroFloats }
 import "std:math" { max, quotient }
+import "std:statistics" { stridedMean }
 
 // Dimensions and coordinates are ordered from the outermost axis to
 // the contiguous axis. A scalar has one value and no axes.
@@ -29,6 +30,24 @@ export type Tensor<T>
 
   func map<U>(transform: (T) => U): Tensor<U>
     return tensor(this.axes, this.data.map(transform))
+  end
+
+  func reduce(axis: int, keepAxis: bool = false, combine: (T, T) => T): Tensor<T>
+    const plan = reduction(this.axes, this.size(), axis, keepAxis)
+
+    const result = (0..<plan.groups).map do |group|
+      const start = plan.first(group)
+
+      let value = this.data[start]
+
+      for i of 1..<plan.width
+        value = combine(value, this.data[start + i * plan.stride])
+      end
+
+      return value
+    end
+
+    return tensor(plan.shape, result)
   end
 
   // The final two axes are the matrix. Leading axes identify batches.
@@ -100,6 +119,111 @@ export func tensor<T>(shape: int[], values: T[]): Tensor<T>
   end
 
   return {axes: shape, data: values}
+end
+
+// Each output represents one slice through the reduced axis. Walk
+// the original storage directly, including a non-contiguous column.
+type Reduction
+  shape: int[]
+  groups: int
+  width: int
+  stride: int
+
+  func first(group: int): int
+    return quotient(group, this.stride) * this.width * this.stride + group % this.stride
+  end
+end
+
+func reduction(shape: int[], size: int, axis: int, keepAxis: bool): Reduction
+  const rank = shape.length
+
+  if axis >= rank || axis < -rank
+    throw `Cannot reduce axis ${axis} of a rank ${rank} tensor.`
+  end
+
+  const dimension = axis < 0 ? rank + axis : axis
+  const width = shape[dimension]
+
+  let stride = 1
+
+  for i of (dimension + 1)..<rank
+    stride *= shape[i]
+  end
+
+  let axes: int[] = []
+
+  for i in shape
+    if i !== dimension
+      mut axes.push(shape[i])
+    else if keepAxis
+      mut axes.push(1)
+    end
+  end
+
+  return Reduction(shape: axes, groups: quotient(size, width), width, stride)
+end
+
+export func sum<T: Number>(input: Tensor<T>, axis: int = -1, keepAxis: bool = false): Tensor<T>
+  return input.reduce(axis, keepAxis) { |a, b| a + b }
+end
+
+export func minimum<T: Ordered>(input: Tensor<T>, axis: int = -1, keepAxis: bool = false): Tensor<T>
+  return input.reduce(axis, keepAxis) { |a, b| a < b ? a : b }
+end
+
+export func maximum<T: Ordered>(input: Tensor<T>, axis: int = -1, keepAxis: bool = false): Tensor<T>
+  return input.reduce(axis, keepAxis) { |a, b| a > b ? a : b }
+end
+
+export func mean(input: Tensor<float>, axis: int = -1, keepAxis: bool = false): Tensor<float>
+  const plan = reduction(input.shape(), input.size(), axis, keepAxis)
+  const values = input.values()
+
+  const result = (0..<plan.groups).map do |group|
+    return stridedMean(values, plan.first(group), plan.width, plan.stride)
+  end
+
+  return tensor(plan.shape, result)
+end
+
+func extreme<T: Ordered>(input: Tensor<T>, axis: int, keepAxis: bool, high: bool): Tensor<int>
+  const plan = reduction(input.shape(), input.size(), axis, keepAxis)
+  const values = input.values()
+
+  const result = (0..<plan.groups).map do |group|
+    const start = plan.first(group)
+
+    let best = 0
+
+    for i of 1..<plan.width
+      const current = values[start + best * plan.stride]
+      const next = values[start + i * plan.stride]
+
+      if high ? next > current : next < current
+        best = i
+      end
+    end
+
+    return best
+  end
+
+  return tensor(plan.shape, result)
+end
+
+export func argmax<T: Ordered>(
+  input: Tensor<T>,
+  axis: int = -1,
+  keepAxis: bool = false
+): Tensor<int>
+  return extreme(input, axis, keepAxis, true)
+end
+
+export func argmin<T: Ordered>(
+  input: Tensor<T>,
+  axis: int = -1,
+  keepAxis: bool = false
+): Tensor<int>
+  return extreme(input, axis, keepAxis, false)
 end
 
 export func dot<T: Number>(left: T[], right: T[]): T
