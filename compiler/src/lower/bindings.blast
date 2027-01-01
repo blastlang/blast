@@ -11,12 +11,36 @@ import "../ir/builder" {
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 
-export func groupNames(mut s: State): Token[]
+export type ListPattern
+  names: Token[]
+  rest: int = -1
+end
+
+export func listPattern(mut s: State): ListPattern
   need(mut s.src.cursor, "[")
 
   let names: Token[] = []
+  let rest = -1
 
   while peek(s.src.cursor) !== "]"
+    const at = token(s.src.cursor)
+
+    if at.raw === "..."
+      if rest >= 0
+        complain(at, "BLAST_MATCH Bind the remaining list items only once.")
+      end
+
+      rest = names.length
+
+      advance(mut s.src.cursor)
+
+      if token(s.src.cursor).kind !== "name"
+        complain(at, "BLAST_MATCH Give ... a name or use ..._ to ignore the remaining items.")
+      end
+    else if at.raw === ".."
+      complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
+    end
+
     identifier(s.src.cursor)
     mut names.push(token(s.src.cursor))
     advance(mut s.src.cursor)
@@ -30,7 +54,7 @@ export func groupNames(mut s: State): Token[]
 
   advance(mut s.src.cursor)
 
-  return names
+  return ListPattern(names, rest)
 end
 
 func listItem(at: Token, input: Value): text
@@ -44,9 +68,29 @@ func listItem(at: Token, input: Value): text
   return item
 end
 
-// Both paths prove the exact size before fetching any position. Each
-// local keeps its own value before the source can be replaced.
-func bindItems(mut s: State, names: Token[], input: Value, item: text, editable: bool)
+// Count only fixed positions. Keep the length as well as the predicate
+// so every offset on the success path uses the same checked size.
+func listSize(mut s: State, pattern: ListPattern, input: Value): text
+  invoke(mut s, "bl_len", [input.code])
+
+  const length = s.reg
+
+  if pattern.rest < 0
+    op(mut s, "eq", [length, text(pattern.names.length)])
+  else
+    op(mut s, "sge", [length, text(pattern.names.length - 1)])
+  end
+
+  return length
+end
+
+// Each local keeps its own value before the source can be replaced.
+// A slice owns its result. Ignoring the middle needs no buffer at all.
+func bindItems(
+  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, editable: bool
+)
+  const names = pattern.names
+
   for i in names
     const name = names[i]
 
@@ -57,17 +101,34 @@ func bindItems(mut s: State, names: Token[], input: Value, item: text, editable:
     slot(mut s)
 
     const address = s.reg
+    const rest = i === pattern.rest
+    const kind = rest ? payload(input.kind) : item
 
-    bind(mut s, name, name.raw, item, editable, true, address, binding: true)
-    invoke(mut s, "bl_get", [input.code, text(i)])
-    keep(mut s, value(item, s.reg))
+    bind(mut s, name, name.raw, kind, editable, true, address, binding: true)
+
+    if rest
+      op(mut s, "sub", [length, text(names.length - i - 1)])
+      invoke(mut s, "bl_slice", [input.code, text(i), s.reg])
+    else
+      let position = text(i)
+
+      if pattern.rest >= 0 && i > pattern.rest
+        op(mut s, "sub", [length, text(names.length - i)])
+
+        position = s.reg
+      end
+
+      invoke(mut s, "bl_get", [input.code, position])
+      keep(mut s, value(item, s.reg))
+    end
+
     store(mut s, address, s.reg)
   end
 
   drop(mut s, input)
 end
 
-export func bindList(mut s: State, at: Token, names: Token[], editable: bool)
+export func bindList(mut s: State, at: Token, pattern: ListPattern, editable: bool)
   const input = s.result
   const item = listItem(at, input)
 
@@ -75,21 +136,22 @@ export func bindList(mut s: State, at: Token, names: Token[], editable: bool)
     complain(at, "BLAST_OPTIONAL Use if const or if let to bind items from an optional list.")
   end
 
-  if names.all? { |name| name.raw === "_" }
+  if pattern.names.all? { |name| name.raw === "_" }
     complain(at, "BLAST_MATCH Name at least one list item or check the size with if const.")
   end
 
   site(mut s, at)
-  invoke(mut s, "bl_len", [input.code])
-  op(mut s, "eq", [s.reg, text(names.length)])
+
+  const length = listSize(mut s, pattern, input)
+
   requireNonzero(mut s, s.reg, "63")
-  bindItems(mut s, names, input, item, editable)
+  bindItems(mut s, pattern, input, item, length, editable)
 end
 
 // An empty list matches [], while a missing list takes the other branch
 // for every pattern. A size mismatch says nothing about presence.
 export func selectList(
-  mut s: State, at: Token, names: Token[], editable: bool, yes: text, no: text
+  mut s: State, at: Token, pattern: ListPattern, editable: bool, yes: text, no: text
 ): Presence?
   const input = s.result
   const item = listItem(at, input)
@@ -102,8 +164,7 @@ export func selectList(
     mark(mut s, "listSize" + tag)
   end
 
-  invoke(mut s, "bl_len", [input.code])
-  op(mut s, "eq", [s.reg, text(names.length)])
+  const length = listSize(mut s, pattern, input)
 
   if input.owned
     const skip = "skipList" + tag
@@ -117,7 +178,7 @@ export func selectList(
   end
 
   mark(mut s, yes)
-  bindItems(mut s, names, input, item, editable)
+  bindItems(mut s, pattern, input, item, length, editable)
 
   return proofOf(input.origin)
 end

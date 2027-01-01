@@ -163,7 +163,7 @@ cc "$work/optional-constants.o" $blast_link -o "$work/assembled-optionals"
 
 example=tests/compiler/list-bindings.blast
 ./blast "$example" > "$work/list-bindings"
-printf '%s\n' other empty '2 count=0' BLAST_LENGTHitem0item1 20992 \
+printf '%s\n' other empty '2 count=0' BLAST_LENGTHitem0item1 20992 16 '[a+added]' \
   'BLAST_LENGTH list-bindings.blast 9' | cmp - "$work/list-bindings"
 ./blast build --emit asm "$example" -o "$work/list-bindings.s" > /dev/null
 cc -x assembler -c "$work/list-bindings.s" -o "$work/list-bindings.o"

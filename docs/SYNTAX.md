@@ -1688,7 +1688,20 @@ This prints `8`, `{"key":"name","value":"Nova"}` and two lines of `skip`. Each `
 
 A guarded binding accepts an optional list. The missing list skips the branch, even for `if const [] = row`. An empty list matches `[]`. The item types stay intact, so an item of `text?[]` can still be `nil`. Each [loop test](../tests/compiler/list-bindings.blast) in `while let [x, y] = mut pending.dequeue()` takes one row and checks it once. The loop ends after taking a row of the wrong size or when the queue is empty.
 
-Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks the number of results and their individual types from the calls.
+Use `...` once to capture a variable number of items. The other positions must still exist. The remaining items form a list of the original item type, in order.
+
+```blast
+const path = "app/lib/io/read".split("/")
+const [root, ...dirs, file] = path
+
+print(root)
+print(dirs.join("."))
+print(file)
+```
+
+This prints `app`, `lib.io` and `read`. Two items would give an empty `dirs`. Use `[first, ...tail]` or `[...start, last]` for an open end. Use `if const [first, ..._, last] = path` to read the ends without creating a list for the middle.
+
+Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks the number of results and their individual types from the calls. A pattern with `...` collects the results as a list, so the tasks must return the same type.
 
 ### Sliding windows
 

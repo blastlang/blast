@@ -209,11 +209,130 @@ test "temporary lists release every element on both exits" do
   expect(managedBytes() - bytes).toEqual(0)
 end
 
+func inside<T>(items: T[]): T[]
+  const [_, ...middle, _] = items
+
+  return middle
+end
+
+test "a rest binding may be first, middle, last or the entire list" do
+  const values = [1, 2, 3, 4, 5]
+  const [a, b, ...tail] = values
+  const [...start, y, z] = values
+  const [first, ...two, fourth, last] = values
+  const empty: int[] = []
+  const [...all] = empty
+
+  expect(a + b).toEqual(3)
+  expect(tail).toEqual([3, 4, 5])
+  expect(start).toEqual([1, 2, 3])
+  expect(y + z).toEqual(9)
+  expect(first + fourth + last).toEqual(10)
+  expect(two).toEqual([2, 3])
+  expect(inside(values)).toEqual([2, 3, 4])
+  expect(inside([1, 2])).toEqual([])
+  expect(all).toEqual([])
+end
+
+func mark(items: int?[]?): int
+  if const [a, ...rest, b] = items
+    return (a ?? 1) + rest.length * 10 + (b ?? 2)
+  end
+
+  return -1
+end
+
+test "guards check fixed positions before binding a possibly empty middle" do
+  expect(mark(nil)).toEqual(-1)
+  expect(mark([])).toEqual(-1)
+  expect(mark([4])).toEqual(-1)
+  expect(mark([nil, nil])).toEqual(3)
+  expect(mark([0, nil, nil, 0])).toEqual(20)
+
+  let problem = ""
+
+  try
+    const [first, ..._, last] = [7]
+  catch error
+    problem = error.code
+  end
+
+  expect(problem).toEqual("BLAST_LENGTH")
+end
+
+func capture(words: text[][]?): () => text
+  if let [prefix, ...lines, suffix] = words
+    mut lines.push(["added"])
+
+    return { prefix.join("") + lines.map { |row| row.join("") }.join("+") + suffix.join("") }
+  end
+
+  return { "missing" }
+end
+
+test "the remaining items own their children across edits and capture" do
+  const count = liveObjects()
+  const used = managedBytes()
+
+  24.times do
+    let input = [["("], ["body"], [")"]]
+    let [...same] = input
+
+    mut same[1].push("amended")
+
+    const show = capture(input)
+
+    input = []
+
+    expect(show()).toEqual("(body+added)")
+    expect(capture([["<"], [">"]])()).toEqual("<added>")
+    expect(same[1]).toEqual(["body", "amended"])
+    expect(inside(same)).toEqual([["body", "amended"]])
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - used).toEqual(0)
+end
+
+func edges(values: int[]): int
+  let total = 0
+
+  512.times do
+    if const [first, ..._, last] = values
+      total += first + last
+    end
+  end
+
+  return total
+end
+
+test "skipping the middle allocates and copies nothing" do
+  const items = (0..<1024).map { |i| i }
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const value = edges(items)
+  const allocated = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  expect(value).toEqual(523_776)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+test "a rest binding collects homogeneous async results" do
+  const [first, ...rest] = await parallel(pair(2), pair(4), pair(6))
+
+  expect(first).toEqual([2, 3])
+  expect(rest).toEqual([[4, 5], [6, 7]])
+end
+
 print(decode(nil))
 print(decode([]))
 print(decode(["count", "0"]))
 print(exercise())
 print(sum([3, 4]))
+print(mark([2, nil, 4]))
+print(capture([["["], ["a"], ["]"]])())
 
 try
   const [x, y] = [1]

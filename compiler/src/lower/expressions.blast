@@ -180,7 +180,7 @@ import "../syntax/cursor" {
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
-import "./bindings" { bindGroup, bindList, bindLocal, groupNames, localType, selectList }
+import "./bindings" { bindGroup, bindList, bindLocal, listPattern, localType, selectList }
 import "./blocks" {
   bindClosure,
   bindItems,
@@ -6428,7 +6428,7 @@ export func binding(mut s: State, direct: bool = true)
   const at = token(s.src.cursor)
 
   if at.raw === "["
-    const names = groupNames(mut s)
+    const pattern = listPattern(mut s)
 
     need(mut s.src.cursor, "=")
 
@@ -6436,7 +6436,7 @@ export func binding(mut s: State, direct: bool = true)
       missingAwait(s, token(s.src.cursor))
     end
 
-    if peek(s.src.cursor) === "await" &&
+    if pattern.rest < 0 && peek(s.src.cursor) === "await" &&
       s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "parallel"
       advance(mut s.src.cursor)
 
@@ -6444,11 +6444,11 @@ export func binding(mut s: State, direct: bool = true)
 
       awaitedGroup(mut s, true, mut results)
       need(mut s.src.cursor, ";")
-      bindGroup(mut s, at, names, results, editable)
+      bindGroup(mut s, at, pattern.names, results, editable)
     else
       parseExpression(mut s, 1, "", direct: direct)
       need(mut s.src.cursor, ";")
-      bindList(mut s, at, names, editable)
+      bindList(mut s, at, pattern, editable)
     end
   else if at.raw === "{"
     const fields = recordFields(mut s)
@@ -6518,12 +6518,12 @@ export func guard(mut s: State, yes: text, no: text, direct: bool = true): Prese
       return selectCase(mut s, name, fields, t.raw, yes, no)
     else if peek(s.src.cursor) === "["
       const at = token(s.src.cursor)
-      const names = groupNames(mut s)
+      const pattern = listPattern(mut s)
 
       bindingValue(mut s, direct)
       headerEnd(mut s, false)
 
-      return selectList(mut s, at, names, t.raw === "let", yes, no)
+      return selectList(mut s, at, pattern, t.raw === "let", yes, no)
     else if peek(s.src.cursor) === "{"
       const fields = recordFields(mut s)
 

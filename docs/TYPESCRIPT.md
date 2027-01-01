@@ -52,6 +52,7 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `const twice = (n: number) => n * 2` | `const twice = { \|n: int\| n * 2 }` |
 | `values.map(twice)` | `values.map(twice)` |
 | `if (row.length === 2) { const [x, y] = row }` | [`if const [x, y] = row`](SYNTAX.md#bind-list-items) |
+| `const [first, ...rest] = items` | [`const [first, ...rest] = items`](SYNTAX.md#bind-list-items) requires at least one item |
 | `[...first, ...second]` | `first + second` |
 | `items.push(...more)` | `items += more` |
 | `{ ...task, done: true }` | `task.with(done: true)` |
