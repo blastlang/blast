@@ -77,11 +77,12 @@ end
 
 type Selected<T, S: Source<T>>
   source: S
-  keep: (T) => bool
+  testItem: (T) => bool
+  inverted: bool = false
 
   mut func next(): Step<T>?
     while const item = mut this.source.next()
-      if this.keep(item.value)
+      if this.testItem(item.value) !== this.inverted
         return item
       end
     end
@@ -298,6 +299,7 @@ end
 
 enum Selection
   matching
+  excluding
   prefix
   remainder
 end
@@ -329,7 +331,7 @@ type SelectedAt<T, S: Source<T>>
 
           return item
         end
-      else if matches
+      else if matches !== (this.mode === .excluding)
         return item
       else if this.mode === .prefix
         this.finished = true
@@ -381,7 +383,11 @@ export type Sequence<T, S: Source<T>>
   end
 
   func select(keep: (T) => bool): Sequence<T, Selected<T, S>>
-    return Sequence(source: Selected(source: this.source, keep))
+    return Sequence(source: Selected(source: this.source, testItem: keep))
+  end
+
+  func reject(skip: (T) => bool): Sequence<T, Selected<T, S>>
+    return Sequence(source: Selected(source: this.source, testItem: skip, inverted: true))
   end
 
   func filterMap<U>(change: (T) => U?): Sequence<U, Collected<T, U, S>>
@@ -426,6 +432,10 @@ export type Sequence<T, S: Source<T>>
 
   private func selectAt(keep: (T, int) => bool): Sequence<T, SelectedAt<T, S>>
     return Sequence(source: SelectedAt(source: this.source, testItem: keep, mode: .matching))
+  end
+
+  private func rejectAt(skip: (T, int) => bool): Sequence<T, SelectedAt<T, S>>
+    return Sequence(source: SelectedAt(source: this.source, testItem: skip, mode: .excluding))
   end
 
   private func filterMapAt<U>(change: (T, int) => U?): Sequence<U, Collected<U?, U, MappedAt<T, U?, S>>>

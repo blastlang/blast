@@ -4,6 +4,7 @@ import "../check/numbers" { exact }
 import "../check/optional" { maybe, optional, payload }
 import "../check/constraints" { numberParameter, opaque, validKey }
 import "../check/parameters" { ordered, requireKey, requireOrdered }
+import "../check/queries" { selectionQuery? }
 import "../check/symbols" { managed }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
@@ -196,7 +197,7 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
     q.item = s.reg
   end
 
-  if keys !== "" && (position || q.name === "select" || q.name === "partition" ||
+  if keys !== "" && (position || selectionQuery?(q.name) || q.name === "partition" ||
     q.name === "compact" || q.seen !== "")
     invoke(mut s, "bl_get", [base.code, "0"])
     invoke(mut s, "bl_slot", [s.reg, q.current])
@@ -528,7 +529,7 @@ func matched(mut s: State, q: Query)
     stopQuery(mut s, q)
 
     return
-  else if q.name === "select"
+  else if selectionQuery?(q.name)
     op(mut s, "load", [q.item])
     appendSelected(mut s, q, s.reg)
   else
@@ -897,14 +898,14 @@ export func closeQuery(mut s: State, q: Query)
       kind = "int"
     else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
       kind = maybe(matchType(q))
-    else if q.name === "select"
+    else if selectionQuery?(q.name)
       kind = selectedKind(q)
     end
 
     const yes = "matched" + q.tag
     const no = "advance" + q.tag
 
-    if q.name === "all?"
+    if q.name === "all?" || q.name === "reject"
       branchTo(mut s, item.code, no, yes)
     else
       branchTo(mut s, item.code, yes, no)

@@ -146,7 +146,7 @@ grep -Fq BLAST_FIELD "$work/error"
 if grep -Fq '"fix":' "$work/error"; then exit 1; fi
 
 ./blast test --mutate --json compiler/src/check/query_tests.blast > "$work/query-mutations"
-for name in queryName checkQuery 'cursorQuery?'; do
+for name in queryName checkQuery 'cursorQuery?' 'selectionQuery?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/query-mutations"
   done
@@ -187,6 +187,8 @@ check_query_edit 'printJSON([1].unique())' unique
 check_query_edit 'printJSON([1].unique { |n| n % 2 })' uniqueBy
 check_query_edit 'printJSON([1].partition(a => a > 0))' 'partition { |a| a > 0 }'
 check_query_edit 'printJSON([1].partiton { |a| a < 0 })' partition
+check_query_edit 'printJSON([1].reject(a => a > 0))' 'reject { |a| a > 0 }'
+check_query_edit 'printJSON([1].rejct { |a| a < 0 })' reject
 check_query_edit 'printJSON([1].tally())' tally
 check_query_edit 'printJSON([1].tally { |n| n % 2 })' tallyBy
 check_query_edit 'printJSON([1].tally { |n| n > 2 })' ''

@@ -150,7 +150,7 @@ For north with value 4 followed by west with value 7, the first result is the no
 - `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
 - [`take(n)`](#taking-and-dropping-items) reads up to `n` items. `drop(n)` skips that many and collects the rest. Both return lists.
 - `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
-- `select`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `indexBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
+- `select`, `reject`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `indexBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
 
 An explicit method or field on the receiver takes precedence. See the [cursor query tests](../tests/compiler/cursor-queries.blast) for typed callbacks, ownership and empty inputs.
 
@@ -179,14 +179,14 @@ const page = prices.lazy
 printJSON(page)
 ```
 
-- `map`, `select`, `filterMap`, `flatMap` and `compact` process items on demand. `flatMap` finishes the current list before it asks for another.
+- `map`, `select`, `reject`, `filterMap`, `flatMap` and `compact` process items on demand. `flatMap` finishes the current list before it asks for another.
 - [`scan`](#running-values) passes the last result to the next step. The lazy sequence keeps only the current result between steps.
 - [`windows(size, step: 1)`](#sliding-windows) yields complete groups and keeps the overlap for the next one.
 - `unique` and `uniqueBy` remember one key per distinct value seen. Their memory use grows with the number of keys.
 - `drop(n)` skips a prefix. `limit(n)` bounds the sequence without reading it. A negative count raises `BLAST_RANGE` immediately. `dropWhile` starts at the first item that fails its test. `takeWhile` reads and discards the first failing item, then stops.
 - `take(n)` returns up to `n` items as a list. `toList()` reads to the end. Loops, batches, searches and reductions work directly on a sequence. For an unbounded source, put a limit **before** a filter if you need to bound the number of input reads.
 
-The second block input is the zero-based position **at that stage**. A skipped value counts toward the position in `select`. Only a selected value reaches `map`.
+The second block input is the zero-based position **at that stage**. A skipped value counts toward the position in `select` and `reject`. Only a value that passes through reaches `map`.
 
 ```blast
 const labels = ["red", "blue", "gold", "green"].lazy
@@ -1569,6 +1569,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
 | `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
+| `items.reject { \|x\| test(x) }` | Drop matching values. A table keeps its remaining keys. |
 | `items.partition { \|x\| test(x) }` | [Split items in one pass](#split-items-in-one-pass) into `matched` and `rest`. |
 | `items.unique`, `items.uniqueBy { \|x\| x.id }` | Keep the [first item for each key](#keeping-distinct-items) in input order. |
 | `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
@@ -1663,7 +1664,17 @@ This prints `[{"left":1,"right":"blue"},{"left":2,"right":"gold"}]`. Putting `.l
 
 ### Split items in one pass
 
-Use `partition` when you want to keep both groups. The predicate runs once per item in order.
+Use `select` to keep matches and [`reject`](../tests/compiler/reject.blast) to drop them. Each returns a new collection in input order. Both work on lazy sequences too.
+
+```blast
+const blocked = ["jules", "sam"]
+const players = ["sam", "lee", "jules", "alex"]
+const active = players.reject { |name| blocked.contains?(name) }
+
+printJSON(active)
+```
+
+This prints `["lee","alex"]`. To keep both groups, use `partition`. The predicate runs once per item in order.
 
 ```blast
 const orders = ["tea": 3, "cake": 0, "milk": 2, "coffee": 0]
