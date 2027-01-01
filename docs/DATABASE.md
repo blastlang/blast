@@ -49,7 +49,46 @@ printJSON(saved)
 
 The first run prints `{"schema":1,"revision":1,"data":{"cash":4,"reserve":1}}`. Another run transfers one more unit. If the transformation throws, both balances remain unchanged. The initial value is used only to create a missing file at revision zero. `openDatabase<Ledger>(path, 1)` requires an existing file and checks the schema and data.
 
-`transaction` calls the transformation once. Cooperating writers compare the exact bytes read with the file at publication. A conflicting write fails the transaction. Use `snapshot()` followed by `commit(snapshot, replacement)` when you want to handle a stale edit explicitly. It returns `false` for a conflict. Reload before recomputing a replacement. Keep external effects out of the transformation. A failed publication cannot recall a sent message or a separate file write.
+By default `transaction` calls the transformation once. Cooperating writers compare the exact bytes they read with the file at publication. A conflict raises `database.conflict`. Use `snapshot()` followed by `commit(snapshot, replacement)` when you want to handle a stale edit explicitly. It returns `false` for a conflict. Reload before recomputing a replacement.
+
+### Retry conflicting writes
+
+When a change can safely run again with newer data, give `transaction` a retry limit. This example counts visits, even if another writer increments the counter between the read and the write.
+
+```blast
+import "std:database" { database }
+
+const visits = database(args[0], 0)
+const saved = visits.transaction(retries: 2) { |count| count + 1 }
+
+print(saved.data)
+```
+
+Two retries allow up to three attempts. Each retry reads the current snapshot and runs the transformation again. If the third write also conflicts, the call raises `database.conflict`. Negative limits raise `database.invalid-retries` before calling the transformation. With a named function, write `ledger.transaction(saveOne, retries: 2)`.
+
+Keep external effects out of the transformation. A failed publication cannot recall a sent message or a separate file write. Errors from reading, decoding, running your callback or writing the file propagate immediately, even if your callback throws an error named `database.conflict`. A directory sync failure can happen after publication. See [recovery](#recover-after-interruption) before retrying a request.
+
+### Migrate a conflict handler
+
+Before retry limits, a rejected transaction raised `BLAST_FAILURE` with the message `Transaction conflict. Reload the latest snapshot.`. In this version the message is unchanged and the code is `database.conflict`, even with zero retries. Change handlers that matched the old message to `catch error when error.code === "database.conflict"`. For a project that needs to compile with either version, handle both forms during the transition.
+
+```blast
+import "std:database" { database }
+
+func conflict?(error: Error)
+  return error.code === "database.conflict" ||
+    (error.code === "BLAST_FAILURE" &&
+      error.message === "Transaction conflict. Reload the latest snapshot.")
+end
+
+const visits = database(args[0], 0)
+
+try
+  print(visits.transaction { |n| n + 1 }.data)
+catch error when conflict?(error)
+  print("Another visitor wrote first.")
+end
+```
 
 ## Change the schema
 

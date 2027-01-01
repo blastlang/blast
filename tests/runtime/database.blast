@@ -40,6 +40,22 @@ func race(path: text, row: Ledger): Ledger
   return row.with(cash: 0)
 end
 
+// Simulate a fresh winner before each comparison through the chosen revision.
+func compete(path: text, row: Ledger, conflicts: int): Ledger
+  if row.reserve < conflicts
+    return race(path, row)
+  end
+
+  return row.with(cash: row.cash - 10, reserve: row.reserve + 10)
+end
+
+func refusedTransfer(path: text, row: Ledger): Ledger
+  const other = openDatabase<Ledger>(path, 1)
+  const committed = other.transaction(transfer)
+
+  throw Error(`Refused at revision ${committed.revision}.`, code: "database.conflict")
+end
+
 const mode = args[0]
 const path = args[1]
 
@@ -81,6 +97,23 @@ else
     print(accounts.commit(start, Ledger(cash: 12, reserve: 488)))
   else if mode === "conflict"
     printJSON(accounts.transaction { |row| race(path, row) })
+  else if mode === "compete"
+    const retries = int(args[2])
+    const conflicts = int(args[3])
+
+    const saved = accounts.transaction(retries: retries) do |row|
+      return compete(path, row, conflicts)
+    end
+
+    printJSON(saved)
+  else if mode === "refuse"
+    printJSON(accounts.transaction(retries: 3) { |row| refusedTransfer(path, row) })
+  else if mode === "automatic"
+    printJSON(accounts.transaction(transfer, retries: 3))
+  else if mode === "repeat"
+    for i of 0..<int(args[2])
+      accounts.transaction(transfer, retries: 80)
+    end
   else if mode === "many"
     for i of 0..<int(args[2])
       let applied = false

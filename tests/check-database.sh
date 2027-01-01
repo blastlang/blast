@@ -112,7 +112,8 @@ check "$initial" inspect ledger
 reject 'Stopped after debit to 499.' interrupt ledger
 reject 'Cannot upgrade balance 500.' retry ledger
 printf '%s\n' "$initial" | cmp - ledger
-reject 'Transaction conflict' conflict ledger
+reject 'database.conflict' conflict ledger
+grep -Fq 'Transaction conflict. Reload the latest snapshot.' error
 check "$once" read ledger
 check "$upgraded" migrate ledger
 check "$upgraded" later ledger
@@ -125,6 +126,23 @@ check "$initial" create conflict
 check 'true
 false' stale conflict
 check "$once" read conflict
+
+check "$initial" create replay
+reject 'database.invalid-retries' compete replay -1 1
+check "$initial" read replay
+reject 'database.conflict' compete replay 1 2
+check '{"schema":1,"revision":2,"data":{"cash":498,"reserve":2}}' read replay
+check "$initial" create recovered
+check '{"schema":1,"revision":3,"data":{"cash":488,"reserve":12}}' compete recovered 2 2
+check '{"schema":1,"revision":3,"data":{"cash":488,"reserve":12}}' read recovered
+check "$initial" create ceiling
+check '{"schema":1,"revision":1,"data":{"cash":490,"reserve":10}}' compete ceiling 9223372036854775807 0
+
+# A callback can use the same code as the database. Its one independent
+# write counts invocations, so a second attempt cannot go unnoticed.
+check "$initial" create refused
+reject 'Refused at revision 1.' refuse refused
+check "$once" read refused
 
 for stage in partial synced published; do
   case "$stage" in
@@ -165,6 +183,12 @@ INTERRUPT_AT=uncertain ./interrupt transfer uncertain > actual 2> error || resul
 test "$result" = 1 && test ! -s actual
 grep -Fq BLAST_COMMIT_UNCERTAIN error
 check "$once" read uncertain
+check "$initial" create once-only
+result=0
+INTERRUPT_AT=uncertain ./interrupt automatic once-only > actual 2> error || result=$?
+test "$result" = 1 && test ! -s actual
+grep -Fq BLAST_COMMIT_UNCERTAIN error
+check "$once" read once-only
 
 printf '%s\n' '{"schema":1,"revision":-1,"data":{"cash":5,"reserve":0}}' > damaged
 cp damaged original
@@ -180,16 +204,18 @@ reject BLAST_IO inspect linked
 reject BLAST_IO create linked
 printf '%s\n' "$upgraded" | cmp - ledger
 
-check "$initial" create shared
-pids=""
-for writer in 1 2 3 4; do
-  "$program" many shared 20 > "output-$writer" &
-  pids="$pids $!"
+for mode in many repeat; do
+  check "$initial" create "shared-$mode"
+  pids=""
+  for writer in 1 2 3 4; do
+    "$program" "$mode" "shared-$mode" 20 > "output-$writer" &
+    pids="$pids $!"
+  done
+  failed=0
+  for pid in $pids; do
+    wait "$pid" || failed=1
+  done
+  test "$failed" = 0
+  check '{"schema":1,"revision":80,"data":{"cash":420,"reserve":80}}' read "shared-$mode"
 done
-failed=0
-for pid in $pids; do
-  wait "$pid" || failed=1
-done
-test "$failed" = 0
-check '{"schema":1,"revision":80,"data":{"cash":420,"reserve":80}}' read shared
-printf '%s\n' 'Nine interrupted writes, uncertain publication, schema migration and concurrent transactions passed.'
+printf '%s\n' 'Interrupted writes, uncertain publication, migrations, concurrent transactions and bounded retries passed.'

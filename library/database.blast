@@ -71,16 +71,34 @@ export type Database<T: JSONData>
     return publish(this.path, source, next)
   end
 
-  func transaction(change: (T) => T): Snapshot<T>
-    const source = current(this.path)
-    const before = decode<T>(source, this.schema)
-    const after = before.with(revision: before.revision + 1, data: change(before.data))
-
-    if !publish(this.path, source, after)
-      throw "Transaction conflict. Reload the latest snapshot."
+  func transaction(change: (T) => T, retries: int = 0): Snapshot<T>
+    if retries < 0
+      throw Error("Retries cannot be negative.", code: "database.invalid-retries")
     end
 
-    return after
+    let remaining = retries
+
+    // Only a rejected comparison proves that this writer published nothing.
+    // Surface all errors, including a failed sync after publication.
+    while true
+      const source = current(this.path)
+      const before = decode<T>(source, this.schema)
+      const after = before.with(revision: before.revision + 1, data: change(before.data))
+
+      if publish(this.path, source, after)
+        return after
+      end
+
+      if remaining === 0
+        throw Error(
+          "Transaction conflict. Reload the latest snapshot.",
+          code: "database.conflict",
+          hint: "Recompute the change against the current data."
+        )
+      end
+
+      remaining -= 1
+    end
   end
 end
 
