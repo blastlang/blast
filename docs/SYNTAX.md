@@ -147,7 +147,7 @@ printJSON({first, rest})
 
 For north with value 4 followed by west with value 7, the first result is the north record and `rest` is 7. Both operations use the same reader. If north is missing, `find` reaches the end and `rest` is zero.
 
-- `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
+- `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?`, `none?` and `one?` stop as soon as the answer is known. The optional position counts from the start of that query.
 - [`take(n)`](#taking-and-dropping-items) reads up to `n` items. `drop(n)` skips that many and collects the rest. Both return lists.
 - `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
 - `select`, `reject`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `indexBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
@@ -1587,7 +1587,18 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.minBy { \|x\| x.price }`, `items.maxBy { \|x\| x.price }` | First item with the lowest or highest ordered key, or `nil` for an empty collection. |
 | `items.sort`, `items.sortBy { \|x\| x.price }` | Order by value or by a key. [Ties keep their input order](#stable-sorting). |
 | `any?`, `all?`, `none?`, `count` | Test a predicate or count matches. The Boolean queries stop once the answer is known. |
+| `items.one? { \|x\| test(x) }` | True for exactly one match. Stop at the second match. |
 | `items.contains?(value)` | Membership in a list, range or text. |
+
+Use [`one?`](../tests/compiler/one.blast) when a choice must be unique. It returns `false` on an empty input. A cursor keeps the item after the second match for the next read. With zero or one match, the query reads to the end.
+
+```blast
+const choices = ["train": true, "bus": false, "car": false]
+
+printJSON(choices.one? { |selected| selected })
+```
+
+This prints `true` because only the train is selected.
 
 A query can rank records and return the whole record. The last two offers below have the same price. The earlier offer wins.
 

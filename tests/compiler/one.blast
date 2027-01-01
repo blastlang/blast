@@ -1,0 +1,94 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:sequence" { Step }
+
+type Readings
+  position: int = 0
+
+  mut func next(): Step<int[]?>?
+    if this.position >= 3
+      throw Error("No more readings.", code: "readings.end")
+    end
+
+    this.position += 1
+
+    if this.position === 2
+      return Step<int[]?>(value: nil)
+    end
+
+    return Step<int[]?>(value: [this.position])
+  end
+end
+
+func single<T>(items: T[], testItem: (T) => bool): bool
+  return items.one?(testItem)
+end
+
+func paid?(price: int)
+  if price < 0
+    throw Error("Refund pending.", code: "status.unknown")
+  end
+
+  return price > 0
+end
+
+func active?(quantity: int, key: text)
+  return key !== "sample" && quantity > 0
+end
+
+test "one match is enough only at the end of the input" do
+  const empty: int[] = []
+  const missing: int[]? = nil
+
+  expect(empty.one?(paid?)).toEqual(false)
+  expect(missing?.one?(paid?)).toEqual(nil)
+  expect(single([0, 0], paid?)).toEqual(false)
+  expect(single([2], paid?)).toEqual(true)
+  expect(single([0, 2, 0], paid?)).toEqual(true)
+  expect(single([2, 0, 2], paid?)).toEqual(false)
+  expect([1, 0, 1, -1].one?(paid?)).toEqual(false)
+  expect { [0, 1, -1].one?(paid?) }.toThrow(code: "status.unknown")
+end
+
+test "the key or position is local to the current traversal" do
+  const table = ["sample": 2, "plum": 3, "orange": 0]
+
+  expect(table.one?(active?)).toEqual(true)
+  expect(table.one? { |quantity| quantity > 0 }).toEqual(false)
+  expect((4..2).one? { |n| n.even? }).toEqual(false)
+  expect((5..7).one? { |n, i| i === 2 && n === 7 }).toEqual(true)
+  expect((1..8).lazy.drop(2).one? { |n, i| n === 4 && i === 1 }).toEqual(true)
+  expect((1..8).one? { |n| (1..n).one? { |k| k.odd? } }).toEqual(false)
+end
+
+test "false and missing readings can each be the only match" do
+  const flags: bool?[] = [true, nil, false, true]
+
+  expect(flags.one? { |flag| flag.nil? }).toEqual(true)
+  expect(flags.lazy.one? { |flag| !(flag ?? true) }).toEqual(true)
+  expect(flags.lazy.one? { |flag| flag ?? false }).toEqual(false)
+  expect(Readings().lazy.limit(3).one? { |item| item.nil? }).toEqual(true)
+end
+
+test "a second hit releases its temporary and never requests another" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect(Readings().one? { |item| item.present? }).toEqual(false)
+    expect(Readings().lazy.one? { |item| item.present? }).toEqual(false)
+    expect { Readings().one? { |item| item.nil? } }.toThrow(code: "readings.end")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a direct predicate needs no collection or counter allocation" do
+  const numbers = [0, 0, 3, 0]
+  const before = heapAllocs()
+  const answer = numbers.one? { |n| n.odd? }
+  const allocations = heapAllocs() - before
+
+  expect(answer).toEqual(true)
+  expect(allocations).toEqual(0)
+end

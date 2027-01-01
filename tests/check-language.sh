@@ -189,6 +189,8 @@ check_query_edit 'printJSON([1].partition(a => a > 0))' 'partition { |a| a > 0 }
 check_query_edit 'printJSON([1].partiton { |a| a < 0 })' partition
 check_query_edit 'printJSON([1].reject(a => a > 0))' 'reject { |a| a > 0 }'
 check_query_edit 'printJSON([1].rejct { |a| a < 0 })' reject
+check_query_edit 'printJSON([1].one?(a => a > 0))' 'one? { |a| a > 0 }'
+check_query_edit 'printJSON([1].one { |a| a < 0 })' 'one?'
 check_query_edit 'printJSON([1].tally())' tally
 check_query_edit 'printJSON([1].tally { |n| n % 2 })' tallyBy
 check_query_edit 'printJSON([1].tally { |n| n > 2 })' ''

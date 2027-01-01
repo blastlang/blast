@@ -120,6 +120,11 @@ check '0
 3
 {"matched":["0","17"],"rest":["skip","none"]}
 null' partition amounts
+check '0
+1
+2
+false
+"none"' one amounts
 check '1
 ""
 ["0🚀","1bye"]
