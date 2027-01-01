@@ -1666,6 +1666,30 @@ Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]`
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
 
+### Bind list items
+
+Use a list pattern when the number of items matters. A direct binding checks the length before it reads any item. If a different length is ordinary input, use `if const` to choose what to do.
+
+```blast
+const [x, _, z] = [3, 4, 5]
+
+print(x + z)
+
+for line of ["name=Nova", "invalid", "a=b=c"]
+  if const [key, value] = line.split("=")
+    printJSON({key, value})
+  else
+    print("skip")
+  end
+end
+```
+
+This prints `8`, `{"key":"name","value":"Nova"}` and two lines of `skip`. Each `_` counts as one position and introduces no local name. A direct binding such as `const [x, y] = point` raises `BLAST_LENGTH` for fewer or more than two items. Use `let` to change either local without changing the list.
+
+A guarded binding accepts an optional list. The missing list skips the branch, even for `if const [] = row`. An empty list matches `[]`. The item types stay intact, so an item of `text?[]` can still be `nil`. Each [loop test](../tests/compiler/list-bindings.blast) in `while let [x, y] = mut pending.dequeue()` takes one row and checks it once. The loop ends after taking a row of the wrong size or when the queue is empty.
+
+Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks the number of results and their individual types from the calls.
+
 ### Sliding windows
 
 Use `windows` to compare adjacent readings or move a fixed distance between groups. The size tells you how many items belong to a group. The step tells you how far to move its starting position.

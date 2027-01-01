@@ -1,6 +1,13 @@
+import "../check/collections" { element, keyType }
 import "../check/instances" { resolved, validateType }
+import "../check/optional" { optional, payload }
+import "../check/parameters" { label }
+import "../check/presence" { Presence, proofOf }
 import "../check/symbols" { readType }
-import "../ir/builder" { State, Value, local, bind, copyFields, requireType, slot, store, keep }
+import "../ir/builder" {
+  State, Value, local, bind, branchTo, copyFields, drop, invoke, jump, keep, mark, op,
+  requireNonzero, requireType, site, slot, store, value
+}
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 
@@ -14,15 +21,105 @@ export func groupNames(mut s: State): Token[]
     mut names.push(token(s.src.cursor))
     advance(mut s.src.cursor)
 
-    if peek(s.src.cursor) !== "]"
-      need(mut s.src.cursor, ",")
+    if peek(s.src.cursor) === ","
+      advance(mut s.src.cursor)
+    else if peek(s.src.cursor) !== "]"
+      complain(token(s.src.cursor), "BLAST_SYNTAX Expected a comma or ] after the binding name.")
     end
   end
 
   advance(mut s.src.cursor)
-  need(mut s.src.cursor, "=")
 
   return names
+end
+
+func listItem(at: Token, input: Value): text
+  const kind = payload(input.kind)
+  const item = element(kind)
+
+  if item.empty? || keyType(kind) !== ""
+    complain(at, "BLAST_MATCH Expected a list to bind by position. Got " + label(input.kind) + ".")
+  end
+
+  return item
+end
+
+// Both paths prove the exact size before fetching any position. Each
+// local keeps its own value before the source can be replaced.
+func bindItems(mut s: State, names: Token[], input: Value, item: text, editable: bool)
+  for i in names
+    const name = names[i]
+
+    if name.raw === "_"
+      continue
+    end
+
+    slot(mut s)
+
+    const address = s.reg
+
+    bind(mut s, name, name.raw, item, editable, true, address, binding: true)
+    invoke(mut s, "bl_get", [input.code, text(i)])
+    keep(mut s, value(item, s.reg))
+    store(mut s, address, s.reg)
+  end
+
+  drop(mut s, input)
+end
+
+export func bindList(mut s: State, at: Token, names: Token[], editable: bool)
+  const input = s.result
+  const item = listItem(at, input)
+
+  if optional(input.kind)
+    complain(at, "BLAST_OPTIONAL Use if const or if let to bind items from an optional list.")
+  end
+
+  if names.all? { |name| name.raw === "_" }
+    complain(at, "BLAST_MATCH Name at least one list item or check the size with if const.")
+  end
+
+  site(mut s, at)
+  invoke(mut s, "bl_len", [input.code])
+  op(mut s, "eq", [s.reg, text(names.length)])
+  requireNonzero(mut s, s.reg, "63")
+  bindItems(mut s, names, input, item, editable)
+end
+
+// An empty list matches [], while a missing list takes the other branch
+// for every pattern. A size mismatch says nothing about presence.
+export func selectList(
+  mut s: State, at: Token, names: Token[], editable: bool, yes: text, no: text
+): Presence?
+  const input = s.result
+  const item = listItem(at, input)
+  const tag = text(s.serial)
+
+  s.serial += 1
+
+  if optional(input.kind)
+    branchTo(mut s, input.code, "listSize" + tag, no)
+    mark(mut s, "listSize" + tag)
+  end
+
+  invoke(mut s, "bl_len", [input.code])
+  op(mut s, "eq", [s.reg, text(names.length)])
+
+  if input.owned
+    const skip = "skipList" + tag
+
+    branchTo(mut s, s.reg, yes, skip)
+    mark(mut s, skip)
+    drop(mut s, input)
+    jump(mut s, no)
+  else
+    branchTo(mut s, s.reg, yes, no)
+  end
+
+  mark(mut s, yes)
+  bindItems(mut s, names, input, item, editable)
+
+  return proofOf(input.origin)
 end
 
 export func bindGroup(mut s: State, start: Token, names: Token[], results: Value[], editable: bool)

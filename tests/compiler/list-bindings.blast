@@ -1,0 +1,224 @@
+import "std:collections" { queue }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func pair?(items: int[]?)
+  if const [_, _] = items
+    return true
+  end
+
+  return false
+end
+
+func decode(fields: text[]?): text
+  return if const [] = fields
+    "empty"
+  else if const [key, value] = fields
+    const count = fields.length
+
+    `${count} ${key}=${value}`
+  else
+    "other"
+  end
+end
+
+test "a pattern checks the exact length, including the empty list" do
+  expect(pair?(nil)).toEqual(false)
+  expect(pair?([])).toEqual(false)
+  expect(pair?([3])).toEqual(false)
+  expect(pair?([0, 0])).toEqual(true)
+  expect(pair?([1, 2, 3])).toEqual(false)
+  expect(decode(nil)).toEqual("other")
+  expect(decode([])).toEqual("empty")
+  expect(decode(["a"])).toEqual("other")
+  expect(decode("key=".split("="))).toEqual("2 key=")
+  expect(decode("a=b=c".split("="))).toEqual("other")
+end
+
+func gather<T>(values: T[]): T[]
+  const [a, _, _, b] = values
+
+  return [b, a]
+end
+
+test "ignored positions still count and optional elements keep their type" do
+  const input: int?[] = [nil, 1, nil, 0]
+  const [first, _, _, last] = input
+
+  expect(first).toEqual(nil)
+  expect(last ?? 5).toEqual(0)
+  expect(gather(input)).toEqual([0, nil])
+  expect(gather([[1], [2], [3], [4]])).toEqual([[4], [1]])
+end
+
+func counted(mut calls: int, count: int): text[]
+  calls += 1
+
+  return (0..<count).map { |i| "item" + text(i) }
+end
+
+func strict(mut calls: int, count: int): text
+  try
+    const [head, tail] = counted(mut calls, count)
+
+    return head + tail
+  catch error
+    return error.code
+  end
+end
+
+test "the source runs once before a direct binding or guard" do
+  let calls = 0
+  let choice = ""
+
+  if const [name] = counted(mut calls, 3)
+    choice = name
+  else if const [name, _, extra] = counted(mut calls, 3)
+    choice = name + extra
+  end
+
+  expect(choice).toEqual("item0item2")
+  expect(calls).toEqual(2)
+  expect(strict(mut calls, 1)).toEqual("BLAST_LENGTH")
+  expect(strict(mut calls, 2)).toEqual("item0item1")
+  expect(strict(mut calls, 3)).toEqual("BLAST_LENGTH")
+  expect(calls).toEqual(5)
+end
+
+func saved(mut rows: text[][]): () => text
+  if let [first, second] = rows
+    mut first.push("a")
+    mut rows[1].push("b")
+
+    return { first.join("") + second.join("") }
+  end
+
+  return { "none" }
+end
+
+test "bindings own their values after the input changes or leaves scope" do
+  let rows = [["1"], ["2"]]
+
+  const get = saved(mut rows)
+
+  let [left, right] = rows
+
+  mut right.push("3")
+
+  rows = []
+
+  expect(get()).toEqual("1a2")
+  expect(left).toEqual(["1"])
+  expect(right).toEqual(["2", "b", "3"])
+end
+
+func consume(rows: int[][]): int[]
+  let pending = queue(rows)
+  let totals: int[] = []
+
+  while let [x, y] = mut pending.dequeue()
+    if x === 0
+      continue
+    end
+
+    if x < 0
+      break
+    end
+
+    y += x
+
+    mut totals.push(y)
+  end
+
+  return totals
+end
+
+test "while checks a fresh row and ends on a miss or an empty queue" do
+  expect(consume([])).toEqual([])
+  expect(consume([[1, 2], [0, 3], [3, 4]])).toEqual([3, 7])
+  expect(consume([[1, 2], [3], [4, 5]])).toEqual([3])
+  expect(consume([[1, 2], [-1, 2], [3, 4]])).toEqual([3])
+end
+
+async func pair(value: int): int[]
+  return [value, value + 1]
+end
+
+test "an awaited list and separate task results keep their types" do
+  const [low, high] = await pair(4)
+  const [a, b] = await parallel(pair(low), pair(high))
+
+  expect(low).toEqual(4)
+  expect(high).toEqual(5)
+  expect(a).toEqual([4, 5])
+  expect(b).toEqual([5, 6])
+end
+
+func combine(items: int[]): int
+  const [a, b] = items
+
+  return a * 10 + b
+end
+
+func sum(items: int[]): int
+  let total = 0
+
+  512.times do
+    if const [x, y] = items
+      total += x + y + combine(items)
+    end
+  end
+
+  return total
+end
+
+test "scalar bindings need no new storage" do
+  const items = [3, 4]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const value = sum(items)
+  const allocated = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  expect(value).toEqual(20_992)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+func exercise(): text
+  let calls = 0
+
+  if const [name] = counted(mut calls, 4)
+    return name
+  end
+
+  const rejected = strict(mut calls, 0)
+  const ok = strict(mut calls, 2)
+
+  return rejected + ok
+end
+
+test "temporary lists release every element on both exits" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  48.times do
+    expect(exercise()).toEqual("BLAST_LENGTHitem0item1")
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+print(decode(nil))
+print(decode([]))
+print(decode(["count", "0"]))
+print(exercise())
+print(sum([3, 4]))
+
+try
+  const [x, y] = [1]
+
+  print(x + y)
+catch error
+  print(`${error.code} ${error.file} ${error.column}`)
+end

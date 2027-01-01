@@ -161,6 +161,15 @@ cc -x assembler -c "$work/optional-constants.s" -o "$work/optional-constants.o"
 cc "$work/optional-constants.o" $blast_link -o "$work/assembled-optionals"
 "$work/assembled-optionals" | cmp - "$work/optional-constants"
 
+example=tests/compiler/list-bindings.blast
+./blast "$example" > "$work/list-bindings"
+printf '%s\n' other empty '2 count=0' BLAST_LENGTHitem0item1 20992 \
+  'BLAST_LENGTH list-bindings.blast 9' | cmp - "$work/list-bindings"
+./blast build --emit asm "$example" -o "$work/list-bindings.s" > /dev/null
+cc -x assembler -c "$work/list-bindings.s" -o "$work/list-bindings.o"
+cc "$work/list-bindings.o" $blast_link -o "$work/assembled-bindings"
+"$work/assembled-bindings" | cmp - "$work/list-bindings"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do
