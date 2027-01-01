@@ -114,6 +114,12 @@ check '0
 "17"
 null
 null' firstNumber amounts
+check '0
+1
+2
+3
+{"matched":["0","17"],"rest":["skip","none"]}
+null' partition amounts
 check '1
 ""
 ["0🚀","1bye"]

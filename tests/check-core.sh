@@ -307,6 +307,19 @@ cp blast "$work/faults"
 cp bootstrap/*.sh "$work/faults/bootstrap"
 cp -R library "$work/faults"
 
+# An inferred partition needs the same two public fields as a named one.
+printf '%s\n' 'printJSON([1].partition { |n| n > 0 })' > "$work/partition.blast"
+./blast graph --json "$work/partition.blast" > "$work/partition.graph"
+grep -Fq '"from":"std:collections","bindings":[]' "$work/partition.graph"
+sed -e 's/^  matched: C$/  pending: C/' -e 's/^  rest: C$/  matched: C/' -e 's/^  pending: C$/  rest: C/' \
+  library/collections.blast > "$work/faults/library/collections.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/partition.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'The std:collections Partition type does not match this compiler.' "$work/error"
+cp library/collections.blast "$work/faults/library/"
+
 # The operator must refuse a method that can write to its receiver.
 sed 's/^  func remainder(divisor: BigInt)/  mut func remainder(divisor: BigInt)/' library/bigint.blast > "$work/faults/library/bigint.blast"
 printf '%s\n' 'import "std:bigint" { bigInt }' 'print(bigInt(2) % 3)' > "$work/operator.blast"
@@ -689,6 +702,12 @@ printf '%s\n' 'import "std:regex" { regex as pattern }' 'print(pattern("hi").mat
   if grep -Fq "$root" graph; then exit 1; fi
 )
 ./blast test tests/compiler/find-map.blast
+./blast test --mutate=entry --json tests/compiler/partition.blast > "$work/partition.json"
+for name in 'queued?' 'keep?' 'available?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/partition.json"
+  done
+done
 ./blast test --mutate --json tests/compiler/queries.blast > "$work/report"
 for name in Order.free? Order.costsMoreThan? decision?; do
   for value in true false; do

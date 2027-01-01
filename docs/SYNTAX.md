@@ -1569,6 +1569,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
 | `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
 | `items.select { \|x\| test(x) }` | Matching values. A table keeps its keys. |
+| `items.partition { \|x\| test(x) }` | [Split items in one pass](#split-items-in-one-pass) into `matched` and `rest`. |
 | `items.unique`, `items.uniqueBy { \|x\| x.id }` | Keep the [first item for each key](#keeping-distinct-items) in input order. |
 | `items.map { \|x, i\| label(x, i) }` | A list of results. The second binding is an optional index or key. |
 | `table.mapValues { \|x, key\| label(x, key) }` | A table of results with the same keys in the same order. |
@@ -1659,6 +1660,22 @@ printJSON(numbered.take(2))
 This prints `[{"left":1,"right":"blue"},{"left":2,"right":"gold"}]`. Putting `.lazy` on the receiver defers both traversals. Other receivers return a list. A lazy `zipExact` detects a length mismatch only when a read reaches it. Use `.toList()` to check the complete result.
 
 `zip` stops at the shorter input. With one cursor and one ordinary collection it checks the collection first, so a short list leaves the next line in a reader. With two cursors it reads left first. If the right cursor ends sooner, one unmatched left item has already been read. `zipExact` reads far enough to detect an extra item and throws an error naming the longer side. See the [pairing tests](../tests/compiler/pairs.blast).
+
+### Split items in one pass
+
+Use `partition` when you want to keep both groups. The predicate runs once per item in order.
+
+```blast
+const orders = ["tea": 3, "cake": 0, "milk": 2, "coffee": 0]
+const { matched: ready, rest: waiting } = orders.partition { |count| count > 0 }
+
+printJSON(ready)
+printJSON(waiting)
+```
+
+This prints `{"tea":3,"milk":2}` and `{"cake":0,"coffee":0}`. A table keeps its keys and their order in each group. Lists, ranges and cursors give you two lists. An empty input gives you two empty collections. A second block parameter receives the table key or the zero-based position.
+
+The result has two fields, `matched` and `rest`. To name the return type in a function, import `Partition` from `std:collections`. For example, splitting an integer list returns `Partition<int[]>`. See the [checked examples](../tests/compiler/partition.blast) for named predicates, lazy inputs and missing values.
 
 ### Find the first usable result
 

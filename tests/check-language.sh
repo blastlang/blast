@@ -185,6 +185,8 @@ check_query_edit 'printJSON([1].keyOf(1))' indexOf
 check_query_edit 'printJSON(["a": 1].indexOf("bad"))' ''
 check_query_edit 'printJSON([1].unique())' unique
 check_query_edit 'printJSON([1].unique { |n| n % 2 })' uniqueBy
+check_query_edit 'printJSON([1].partition(a => a > 0))' 'partition { |a| a > 0 }'
+check_query_edit 'printJSON([1].partiton { |a| a < 0 })' partition
 check_query_edit 'printJSON([1].tally())' tally
 check_query_edit 'printJSON([1].tally { |n| n % 2 })' tallyBy
 check_query_edit 'printJSON([1].tally { |n| n > 2 })' ''

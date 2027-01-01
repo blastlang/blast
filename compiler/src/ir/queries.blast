@@ -1,4 +1,5 @@
 import "../check/collections" { checkContainer, element, keyType, tableType }
+import "../check/instances" { partitionRecord }
 import "../check/numbers" { exact }
 import "../check/optional" { maybe, optional, payload }
 import "../check/constraints" { numberParameter, opaque, validKey }
@@ -9,7 +10,7 @@ import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take, watchSlot, forget, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
   op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore, requireNonzero,
-  numericTarget, target
+  numericTarget, recordLayout, target
 }
 import "./cursors" { advancePosition, bindItem, nextItem, openCursor }
 import "./optional" { present, unwrap }
@@ -195,7 +196,8 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
     q.item = s.reg
   end
 
-  if keys !== "" && (position || q.name === "select" || q.name === "compact" || q.seen !== "")
+  if keys !== "" && (position || q.name === "select" || q.name === "partition" ||
+    q.name === "compact" || q.seen !== "")
     invoke(mut s, "bl_get", [base.code, "0"])
     invoke(mut s, "bl_slot", [s.reg, q.current])
 
@@ -208,13 +210,41 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   q.bodyStart = s.body.steps.length
 end
 
-func appendSelected(mut s: State, q: Query, item: text)
+func appendSelected(mut s: State, q: Query, item: text, destination: text = "")
+  const address = destination === "" ? q.result : destination
+
   if q.key === "" || q.name === "filterMap"
-    effect(mut s, "bl_push", ["frame", s.location, q.result, item])
+    effect(mut s, "bl_push", ["frame", s.location, address, item])
   else
     op(mut s, "load", [q.key])
-    effect(mut s, "bl_table_set", ["frame", s.location, q.result, s.reg, item, "0"])
+    effect(mut s, "bl_table_set", ["frame", s.location, address, s.reg, item, "0"])
   end
+end
+
+func selectedKind(q: Query): text
+  if q.method >= 0 || q.source.kind === "Range"
+    checkContainer(q.at, q.input)
+
+    return q.input + "[]"
+  end
+
+  return q.source.kind
+end
+
+func partitionItem(mut s: State, q: Query, test: text)
+  // The result is private to this traversal. Select a field address once
+  // so growth updates the owned collection even when the buffer moves.
+  op(mut s, "load", [q.result])
+
+  const pair = s.reg
+
+  op(mut s, "select", [test, "0", "1"])
+  invoke(mut s, "bl_slot", [pair, s.reg])
+
+  const address = s.reg
+
+  op(mut s, "load", [q.item])
+  appendSelected(mut s, q, s.reg, address)
 end
 
 func requireQueryKey(q: Query, key: Value)
@@ -585,9 +615,20 @@ func finishBest(mut s: State, q: Query, score: text)
   mark(mut s, "selectedBest" + q.tag)
 end
 
+func freshCollection(mut s: State, kind: text)
+  const values = managed(element(kind)) ? "1" : "0"
+  const keys = keyType(kind)
+
+  if keys === ""
+    invoke(mut s, "bl_new", [values, "0"])
+  else
+    invoke(mut s, "bl_table_new", [managed(keys) ? "1" : "0", values])
+  end
+end
+
 // The body determines the output type. Put initialization in a separate
 // block so an empty input still produces the correctly typed identity.
-func initialize(mut s: State, q: Query, kind: text)
+func initialize(mut s: State, q: Query, kind: text, partition: int)
   if const initial = q.initial
     keep(mut s, initial)
     store(mut s, q.accumulator, initial.code)
@@ -617,14 +658,22 @@ func initialize(mut s: State, q: Query, kind: text)
   else if q.seen === q.result && q.name === "unique"
     invoke(mut s, "bl_key_index", [managed(keyType(kind)) ? "1" : "0"])
     store(mut s, q.result, s.reg)
-  else if keyType(kind) !== ""
-    const keys = managed(keyType(kind)) ? "1" : "0"
-    const values = managed(element(kind)) ? "1" : "0"
+  else if partition >= 0
+    const layout = "&" + recordLayout(s.options.core, partition)
+    const collection = s.decls[partition].types[0]
 
-    invoke(mut s, "bl_table_new", [keys, values])
-    store(mut s, q.result, s.reg)
+    invoke(mut s, "bl_new", [layout, "2"])
+
+    const pair = s.reg
+
+    for i of 0..<2
+      freshCollection(mut s, collection)
+      effect(mut s, "bl_put", [pair, text(i), s.reg])
+    end
+
+    store(mut s, q.result, pair)
   else if element(kind) !== ""
-    invoke(mut s, "bl_new", [managed(element(kind)) ? "1" : "0", "0"])
+    freshCollection(mut s, kind)
     store(mut s, q.result, s.reg)
   else if q.name === "sum" && kind === largeInteger
     const zero = numericTarget(s, q.at, "std:bigint::bigInt", ["int"], kind)
@@ -729,6 +778,7 @@ export func closeQuery(mut s: State, q: Query)
   const item = s.result
 
   let kind = "bool"
+  let partition = -1
 
   site(mut s, q.at)
 
@@ -833,6 +883,13 @@ export func closeQuery(mut s: State, q: Query)
     end
 
     emitMappedItem(mut s, q, item)
+  else if q.name === "partition"
+    requireType(q.at, item.kind, "bool")
+
+    partition = partitionRecord(mut s.decls, selectedKind(q), q.at)
+    kind = s.decls[partition].key
+
+    partitionItem(mut s, q, item.code)
   else
     requireType(q.at, item.kind, "bool")
 
@@ -841,13 +898,7 @@ export func closeQuery(mut s: State, q: Query)
     else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
       kind = maybe(matchType(q))
     else if q.name === "select"
-      if q.method >= 0 || q.source.kind === "Range"
-        checkContainer(q.at, q.input)
-
-        kind = q.input + "[]"
-      else
-        kind = q.source.kind
-      end
+      kind = selectedKind(q)
     end
 
     const yes = "matched" + q.tag
@@ -884,7 +935,7 @@ export func closeQuery(mut s: State, q: Query)
     watchSlot(mut s, q.seen)
   end
 
-  initialize(mut s, q, kind)
+  initialize(mut s, q, kind, partition)
 
   if q.score !== ""
     store(mut s, q.score, "0")

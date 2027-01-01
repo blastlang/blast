@@ -1,0 +1,139 @@
+import "std:collections" { Partition }
+import "std:perf" { bufferCopies, liveObjects, managedBytes }
+
+type Job
+  name: text
+  attempts: int[]
+end
+
+type Jobs
+  left: int
+  limit: int = -1
+
+  mut func next(): Job?
+    if this.left === this.limit
+      throw Error("The reader stopped.", code: "jobs.stopped")
+    end
+
+    if this.left === 0
+      return nil
+    end
+
+    this.left -= 1
+
+    const id = this.left
+
+    return Job(name: "job " + text(id), attempts: [id, id + 1])
+  end
+end
+
+func split<T>(items: T[], keep: (T) => bool): Partition<T[]>
+  return items.partition(keep)
+end
+
+func queued?(n: int)
+  return n >= 0
+end
+
+func keep?(value: text, key: int)
+  return key > 4 && value !== ""
+end
+
+func available?(item: Job)
+  if item.name === "job 3"
+    throw Error("No status.", code: "job.status")
+  end
+
+  return item.attempts[0].even?
+end
+
+test "a predicate divides each value once and keeps both halves in order" do
+  const scores = [0, -1, 2, 0, -2, -1]
+  const { matched, rest } = split(scores, queued?)
+  const empty: int[] = []
+
+  expect(matched).toEqual([0, 2, 0])
+  expect(rest).toEqual([-1, -2, -1])
+  expect(empty.partition(queued?)).toEqual(Partition<int[]>(matched: [], rest: []))
+  expect((4..2).partition(queued?)).toEqual(Partition<int[]>(matched: [], rest: []))
+  expect([true, false].partition { |flag| flag }.rest).toEqual([false])
+  expect((3..6).partition { |n, i| i < 2 }.matched).toEqual([3, 4])
+  expect((3..6).partition(queued?).rest).toEqual([])
+  expect((-4..-1).partition(queued?).matched).toEqual([])
+end
+
+test "table halves preserve keys and can change independently of the input" do
+  const sizes = ["c": [3], "a": [1], "d": [4], "b": [2]]
+  const labels = [9: "", 0: "small", 8: "large", 7: "medium"]
+
+  let { matched, rest: others } = sizes.partition { |nums| nums[0].odd? }
+
+  expect(matched.keys()).toEqual(["c", "a"])
+  expect(others.keys()).toEqual(["d", "b"])
+  expect(labels.partition(keep?).matched.keys()).toEqual([8, 7])
+  expect(labels.partition { |value, key| key > 4 }.rest).toEqual([0: "small"])
+
+  mut matched["c"].push(5)
+  mut others["d"].push(6)
+
+  expect(matched["c"]).toEqual([3, 5])
+  expect(others["d"]).toEqual([4, 6])
+  expect(sizes["c"]).toEqual([3])
+  expect(sizes["d"]).toEqual([4])
+end
+
+test "optional elements keep their places and an absent source stays absent" do
+  const flags: bool?[] = [false, nil, true, nil, false]
+  const known: bool?[] = [false, true, false]
+  const missing: bool?[] = [nil, nil]
+  const nothing: int[]? = nil
+  const unknown = flags.lazy.partition { |flag| flag.nil? }
+
+  expect(unknown.matched).toEqual(missing)
+  expect(unknown.rest).toEqual(known)
+  expect(nothing?.partition(queued?)).toEqual(nil)
+end
+
+test "a cursor transfers temporary fields and a lazy sequence sees its own indexes" do
+  const { matched, rest } = Jobs(left: 4).partition do |{ attempts }, i|
+    return i.odd? && attempts[0].even?
+  end
+
+  expect(matched.map { |job| job.name }).toEqual(["job 2", "job 0"])
+  expect(rest.map { |job| job.attempts }).toEqual([[3, 4], [1, 2]])
+
+  const values = (5..14).lazy.select { |n| n.even? }
+  const grouped = values.partition { |n, i| i.even? }
+
+  expect(grouped.matched).toEqual([6, 10, 14])
+  expect(grouped.rest).toEqual([8, 12])
+end
+
+test "a nested split keeps both owners through growth and failed reads" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    const grouped = Jobs(left: 63).partition { |job| job.attempts.partition(queued?).rest.empty? }
+
+    expect(grouped.matched.length).toEqual(63)
+    expect(grouped.rest.length).toEqual(0)
+    expect { Jobs(left: 64).partition(available?) }.toThrow(code: "job.status")
+    expect { Jobs(left: 23, limit: 4).partition(available?) }.toThrow(code: "jobs.stopped")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "both halves retain nested lists without copying their buffers" do
+  const jobs = Jobs(left: 66).map { |job| job.attempts }
+  const before = bufferCopies()
+  const pair = jobs.partition { |attempts| attempts[0].odd? }
+  const copies = bufferCopies() - before
+
+  expect(copies).toEqual(0)
+  expect(pair.matched[32]).toEqual([1, 2])
+  expect(pair.rest[32]).toEqual([0, 1])
+  expect(jobs.length).toEqual(66)
+end

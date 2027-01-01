@@ -18,7 +18,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | Import | Operations | Behavior |
 |---|---|---|
 | `std:async` | `Outcome<T>`, `Completion`, `attempt`, `Cancellation`, `cancellation`, `deadline` | Inspect [results](#async-results) and [stop groups and batches](../docs/SYNTAX.md#cancel-a-group-or-a-series-of-batches). |
-| `std:collections` | `Stack`, `Queue`, `Set`, `BitSet`, `stack`, `queue`, `set`, `bitSet` | Keep values in [removal order](#stacks-and-queues), keep [distinct keys](#sets) or track [integer IDs](#bit-sets). |
+| `std:collections` | `Stack`, `Queue`, `Set`, `BitSet`, `Partition`, `stack`, `queue`, `set`, `bitSet` | Keep values in [removal order](#stacks-and-queues), keep [distinct keys](#sets) or track [integer IDs](#bit-sets). Use [partition](../docs/SYNTAX.md#split-items-in-one-pass) to keep both sides of a selection. |
 | `std:compression` | `compress`, `decompress`, `Compression` | Write or expand [gzip, zlib or raw DEFLATE](../docs/FILES.md#compressed-data) with an output limit. |
 | `std:files` | `readData`, `readDocument`, `readText`, `readBytes`, [format-specific readers](../docs/FILES.md), `writeData`, `writeJSON`, `writeJSONLines`, [YAML](../docs/FILES.md#yaml-output), [TOML](../docs/FILES.md#toml-output) and [XML](../docs/FILES.md#xml-output) writers | Extract local data or [write a new file](../docs/FILES.md#write-a-new-file) in JSON, JSON Lines, YAML, TOML, XML, CSV, TSV or plain text. |
 | `std:json` | `parseJSON` | Parse text into validated `JSON` or a [declared result type](../docs/FILES.md#read-a-typed-value). `JSON(value)`, `toJSON` and `printJSON` are built in. |

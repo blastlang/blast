@@ -30,6 +30,7 @@ export type Source
   callOffset: int = -1
   settled: bool = false
   sorting: bool = false
+  partitions: bool = false
   sequence: bool = false
   unicode: bool = false
 end
@@ -110,6 +111,16 @@ func sortingQuery(tokens: Token[]): bool
   for i in tokens
     if (tokens[i].raw === "." || tokens[i].raw === "?.") &&
       (tokens[i + 1].raw === "sort" || tokens[i + 1].raw === "sortBy")
+      return true
+    end
+  end
+
+  return false
+end
+
+func partitionQuery(tokens: Token[]): bool
+  for i in tokens
+    if (tokens[i].raw === "." || tokens[i].raw === "?.") && tokens[i + 1].raw === "partition"
       return true
     end
   end
@@ -349,6 +360,7 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   const settled = settledGroup(c.tokens)
   const sorting = sortingQuery(c.tokens)
+  const partitions = partitionQuery(c.tokens)
   const sequence = sequenceQuery(c.tokens)
   const unicode = unicodeCall(c.tokens)
 
@@ -358,6 +370,10 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
 
   if sorting
     load(mut modules, mut pending, project, "std:collections/sort")
+  end
+
+  if partitions
+    load(mut modules, mut pending, project, "std:collections")
   end
 
   if sequence
@@ -380,6 +396,7 @@ func load(mut modules: Source[], mut pending: text[], project: Project, path: te
     annotations: [],
     settled,
     sorting,
+    partitions,
     sequence,
     unicode
   ))
@@ -415,6 +432,10 @@ test "implicit dependencies require a query token sequence" do
   expect(sortingQuery(names)).toEqual(false)
   expect(sortingQuery(literals)).toEqual(false)
   expect(sortingQuery(settled)).toEqual(false)
+  expect(partitionQuery(scan("rows.partition(ready?)", file))).toEqual(true)
+  expect(partitionQuery(scan("rows?.partition", file))).toEqual(true)
+  expect(partitionQuery(scan("partition(rows)", file))).toEqual(false)
+  expect(partitionQuery(scan("print(\".partition\")", file))).toEqual(false)
   expect(sequenceQuery(scan("samples.lazy", file))).toEqual(true)
   expect(sequenceQuery(scan("samples.windows(4)", file))).toEqual(true)
   expect(sequenceQuery(scan("windows(4)", file))).toEqual(false)
