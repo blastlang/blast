@@ -191,6 +191,34 @@ The generator mean fell by 58.83% and 58.08% respectively. B had the lower mean 
 
 Only the generator uses the new arithmetic. The other means varied between builds, and B had larger delays than A in all three of those tasks. The scan mean rose by 6.04% while its median moved from 35.71 to 36.06 µs. Small differences on these workloads need more machines and quieter conditions.
 
+## Starting the compiler
+
+A plain hosted `check` reads the program once and reports the result directly. It still verifies the intermediate representation before and after simplification. A JSON check can test a suggested edit in a separate compilation and uses temporary files. The launcher also looks up the host and selects the compiler with fewer child processes.
+
+To compare two checkouts, set `before` and `after` to their absolute directories. Run this from the newer checkout. Both compilers must support the [diagnostic fixture](../tests/ui/functions/optional.blast) and agree on the expected output.
+
+```sh
+work="$(mktemp -d)"
+"$before/blast" bootstrap --check-seed -o "$work/old"
+"$after/blast" bootstrap --check-seed -o "$work/new"
+./blast build bench/launch.blast -o "$work/launch"
+"$work/launch" "$before/blast" "$after/blast" "$work/old" "$work/new" 48 > "$work/launch.jsonl"
+```
+
+The [benchmark](../bench/launch.blast) times each fresh invocation through `std:process`, including process creation, I/O and waiting for exit. It checks the output streams, exit code and termination signal on every invocation. The input files are shared. Both tools use explicit native compilers with `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=0`. The launcher runs in the order ABBA BAAB for each input. After four warmups per version, 48 rounds give 192 samples per input and version. Each result line names the round, input index, version (0 or 1) and elapsed nanoseconds.
+
+On an Apple M4 Max running macOS 27.2.1 Arm64 the monotonic clock reported 42 ns resolution. Each cell gives the mean and slowest observation in milliseconds. The first two comparisons used a development compiler built from the preceding seed. The third used both rebuilt, verified seeds. Compiler tests and Linux guests ran concurrently.
+
+| Command | First A | First B | Repeat A | Repeat B | Rebuilt A | Rebuilt B |
+|---|---:|---:|---:|---:|---:|---:|
+| `check examples/hello.blast` | 59.781 / 132.769 | 26.404 / 69.121 | 55.490 / 103.374 | 26.019 / 116.648 | 38.380 / 96.890 | 17.432 / 35.937 |
+| `check` on the invalid callback | 58.611 / 149.128 | 24.752 / 79.950 | 52.827 / 117.356 | 22.590 / 49.803 | 40.079 / 133.718 | 17.514 / 56.708 |
+| `check -` with `print(1)` | 62.073 / 159.669 | 24.600 / 56.472 | 60.612 / 143.244 | 24.615 / 69.656 | 40.227 / 71.536 | 17.138 / 30.066 |
+| `check std:bigint` | 63.103 / 153.406 | 31.408 / 73.492 | 61.045 / 117.269 | 30.374 / 94.871 | 44.598 / 87.198 | 23.066 / 66.698 |
+| `test` on the invalid callback | 58.866 / 167.950 | 33.711 / 110.267 | 54.884 / 129.113 | 32.846 / 83.881 | 39.451 / 81.648 | 23.770 / 54.587 |
+
+The mean fell on every input. On the repeat, the slowest check of the hello program rose from 103.374 to 116.648 ms. Compare A and B within a run. These measurements include scheduling delays and do not predict latency on a quiet machine.
+
 ## Conditional values
 
 Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.

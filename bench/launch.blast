@@ -1,0 +1,74 @@
+import "std:io" { fail, readText }
+import "std:process" { run }
+import "std:time" { clockResolutionNanos, monotonicNanos }
+
+type Case
+  args: text[]
+  input: text = ""
+  output: text = ""
+  error: text = ""
+  code: int = 0
+end
+
+func sample(launcher: text, compiler: text, row: Case): int
+  const env = [
+    "BLASTC": compiler,
+    "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    "BLAST_NO_CACHE": "1",
+    "BLAST_MEMORY_AUDIT": "0"
+  ]
+
+  const start = monotonicNanos()
+  const result = run(launcher, row.args, input: row.input, env: env)
+  const elapsed = monotonicNanos() - start
+
+  if result.stdout !== row.output || result.stderr !== row.error ||
+    result.exitCode !== row.code || !result.signal.nil?
+    fail("Unexpected check for " + row.args.join(" ") + result.stdout + result.stderr)
+  end
+
+  return elapsed
+end
+
+if args.length !== 5
+  fail("Provide two launchers, their two native compilers and a positive round count.")
+end
+
+const hello = "examples/hello.blast"
+const bad = "tests/ui/functions/optional.blast"
+const issue = readText("tests/ui/functions/optional.stderr")
+
+const rows = [
+  Case(args: ["check", hello], output: hello + " · Syntax and types checked.\n"),
+  Case(args: ["check", bad], error: issue, code: 1),
+  Case(args: ["check", "-"], input: "print(1)\n", output: "- · Syntax and types checked.\n"),
+  Case(args: ["check", "std:bigint"], output: "std:bigint · Syntax and types checked.\n"),
+  Case(args: ["test", bad], error: issue, code: 1)
+]
+
+const programs = [args[0], args[1]]
+const compilers = [args[2], args[3]]
+const rounds = int(args[4])
+
+if rounds < 1
+  fail("Use at least one measured round.")
+end
+
+printJSON({
+  schema: 1, clockResolutionNs: clockResolutionNanos(), rounds,
+  warmups: 4, cases: rows.map { |row| row.args.join(" ") }
+})
+
+// Balance both positions in the pair. Check warmups and keep every
+// observation that follows, including interruptions.
+for round of 0..rounds
+  for i in rows
+    for version of [0, 1, 1, 0, 1, 0, 0, 1]
+      const nanos = sample(programs[version], compilers[version], rows[i])
+
+      if round > 0
+        printJSON({round, index: i, version, nanos})
+      end
+    end
+  end
+end

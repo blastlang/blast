@@ -5,6 +5,33 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-language.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
+# Plain checks must report both success and failure without a writable
+# temporary directory. Test paths, stdin, hints and a bundled source.
+(
+  export TMPDIR="$work/unavailable"
+  printf '%s\n' 'print("hello")' > "$work/two words.blast"
+  ./blast check "$work/two words.blast" > "$work/out"
+  printf '%s · Syntax and types checked.\n' "$work/two words.blast" | cmp - "$work/out"
+  ./blast check std:bigint > "$work/out"
+  printf '%s\n' 'std:bigint · Syntax and types checked.' | cmp - "$work/out"
+
+  ./blast check - > "$work/out" <<'BLAST'
+func total(rate: int, cost: int): int return cost + rate * 3; end
+func meets(x: int, y: int): bool return x + y * 3 >= 42; end
+BLAST
+  cmp - "$work/out" <<'EXPECTED'
+- · Syntax and types checked.
+The calculation in meets also appears in total. Consider total(y, x) if they should change together.
+EXPECTED
+
+  result=0
+  ./blast check tests/ui/functions/optional.blast > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  cmp tests/ui/functions/optional.stderr "$work/error"
+  test ! -e "$TMPDIR"
+)
+
 ./blast test tests/compiler/conditional-values.blast
 ./blast test tests/compiler/branch-locals.blast
 ./blast test tests/compiler/records.blast

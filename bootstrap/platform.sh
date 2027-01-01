@@ -1,20 +1,12 @@
 # Shared by the bootstrapper and the script driver. Hash the byte stream,
 # not a filename or a prior copy of a file being compiled.
-case "$(uname -s)" in
-  Darwin) os=darwin ;;
-  Linux) os=linux ;;
+case "$(uname -sm)" in
+  'Darwin arm64'|'Darwin aarch64') os=darwin; blast_host=darwin-arm64 ;;
+  'Darwin x86_64') os=darwin-x64; blast_host=darwin-x86_64 ;;
+  'Linux arm64'|'Linux aarch64') os=linux; blast_host=linux-aarch64 ;;
+  'Linux x86_64') os=linux; blast_host=linux-x86_64 ;;
+  'Darwin '*|'Linux '*) printf '%s\n' 'The bootstrap needs a supported 64-bit CPU.' >&2; exit 2 ;;
   *) printf '%s\n' 'Blast currently requires macOS or Linux.' >&2; exit 2 ;;
-esac
-case "$(uname -m)" in
-  arm64|aarch64|x86_64) ;;
-  *) printf '%s\n' 'The bootstrap needs a supported 64-bit CPU.' >&2; exit 2 ;;
-esac
-if [ "$os" = darwin ] && [ "$(uname -m)" = x86_64 ]; then os=darwin-x64; fi
-case "$os:$(uname -m)" in
-  darwin:*) blast_host=darwin-arm64 ;;
-  darwin-x64:*) blast_host=darwin-x86_64 ;;
-  linux:x86_64) blast_host=linux-x86_64 ;;
-  linux:*) blast_host=linux-aarch64 ;;
 esac
 blast_link=
 if [ "$os" = linux ]; then blast_link="-pthread -lcrypto -lm"; fi
@@ -39,11 +31,11 @@ blast_check_local_compiler() {
 }
 # An older checkout can leave a perfectly executable compiler with a
 # different runtime ABI. Keep those binaries separate and respect BLASTC.
-blast_compiler_path() {
+blast_select_compiler() {
   if [ -n "${BLASTC:-}" ]; then
     case "$BLASTC" in
-      /*) printf '%s\n' "$BLASTC" ;;
-      *) printf '%s\n' "$PWD/$BLASTC" ;;
+      /*) compiler=$BLASTC ;;
+      *) compiler=$PWD/$BLASTC ;;
     esac
     return
   fi
@@ -58,19 +50,23 @@ blast_compiler_path() {
     exit 2
   fi
 
-  file="$1/out/blastc-$blast_host-$seed"
-  if [ -L "$file" ]; then
+  compiler="$1/out/blastc-$blast_host-$seed"
+  if [ -L "$compiler" ]; then
     printf '%s\n' 'Refusing a symbolic link at the cached compiler.' >&2
     exit 2
   fi
-  printf '%s\n' "$file"
 }
+
+blast_compiler_path() (
+  blast_select_compiler "$1"
+  printf '%s\n' "$compiler"
+)
 
 # Publish only a finished executable. If two commands start together,
 # the first link wins and its peer can use the same checked compiler.
 blast_require_compiler() (
   set -eu
-  compiler=$(blast_compiler_path "$1") || exit 2
+  blast_select_compiler "$1"
   if [ -f "$compiler" ] && [ -x "$compiler" ]; then
     printf '%s\n' "$compiler"
     exit 0

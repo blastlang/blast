@@ -2,7 +2,11 @@
 # Native entry point. All language and package decisions are made in Blast.
 set -eu
 umask 077
-base=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+case "$0" in
+  */*) here=${0%/*} ;;
+  *) here=. ;;
+esac
+base=$(CDPATH= cd -- "$here/.." && pwd -P)
 usage() {
   cat <<'USAGE'
 Blast · native development toolchain
@@ -68,7 +72,10 @@ tool_error() {
   exit 2
 }
 . "$base/bootstrap/platform.sh"
-compiler=$(blast_require_compiler "$base")
+blast_select_compiler "$base"
+if [ ! -f "$compiler" ] || [ ! -x "$compiler" ]; then
+  compiler=$(blast_require_compiler "$base")
+fi
 minimum=info
 reuse=yes
 if [ "${BLAST_NO_CACHE:-0}" = 1 ]; then reuse=no; fi
@@ -157,6 +164,10 @@ case "$action" in
   new) if [ "$input" = . ] || [ -n "$member" ] || [ "$frozen" = yes ]; then tool_error 'Use blast new folder.'; fi ;;
 esac
 case "$action" in
+  check)
+    if [ "$profile" = hosted ] && [ "$json" = no ]; then
+      BLAST_LIBRARY="$base/library" exec "$compiler" --driver check "$minimum" "" "$input" "$member" "$frozen" no check "$blast_host"
+    fi ;;
   new|lock|graph) BLAST_LIBRARY="$base/library" exec "$compiler" --driver "$action" "$minimum" "" "$input" "$member" "$frozen" "$json" ;;
 esac
 dir=$(mktemp -d "${TMPDIR:-/tmp}/blast-self.XXXXXXXX")
@@ -362,9 +373,6 @@ if [ "$json" = yes ]; then
   hints='[]'
   if [ -s "$dir/input.hints" ]; then hints=$(cat "$dir/input.hints"); fi
   printf '{"schema":1,"ok":true,"stage":"%s","file":%s,"source":"%s","diagnostics":%s}\n' "$action" "$(cat "$dir/input.file")" "$(cat "$dir/input")" "$hints"
-elif [ "$action" = check ]; then
-  printf '%s · Syntax and types checked.\n' "$input"
-  if [ -s "$dir/input.hints" ]; then cat "$dir/input.hints"; printf '\n'; fi
 else
   printf 'Built %s\n' "$destination"
 fi
