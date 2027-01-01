@@ -4889,24 +4889,34 @@ func reduction(mut s: State, at: Token, base: Value, hint: text, method: int, sh
   drop(mut s, fn)
 end
 
-// An immediate size check needs every predicate result, but none of the
-// selected items. Keep calls, blocks and editor requests on the usual path.
-func sizeProperty(s: State): text
+// Consume only a plain property. A call or block supplies another
+// operation and the editor may need the actual collection type.
+func aggregateProperty(s: State, method: text, input: text): Token?
   const tokens = s.src.cursor.tokens
   const i = s.src.cursor.pos
 
   if i + 2 >= tokens.length || tokens[i].raw !== "." || tokens[i].offset + 1 === s.src.memberOffset
-    return ""
+    return nil
   end
 
-  const name = tokens[i + 1].raw
+  const property = tokens[i + 1]
   const next = tokens[i + 2].raw
 
-  if (name === "length" || name === "empty?") && next !== "(" && !blockOpening(next)
-    return name
+  if next === "(" || blockOpening(next)
+    return nil
   end
 
-  return ""
+  if selectionQuery?(method)
+    if property.raw === "length" || property.raw === "empty?" ||
+      (property.raw === "sum" && input === "int")
+      return property
+    end
+  else if (method === "map" || method === "mapValues") &&
+    s.result.kind === "int" && property.raw === "sum"
+    return property
+  end
+
+  return nil
 end
 
 func query(mut s: State, base: Value, hint: text, method: int, shape: text)
@@ -5061,16 +5071,16 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
     need(mut s.src.cursor, "}")
   end
 
-  const size = q.size !== "" && selectionQuery?(at.raw) ? sizeProperty(s) : ""
+  const property = q.size !== "" ? aggregateProperty(s, at.raw, q.input) : nil
 
-  closeQuery(mut s, q, countOnly: size !== "")
+  closeQuery(mut s, q, property)
   drop(mut s, fn)
 
-  if size !== ""
+  if property !== nil
     advance(mut s.src.cursor)
     advance(mut s.src.cursor)
 
-    if size === "empty?"
+    if property.raw === "empty?"
       instruction(mut s, "eq", [s.result.code, "0"])
 
       s.result = value("bool", s.reg)

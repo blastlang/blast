@@ -420,6 +420,25 @@ An Apple M4 Max on macOS 27.2.1 Arm64 ran both builds with native objects, the s
 
 The alternating input had a lower mean and a higher maximum. The indexed control had higher mean and maximum times, with each compiler ahead in half of the pairs. The table includes every timed observation. All workloads returned the expected results with zero managed allocations, copies or retained bytes per call. These measurements cover this Arm64 host only.
 
+### Adding the results of an eager query
+
+A plain `.sum` after a list or table query can use the running total without creating the intermediate collection. This applies to `select` and `reject` with integer elements and to `map` and `mapValues` with integer results. A separately saved collection is still available for later use.
+
+`prices.map(charge).sum` must finish applying `charge` before reporting an overflow in `sum`. In `prices.sum(charge)`, addition happens after each charge and can fail before a later call. The [query emitter](../compiler/src/ir/queries.blast) remembers whether any signed addition overflowed and checks that flag after a successful traversal. A later cancellation cannot hide an overflow. The [tests](../tests/compiler/eager-sums.blast) also check the source location, keys and positions, nested sums and cleanup after failures.
+
+The last four [sum workloads](../bench/sums.blast) reuse the mixed input of 131,072 integers. Positive values total 2,147,450,880. Rejecting nonnegative entries gives −2,147,516,416. The last two workloads apply `3n + 17` to each input. The total is 131,072 × 17 − 3 × 65,536 = 2,031,616. One builds a projection then sums it. The control passes the same expression to `sum`.
+
+Two sets of 36 paired processes ran on a shared Apple M4 Max with macOS 27.2.1 Arm64. The previous compiler and the compiler with deferred overflow checks produced native objects with Apple Clang 21.0.0 as the linker driver. Both used `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Process order alternated and reversed in the repeat. Each cell shows **mean / slowest in microseconds** for 1,836 timed observations per build per set, keeping all 51 samples per process after four warmups.
+
+| Query | First before | First after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| Positive values | 277.892 / 994.792 | 109.643 / 230.583 | 277.708 / 854.791 | 110.671 / 268.958 |
+| Negative values | 281.451 / 610.958 | 110.254 / 726.917 | 283.714 / 1595.417 | 110.489 / 293.417 |
+| Map, then sum | 117.343 / 366.792 | 102.375 / 1166.500 | 119.436 / 2218.750 | 102.881 / 387.792 |
+| Sum with a block | 74.935 / 486.666 | 74.099 / 217.792 | 75.272 / 308.083 | 74.968 / 273.208 |
+
+The selection means fell in all 72 pairs. The projection mean fell in 70 of 72 pairs. The first set's slowest negative selection and projection were slower with the change. Managed allocations fell from 15 per selection and one per projection to zero. All four workloads had zero buffer copies and zero retained bytes per result.
+
 ## Sample quantiles
 
 Run `./blast bench quantiles --json | ./blast tests/oracles/quantiles.blast`. The [driver](../bench/quantiles.blast) uses the 65,536 integers from 0 through 65,535 as floats. An odd stride permutes them for the single query and the distribution build. The ordered input keeps them increasing. A separate sample repeats 0, 1, 2 and 3. The benchmark checks the 87.5th percentile against 57,343.125, the median of the repeated values against 1.5 and the fraction at or below the percentile against 0.875.

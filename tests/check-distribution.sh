@@ -362,6 +362,8 @@ verify="$work/verify-sums"
 "$verify" < "$work/series"
 reject_series 's/"rows":131072/"rows":7/' 'Unexpected sum workload'
 reject_series 's/"name":"cancellation"/"name":"signed"/' 'Unexpected sum operation'
+reject_series 's/"name":"debit"/"name":"credit"/' 'Unexpected sum operation'
+reject_series 's/"allocations":0/"allocations":1/7' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/4' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 

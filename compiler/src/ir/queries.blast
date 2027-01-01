@@ -531,8 +531,38 @@ func stopQuery(mut s: State, q: Query)
   jump(mut s, "doneQuery" + q.tag)
 end
 
-func matched(mut s: State, q: Query, counting: bool)
-  if counting
+// An eager block must finish before its sum can raise an error. Track
+// overflow in the sign bit while adding machine words. The sign changes
+// from both operands exactly when a signed addition would overflow.
+func sumLater(mut s: State, result: text, flags: text, item: text)
+  op(mut s, "load", [result])
+
+  const prior = s.reg
+
+  op(mut s, "add", [prior, item])
+
+  const next = s.reg
+
+  store(mut s, result, next)
+  op(mut s, "xor", [prior, next])
+
+  const changed = s.reg
+
+  op(mut s, "xor", [item, next])
+  op(mut s, "and", [changed, s.reg])
+
+  const bits = s.reg
+
+  op(mut s, "load", [flags])
+  op(mut s, "or", [bits, s.reg])
+  store(mut s, flags, s.reg)
+end
+
+func matched(mut s: State, q: Query, counting: bool, flags: text)
+  if flags !== ""
+    op(mut s, "load", [q.item])
+    sumLater(mut s, q.result, flags, s.reg)
+  else if counting
     op(mut s, "load", [q.result])
 
     if q.source.kind === "Range" || q.method >= 0
@@ -802,15 +832,26 @@ func zeroMap(mut s: State, q: Query, kind: text)
   take(mut s, kind, s.reg)
 end
 
-export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
+export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   const item = s.result
 
   let kind = "bool"
   let partition = -1
+  let flags = ""
+
+  if property !== nil && property.raw === "sum"
+    slot(mut s)
+
+    flags = s.reg
+  end
 
   site(mut s, q.at)
 
-  if const initial = q.initial
+  if flags !== "" && (q.name === "map" || q.name === "mapValues")
+    kind = "int"
+
+    sumLater(mut s, q.result, flags, item.code)
+  else if const initial = q.initial
     kind = initial.kind
 
     requireType(q.at, item.kind, kind)
@@ -921,9 +962,9 @@ export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
   else
     requireType(q.at, item.kind, "bool")
 
-    const counting = q.name === "count" || countOnly
+    const counting = q.name === "count" || (property !== nil && flags === "")
 
-    if counting
+    if counting || flags !== ""
       kind = "int"
     else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
       kind = maybe(matchType(q))
@@ -941,7 +982,7 @@ export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
     end
 
     mark(mut s, yes)
-    matched(mut s, q, counting)
+    matched(mut s, q, counting, flags)
     mark(mut s, no)
   end
 
@@ -965,7 +1006,12 @@ export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
     watchSlot(mut s, q.seen)
   end
 
-  initialize(mut s, q, kind, partition)
+  if flags !== ""
+    store(mut s, flags, "0")
+    store(mut s, q.result, "0")
+  else
+    initialize(mut s, q, kind, partition)
+  end
 
   if q.score !== ""
     store(mut s, q.score, "0")
@@ -1001,7 +1047,7 @@ export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
     releaseAt(mut s, q.accumulator)
   end
 
-  if q.name === "mapValues"
+  if flags === "" && q.name === "mapValues"
     op(mut s, "load", [q.result])
     replaceValues(mut s, q.source, s.reg)
     store(mut s, q.result, s.reg)
@@ -1011,6 +1057,13 @@ export func closeQuery(mut s: State, q: Query, countOnly: bool = false)
     restore(mut s, q.scope)
   else if q.source.kind !== "Range"
     drop(mut s, q.source)
+  end
+
+  if flags !== "" && property !== nil
+    site(mut s, property)
+    op(mut s, "load", [flags])
+    op(mut s, "sge", [s.reg, "0"])
+    requireNonzero(mut s, s.reg, "2")
   end
 
   op(mut s, "load", [q.result])

@@ -343,6 +343,20 @@ cc -x assembler -c "$work/sums.s" -o "$work/sums.o"
 cc "$work/sums.o" $blast_link -o "$work/assembled-sums"
 "$work/assembled-sums" | cmp - "$work/sums"
 
+example=tests/compiler/eager-sums.blast
+./blast test --mutate --json "$example" > "$work/eager-tests.json"
+for value in true false; do
+  grep -Fq '"name":"priced?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/eager-tests.json"
+done
+printf '%s\n' BLAST_OVERFLOW@7:30 -2 price.currency BLAST_OVERFLOW > "$work/eager-expected"
+./blast "$example" > "$work/eager"
+cmp "$work/eager-expected" "$work/eager"
+./blast build --emit asm "$example" -o "$work/eager.s" > /dev/null
+cc -x assembler -c "$work/eager.s" -o "$work/eager.o"
+cc "$work/eager.o" $blast_link -o "$work/assembled-eager"
+"$work/assembled-eager" > "$work/eager-asm"
+cmp "$work/eager-expected" "$work/eager-asm"
+
 example=tests/compiler/for-sums.blast
 ./blast test "$example"
 ./blast "$example" > "$work/for-sums"
