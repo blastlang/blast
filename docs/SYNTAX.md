@@ -1222,7 +1222,9 @@ const water = stock.get("water") ?? 10
 printJSON({soldOut, coffee, water})
 ```
 
-A table has `text` or `int` keys and preserves insertion order. This program prints `{"soldOut":{"coffee":0},"coffee":0,"water":10}`. Indexing a missing key is an error. `get` returns an optional. `.has?("coffee")` checks whether the entry exists.
+A table has `text` or `int` keys and preserves insertion order. This program prints `{"soldOut":{"coffee":0},"coffee":0,"water":10}`. `stock.has?("coffee")` checks for an entry. `stock.get("water")` returns an optional. `stock.getOr("water", 10)` supplies a fallback without changing the table.
+
+Use `mut stock.setAt("cocoa", 2)` to insert or replace. Both `stock["cocoa"]` and `stock["cocoa"] = 3` require an existing entry. A [missing key](../tests/compiler/collections.blast) raises `BLAST_KEY` and leaves the table unchanged.
 
 A matrix can be a list of rows. A table of rows uses the same type followed by a key. In this example, `before` keeps the original values after the edit.
 

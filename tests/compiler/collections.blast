@@ -85,6 +85,45 @@ test "strict indexing and duplicate literals report different failures" do
   expect(failures).toEqual(["BLAST_KEY", "BLAST_DUPLICATE_KEY"])
 end
 
+test "missing table entries explain reads and writes without inserting a row" do
+  let counts: int[by text] = []
+  let hints: text[] = []
+
+  try
+    counts["tea"] = 2
+  catch error
+    expect(error.code).toEqual("BLAST_KEY")
+
+    mut hints.push(error.hint)
+  end
+
+  try
+    print([1: "tea"][2])
+  catch error
+    expect(error.code).toEqual("BLAST_KEY")
+
+    mut hints.push(error.hint)
+  end
+
+  expect(counts.empty?).toEqual(true)
+  expect(hints.length).toEqual(2)
+
+  for hint of hints
+    expect(hint.contains?("table.has?(key)")).toEqual(true)
+    expect(hint.contains?("table.getOr(key, fallback)")).toEqual(true)
+    expect(hint.contains?("mut table.setAt(key, value)")).toEqual(true)
+  end
+
+  expect(counts.has?("tea")).toEqual(false)
+  expect(counts.getOr("tea", 3)).toEqual(3)
+
+  mut counts.setAt("tea", 2)
+
+  counts["tea"] += 1
+
+  expect(counts["tea"]).toEqual(3)
+end
+
 test "integer keys and record values survive parallel updates and snapshot iteration" do
   let parts = [-1: Item(name: "paper", count: 2), 4: Item(name: "ink", count: 1)]
 
