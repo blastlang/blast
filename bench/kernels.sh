@@ -92,13 +92,7 @@ if [ "$compare" = yes ]; then
   languages='blast rust blood'
 fi
 
-rss=unavailable
-if [ -x /usr/bin/time ]; then
-  case "$os" in
-    darwin*) rss=bytes ;;
-    linux) if /usr/bin/time --version 2>&1 | grep -qi 'gnu time'; then rss=kib; fi ;;
-  esac
-fi
+"$base/blast" build "$base/bench/run-kernel.blast" -o "$temporary/measure" > /dev/null
 
 {
   uname -srm
@@ -106,7 +100,7 @@ fi
     darwin*) sw_vers -productVersion; /usr/sbin/sysctl -n machdep.cpu.brand_string ;;
     linux) if [ -r /proc/cpuinfo ]; then grep -m 1 '^model name' /proc/cpuinfo || :; fi ;;
   esac
-  printf '%s\n' "RSS units from /usr/bin/time: $rss" 'Blast native objects, system linker'
+  printf '%s\n' 'Whole child via std:process, CPU in us, peak RSS in bytes, estimated energy in nJ' 'Blast native objects, system linker'
   cc --version | head -n 1
   printf 'Compiler SHA-256: '
   blast_digest < "$(blast_compiler_path "$base")"
@@ -132,17 +126,7 @@ measure() {
   samples=$output/$1.samples
   printf 'seed %s\n' "$2" >> "$samples"
   printf '%s %s\n' "$2" "$1" >> "$output/order.txt"
-  case "$rss" in
-    bytes)
-      /usr/bin/time -l -o "$temporary/peak" "$program" "$2" >> "$samples"
-      awk '/maximum resident set size/ {print "rss",$1}' "$temporary/peak" >> "$samples" ;;
-    kib)
-      /usr/bin/time -f %M -o "$temporary/peak" "$program" "$2" >> "$samples"
-      awk '{printf "rss %.0f\n", $1*1024}' "$temporary/peak" >> "$samples" ;;
-    unavailable)
-      "$program" "$2" >> "$samples"
-      printf '%s\n' 'rss 0' >> "$samples" ;;
-  esac
+  "$temporary/measure" "$program" "$2" >> "$samples"
 }
 
 # Each language occupies each position twice, once per ordering.

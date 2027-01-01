@@ -37,7 +37,11 @@ git archive 454962412cc16a7e6c4772e2d7577d3e143ba4e6:bench/reference | tar -x -C
 export BLAST_KERNEL_REFERENCES="$refs"
 ```
 
-Each seed runs once per language. The six seeds in order are 1, 17, 65521, 90000003, 12345 and 2147483600. The runner uses all six permutations of the language order. Each `.samples` file retains the seed, minimum positive increment observed in 10,000 clock reads, sample number, four result and nanosecond pairs, and whole-process peak RSS in bytes. A clock step or RSS reported as 0 means the measurement was unavailable. Timed zeroes stay in the sample count and can be below clock resolution. On Linux, peak RSS collection requires GNU time. Summaries report `null` when RSS is unavailable. Review the raw observations and avoid comparing runs with different inputs or build options.
+Each seed runs once per language. The six seeds in order are 1, 17, 65521, 90000003, 12345 and 2147483600. The runner uses all six permutations of the language order. Each `.samples` file retains the seed, minimum positive increment observed in 10,000 clock reads, sample number, four result and nanosecond pairs, and whole-process peak RSS in bytes. A clock step or RSS reported as 0 means the measurement was unavailable. Timed zeroes stay in the sample count and can be below clock resolution.
+
+The [process monitor](../bench/run-kernel.blast) appends a `usage` row for each job. Its columns are the reported clock resolution in nanoseconds, user and system CPU time in microseconds, instructions, cycles and estimated energy in nanojoules. Each job includes launch, list construction, warmups, all timed samples, printing and exit. Compilation and validation run separately. Peak RSS and CPU time come from `wait4`. On macOS the runner also reads the child's `RUSAGE_INFO_V6` counters before reaping it. Missing counters appear as `-` in the recording and `null` in JSON. The [checker](../bench/check-kernels.blast) accepts older recordings without `usage` and rejects incomplete sets of readings.
+
+The `perItemPs` values divide elapsed batch time by the item count and convert nanoseconds to picoseconds before rounding. This measures throughput. The clock still times whole batches. Independent operations can overlap, while each link in Follow depends on the preceding read. Compare the slowest batch as well as the mean, and use the same inputs and build flags across runs.
 
 ### Starting measurements
 
@@ -234,6 +238,23 @@ The [preceding experiment](#native-runtime-selection) gives the host, flags, six
 With B, Update had a lower mean for Blast in all 24 paired processes against each reference. Dividing the batch time by the element count gives **249 / 753 ps per item** for Update and **149 / 492 ps per item** for Scan. These figures measure throughput. Each Follow lookup depends on the previous one. It took **7.66 / 25.20 ns per link**, with lower means in only 15 of 24 pairs against Rust and 12 of 24 against Blood. Other builds were running throughout.
 
 The Blast executable grew from 20,520 to 20,844 bytes of instructions. Its file size held at 60,056 bytes before stripping and 53,624 after. Peak RSS over 24 processes averaged 8,315,563 bytes for A and 8,317,611 for B. Both peaked at 8,323,072 bytes.
+
+### Energy per completed job
+
+Two runs of four comparison sets each used an Apple M4 Max on macOS 27.2.1 arm64, shared with other builds. Each set ran `./blast bench kernels --compare` in all six orders on the [inputs above](#checked-integer-workloads). Blast used native objects with managed accounting and caching off and Apple Clang 21.0.0 as linker driver. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`. The clock reported 42 ns resolution. The smallest observed step was 41 ns.
+
+Each entry shows **mean / largest** for 24 whole processes in that run. CPU time adds user and system time. The energy figures are operating system estimates for each job, in millijoules. They do not include the rest of the machine. All 10,368 independent result checks passed.
+
+| Run | Language | Energy (mJ) | CPU time (ms) | Million instructions | Million cycles |
+| --- | --- | ---: | ---: | ---: | ---: |
+| First | Blast | 180.507 / 208.356 | 105.685 / 124.870 | 237.373 / 238.501 | 385.797 / 424.036 |
+| First | Rust | 235.419 / 268.660 | 142.775 / 155.807 | 334.286 / 336.115 | 521.435 / 574.012 |
+| First | Blood | 230.923 / 259.599 | 141.214 / 152.877 | 332.384 / 334.487 | 516.752 / 548.001 |
+| Repeat | Blast | 199.797 / 214.383 | 113.817 / 136.615 | 238.082 / 239.722 | 429.949 / 509.986 |
+| Repeat | Rust | 264.656 / 276.321 | 149.909 / 180.615 | 335.233 / 337.314 | 569.290 / 651.140 |
+| Repeat | Blood | 254.949 / 268.410 | 150.126 / 177.588 | 333.261 / 336.127 | 568.997 / 653.630 |
+
+Blast had the lower energy estimate in every pairing by seed and set. Mean energy was 23.3% and 24.5% lower than Rust, and 21.8% and 21.6% lower than Blood. Absolute values rose for all three in the repeat. These jobs mix all four workloads. The readings cannot assign energy to a single operation or predict another machine's consumption.
 
 ## Executable size
 

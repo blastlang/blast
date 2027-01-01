@@ -1,16 +1,43 @@
-import "std:bytes" { fromText, toText }
+import "std:bytes" { fromText, i64LE, toText }
 import "std:internal" { processCapture }
 import "std:time" { monotonicNanos }
+
+export type ProcessUsage
+  userMicros: int
+  systemMicros: int
+  peakBytes: int?
+  instructions: int?
+  cycles: int?
+  energyNanojoules: int?
+end
 
 export type ProcessResult<T>
   stdout: T
   stderr: T
   exitCode: int?
   signal: int?
+  usage: ProcessUsage? = nil
 
   func success?
     return this.exitCode === 0 && this.signal.nil?
   end
+end
+
+func counter(data: bytes, offset: int): int?
+  const value = i64LE(data, offset)
+
+  return value > 0 ? value : nil
+end
+
+func resources(data: bytes): ProcessUsage
+  return ProcessUsage(
+    userMicros: i64LE(data, 8),
+    systemMicros: i64LE(data, 16),
+    peakBytes: counter(data, 24),
+    instructions: counter(data, 32),
+    cycles: counter(data, 40),
+    energyNanojoules: counter(data, 48)
+  )
 end
 
 func environment(env: text[by text]): text[]
@@ -63,7 +90,13 @@ export func runBytes(
   const signal = status[1] === 0 ? nil : status[1]
   const exitCode = signal.nil? ? status[2] : nil
 
-  return ProcessResult(stdout: parts[1], stderr: parts[2], exitCode, signal)
+  return ProcessResult(
+    stdout: parts[1],
+    stderr: parts[2],
+    exitCode,
+    signal,
+    usage: resources(status)
+  )
 end
 
 export func run(
@@ -80,6 +113,7 @@ export func run(
     stdout: toText(result.stdout),
     stderr: toText(result.stderr),
     exitCode: result.exitCode,
-    signal: result.signal
+    signal: result.signal,
+    usage: result.usage
   )
 end

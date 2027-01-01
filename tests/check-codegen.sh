@@ -64,6 +64,11 @@ if grep -q posix_spawn "$work/env.s"; then
 fi
 grep -Eq '^_?bl_process_capture:' "$work/process.s"
 grep -Eq '[[:space:]]_?posix_spawn([@[:space:]]|$)' "$work/process.s"
+grep -Eq '[[:space:]]_?wait4([@[:space:]]|$)' "$work/process.s"
+case "$(uname -s)" in
+  Darwin) grep -Eq '[[:space:]]_proc_pid_rusage([[:space:]]|$)' "$work/process.s" ;;
+  Linux) if grep -q proc_pid_rusage "$work/process.s"; then exit 1; fi ;;
+esac
 if grep -Eq '[[:space:]]_?(posix_spawnp|popen|system|execvp)([@[:space:]]|$)' "$work/process.s"; then
   printf '%s\n' 'Unexpected shell or PATH lookup in process capture.' >&2
   exit 1

@@ -12,11 +12,63 @@ type Summary
   zeros: int
 end
 
+type PerItem
+  name: text
+  items: int
+  mean: decimal
+  slowest: decimal
+end
+
+func perItem(name: text, items: int, times: int[], slowest: int): PerItem
+  return PerItem(
+    name,
+    items,
+    mean: decimal.divide(times.sum * 1000, times.length * items, places: 2, rounding: "halfEven"),
+    slowest: decimal.divide(slowest * 1000, items, places: 2, rounding: "halfEven")
+  )
+end
+
 func summary(name: text, times: int[]): Summary
   return Summary(
     name, count: times.length, mean: meanOf(times), median: percentile(times, 50),
     p95: percentile(times, 95), max: percentile(times, 100), zeros: times.count { |n| n === 0 }
   )
+end
+
+func optionalSummary(name: text, values: int[], count: int): Summary?
+  if values.empty?
+    return nil
+  end
+
+  if values.length !== count
+    fail(`Incomplete ${name} readings across kernel runs.`)
+  end
+
+  return summary(name, values)
+end
+
+func readUsage(line: text, mut readings: int[][])
+  const fields = line.split()
+
+  if fields.length !== 7 || fields[0] !== "usage"
+    fail("Expected a process usage record.")
+  end
+
+  for i in readings
+    const field = fields[i + 1]
+
+    if field === "-" && i >= 3
+      continue
+    end
+
+    const value = int(field)
+
+    if value < 0 || (i >= 3 && value === 0)
+      fail("Invalid process usage measurement.")
+    end
+
+    mut readings[i].push(value)
+  end
 end
 
 func pair(line: text, label: text): int
@@ -54,19 +106,25 @@ end
 
 const seeds = [1, 17, 65_521, 90_000_003, 12_345, 2_147_483_600]
 const names = ["generate", "scan", "follow", "update"]
+const counts = [1_000_000, 262_144, 524_287, 262_144]
 const rows = readStdin().trim().split("\n")
 
-if rows.length !== seeds.length * 21
+// Older recordings end each process with the peak RSS line.
+const stride = rows.length === seeds.length * 21 ? 21 : 22
+
+if rows.length !== seeds.length * stride
   fail("Expected six complete kernel runs.")
 end
 
 let timed: int[][] = [[], [], [], []]
+let readings: int[][] = [[], [], [], [], [], []]
 let clocks: int[] = []
 let sizes: int[] = []
 let summaries: Summary[] = []
+let perItemPs: PerItem[] = []
 
 for i in seeds
-  const start = i * 21
+  const start = i * stride
   const seed = pair(rows[start], "seed")
   const clock = pair(rows[start + 1], "clock")
   const size = pair(rows[start + 20], "rss")
@@ -79,6 +137,10 @@ for i in seeds
 
   if size > 0
     mut sizes.push(size)
+  end
+
+  if stride === 22
+    readUsage(rows[start + 21], mut readings)
   end
 
   let total = 8_589_803_520
@@ -103,7 +165,10 @@ for i in seeds
 end
 
 for i in names
-  mut summaries.push(summary(names[i], timed[i]))
+  const sample = summary(names[i], timed[i])
+
+  mut summaries.push(sample)
+  mut perItemPs.push(perItem(names[i], counts[i], timed[i], sample.max))
 end
 
 let rss: Summary? = nil
@@ -114,20 +179,50 @@ else if !sizes.empty?
   fail("A peak RSS observation is missing.")
 end
 
+const resolutionNs = readings[0]
+const userMicros = optionalSummary("userMicros", readings[1], seeds.length)
+const systemMicros = optionalSummary("systemMicros", readings[2], seeds.length)
+const instructions = optionalSummary("instructions", readings[3], seeds.length)
+const cycles = optionalSummary("cycles", readings[4], seeds.length)
+const energyNanojoules = optionalSummary("energyNanojoules", readings[5], seeds.length)
+
 if args.length >= 1 && args[0] === "--json"
   const language = args.length > 1 ? args[1] : "blast"
 
-  printJSON({language, seeds, clockStepsNs: clocks, warmups: 3, timesNs: summaries, peakBytes: rss})
+  printJSON({
+    language, seeds, clockStepsNs: clocks, resolutionNs, warmups: 3,
+    timesNs: summaries, perItemPs, peakBytes: rss,
+    userMicros, systemMicros, instructions, cycles, energyNanojoules
+  })
 else
+  if !resolutionNs.empty?
+    print(`Reported clock resolution in ns  ${toJSON(resolutionNs)}`)
+  end
+
   print(`Minimum positive clock steps in ns  ${toJSON(clocks)}`)
 
-  for s of summaries
+  for s, i of summaries
+    const item = perItemPs[i]
+
     print(`${s.name}  ${s.count} samples  mean ${s.mean} ns  p95 ${s.p95} ns  max ${s.max} ns  zeroes ${s.zeros}`)
+    print(`  ${item.items} items per batch  mean ${item.mean} ps/item  slowest batch ${item.slowest} ps/item`)
   end
 
   if const peaks = rss
     print(`Peak RSS  ${peaks.count} runs  mean ${peaks.mean} bytes  max ${peaks.max} bytes`)
   else
     print("Peak RSS unavailable.")
+  end
+
+  for reading of [userMicros, systemMicros, instructions, cycles, energyNanojoules]
+    if const value = reading
+      print(`${value.name}  ${value.count} whole jobs  mean ${value.mean}  max ${value.max}`)
+    end
+  end
+
+  if energyNanojoules.nil?
+    print("Process energy estimate unavailable.")
+  else
+    print("Energy is a host estimate for each complete process.")
   end
 end

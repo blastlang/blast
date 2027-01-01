@@ -1,7 +1,7 @@
 import "std:bytes" { pack }
 import "std:io" { fail }
 import "std:perf" { liveObjects, managedBytes }
-import "std:process" { ProcessResult, envOr, run, runBytes }
+import "std:process" { ProcessResult, ProcessUsage, envOr, run, runBytes }
 
 func require(ok: bool, message: text)
   if !ok
@@ -53,6 +53,20 @@ func checkFailure(child: text, name: text): text
   return "accepted"
 end
 
+func checkUsage(usage: ProcessUsage?)
+  if const job = usage
+    require(job.userMicros >= 0 && job.systemMicros >= 0, "negative CPU time")
+
+    for field of [job.peakBytes, job.instructions, job.cycles, job.energyNanojoules]
+      if const n = field
+        require(n > 0, "unavailable counter must be nil")
+      end
+    end
+  else
+    fail("missing child usage")
+  end
+end
+
 func basic(child: text)
   const words = ["two words", "", "東京", "$HOME", "*", "x | y", "a\nb"]
   const result: ProcessResult<text> = run(child, ["echo"] + words)
@@ -60,15 +74,18 @@ func basic(child: text)
   require(result.success?, "failed command")
   require(result.stdout === toJSON(words) + "\n" && result.stderr.empty?, "changed arguments")
   require(result.exitCode === 0 && result.signal.nil?, "lost exit status")
+  checkUsage(result.usage)
 
   const bad = run(child, ["failure"], maxBytes: 7)
 
   require(!bad.success? && bad.exitCode === 23 && bad.signal.nil?, "ordinary failure")
   require(bad.stdout === "out" && bad.stderr === "err\n", "mixed output")
+  checkUsage(bad.usage)
 
   const stopped = run("/bin/sh", ["-c", "kill -TERM $$"])
 
   require(!stopped.success? && stopped.signal === 15 && stopped.exitCode.nil?, "lost signal")
+  checkUsage(stopped.usage)
 
   const silent = run(child, ["idle"], maxBytes: 0)
 
@@ -90,6 +107,7 @@ func transfers(child: text)
   const binary = runBytes("/bin/cat", input: data, maxBytes: data.length)
 
   require(binary.success? && binary.stdout === data && binary.stderr.empty?, "binary input")
+  checkUsage(binary.usage)
 
   const input = "語x".repeat(131072)
   const reply = run(child, ["duplex"], input, maxBytes: 1572865)
@@ -105,8 +123,11 @@ end
 async func concurrent(child: text)
   const results = await parallel(0..<32) do |i|
     const label = `test ${i}`
+    const result = run(child, [label])
 
-    return run(child, [label]).stdout
+    checkUsage(result.usage)
+
+    return result.stdout
   end
 
   for value, i of results

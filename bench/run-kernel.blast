@@ -1,0 +1,42 @@
+import "std:io" { fail, warn, write }
+import "std:process" { run }
+import "std:time" { clockResolutionNanos }
+
+func observation(value: int?): text
+  if const n = value
+    return text(n)
+  end
+
+  return "-"
+end
+
+if args.length !== 2
+  fail("Provide a kernel executable and its seed.")
+end
+
+const result = run(args[0], [args[1]], env: ["BLAST_MEMORY_AUDIT": "0"], timeoutMs: 300_000)
+
+write(result.stdout)
+
+if !result.stderr.empty?
+  warn(result.stderr)
+end
+
+if !result.success?
+  if const signal = result.signal
+    fail(`Kernel stopped by signal ${signal}.`)
+  end
+
+  fail(`Kernel exited with status ${result.exitCode ?? -1}.`)
+end
+
+if const job = result.usage
+  const instructions = observation(job.instructions)
+  const cycles = observation(job.cycles)
+  const energy = observation(job.energyNanojoules)
+
+  print(`rss ${job.peakBytes ?? 0}`)
+  print(`usage ${clockResolutionNanos()} ${job.userMicros} ${job.systemMicros} ${instructions} ${cycles} ${energy}`)
+else
+  fail("Missing process usage for the completed job.")
+end

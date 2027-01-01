@@ -117,7 +117,11 @@ end
 
 Pass each argument as a separate item in a list, as in `run("/bin/echo", ["one word", "$HOME"])`. Blast uses the path as given, skips the `PATH` search and starts the program directly. Spaces, dollar signs and wildcards stay literal. Use an absolute path to choose the executable independently of the current directory. The child starts in that directory with an empty environment by default. Pass `env: ["LANG": "C"]` to set specific variables.
 
-`ProcessResult<T>` has `stdout`, `stderr`, `exitCode` and `signal`. Check `result.success?` for a normal exit with code zero. A nonzero exit still returns both streams. A signal leaves `exitCode` at `nil`. Use `runBytes` for binary input or output. The text form raises `BLAST_UNICODE` if either stream contains invalid UTF-8.
+`ProcessResult<T>` has `stdout`, `stderr`, `exitCode`, `signal` and `usage`. Check `result.success?` for a normal exit with code zero. A nonzero exit still returns both streams. A signal leaves `exitCode` at `nil`. Use `runBytes` for binary input or output. The text form raises `BLAST_UNICODE` if either stream contains invalid UTF-8.
+
+To measure a job, read `usage` on the result from `run` or `runBytes`. Both collect the child’s resource use as it exits, even if it returns an error code. The [kernel runner](../bench/run-kernel.blast) records the readings alongside each job.
+
+`ProcessUsage` reports `userMicros` and `systemMicros` of CPU time. A short job can register zero. `peakBytes` is the peak resident set size in bytes. On supported macOS hosts, `instructions`, `cycles` and `energyNanojoules` come from the operating system’s process counters. The energy estimate covers the child process. Measuring a whole device requires separate instrumentation. Missing or zero hardware counters and an unavailable peak size appear as `nil`.
 
 The call waits while exchanging data in both directions. The default `maxBytes` is 8 MiB across both output streams together. Zero permits only silent programs. The default `timeoutMs` is 30,000 and the accepted range is 1 through 2,147,483,647. The clock includes startup, transfer and waiting for exit. An operating system call during launch or cleanup can delay return.
 
