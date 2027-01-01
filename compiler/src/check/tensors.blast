@@ -1,0 +1,78 @@
+import "../syntax/diagnostics" { Token, complain }
+import "./instances" { specialize }
+import "./parameters" { applied, baseName, label, requireNumber, typeInputs }
+import "./symbols" { Decl, findDecl }
+
+// Recognize only the declaration supplied by std:tensor. Its local alias
+// and a user's unrelated type named Tensor do not affect dispatch.
+export func tensorTarget(mut decls: Decl[], at: Token, left: text, right: text): int
+  const module = "std:tensor::"
+  const a = baseName(left) === module + "Tensor"
+  const b = baseName(right) === module + "Tensor"
+
+  if !a && !b
+    return -1
+  end
+
+  const op = at.raw
+
+  if op !== "+" && op !== "-" && op !== "*"
+    complain(at, "BLAST_TYPE Use +, - or * for elementwise tensor arithmetic.")
+  end
+
+  const result = a ? left : right
+  const inputs = typeInputs(result)
+  const problem = "BLAST_PROVIDER The tensor library does not match this compiler."
+
+  if inputs.length !== 1
+    complain(at, problem)
+  end
+
+  const item = inputs[0]
+
+  requireNumber(at, item)
+
+  const peer = a ? right : left
+  const expected = a && b ? result : item
+
+  if peer !== expected
+    complain(
+      at,
+      "BLAST_TYPE Expected " + label(expected) + " for tensor arithmetic. Got " + label(peer) + "."
+    )
+  end
+
+  let name = ""
+  let types = [left, right]
+  let modes = [false, false]
+
+  if a && b
+    name = op === "+" ? "add" : op === "-" ? "subtract" : "multiply"
+
+    mut types.push("int?")
+    mut modes.push(false)
+  else if op === "-"
+    name = a ? "minusScalar" : "minusTensor"
+  else
+    name = op === "+" ? "plusScalar" : "timesScalar"
+    types = [result, item]
+  end
+
+  const base = module + name
+  const origin = findDecl(decls, base)
+
+  if origin < 0 || decls[origin].role !== "func" || (decls[origin].params?.names.length ?? 0) !== 1
+    complain(at, problem)
+  end
+
+  specialize(mut decls, origin, inputs, at)
+
+  const index = findDecl(decls, applied(base, inputs))
+
+  if index < 0 || decls[index].types !== types || decls[index].result !== result ||
+    decls[index].modes !== modes || decls[index].asynchronous
+    complain(at, problem)
+  end
+
+  return index
+end

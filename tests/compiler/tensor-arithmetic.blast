@@ -1,0 +1,128 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:tensor" { Tensor as Grid, add, multiply, subtract, tensor }
+
+func failure(operation: () => int): text
+  try
+    return text(operation())
+  catch error
+    return error.code
+  end
+end
+
+func affine<T: Number>(input: Grid<T>, weight: T, bias: Grid<T>): Grid<T>
+  return weight * input + bias
+end
+
+test "arithmetic preserves shape and scalar order" do
+  const grid = tensor([2, 2], [1, 2, -1, -2])
+  const offset = tensor([2], [4, 9])
+
+  expect((grid + offset).shape()).toEqual([2, 2])
+  expect((grid + offset).values()).toEqual([5, 11, 3, 7])
+  expect((offset - grid).values()).toEqual([3, 7, 5, 11])
+  expect((3 - grid).values()).toEqual([2, 1, 4, 5])
+  expect((grid - 3).values()).toEqual([-2, -1, -4, -5])
+  expect((3 + grid).values()).toEqual([4, 5, 2, 1])
+  expect((grid + 3).values()).toEqual([4, 5, 2, 1])
+  expect((grid * 2).values()).toEqual([2, 4, -2, -4])
+  expect((grid * grid).values()).toEqual([1, 4, 1, 4])
+  expect(affine(grid, 2, offset).values()).toEqual([6, 13, 2, 5])
+  expect(grid.values()).toEqual([1, 2, -1, -2])
+end
+
+test "a scalar tensor has no axes and broadcasts over all axes" do
+  const price = tensor([], [1.5])
+  const other = tensor([], [2.0])
+  const quantities = tensor([2, 1], [3.0, 5.0])
+  const result = multiply(price, other, maxElements: 1)
+
+  expect(result.shape().length).toEqual(0)
+  expect(result.at([])).toEqual(3.0)
+  expect((price * quantities).values()).toEqual([4.5, 7.5])
+  expect((quantities - price).values()).toEqual([1.5, 3.5])
+  expect((2.0 - other).at([])).toEqual(0.0)
+end
+
+test "repeated inner and outer axes stay independent" do
+  const a = tensor([2, 1, 2, 1], [1f, 2f, -1f, -2f])
+  const b = tensor([3, 1, 2], [1f, 2f, 3f, 4f, 5f, 6f])
+  const product = multiply(a, b, maxElements: 24)
+
+  expect(product.shape()).toEqual([2, 3, 2, 2])
+
+  expect(product.values()).toEqual([
+    1f, 2f, 2f, 4f, 3f, 4f, 6f, 8f, 5f, 6f, 10f, 12f,
+    -1f, -2f, -2f, -4f, -3f, -4f, -6f, -8f, -5f, -6f, -10f, -12f
+  ])
+
+  expect(affine(a, 0.5f, b).at([1, 2, 1, 0])).toEqual(4f)
+end
+
+test "check shape and output budget before evaluating a single product" do
+  const huge = tensor([2, 1], [1e308f, 0f])
+  const factors = tensor([1, 3], [2f, 3f, 4f])
+  const wrong = tensor([3, 1], [2f, 3f, 4f])
+  const max = tensor([1], [9223372036854775807])
+
+  expect(failure { || (huge * wrong).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || multiply(huge, factors, maxElements: 5).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || multiply(huge, factors, maxElements: 6).size() }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || add(max, max, maxElements: 0).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || (max + 1).size() }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || (-2 - max).size() }).toEqual("BLAST_OVERFLOW")
+  expect(subtract(max, max, maxElements: 1).at([0])).toEqual(0)
+end
+
+test "broadcast storage stays bounded and failed decimal arithmetic releases partial results" do
+  const left = tensor([32, 1], (0..<32).map { |i| i })
+  const right = tensor([1, 64], (0..<64).map { |i| i })
+  const before = heapAllocs()
+  const result = left + right
+  const allocations = heapAllocs() - before
+
+  expect(result.at([31, 63])).toEqual(94)
+  expect(allocations < 32).toEqual(true)
+
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    const prices = tensor([3], [1.5, 3.0, 9223372036854775807.0])
+    const factors = tensor([], [2.0])
+
+    expect(failure { || (prices * factors).size() }).toEqual("BLAST_OVERFLOW")
+    expect(failure { || (2.0 * prices).size() }).toEqual("BLAST_OVERFLOW")
+  end
+
+  expect(liveObjects() - owners).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "compound operations replace just the selected tensor after success" do
+  let batch = [tensor([2, 1], [2f, 3f])]
+
+  const saved = batch
+
+  batch[0] += tensor([2], [1f, 4f])
+  batch[0] *= 2f
+
+  expect(batch[0].shape()).toEqual([2, 2])
+  expect(batch[0].values()).toEqual([6f, 12f, 8f, 14f])
+
+  batch[0] -= batch[0]
+
+  expect(batch[0].values()).toEqual([0f, 0f, 0f, 0f])
+  expect(saved[0].values()).toEqual([2f, 3f])
+
+  let prices = tensor([2], [7, 9223372036854775807])
+
+  try
+    prices += 1
+
+    throw "expected overflow"
+  catch error
+    expect(error.code).toEqual("BLAST_OVERFLOW")
+  end
+
+  expect(prices.values()).toEqual([7, 9223372036854775807])
+end

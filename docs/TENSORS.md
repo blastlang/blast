@@ -2,6 +2,29 @@
 
 A `Tensor<T>` holds a shape and a flat list of values. The last axis changes fastest. Coordinates start at zero. A scalar has shape `[]` and one value. Every axis of a larger tensor has positive length.
 
+## Apply a bias across a batch
+
+Use `+`, `-` and `*` for elementwise arithmetic. A scalar applies to every element. For two tensors, align the axes from the right. Each pair of dimensions must agree or include a one. A missing axis acts like a one.
+
+```blast
+import "std:tensor" { tensor }
+
+const scores = tensor([2, 3], [1f, 2f, 3f, -1f, -2f, -3f])
+const bias = tensor([3], [1f, 3f, 5f])
+const scaled = (scores + bias) * 0.5f
+
+printJSON(scaled.values())
+printJSON((4f - scaled).values())
+```
+
+This prints `[1,2.5,4,0,0.5,1]` and `[3,1.5,0,4,3.5,3]`. Both results have shape `[2,3]`. The same three bias values serve both rows.
+
+Both operands need the same numeric element type. Write `2f` to scale a `Tensor<float>` by two. Use `matmul` to multiply matrices.
+
+When dimensions come from a file, call `add(left, right, maxElements: limit)`, `subtract` or `multiply` to cap the number of output elements. A column of 1,000 elements plus a row of 1,000 produces a million elements. Blast checks the output size before doing arithmetic. It never builds expanded copies of the inputs.
+
+A `let` binding accepts `+=`, `-=` and `*=`. A successful operation can change the shape. If an element overflows, the destination keeps its previous value. See the [checked examples](../tests/compiler/tensor-arithmetic.blast).
+
 ## Multiply vectors and matrices
 
 ```blast

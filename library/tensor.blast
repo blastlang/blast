@@ -136,14 +136,15 @@ func productShape(left: int[], right: int[], rank: int): int[]
   end
 end
 
-func matrixOffset(
+func inputOffset(
   shape: int[],
   rank: int,
   axes: int[],
   batch: int,
   count: int,
   elements: int,
-  size: int
+  size: int,
+  trailing: int
 ): int
   if elements === size || batch === 0
     return 0
@@ -157,8 +158,8 @@ func matrixOffset(
   let stride = size
   let remaining = batch
 
-  for (let i = axes.length - 3; i >= 0; i -= 1)
-    const width = shape[rank - axes.length + 2 + i]
+  for (let i = axes.length - trailing - 1; i >= 0; i -= 1)
+    const width = shape[rank - axes.length + trailing + i]
 
     if axes[i] > 1
       offset += remaining % width * stride
@@ -169,6 +170,143 @@ func matrixOffset(
   end
 
   return offset
+end
+
+// A contiguous group of varying axes can repeat as a whole, with
+// each element held for a fixed number of output positions. A gap
+// between varying axes needs the full coordinate calculation.
+func repeatStride(shape: int[], axes: int[]): int
+  let stride = 1
+  let varying = false
+  let gap = false
+
+  for (let i = axes.length - 1; i >= 0; i -= 1)
+    const width = shape[i + shape.length - axes.length]
+
+    if width === 1
+      continue
+    end
+
+    if axes[i] === 1
+      if varying
+        gap = true
+      else
+        stride *= width
+      end
+    else if gap
+      return 0
+    else
+      varying = true
+    end
+  end
+
+  return stride
+end
+
+// Align shapes from the last axis so a bias vector can be added to
+// every row. Keep the inputs compact, including repeated outer axes.
+func broadcast<T: Number>(
+  left: Tensor<T>,
+  right: Tensor<T>,
+  limit: int?,
+  combine: (T, T) => T
+): Tensor<T>
+  const a = left.shape()
+  const b = right.shape()
+  const rank = max(a.length, b.length)
+
+  const shape = (0..<rank).map do |i|
+    const x = a.get(i + a.length - rank) ?? 1
+    const y = b.get(i + b.length - rank) ?? 1
+
+    if x !== y && x !== 1 && y !== 1
+      throw `Cannot broadcast axis ${i} of sizes ${x} and ${y}.`
+    end
+
+    return max(x, y)
+  end
+
+  let total = 1
+
+  for width of shape
+    total *= width
+  end
+
+  if limit !== nil && total > limit
+    throw `Broadcast needs ${total} elements, limit is ${limit}.`
+  end
+
+  const x = left.values()
+  const y = right.values()
+
+  if x.length === total && y.length === total
+    return tensor(shape, x.map { |value, i| combine(value, y[i]) })
+  end
+
+  const firstStep = repeatStride(shape, a)
+  const secondStep = repeatStride(shape, b)
+
+  if x.length === total && secondStep === 1
+    return tensor(shape, x.map { |value, i| combine(value, y[i % y.length]) })
+  else if y.length === total && firstStep === 1
+    return tensor(shape, y.map { |value, i| combine(x[i % x.length], value) })
+  end
+
+  if firstStep > 0 && secondStep > 0
+    const repeated = (0..<total).map do |i|
+      const first = quotient(i, firstStep) % x.length
+      const second = quotient(i, secondStep) % y.length
+
+      return combine(x[first], y[second])
+    end
+
+    return tensor(shape, repeated)
+  end
+
+  const output = (0..<total).map do |i|
+    const first = inputOffset(shape, rank, a, i, total, x.length, 1, 0)
+    const second = inputOffset(shape, rank, b, i, total, y.length, 1, 0)
+
+    return combine(x[first], y[second])
+  end
+
+  return tensor(shape, output)
+end
+
+export func add<T: Number>(left: Tensor<T>, right: Tensor<T>, maxElements: int? = nil): Tensor<T>
+  return broadcast(left, right, maxElements) { |a, b| a + b }
+end
+
+export func subtract<T: Number>(
+  left: Tensor<T>,
+  right: Tensor<T>,
+  maxElements: int? = nil
+): Tensor<T>
+  return broadcast(left, right, maxElements) { |a, b| a - b }
+end
+
+export func multiply<T: Number>(
+  left: Tensor<T>,
+  right: Tensor<T>,
+  maxElements: int? = nil
+): Tensor<T>
+  return broadcast(left, right, maxElements) { |a, b| a * b }
+end
+
+func plusScalar<T: Number>(input: Tensor<T>, amount: T): Tensor<T>
+  return input.map { |value| value + amount }
+end
+
+func minusScalar<T: Number>(input: Tensor<T>, amount: T): Tensor<T>
+  return input.map { |value| value - amount }
+end
+
+func minusTensor<T: Number>(amount: T, input: Tensor<T>): Tensor<T>
+  return input.map { |value| amount - value }
+end
+
+func timesScalar<T: Number>(input: Tensor<T>, factor: T): Tensor<T>
+  return input.map { |value| value * factor }
 end
 
 export func matmul<T: Number>(
@@ -216,8 +354,8 @@ export func matmul<T: Number>(
   const values = (0..<total).map do |index|
     const cell = index % size
     const batch = quotient(index, size)
-    const leftStart = matrixOffset(shape, rank, a, batch, count, x.length, xSize)
-    const rightStart = matrixOffset(shape, rank, b, batch, count, y.length, ySize)
+    const leftStart = inputOffset(shape, rank, a, batch, count, x.length, xSize, 2)
+    const rightStart = inputOffset(shape, rank, b, batch, count, y.length, ySize, 2)
     const first = leftStart + quotient(cell, columns) * width
     const second = rightStart + cell % columns
 

@@ -33,7 +33,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:statistics` | `mean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Estimate a line and its standard errors](../docs/STATISTICS.md) from pairs of floating-point measurements. |
-| `std:tensor` | `Tensor<T>`, `tensor`, `dot`, `matmul`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Multiply matrices and run batched predictions](../docs/TENSORS.md) with an explicit budget for tensor data. |
+| `std:tensor` | `Tensor<T>`, `tensor`, `add`, `subtract`, `multiply`, `dot`, `matmul`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Multiply matrices and run batched predictions](../docs/TENSORS.md) with an explicit budget for tensor data. |
 | `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
 | `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
