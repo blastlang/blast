@@ -397,6 +397,7 @@ printf 'qty,code\n3,007\n2,008\n' > "$work/orders.csv"
 This prints `5`. The `qty` column becomes an integer and `code` keeps the leading zeroes in `007`. Use `records<Order>(file)` for one row at a time, `readRecords<Order[]>(file)` or `path(file).readRecords<Order[]>()` for the whole list. All three recognize `.csv` and `.tsv`.
 
 - `int`, `decimal`, `float` and `bool` fields follow the same [parsing rules](SYNTAX.md#text-and-numbers) as their text conversions. A `BigInt` field reads an [exact whole number](../library/README.md#large-integers). A plain enum field matches a case name.
+- A [`Date`](../library/calendar.blast) from `std:calendar` reads a Gregorian date such as `2024-02-29`. Use `paidOn: Date?` for a payment date that may be missing. An empty cell or absent column gives `nil`. A nonempty value must be a valid `YYYY-MM-DD` date. The [streaming reader](../tests/runtime/streams.blast) reports the row and field on failure and can continue with the next row. JSON keeps the record's `year`, `month` and `day` fields.
 - An empty numeric or Boolean cell gives `nil` for an optional field and an error for a required field. An empty text cell stays `""`, even for `text?`. A missing column uses the declared default or an optional field’s `nil`. A present but invalid value raises an error.
 - A `text` or `JSON` field keeps the original cell text after CSV quoting is removed. Use `records<JSON>` or an untyped `readRecords(file)` for dynamic headers. Decoding that JSON later follows ordinary JSON rules, so a quoted number stays a string.
 

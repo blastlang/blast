@@ -1,4 +1,5 @@
 import "std:bigint" { BigInt, bigInt }
+import "std:calendar" { Date as Day }
 import "std:files" {
   readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
   toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
@@ -156,6 +157,72 @@ test "optional numbers and Booleans distinguish empty cells from zero and false"
   expect(rows[1]).toEqual(Blank(
     number: 0, ratio: 0f, amount: 0.0, ready: false, total: bigInt(0), note: "null"
   ))
+end
+
+type Payment
+  posted: Day
+  cleared: Day?
+end
+
+test "delimited dates keep leap days and distinguish empty cells from missing columns" do
+  const leap = Day(year: 2000, month: 2, day: 29)
+  const first = Day(year: 1, month: 1, day: 1)
+  const last = Day(year: 9999, month: 12, day: 31)
+
+  writeData("payments.csv", [
+    ["cleared", "posted"],
+    ["", "0001-01-01"],
+    ["9999-12-31", "2000-02-29"]
+  ])
+
+  writeData("posted.tsv", [["posted"], ["2000-02-29"]])
+
+  const rows: Payment[] = readRecords("payments.csv")
+
+  expect(rows).toEqual([Payment(posted: first), Payment(posted: leap, cleared: last)])
+  expect(readRecords<Payment[]>("posted.tsv")).toEqual([Payment(posted: leap)])
+  expect(readRecords("payments.csv")[0].posted.text()).toEqual("0001-01-01")
+
+  writeData("day.json", {year: 2024, month: 12, day: 1})
+
+  expect(readJSON<Day>("day.json")).toEqual(Day(year: 2024, month: 12, day: 1))
+  expect(toJSON(leap)).toEqual(`{"year":2000,"month":2,"day":29}`)
+end
+
+func rejectedPayment(file: text): text?
+  try
+    const rows: Payment[] = readRecords(file)
+
+    return nil
+  catch error
+    return error.message
+  end
+end
+
+test "invalid dates release earlier rows and identify the field without printing its data" do
+  const header = ["posted", "cleared"]
+  const good = ["2024-02-29", "2025-03-01"]
+  const invalid = ["", "1900-02-29", "2024-04-31", "0000-01-01", "2024/02/29", " ", "private"]
+
+  for value, i of invalid
+    const file = `invalid-day-${i}.csv`
+
+    writeData(file, [header, good, [value, ""]])
+
+    expect(rejectedPayment(file)).toEqual("Expected Date at $[1].posted. Use YYYY-MM-DD.")
+  end
+
+  writeData("late-day.tsv", [header, good, good, ["2025-01-01", "2025-02-29"]])
+
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  12.times do
+    expect(rejectedPayment("late-day.tsv")).toEqual("Expected Date at $[2].cleared. Use YYYY-MM-DD.")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
 end
 
 test "late scalar errors release the prefix and identify only the field" do

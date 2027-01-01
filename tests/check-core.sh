@@ -402,6 +402,18 @@ grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
 grep -Fq 'The big integer library does not match this compiler.' "$work/error"
 cp library/bigint.blast "$work/faults/library/"
 
+sed 's/^func readCell(input: JSON/func readCell(mut input: JSON/' library/calendar.blast > "$work/faults/library/calendar.blast"
+printf '%s\n' 'import "std:calendar" { Date }' 'import "std:files" { readRecords }' \
+  'type Row' '  recorded: Date' 'end' 'const rows: Row[] = readRecords("dates.csv")' > "$work/dates.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/dates.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'The calendar library does not match this compiler.' "$work/error"
+cp library/calendar.blast "$work/faults/library/"
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/dates.blast" > "$work/report"
+grep -Fq '"ok":true' "$work/report"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do

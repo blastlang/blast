@@ -360,6 +360,13 @@ stream.record
 Delimited row 3. Expected decimal at $.price.
 {"id":"009","total":-1,"units":null,"paid":true,"price":0,"rate":0,"note":"two\u000alines"}' sales sales.TSV
 
+printf 'paidOn,id\r\n"2024-02-29",01\r\n1900-02-29,02\r\n,03\r\n2027-01-01,04' > payments.csv
+check '{"id":"01","paidOn":{"year":2024,"month":2,"day":29}}
+stream.record
+Delimited row 3. Expected Date at $.paidOn. Use YYYY-MM-DD.
+{"id":"03","paidOn":null}
+{"id":"04","paidOn":{"year":2027,"month":1,"day":1}}' payments payments.csv
+
 # The sparse input is larger than the reader's whole address-space budget.
 dd if=/dev/zero of=large bs=1048576 count=1 seek=127 2>/dev/null
 if [ "$#" = 0 ] && [ "$(uname -s)" = Linux ]; then

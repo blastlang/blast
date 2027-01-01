@@ -8,7 +8,7 @@ import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   State, Value, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
   store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
-  appendReserved, watchSlot, numericTarget, target as callTarget
+  appendReserved, watchSlot, libraryTarget, target as callTarget
 }
 import "./enums" { caseAddress, newCase }
 import "./optional" { present }
@@ -17,6 +17,7 @@ import "./records" { defaultValue, required }
 import "./tables" { newTable, setEntry }
 
 const scalars = ["text", "int", "bool", "float", "decimal"]
+const calendarDate = "std:calendar::Date"
 
 // Records and optional readers can pass an array index through unchanged.
 // A nested collection or enum needs the path as a prefix for its children.
@@ -44,9 +45,11 @@ func read(
 )
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
-  else if kind === largeInteger
-    const name = cells ? "std:bigint::readCell" : "std:bigint::readInteger"
-    const index = numericTarget(s, at, name, ["JSON", "text", "int", "text"], largeInteger)
+  else if kind === largeInteger || (cells && kind === calendarDate)
+    const module = kind === calendarDate ? "std:calendar" : "std:bigint"
+    const name = kind === calendarDate ? "calendar" : "big integer"
+    const key = module + (cells ? "::readCell" : "::readInteger")
+    const index = libraryTarget(s, at, key, ["JSON", "text", "int", "text"], kind, name)
 
     stringConstant(mut s, field)
     invoke(mut s, callTarget(s, index), ["frame", "from", input, path, position, s.reg])
@@ -82,7 +85,10 @@ end
 
 func optionalBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = payload(kind)
-  const blank = cells && (item === largeInteger || (scalars.contains?(item) && item !== "text"))
+
+  const blank = cells && (
+    item === calendarDate || item === largeInteger || (scalars.contains?(item) && item !== "text")
+  )
 
   stringConstant(mut s, blank ? "\"\"" : "null")
   invoke(mut s, "bl_equal", ["input", s.reg])
