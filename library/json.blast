@@ -10,7 +10,7 @@ import "./decoding" {
   bl_decode_array, bl_decode_fields, bl_decode_field, bl_index_path, bl_key_path,
   bl_decode_key, bl_decode_case, bl_decode_tag, bl_missing_field
 }
-import "./formats/json" { checkedJSON, jsonString }
+import "./formats/json" { checkedJSON, jsonCodeUnit, jsonString }
 import "./formats/text" { dataByte, dataText, isDigit }
 
 // Only the JSON reader and writer introduce this compact representation.
@@ -176,32 +176,37 @@ end
 
 // Scanning a validated container does not need to allocate its children.
 // Only materialize the requested slices or one ordered snapshot.
+func stringEnd(input: text, start: int): int
+  let pos = start + 1
+
+  while byteAt(input, pos) !== 34
+    pos += byteAt(input, pos) === 92 ? 2 : 1
+  end
+
+  return pos + 1
+end
+
 func jsonNext(input: text, start: int): int
   let pos = start
-  let quoted = false
   let depth = 0
 
-  while pos < byteLength(input)
+  while pos < input.byteLength
     const c = byteAt(input, pos)
 
-    if quoted && c === 92
-      pos += 2
+    if c === 34
+      pos = stringEnd(input, pos)
 
       continue
     end
 
-    if c === 34
-      quoted = !quoted
-    else if !quoted
-      if depth === 0 && (c === 44 || c === 125 || c === 93)
-        return pos
-      end
+    if depth === 0 && (c === 44 || c === 125 || c === 93)
+      return pos
+    end
 
-      if c === 123 || c === 91
-        depth += 1
-      else if c === 125 || c === 93
-        depth -= 1
-      end
+    if c === 123 || c === 91
+      depth += 1
+    else if c === 125 || c === 93
+      depth -= 1
     end
 
     pos += 1
@@ -307,77 +312,97 @@ export func bl_decode_record(input: text, path: text, names: text[], order: int[
   return values
 end
 
-type Selection
-  item: text = ""
-  count: int = 0
-  items: text[]
-end
+// A validated key contains raw UTF-8, escaped quotes and backslashes,
+// or a six-byte escape for one ASCII control byte. Compare decoded bytes
+// in place and return the value's start without touching its contents.
+func matchField(input: text, pos: int, field: text): int
+  let offset = pos + 1
 
-func jsonSelect(input: text, op: text, field: text, index: int): Selection
-  const object = byteAt(input, 0) === 123
+  for i of 0..<field.byteLength
+    let c = byteAt(input, offset)
 
-  if !object && byteAt(input, 0) !== 91
-    fail("Expected a JSON object or array.")
+    if c === 34
+      return -1
+    end
+
+    offset += 1
+
+    if c === 92
+      c = byteAt(input, offset)
+      offset += 1
+
+      if c === 117
+        c = jsonCodeUnit(input, offset)
+        offset += 4
+      end
+    end
+
+    if c !== byteAt(field, i)
+      return -1
+    end
   end
 
-  let selected = Selection(items: [])
+  return byteAt(input, offset) === 34 ? offset + 2 : -1
+end
+
+func fieldStart(input: text, field: text): int
+  jsonRequire(input, "object")
+
   let pos = 1
 
-  while pos < byteLength(input) - 1
-    let name = ""
+  while pos < input.byteLength - 1
+    const start = matchField(input, pos, field)
 
-    if object
-      const decoded = jsonString(input, mut pos)
-
-      name = decoded
-      pos += 1
+    if start >= 0
+      return start
     end
 
-    const stop = jsonNext(input, pos)
-
-    if (op === "field" && name === field) || (op === "index" && selected.count === index)
-      selected.item = fragment(input, pos, stop)
-
-      return selected
-    end
-
-    if op === "keys"
-      mut selected.items.push(name)
-    else if op === "values"
-      mut selected.items.push(fragment(input, pos, stop))
-    end
-
-    pos = stop + 1
-    selected.count += 1
+    pos = jsonNext(input, pos) + 1
   end
 
-  return selected
+  return -1
 end
 
-export func rt_json_has(input: text, field: text): bool
-  jsonRequire(input, "object")
-
-  return jsonSelect(input, "field", field, -1).item !== ""
-end
-
-export func rt_json_getField(input: text, field: text): text?
-  jsonRequire(input, "object")
-
-  const value = jsonSelect(input, "field", field, -1).item
-
-  return value === "" ? nil : value
-end
-
-export func rt_json_getIndex(input: text, index: int): text?
+func indexStart(input: text, index: int): int
   jsonRequire(input, "array")
 
   if index < 0
-    return nil
+    return -1
   end
 
-  const value = jsonSelect(input, "index", "", index).item
+  let pos = 1
+  let i = 0
 
-  return value === "" ? nil : value
+  while pos < input.byteLength - 1
+    if i === index
+      return pos
+    end
+
+    pos = jsonNext(input, pos) + 1
+    i += 1
+  end
+
+  return -1
+end
+
+func itemAt(input: text, pos: int): text
+  return fragment(input, pos, jsonNext(input, pos))
+end
+
+export func rt_json_has(input: text, field: text): bool
+  return fieldStart(input, field) >= 0
+end
+
+export func rt_json_getField(input: text, field: text): text?
+  const start = fieldStart(input, field)
+
+  return start < 0 ? nil : itemAt(input, start)
+end
+
+export func rt_json_getIndex(input: text, index: int): text?
+  const start = indexStart(input, index)
+
+  return start < 0 ? nil : itemAt(input, start)
 end
 
 export func rt_json_fields(input: text): text[by text]
@@ -400,39 +425,81 @@ export func rt_json_fields(input: text): text[by text]
 end
 
 export func rt_json_field(input: text, field: text): text
-  jsonRequire(input, "object")
+  const start = fieldStart(input, field)
 
-  const value = jsonSelect(input, "field", field, -1).item
-
-  if value === ""
+  if start < 0
     fail("JSON field not found. Use get(key) for an optional field.")
   end
 
-  return value
+  return itemAt(input, start)
 end
 
 export func rt_json_index(input: text, index: int): text
-  jsonRequire(input, "array")
+  const start = indexStart(input, index)
 
-  const value = jsonSelect(input, "index", "", index).item
-
-  if value === ""
+  if start < 0
     fail("JSON index outside the array. Use get(index) for an optional item.")
   end
 
-  return value
+  return itemAt(input, start)
+end
+
+func jsonContainer(input: text)
+  if byteAt(input, 0) !== 123 && byteAt(input, 0) !== 91
+    fail("Expected a JSON object or array.")
+  end
 end
 
 export func rt_json_length(input: text): int
-  return jsonSelect(input, "length", "", -1).count
+  jsonContainer(input)
+
+  let pos = 1
+  let count = 0
+
+  while pos < input.byteLength - 1
+    pos = jsonNext(input, pos) + 1
+    count += 1
+  end
+
+  return count
 end
 
 export func rt_json_keys(input: text): text[]
   jsonRequire(input, "object")
 
-  return jsonSelect(input, "keys", "", -1).items
+  let result: text[] = []
+  let pos = 1
+
+  while pos < input.byteLength - 1
+    const key = jsonString(input, mut pos)
+
+    mut result.push(key)
+
+    pos = jsonNext(input, pos + 1) + 1
+  end
+
+  return result
 end
 
 export func rt_json_values(input: text): text[]
-  return jsonSelect(input, "values", "", -1).items
+  jsonContainer(input)
+
+  const object = byteAt(input, 0) === 123
+
+  let result: text[] = []
+  let pos = 1
+
+  while pos < input.byteLength - 1
+    if object
+      pos = stringEnd(input, pos) + 1
+    end
+
+    const stop = jsonNext(input, pos)
+
+    mut result.push(fragment(input, pos, stop))
+
+    pos = stop + 1
+  end
+
+  return result
 end

@@ -207,6 +207,39 @@ test "optional JSON lookup distinguishes a missing field from null and zero" do
   expect(row.get("missing")?.get(0)?.text() ?? "fallback").toEqual("fallback")
 end
 
+test "JSON lookups distinguish prefixes, delimiters and escaped keys" do
+  const row = parseJSON(`{"":0,"a":1,"ab":2,"a\\"":3,"a\\\\":4,"a\\u0000":5,",":6,"\\uD83D\\uDE80":7}`)
+  const names = ["", "a", "ab", "a\"", "a\\", "a\u0000", ",", "🚀"]
+
+  expect(row.length).toEqual(names.length)
+  expect(row.keys()).toEqual(names)
+  expect(row.values().map { |item| item.int() }).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+
+  for i in names
+    const name = names[i]
+
+    expect(row.has?(name)).toEqual(true)
+    expect(row[name].int()).toEqual(i)
+    expect(row.get(name)?.int() ?? -1).toEqual(i)
+    expect(row.has?(name + "!")).toEqual(false)
+  end
+end
+
+test "counting and probing JSON leave nested values in place" do
+  const row = JSON({"a\n": [1, 2], x: {k: "],}\""}, note: null})
+  const items = JSON([{}, [1, 2], false, "],\""])
+  const before = heapAllocs()
+  const count = row.length + items.length
+  const found = row.has?("a\n") && row.has?("x") && row.has?("note")
+  const absent = row.get("missing") === nil && items.get(4) === nil
+  const allocations = heapAllocs() - before
+
+  expect(count).toEqual(7)
+  expect(found).toEqual(true)
+  expect(absent).toEqual(true)
+  expect(allocations).toEqual(0)
+end
+
 test "JSON fields are an independent ordered snapshot" do
   const input = JSON({"a\"b": {"": [true, null]}, "🚀": 8})
 
@@ -242,10 +275,24 @@ test "an optional lookup still reports the wrong container type" do
     mut issues.push(error.message)
   end
 
-  expect(issues.length).toEqual(3)
+  try
+    print(JSON(1).length)
+  catch error
+    mut issues.push(error.message)
+  end
+
+  try
+    printJSON(JSON(false).values())
+  catch error
+    mut issues.push(error.message)
+  end
+
+  expect(issues.length).toEqual(5)
   expect(issues[0]).toEqual("Expected a JSON object. Got array.")
   expect(issues[1]).toEqual("Expected a JSON array. Got object.")
   expect(issues[2]).toEqual("Expected a JSON object. Got null.")
+  expect(issues[3]).toEqual("Expected a JSON object or array.")
+  expect(issues[4]).toEqual("Expected a JSON object or array.")
 end
 
 func answers(value: JSON?): bool[]
