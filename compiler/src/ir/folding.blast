@@ -1,6 +1,7 @@
 import "std:bits" {
   bitAnd, bitOr, bitXor, bitNot, shiftLeft, shiftRight, rotateLeft, rotateRight,
-  leadingZeros, trailingZeros, countOnes, reverseBits, swapBytes
+  leadingZeros, trailingZeros, countOnes, reverseBits, swapBytes,
+  wrappingAdd, wrappingSubtract, wrappingMultiply
 }
 import "std:math" { quotient }
 
@@ -33,6 +34,9 @@ end
 
 export func constantWord(name: text, a: int, b: int): text
   return match name
+    "add" => text(wrappingAdd(a, b))
+    "sub" => text(wrappingSubtract(a, b))
+    "mul" => text(wrappingMultiply(a, b))
     "bl_add", "checkedAdd" if sumFits?(a, b) => text(a + b)
     "bl_sub", "checkedSub" if differenceFits?(a, b) => text(a - b)
     "bl_mul", "checkedMul" if productFits?(a, b) => text(a * b)
@@ -68,8 +72,8 @@ export func identity(name: text, left: text, right: text): text
 
   return match name
     "bl_add", "checkedAdd", "add" => neutral(left, right, "0")
-    "bl_sub", "checkedSub" => same ? "0" : right === "0" ? left : ""
-    "bl_mul", "checkedMul" => combine(left, right, "1", "0")
+    "bl_sub", "checkedSub", "sub" => same ? "0" : right === "0" ? left : ""
+    "bl_mul", "checkedMul", "mul" => combine(left, right, "1", "0")
     "bl_rem", "remainder" if right === "1" || right === "-1" => "0"
     "rt_quotient" if right === "1" => left
     "rt_shiftLeft", "rt_shiftRight" if right === "0" => left
@@ -145,4 +149,19 @@ test "shifts validate the count even if the input is zero" do
   expect(identity("rt_bitXor", "input", "input")).toEqual("0")
   expect(identity("another", "0", "0")).toEqual("")
   expect(constantWord("another", 0, 0)).toEqual("")
+end
+
+test "raw words wrap at both bounds and keep checked arithmetic separate" do
+  expect(constantWord("add", high, 1)).toEqual("-9223372036854775808")
+  expect(constantWord("add", low, low)).toEqual("0")
+  expect(constantWord("sub", low, 1)).toEqual("9223372036854775807")
+  expect(constantWord("sub", high, low)).toEqual("-1")
+  expect(constantWord("mul", high, high)).toEqual("1")
+  expect(constantWord("mul", low, -1)).toEqual("-9223372036854775808")
+  expect(constantWord("checkedSub", low, 1)).toEqual("")
+  expect(constantWord("checkedMul", high, high)).toEqual("")
+  expect(identity("sub", "x", "x")).toEqual("0")
+  expect(identity("sub", "0", "x")).toEqual("")
+  expect(identity("mul", "1", "x")).toEqual("x")
+  expect(identity("mul", "x", "0")).toEqual("0")
 end

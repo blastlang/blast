@@ -145,6 +145,8 @@ A checked integer calculation can reuse a read from the same address on its succ
 
 The [simplifier](../compiler/src/ir/simplify.blast) substitutes known words before evaluating arithmetic, comparisons, bit operations and selections. The [integer rules](../compiler/src/ir/folding.blast) check the signed bounds before computing a result. For instance, `-9223372036854775808 % -1` gives zero. Dividing the same pair overflows. The simplifier leaves that division in place so a caller can catch the error at the original location.
 
+The compiler evaluates explicit `wrappingAdd`, `wrappingSubtract` and `wrappingMultiply` calls on constant words modulo 2⁶⁴. The [wrapping example](../tests/oracles/wrapping.blast) crosses both signed endpoints. An ordinary `+`, `-` or `*` in an argument still checks for overflow.
+
 An identity such as `value * 0` can replace the result once the operands have run. Calls, checked reads and possible failures in the operands stay in order. The compiler follows references from each rewritten routine so a discarded branch can also release an otherwise unused callee or source location. The [execution checks](../tests/compiler/folding.blast) cover error ordering and the [generated code checks](../tests/check-codegen.sh) inspect the remaining operations.
 
 ### Temporary numbers

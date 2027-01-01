@@ -201,6 +201,13 @@ for name in 'sumFits?' 'differenceFits?' 'productFits?'; do
   done
 done
 ./blast test tests/compiler/folding.blast
+./blast tests/oracles/wrapping.blast > "$work/wrapped"
+printf '%s\n' -9223372036854775808 9223372036854775807 1 kept 0 -17 | cmp - "$work/wrapped"
+./blast emit tests/oracles/wrapping.blast > "$work/wrapping"
+if grep -Eq ' = (add|sub|mul) ' "$work/wrapping"; then
+  printf '%s\n' 'A constant or neutral wrapping calculation survived.' >&2
+  exit 1
+fi
 ./blast test compiler/src/ir/fractions.blast
 ./blast test tests/compiler/fractions.blast
 ./blast test tests/compiler/wide-numbers.blast
