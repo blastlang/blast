@@ -265,6 +265,41 @@ test "short names and repeated halves keep distinct rows after growth and remova
   expect(names.has?("r000")).toEqual(false)
 end
 
+test func wrapAround<K: Key>(keys: K[])
+  // Each group starts in the last bucket of a 32-slot index.
+  let rows = index(keys)
+
+  const original = rows
+  const middle = rows.drop(2).take(12)
+
+  mut rows.remove(keys[0])
+  mut rows.remove(keys[8])
+  mut rows.setAt(keys[15], 42)
+  mut rows.setAt(keys[0], -1)
+
+  const order = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 0]
+
+  expect(rows.keys()).toEqual(order.map { |i| keys[i] })
+  expect(rows.values()).toEqual([1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 42, -1])
+  expect(matches?(original, keys, 16)).toEqual(true)
+
+  const expected = [-1, 1, 2, 3, 4, 5, 6, 7, -2, 9, 10, 11, 12, 13, 14, 42]
+
+  for i in keys
+    expect(rows.getOr(keys[i], -2)).toEqual(expected[i])
+    expect(middle.getOr(keys[i], -1)).toEqual(i >= 2 && i < 14 ? i : -1)
+  end
+end
+
+test "a run of adjacent buckets wraps around across rebuilds and slices" do
+  wrapAround([32, 65, 98, 130, 163, 196, 229, 261, 294, 327, 359, 392, 425, 458, 490, 523])
+
+  wrapAround([
+    "r113", "r118", "r139", "r141", "r166", "r182", "r197", "r225",
+    "r306", "r331", "r356", "r447", "r497", "r522", "r553", "r606"
+  ])
+end
+
 test "signed boundary keys keep their own rows across table growth" do
   const low = -9223372036854775808
   const high = 9223372036854775807

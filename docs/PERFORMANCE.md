@@ -437,6 +437,25 @@ For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
 
+### Rebuilding a table
+
+Growth, shrinking and partial slices rebuild the lookup index. The keys are already distinct. The [runtime](../library/tables.blast) now skips occupied buckets without comparing their keys. A new insertion still checks for an existing key before adding a row.
+
+We ran the same table workloads on an Apple M4 Max running macOS 27.2.1 Arm64, using native objects, the system linker and managed accounting. The monotonic clock resolution was 42 ns. Each process discarded four warmups and kept 51 observations per workload. The pilot ran A B B A B A A B with the old version first. The repeat reversed the order and ran it twice. Each cell gives mean / slowest time in microseconds.
+
+| Operation | Pilot old, 204 | Pilot new, 204 | Repeat old, 408 | Repeat new, 408 |
+|---|---:|---:|---:|---:|
+| Insert 32,768 integers | 974.42 / 2,299.00 | 922.48 / 2,105.96 | 974.74 / 5,368.08 | 895.91 / 2,128.17 |
+| Insert 32,768 names | 1,433.91 / 3,463.67 | 1,360.87 / 2,963.13 | 1,446.76 / 6,054.71 | 1,330.66 / 3,323.96 |
+| Distinct integers | 803.31 / 2,446.17 | 758.62 / 3,282.21 | 782.75 / 1,735.38 | 728.29 / 1,629.17 |
+| Distinct names | 706.05 / 1,559.71 | 704.40 / 1,584.04 | 696.06 / 2,707.58 | 677.93 / 1,351.21 |
+| Distinct by remainder | 431.72 / 925.13 | 421.44 / 926.50 | 421.70 / 1,129.21 | 417.10 / 1,237.21 |
+| Remove last 16 rows | 19.50 / 70.50 | 19.47 / 61.00 | 18.56 / 75.67 | 19.22 / 121.92 |
+| Insert 900 register names | 37.03 / 110.42 | 34.48 / 51.29 | 36.27 / 384.50 | 33.33 / 108.75 |
+| Insert 900 doubled names | 32.97 / 67.25 | 30.86 / 35.88 | 32.55 / 129.25 | 30.02 / 71.67 |
+
+Both insertion workloads improved on average in both runs. Several maxima rose. Removing the last 16 rows keeps the index size and skips rebuilding. This control was slightly slower on the repeat. Other builds and tests were active during measurement.
+
 ### Short table keys
 
 The compiler creates names such as `r100`. The [table index](../library/tables.blast) reads the first and last four bytes of a short text key. For a four-byte key the two reads are identical. Combining the upper and lower halves at bit 32 cancelled the varying low bits. With 2,048 slots all 900 names from `r100` through `r999` started at the same slot. Folding at bit 29 spreads these names over the table. The lookup still compares complete keys and preserves insertion order.
