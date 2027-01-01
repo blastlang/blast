@@ -1,10 +1,12 @@
 import "std:json" { parseJSON }
 
+import "../project/manifest" { child }
+import "../project/modules" { Source, sources }
 import "../project/workspace" { relative }
-import "../syntax/diagnostics" { endpoint }
+import "../syntax/diagnostics" { Token, endpoint }
 import "../syntax/format" { formatSource }
-import "./compile" { inspect, recoverIndex }
-import "./documents" { Document, projectFor, replace }
+import "./compile" { checkedIndex, inspect, recoverIndex }
+import "./documents" { Document, projectFor, replace, sourceURI, tokenSpan }
 import "./navigation" { Navigation }
 
 export type Review
@@ -12,6 +14,17 @@ export type Review
   diagnostics: JSON[]
   fix: JSON?
   index: Navigation?
+end
+
+// Only a completed module graph can identify which import led to an error.
+type Snapshot
+  root: text = ""
+  entry: text = ""
+  files: Source[] = []
+
+  func paths(): text[]
+    return this.files.select { |file| !file.standard }.map { |file| child(this.root, file.file) }
+  end
 end
 
 func point(source: JSON): JSON
@@ -27,10 +40,8 @@ func verified(doc: Document, open: Document[by text], proposal: JSON): JSON?
   const newText = proposal.text.text()
   const candidate = doc.with(source: replace(doc.source, range, newText))
 
-  let paths: text[] = []
-
   try
-    inspect(projectFor(candidate, open), mut paths, false)
+    inspect(projectFor(candidate, open), false)
   catch
     return nil
   end
@@ -38,21 +49,102 @@ func verified(doc: Document, open: Document[by text], proposal: JSON): JSON?
   return JSON({range, newText})
 end
 
+// Sources arrive in dependency order. Prefer a direct import, then the
+// first path into the affected subgraph. Keep the mark on the module name.
+func importSite(files: Source[], file: text): Token?
+  if files.empty?
+    return nil
+  end
+
+  let affected: bool[by text] = []
+
+  for src of files
+    if !src.standard &&
+      (src.file === file || src.bindings.any? { |item| affected.has?(item.module) })
+      mut affected.setAt(src.file, true)
+    end
+  end
+
+  if !affected.has?(file)
+    return nil
+  end
+
+  const main = files[files.length - 1]
+
+  let route = main.bindings.find { |item| item.module === file }
+
+  if route.nil?
+    route = main.bindings.find { |item| affected.has?(item.module) }
+  end
+
+  if route.nil?
+    return nil
+  end
+
+  let path: Token? = nil
+
+  for item of main.cursor.tokens
+    if item.offset >= route.token.offset
+      break
+    end
+
+    if item.kind === "string"
+      path = item
+    end
+  end
+
+  return path
+end
+
+func importedIssue(
+  doc: Document,
+  open: Document[by text],
+  snapshot: Snapshot,
+  file: text,
+  issue: JSON,
+  related: bool
+): JSON
+  const code = issue.code.text()
+  const content = issue.message.text()
+
+  if const at = importSite(snapshot.files, file)
+    const range = tokenSpan(at)
+    const first = issue.range.start
+    const message = `${file}:${first.line.int()}:${first.column.int()} · ${content}`
+
+    if related
+      const uri = sourceURI(doc, open, snapshot.root, snapshot.entry, file)
+      const location: JSON = {uri, range: span(issue.range)}
+      const relatedInformation: JSON = [{location, message: content}]
+
+      return {range, message, code, source: "Blast", severity: 1, relatedInformation}
+    end
+
+    return {range, message, code, source: "Blast", severity: 1}
+  end
+
+  const zero: JSON = {line: 0, character: 0}
+  const range: JSON = {start: zero, end: zero}
+  const message = file + " · " + content
+
+  return {range, message, code, source: "Blast", severity: 1}
+end
+
 func problem(
   doc: Document,
   open: Document[by text],
-  dependencies: text[],
-  entry: text,
+  snapshot: Snapshot,
+  related: bool,
   report: JSON
 ): Review
   const issue = report.diagnostics[0]
   const code = issue.code.text()
   const file = report.file.text()
-  const local = file === entry
-  const zero: JSON = {line: 0, character: 0}
-  const range = local ? span(issue.range) : JSON({start: zero, end: zero})
-  const message = local ? issue.message.text() : file + " · " + issue.message.text()
-  const diagnostic: JSON = {range, message, code, source: "Blast", severity: 1}
+  const local = file === snapshot.entry
+
+  const diagnostic: JSON = local ?
+    {range: span(issue.range), message: issue.message.text(), code, source: "Blast", severity: 1} :
+    importedIssue(doc, open, snapshot, file, issue, related)
 
   let fix: JSON? = nil
 
@@ -66,29 +158,30 @@ func problem(
     try
       const index = recoverIndex(projectFor(doc, open), file, issue.range.start.offset.int())
 
-      return Review(dependencies, diagnostics: [diagnostic], fix, index)
+      return Review(dependencies: snapshot.paths(), diagnostics: [diagnostic], fix, index)
     catch
       // Keep the actual diagnostic if a dependency changes during recovery.
     end
   end
 
-  return Review(dependencies, diagnostics: [diagnostic], fix)
+  return Review(dependencies: snapshot.paths(), diagnostics: [diagnostic], fix)
 end
 
-export func review(doc: Document, open: Document[by text]): Review
-  let dependencies: text[] = []
-  let entry = ""
+export func review(doc: Document, open: Document[by text], related: bool): Review
+  let snapshot = Snapshot()
 
   try
     const project = projectFor(doc, open)
 
-    entry = relative(project.root, project.entry)
+    snapshot.root = project.root
+    snapshot.entry = relative(project.root, project.entry)
+    snapshot.files = sources(project)
 
-    const index = inspect(project, mut dependencies, true)
+    const index = checkedIndex(snapshot.root, snapshot.files, true)
 
-    return Review(dependencies, diagnostics: [], index)
+    return Review(dependencies: snapshot.paths(), diagnostics: [], index)
   catch error when error.code === "BLAST_FAILURE" && error.message.startsWith?("{")
-    return problem(doc, open, dependencies, entry, parseJSON(error.message))
+    return problem(doc, open, snapshot, related, parseJSON(error.message))
   catch error
     const start: JSON = {line: 0, character: 0}
     const message = "Blast could not check this document."
@@ -101,7 +194,7 @@ export func review(doc: Document, open: Document[by text]): Review
       severity: 1
     }
 
-    return Review(dependencies, diagnostics: [issue])
+    return Review(dependencies: snapshot.paths(), diagnostics: [issue])
   end
 end
 

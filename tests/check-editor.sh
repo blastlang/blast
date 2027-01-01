@@ -45,14 +45,52 @@ while [ "$i" -lt 128 ]; do
 done
 cp "$folder/parts/p127.blast" "$work/last"
 
-for mode in versioned fallback project uses rename simple-rename completion cases blocks files imports drafts constants standard calls offsets; do
-  "$work/client" send "$mode" "$view" > "$work/input"
+run_editor_session() {
+  "$work/client" send "$1" "$2" > "$work/input"
   ./blast lsp < "$work/input" > "$work/output" 2> "$work/error" || {
     cat "$work/error" >&2
     exit 1
   }
   test ! -s "$work/error" || { cat "$work/error" >&2; exit 1; }
-  "$work/client" check "$mode" "$view" < "$work/output"
+  "$work/client" check "$1" "$2" < "$work/output"
+}
+
+cp -R examples/workspace "$folder/workspace"
+for mode in award-open award-closed award-plain; do
+  run_editor_session "$mode" "$view/workspace"
+  diff -r examples/workspace "$folder/workspace"
+done
+
+# Check the same edit on disk. The workspace lock and unrelated packages stay valid.
+award=packages/players/src/lib.blast
+sed -e '/^  rejected(reason: AwardError)$/a\
+  pending
+' -e '/^      rejected(reason) => nil$/a\
+      pending => nil
+' "examples/workspace/$award" > "$folder/workspace/$award"
+
+check_pending() {
+  result=0
+  ./blast check --frozen --json --package "$1" "$folder/workspace" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/out" || exit 1
+  grep -Fq '"file":"apps/'"$1"'/src/'"$2"'.blast","stage":"types"' "$work/error"
+  grep -Fq '"code":"BLAST_MATCH","severity":"error","message":"The match on Award must also handle pending."' "$work/error"
+  grep -Fq '"line":'"$3"',"column":'"$4"'},"end":' "$work/error"
+}
+check_pending player-cli main 19 5
+check_pending player-api main 20 12
+check_pending time-trial season 63 22
+for member in players race-cli; do
+  ./blast check --frozen --package "$member" "$folder/workspace" > /dev/null
+done
+cp "examples/workspace/$award" "$folder/workspace/$award"
+for member in player-cli player-api time-trial; do
+  ./blast check --frozen --package "$member" "$folder/workspace" > /dev/null
+done
+diff -r examples/workspace "$folder/workspace"
+
+for mode in versioned fallback project uses rename simple-rename completion cases blocks files imports drafts constants standard calls offsets; do
+  run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"
   cmp "$work/last" "$folder/parts/p127.blast"

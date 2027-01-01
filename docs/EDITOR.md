@@ -32,6 +32,14 @@ print(Bonus(points: pointz).points)
 
 Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `points: pointz` so the result stays `7`. Replacing the whole shorthand with `points` would read the other local and print `99`. A fix is offered only when the corrected program type checks.
 
+### Follow an error through an import
+
+Open the [time-trial app](../examples/workspace/apps/time-trial/src/main.blast), then open the [player rules](../examples/workspace/packages/players/src/lib.blast). In the player buffer, add a `pending` case to `Award`. Add `pending => nil` to the match in `player()`. Leave the changes unsaved.
+
+The player rules now check. In the time-trial app the editor marks `"./season"`. The message identifies [the season file](../examples/workspace/apps/time-trial/src/season.blast) and the position of the match that needs a new case. Editors supporting related diagnostic locations can jump there. Undo both changes or close the player buffer without saving to clear the error.
+
+Blast marks a direct import when possible. Otherwise it marks the first import that leads to the failing source. If the compiler stops before resolving the imports, the diagnostic can still appear at the start of the document. Only a local error can offer a quick fix in that document.
+
 ## Find references
 
 Open the files you want to search. Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor can highlight the occurrences in the current file.

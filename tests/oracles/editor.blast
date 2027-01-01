@@ -1,4 +1,4 @@
-import "std:io" { fail, readChunk, readStdin, write }
+import "std:io" { fail, readChunk, readStdin, readText, write }
 import "std:json" { parseJSON }
 import "std:text" { findText, sliceBytes }
 import "std:url" { encodeComponent }
@@ -455,6 +455,147 @@ end
 
 func definition(item: JSON, uri: text, range: JSON)
   require(item.uri.text() === uri && item.range === range, "Incorrect definition.")
+end
+
+// Add a valid Award case in memory. Three consumers now need another
+// branch. A fourth document reaches the problem through ./web.
+func workspaceSession(folder: text, mode: text, sending: bool)
+  const encoded = folder.split("/").map(encodeComponent).join("/")
+  const root = "file://" + encoded
+  const linked = mode !== "award-plain"
+  const editing = mode === "award-open"
+  const lib = "/packages/players/src/lib.blast"
+  const cli = "/apps/player-cli/src/main.blast"
+  const api = "/apps/player-api/src/main.blast"
+  const season = "/apps/time-trial/src/season.blast"
+  const main = "/apps/time-trial/src/main.blast"
+  const draft = "/apps/time-trial/src/draft.blast"
+  const race = "/apps/race-cli/src/main.blast"
+  const target = (editing ? "file://localhost" + encoded : root) + season
+
+  if sending
+    const saved = readText(folder + lib)
+
+    const updated = saved
+      .replaceAll("rejected(reason: AwardError)", "rejected(reason: AwardError)\n  pending")
+      .replaceAll("rejected(reason) => nil", "rejected(reason) => nil\n      pending => nil")
+
+    const publishDiagnostics: JSON = {relatedInformation: linked}
+    const capabilities: JSON = {textDocument: {publishDiagnostics}}
+
+    request(1, "initialize", {capabilities})
+    notify("initialized", {})
+    open(root + lib, saved)
+    open(root + cli, readText(folder + cli))
+    open(root + api, readText(folder + api))
+
+    if editing
+      open(target, readText(folder + season))
+    end
+
+    open(root + main, readText(folder + main))
+    open(root + draft, "import /*🌌*/ \"./web\" { startServer }\n")
+    open(root + race, readText(folder + race))
+    hover(2, root + cli, 18, 18)
+    change(root + lib, 2, [{text: updated}])
+    hover(3, root + cli, 18, 18)
+    change(root + lib, 2, [{text: saved}])
+    hover(4, root + cli, 18, 18)
+    change(root + lib, 3, [{text: saved}])
+    hover(5, root + cli, 18, 18)
+    change(root + lib, 4, [{text: updated}])
+    hover(6, root + cli, 18, 18)
+    close(root + lib)
+    hover(7, root + cli, 18, 18)
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const note = "The match on Award must also handle pending."
+  const location = "apps/time-trial/src/season.blast:63:22 · " + note
+  const signature = "func Player.award(points: int): Award"
+
+  let i = 1
+
+  initialized(rows[0])
+
+  for phase of 0..<5
+    const broken = phase === 1 || phase === 3
+
+    diagnostics(rows[i], root + lib, [1, 2, 3, 4, 4][phase], 0)
+
+    i += 1
+
+    for path of [cli, api, season, main, draft]
+      if path === season && !editing
+        continue
+      end
+
+      const row = rows[i]
+      const uri = path === season ? target : root + path
+
+      i += 1
+
+      diagnostics(row, uri, 1, broken ? 1 : 0)
+
+      if !broken
+        continue
+      end
+
+      const issue = row.params.diagnostics[0]
+      const related = issue.get("relatedInformation")
+
+      require(issue.code.text() === "BLAST_MATCH", "Expected an incomplete match.")
+
+      if path === main || path === draft
+        const expected = path === main ? span(7, 7, 17) : span(0, 14, 21)
+
+        require(issue.range === expected, "Mark the import that reaches the error.")
+        require(issue.message.text() === location, "Missing source position.")
+
+        if linked
+          require(related.present? && related.length === 1, "Expected one source location.")
+          definition(issue.relatedInformation[0].location, target, span(62, 21, 26))
+          require(issue.relatedInformation[0].message.text() === note, "Wrong related message.")
+        else
+          require(related.nil?, "This client did not request related locations.")
+        end
+      else
+        const expected = path === cli ? span(18, 4, 9) : path === api ?
+          span(19, 11, 16) : span(62, 21, 26)
+
+        require(issue.range === expected && issue.message.text() === note, "Wrong match.")
+        require(related.nil?, "A local error already points at its source.")
+      end
+    end
+
+    if phase.zero?
+      diagnostics(rows[i], root + race, 1, 0)
+
+      i += 1
+    end
+
+    const answer = result(rows[i], [2, 3, 5, 6, 7][phase])
+
+    i += 1
+
+    if broken
+      require(answer.null?, "A failed check left a stale signature.")
+    else
+      require(answer.contents.value.text() === signature, "Expected current award signature.")
+    end
+
+    if phase === 1
+      require(result(rows[i], 4).null?, "An old document version cleared the error.")
+
+      i += 1
+    end
+  end
+
+  require(rows.length === i + 1, "Unexpected workspace messages.")
+  finished(rows[i])
 end
 
 func checkProject(rows: JSON[], main: text, people: text)
@@ -2397,6 +2538,8 @@ end
 
 if args[0] === "chunks"
   checkChunks()
+else if args[1] === "award-open" || args[1] === "award-closed" || args[1] === "award-plain"
+  workspaceSession(args[2], args[1], args[0] === "send")
 else if args[1] === "offsets"
   if args[0] === "send"
     offsets()
