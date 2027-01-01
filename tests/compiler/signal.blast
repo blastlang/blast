@@ -1,0 +1,156 @@
+import "std:bits" { floatFromBits }
+import "std:complex" { Complex, complex }
+import "std:math" { cos, sin }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:signal" { Fourier, Peak, fft, fourier, ifft, spectrum }
+
+test "the forward transform uses a negative phase and the inverse divides by the length" do
+  const a = [complex(1f), complex(0f, 2f), complex(-3f), complex(4f, 5f)]
+  const b = [complex(2f, 7f), complex(1f, 4f), complex(-6f, -7f), complex(7f, -4f)]
+
+  expect(fft(a)).toEqual(b)
+  expect(ifft(b)).toEqual(a)
+  expect(fft([complex(-2f, 1f)])).toEqual([complex(-2f, 1f)])
+  expect(ifft([complex(1f, -3f)])).toEqual([complex(1f, -3f)])
+end
+
+test "a delayed unit pulse travels clockwise around the unit circle" do
+  const plan = fourier(8)
+  const pulse = (0..<8).map { |i| complex(i === 1 ? 1f : 0f) }
+  const bins = plan.fft(pulse)
+  const restored = plan.ifft(bins)
+  const h = 0.7071067811865476f
+  const x = [1f, h, 0f, -h, -1f, -h, 0f, h]
+  const y = [0f, -h, -1f, -h, 0f, h, 1f, h]
+
+  expect(plan.size()).toEqual(8)
+
+  for i of 0..<8
+    expect(bins[i].real).toEqual(x[i], within: 2e-16f)
+    expect(bins[i].imaginary).toEqual(y[i], within: 2e-16f)
+    expect(restored[i].real).toEqual(pulse[i].real, within: 2e-16f)
+    expect(restored[i].imaginary).toEqual(0f, within: 2e-16f)
+  end
+end
+
+test "constant and alternating inputs each contribute one undoubled endpoint" do
+  const single = spectrum([-6f], 50.hz)
+  const still = spectrum([-4f, -4f, -4f, -4f], 10.hz)
+  const changing = spectrum([9f, 5f, 9f, 5f], 11.hz)
+
+  expect(single.amplitudes()).toEqual([6f])
+  expect(single.peak()).toEqual(nil)
+  expect(still.amplitudes()).toEqual([4f, 0f, 0f])
+  expect(still.peak()).toEqual(nil)
+  expect(changing.amplitudes()).toEqual([7f, 0f, 2f])
+  expect(changing.frequency(0)).toEqual(0.hz)
+  expect(changing.frequency(1)).toEqual(2.75.hz)
+  expect(changing.peak()).toEqual(Peak(bin: 2, frequency: 5.5.hz, amplitude: 2f))
+end
+
+test "equal maxima choose the lower bin and editing returned amplitudes preserves the spectrum" do
+  const s = spectrum([2f, -1f, 0f, -1f], 60_000.hz / 1001)
+
+  let levels = s.amplitudes()
+
+  levels[1] = 0f
+
+  expect(s.amplitudes()).toEqual([0f, 1f, 1f])
+  expect(s.peak()?.frequency).toEqual(15_000.hz / 1001)
+end
+
+test "a vibration measurement separates amplitude from sample rate and sensor offset" do
+  const values = (0..<1024).map do |i|
+    const angle = 6.283185307179586f * float(i) / 1024f
+
+    return 23f + 1.5f * sin(50f * angle) + 0.4f * cos(120f * angle)
+  end
+
+  const result = spectrum(values, rate: 1024.hz)
+  const peak = result.peak() ?? throw "Missing vibration"
+  const amplitudes = result.amplitudes()
+
+  expect(peak.bin).toEqual(50)
+  expect(peak.frequency).toEqual(50.hz)
+  expect(peak.amplitude).toEqual(1.5f, within: 2e-14f)
+  expect(amplitudes.length).toEqual(513)
+
+  for i of 0..<amplitudes.length
+    const level = i === 0 ? 23f : i === 50 ? 1.5f : i === 120 ? 0.4f : 0f
+
+    expect(amplitudes[i]).toEqual(level, within: 2e-14f)
+  end
+end
+
+test "size, length, rate and bin errors stay distinct" do
+  const plan = fourier(2)
+  const empty: Complex[] = []
+  const readings = plan.spectrum([1f, 2f], rate: 1.hz)
+
+  expect { fft(empty) }.toThrow(code: "signal.size")
+  expect { fourier(-4) }.toThrow(code: "signal.size")
+  expect { fourier(33554432) }.toThrow(code: "signal.size")
+  expect { spectrum([1f, 2f, 3f], 1.hz) }.toThrow(code: "signal.size")
+  expect { plan.spectrum([1f], 1.hz) }.toThrow(code: "signal.length")
+  expect { plan.fft(empty) }.toThrow(code: "signal.length")
+  expect { plan.ifft([complex(1f)]) }.toThrow(code: "signal.length")
+  expect { spectrum([1f], 0.hz) }.toThrow(code: "signal.rate")
+  expect { spectrum([1f], -1.hz) }.toThrow(code: "signal.rate")
+  expect { readings.frequency(-1) }.toThrow(code: "signal.bin")
+  expect { readings.frequency(2) }.toThrow(code: "signal.bin")
+end
+
+test "normalization retains tiny constants and keeps large averages finite" do
+  const low = floatFromBits(1)
+  const high = floatFromBits(0x7fefffffffffffff)
+
+  for value of [low, high]
+    const z = complex(value, -value)
+    const samples = [value, value, value, value]
+
+    expect(spectrum(samples, 4.hz).amplitudes()).toEqual([value, 0f, 0f])
+    expect(ifft([z, z])).toEqual([z, complex(0f)])
+  end
+
+  expect { fft([complex(high), complex(high)]) }.toThrow(code: "BLAST_OVERFLOW")
+end
+
+async func analyze(plan: Fourier, input: float[], rate: Frequency): Frequency
+  return plan.spectrum(input, rate).peak()?.frequency ?? 0.hz
+end
+
+test "one plan can process simultaneous measurements at different rates" do
+  const plan = fourier(4)
+  const input = [3f, 0f, -3f, 0f]
+
+  const peaks = await parallel(
+    analyze(plan, input, 1.khz),
+    analyze(plan, [1f, -1f, 1f, -1f], 80.hz),
+    analyze(plan, input, 60.hz)
+  )
+
+  expect(peaks).toEqual([250.hz, 40.hz, 15.hz])
+  expect(input).toEqual([3f, 0f, -3f, 0f])
+end
+
+test "a frame uses two work arrays and a result without copying the input or plan" do
+  const plan = fourier(1024)
+  const frame = (0..<1024).map { |i| i.even? ? -1f : 1f }
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  8.times do
+    const before = heapAllocs()
+    const copies = bufferCopies()
+    const result = plan.spectrum(frame, 2.khz)
+    const moved = bufferCopies() - copies
+    const used = heapAllocs() - before
+
+    expect(moved).toEqual(0)
+    expect(used <= 4).toEqual(true)
+    expect(result.peak()?.frequency).toEqual(1.khz)
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end

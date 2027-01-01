@@ -34,6 +34,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:unicode` | `lower`, `upper`, `caseFold`, `normalize`, `NormalForm`, `graphemes`, `graphemeCount` | [Group, convert or compare Unicode text](#text). |
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
+| `std:signal` | `fft`, `ifft`, `spectrum`, `fourier`, `Fourier`, `Spectrum`, `Peak` | Analyze [sampled signals](#sampled-signals) with frequency units. |
 | `std:complex` | `Complex`, `complex`, `polar` | Work with [complex numbers](#complex-numbers) in Cartesian or polar coordinates. |
 | `std:bigint` | `BigInt`, `Division`, `bigInt`, `parseBigInt` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
 | `std:combinatorics` | `choose`, `permutations`, `factorial` | Count [selections and arrangements](#selections-and-arrangements) without enumerating them. |
@@ -405,6 +406,38 @@ This prints `5`, `true`, `true` and `5`. Use `value.real` and `value.imaginary` 
 - Multiplication and division scale the products separately to keep small components and avoid intermediate overflow. Float rounding still applies. A zero divisor raises `complex.zero`. An unrepresentable large result raises `BLAST_OVERFLOW`.
 
 See the [arithmetic and rounding tests](../tests/compiler/complex.blast).
+
+### Sampled signals
+
+For evenly spaced readings, pass a sample rate with frequency units. The following example finds the strongest change in a signal with a constant offset of 8.
+
+```blast
+import "std:signal" { spectrum }
+
+const result = spectrum([8f, 11f, 8f, 5f], rate: 800.hz)
+const peak = result.peak() ?? throw "No variation"
+
+print(peak.frequency)
+print(peak.amplitude)
+printJSON(result.amplitudes())
+```
+
+This prints `200 Hz`, `3` and `[8,3,0]`. With `n` samples, `result.frequency(k)` is `k` times the sample rate divided by `n`. A positive rate can be fractional. Use a bin from zero through `n / 2` rounded down.
+
+- `amplitudes()` returns the one-sided amplitude spectrum. The first bin gives the magnitude of the mean. Interior bins combine the contributions from both signs of the frequency. The last bin for an even length represents half the sample rate and counts once.
+- `peak()` skips the mean, chooses the lowest bin on an exact tie and returns `nil` when no other bin has a positive amplitude. A component between bins can spread into neighboring bins. No window, resampling or padding is applied.
+- `fft(values)` transforms a list of [complex numbers](#complex-numbers) with a negative angle and no scaling. `ifft(bins)` uses a positive angle and divides by the number of samples. Both functions return a new list in natural order, starting at bin zero. Float rounding and overflow rules apply.
+
+For repeated measurements, `fourier(size)` builds one reusable table of roots. The plan provides `fft`, `ifft` and `spectrum` with the same arguments as the functions. Concurrent calls have separate work arrays. The radix-2 algorithm uses O(n log n) operations and O(n) storage.
+
+Use a power of two from 1 to 16,777,216 samples (`signal.size`). The input must match the plan (`signal.length`). A nonpositive rate raises `signal.rate` and a bin outside the result raises `signal.bin`.
+
+The [vibration example](../examples/vibration.blast) reads CSV or TSV in frames and emits one JSON line per complete frame. It reports a short final frame as an error. See the [signal tests](../tests/compiler/signal.blast) for mixed frequencies and shared plans.
+
+```sh
+printf 'value\n8\n11\n8\n5\n' > readings.csv
+./blast examples/vibration.blast --rate 800 --size 4 readings.csv
+```
 
 ### Large integers
 

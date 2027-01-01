@@ -16,6 +16,24 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
 ./blast test tests/compiler/combinatorics.blast
+./blast test tests/compiler/signal.blast
+./blast test --mutate=entry --json std:signal > "$work/signal.json"
+for value in true false; do
+  grep -Fq '"name":"supported?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/signal.json"
+done
+printf 'value\n8\n11\n8\n5\n1\n1\n1\n1\n' > "$work/sensor.csv"
+./blast examples/vibration.blast --rate 800 --size 4 "$work/sensor.csv" > "$work/readings"
+cat > "$work/peaks" <<'OUTPUT'
+{"frame":0,"peak":{"bin":1,"frequency":"200 Hz","amplitude":3}}
+{"frame":1,"peak":null}
+OUTPUT
+cmp "$work/peaks" "$work/readings"
+printf 'value\n1\n' > "$work/short.tsv"
+code=0
+./blast examples/vibration.blast --rate 11 --size 4 "$work/short.tsv" > "$work/out" 2> "$work/err" || code=$?
+test "$code" = 2
+test ! -s "$work/out"
+grep -Fxq 'Expected 4 readings in frame 0, got 1.' "$work/err"
 ./blast test tests/compiler/complex.blast
 ./blast test --mutate=entry --json std:complex > "$work/complex.json"
 for value in true false; do

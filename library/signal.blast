@@ -1,0 +1,254 @@
+import "std:bits" { leadingZeros, reverseBits, shiftRight }
+import "std:complex" { Complex, complex }
+import "std:math" { abs, cos, hypot, min, quotient, sin }
+
+const circle = 6.283185307179586f
+const largest = 16777216
+
+export type Peak
+  bin: int
+  frequency: Frequency
+  amplitude: float
+end
+
+export type Spectrum
+  private levels: float[]
+  private samples: int
+  private rate: Frequency
+
+  func amplitudes(): float[]
+    return this.levels
+  end
+
+  func frequency(bin: int): Frequency
+    if bin < 0 || bin >= this.levels.length
+      throw Error("Choose a bin in the spectrum.", code: "signal.bin")
+    end
+
+    return this.rate / this.samples * bin
+  end
+
+  // Ignore the constant component. Keep the lower frequency on ties.
+  func peak(): Peak?
+    let strongest = 0f
+    let bin = 0
+
+    for i of 1..<this.levels.length
+      const amplitude = this.levels[i]
+
+      if amplitude > strongest
+        strongest = amplitude
+        bin = i
+      end
+    end
+
+    if bin === 0
+      return nil
+    end
+
+    return Peak(bin, frequency: this.frequency(bin), amplitude: strongest)
+  end
+end
+
+export type Fourier
+  private count: int
+  private roots: float[]
+
+  func size(): int
+    return this.count
+  end
+
+  func fft(values: Complex[]): Complex[]
+    return transform(this.count, this.roots, values, false)
+  end
+
+  func ifft(values: Complex[]): Complex[]
+    return transform(this.count, this.roots, values, true)
+  end
+
+  func spectrum(samples: float[], rate: Frequency): Spectrum
+    checkLength(this.count, samples.length)
+
+    if rate <= 0.hz
+      throw Error("Use a positive sample rate.", code: "signal.rate")
+    end
+
+    const size = this.count
+    const skip = min(63, leadingZeros(size) + 1)
+    const limit = 8e307f / float(size)
+
+    let real = (0..<size).map { |i| 0f }
+    let imaginary = (0..<size).map { |i| 0f }
+    let large = false
+
+    for i of 0..<size
+      const value = samples[i]
+
+      real[shiftRight(reverseBits(i), skip)] = value
+      large = large || abs(value) > limit
+    end
+
+    const scale = normalize(mut real, mut imaginary, large)
+
+    butterflies(mut real, mut imaginary, this.roots, false)
+
+    // Mirror bins have the same amplitude. Count each pair once.
+    // DC and the Nyquist bin each have only one representative.
+    const last = quotient(size, 2)
+
+    const levels = (0..last).map do |i|
+      const factor = i === 0 || i === last ? scale : 2f * scale
+
+      return hypot(real[i], imaginary[i]) * factor
+    end
+
+    return Spectrum(levels, samples: size, rate)
+  end
+end
+
+export func fft(values: Complex[]): Complex[]
+  return fourier(values.length).fft(values)
+end
+
+export func ifft(values: Complex[]): Complex[]
+  return fourier(values.length).ifft(values)
+end
+
+export func spectrum(samples: float[], rate: Frequency): Spectrum
+  return fourier(samples.length).spectrum(samples, rate)
+end
+
+func supported?(size: int)
+  return size.powerOfTwo? && size <= largest
+end
+
+export func fourier(size: int): Fourier
+  if !supported?(size)
+    throw Error("Use a power of two from 1 to 16777216 samples.", code: "signal.size")
+  end
+
+  // Interleave real and imaginary coordinates. Reflect the first
+  // quadrant so opposite roots share the same rounding error.
+  let roots = (0..<size).map { |i| 0f }
+
+  roots[0] = 1f
+
+  if size >= 4
+    const half = quotient(size, 2)
+    const step = circle / float(size)
+
+    roots[half + 1] = -1f
+
+    for i of 1..<quotient(size, 4)
+      const angle = step * float(i)
+      const x = cos(angle)
+      const y = -sin(angle)
+      const k = i * 2
+
+      roots[k] = x
+      roots[k + 1] = y
+      roots[size - k] = -x
+      roots[size - k + 1] = y
+    end
+  end
+
+  return Fourier(count: size, roots)
+end
+
+func checkLength(size: int, count: int)
+  if size !== count
+    throw Error("Match the input length to the transform size.", code: "signal.length")
+  end
+end
+
+// Normalize after the transform to retain subnormals. Near the
+// upper end of binary64, move the power of two to the input side.
+func normalize(mut real: float[], mut imaginary: float[], large: bool): float
+  const scale = 1f / float(real.length)
+
+  if !large
+    return scale
+  end
+
+  for i of 0..<real.length
+    real[i] *= scale
+    imaginary[i] *= scale
+  end
+
+  return 1f
+end
+
+func transform(size: int, roots: float[], values: Complex[], inverse: bool): Complex[]
+  checkLength(size, values.length)
+
+  const skip = min(63, leadingZeros(size) + 1)
+  const limit = 8e307f / float(size)
+
+  let real = (0..<size).map { |i| 0f }
+  let imaginary = (0..<size).map { |i| 0f }
+  let large = false
+
+  for i of 0..<size
+    const j = shiftRight(reverseBits(i), skip)
+    const value = values[i]
+
+    real[j] = value.real
+    imaginary[j] = value.imaginary
+    large = large || abs(value.real) > limit || abs(value.imaginary) > limit
+  end
+
+  const scale = inverse ? normalize(mut real, mut imaginary, large) : 1f
+
+  butterflies(mut real, mut imaginary, roots, inverse)
+
+  return (0..<size).map { |i| complex(real[i] * scale, imaginary[i] * scale) }
+end
+
+func butterflies(mut real: float[], mut imaginary: float[], roots: float[], inverse: bool)
+  const size = real.length
+
+  let half = 1
+
+  while half < size
+    const width = half * 2
+    const step = quotient(size, half)
+
+    let start = 0
+
+    while start < size
+      let k = 0
+
+      for i of start..<start + half
+        const j = i + half
+        const x = roots[k]
+        const y = inverse ? -roots[k + 1] : roots[k + 1]
+        const a = real[i]
+        const b = imaginary[i]
+        const c = real[j]
+        const d = imaginary[j]
+        const u = c * x - d * y
+        const v = c * y + d * x
+
+        real[i] = a + u
+        imaginary[i] = b + v
+        real[j] = a - u
+        imaginary[j] = b - v
+
+        k += step
+      end
+
+      start += width
+    end
+
+    half = width
+  end
+end
+
+test "a transform must fit the supported radix and size" do
+  expect(supported?(0)).toEqual(false)
+  expect(supported?(-2)).toEqual(false)
+  expect(supported?(1)).toEqual(true)
+  expect(supported?(6)).toEqual(false)
+  expect(supported?(16777216)).toEqual(true)
+  expect(supported?(33554432)).toEqual(false)
+end
