@@ -174,6 +174,9 @@ check_query_edit 'print((1..3).every(n => n < 5))' 'all? { |n| n < 5 }'
 check_query_edit 'printJSON([1, 2].flatMap(n => [n, n + 1]))' 'flatMap { |n| [n, n + 1] }'
 check_query_edit 'printJSON([1].group_by { |n| n % 2 })' groupBy
 check_query_edit 'printJSON([1].find_index { |n| n > 0 })' findIndex
+check_query_edit 'printJSON(["x", "0"].find_map(int.parse))' findMap
+check_query_edit 'printJSON(["x", "0"].findMap(n => int.parse(n)))' 'findMap { |n| int.parse(n) }'
+check_query_edit 'printJSON([1].find_map { |n| n + 1 })' ''
 check_query_edit 'printJSON([1, 2].findIndex(n => n > 1))' 'findIndex { |n| n > 1 }'
 check_query_edit 'printJSON(["a": 1].findIndex { |n| n > 0 })' findKey
 check_query_edit 'printJSON((1..2).findKey { |n| n > 0 })' findIndex

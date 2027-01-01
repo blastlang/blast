@@ -1,11 +1,12 @@
 import "std:text" { byteLength, findText, sliceBytes, trim }
 
 import "../syntax/cursor" { Cursor, blockOpening }
+import "../syntax/lexer" { scan }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 
 export func queryName(name: text): bool
   return name === "map" || name === "mapValues" || name === "select" || name === "find" || name === "count" ||
-    name === "findIndex" || name === "findKey" ||
+    name === "findIndex" || name === "findKey" || name === "findMap" ||
     name === "groupBy" || name === "indexBy" || name === "flatMap" || name === "compact" || name === "filterMap" ||
     name === "any?" || name === "all?" || name === "none?" || name === "sum" ||
     name === "min" || name === "max" || name === "minBy" || name === "maxBy" ||
@@ -27,7 +28,7 @@ end
 export func queryExample(name: text): text
   if name === "groupBy" || name === "tallyBy"
     return "{ |order| order.customer }"
-  else if name === "filterMap"
+  else if name === "filterMap" || name === "findMap"
     return "{ |item| item.note }"
   else if name === "flatMap"
     return "{ |order| order.lines }"
@@ -57,6 +58,8 @@ func familiar(name: text): text
     return "flatMap"
   else if name === "filter_map"
     return "filterMap"
+  else if name === "find_map"
+    return "findMap"
   else if name === "transform_values"
     return "mapValues"
   else if name === "min_by"
@@ -280,12 +283,22 @@ export func checkQuery(c: Cursor, table: bool): bool
 
   if next === "{"
     misspelled(at, "BLAST_QUERY", "Unknown collection query " + at.raw + ".", [
-      "map", "mapValues", "select", "find", "findIndex", "findKey", "count", "groupBy", "indexBy", "flatMap", "filterMap",
+      "map", "mapValues", "select", "find", "findMap", "findIndex", "findKey", "count", "groupBy", "indexBy", "flatMap", "filterMap",
       "any?", "all?", "none?", "sum", "minBy", "maxBy", "sortBy", "uniqueBy", "tallyBy", "reduce", "scan"
     ])
   end
 
   return false
+end
+
+test "a cursor can stop at the first mapped value" do
+  const call = scan("rows.findMap(int.parse)", "items")
+  const other = scan("rows.length", "items")
+
+  expect(cursorQuery?("findMap")).toEqual(true)
+  expect(cursorQuery?("sort")).toEqual(false)
+  expect(checkQuery(Cursor(tokens: call, pos: 1), false)).toEqual(true)
+  expect(checkQuery(Cursor(tokens: other, pos: 1), false)).toEqual(false)
 end
 
 test "only collection queries take precedence over ordinary methods" do
@@ -303,6 +316,7 @@ test "only collection queries take precedence over ordinary methods" do
   expect(queryName("reduce")).toEqual(true)
   expect(queryName("scan")).toEqual(true)
   expect(queryName("filterMap")).toEqual(true)
+  expect(queryName("findMap")).toEqual(true)
   expect(queryName("findIndex")).toEqual(true)
   expect(queryName("findKey")).toEqual(true)
   expect(queryName("indexOf")).toEqual(false)

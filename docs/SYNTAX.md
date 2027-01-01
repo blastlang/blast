@@ -1576,6 +1576,7 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.tally`, `items.tallyBy { \|x\| x.customer }` | [Count occurrences](#counting-occurrences) in a table keyed by text or integers. |
 | `items.flatMap { \|x\| x.lines }` | Concatenate the returned lists in order, removing one level of nesting. |
 | `items.compact` | Drop missing entries from a list or table of optional values. A table keeps its remaining keys. |
+| `items.findMap(int.parse)` | [First present result](#find-the-first-usable-result) of a conversion, or `nil`. |
 | `items.filterMap { \|x\| x.note }` | Return a list of the present results of an optional expression. |
 | `items.sum`, `items.sum { \|x\| x.total }` | A typed sum. An empty input returns zero of that type. |
 | `items.reduce(start) { \|total, x\| nextValue }` | [Combine items in order](#reducing-a-collection). The result has the starting value's type. |
@@ -1658,6 +1659,21 @@ printJSON(numbered.take(2))
 This prints `[{"left":1,"right":"blue"},{"left":2,"right":"gold"}]`. Putting `.lazy` on the receiver defers both traversals. Other receivers return a list. A lazy `zipExact` detects a length mismatch only when a read reaches it. Use `.toList()` to check the complete result.
 
 `zip` stops at the shorter input. With one cursor and one ordinary collection it checks the collection first, so a short list leaves the next line in a reader. With two cursors it reads left first. If the right cursor ends sooner, one unmatched left item has already been read. `zipExact` reads far enough to detect an extra item and throws an error naming the longer side. See the [pairing tests](../tests/compiler/pairs.blast).
+
+### Find the first usable result
+
+`findMap` runs a conversion in order and stops as soon as it returns a present value.
+
+```blast
+const inputs = ["pending", "0", "42"]
+const amount = inputs.findMap(int.parse) ?? -1
+
+print(amount)
+```
+
+This prints `0`. Only `nil` continues the search. A result of `false`, `0` or `""` ends it. If no conversion succeeds, `findMap` returns `nil`. An error before the match propagates to the caller.
+
+Use `find` to return an input item that meets a condition. Use `filterMap` for every successful conversion. With `findMap` the result can have a different type from the item, and the search builds no intermediate list. A second block parameter receives the table key or zero-based position. A shared reader leaves the next item unread. See the [checked examples](../tests/compiler/find-map.blast).
 
 ### Finding a position or key
 

@@ -779,6 +779,31 @@ export func closeQuery(mut s: State, q: Query)
     const distinct = appendUnique(mut s, q, item)
 
     kind = distinct
+  else if q.name === "findMap"
+    if item.kind === "nil"
+      complain(q.at, "BLAST_QUERY Give the findMap result an optional type such as int?.")
+    else if item.kind === "bool"
+      complain(
+        q.at,
+        "BLAST_QUERY Use find for a condition. A findMap block returns an optional value."
+      )
+    else if !optional(item.kind)
+      complain(
+        q.at,
+        "BLAST_QUERY Return an optional value from findMap. Use nil to keep searching."
+      )
+    end
+
+    kind = item.kind
+
+    // Reuse the optional itself. A present result may borrow the current
+    // cursor item, which is released as soon as the search stops.
+    branchTo(mut s, item.code, "present" + q.tag, "advance" + q.tag)
+    mark(mut s, "present" + q.tag)
+    keep(mut s, item)
+    store(mut s, q.result, item.code)
+    stopQuery(mut s, q)
+    mark(mut s, "advance" + q.tag)
   else if q.name === "compact" || q.name === "filterMap"
     const presentItems = appendPresent(mut s, q, item)
 

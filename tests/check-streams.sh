@@ -109,6 +109,11 @@ BLAST_CANCELLED
 BLAST_CANCELLED
 ""
 [["🚀","bye"]]' cancel mixed
+printf 'skip\n0\n17\nnone\n' > amounts
+check '0
+"17"
+null
+null' firstNumber amounts
 check '1
 ""
 ["0🚀","1bye"]

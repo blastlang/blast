@@ -1,0 +1,148 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:sequence" { Step }
+
+type Item
+  note: text?
+  ids: int[]?
+end
+
+type Feed
+  index: int = 0
+  limit: int = 2
+
+  mut func next(): Item?
+    if this.index >= this.limit
+      throw Error("Read too far.", code: "feed.end")
+    end
+
+    const i = this.index
+
+    this.index += 1
+
+    if i === 1
+      return Item(note: "item " + text(i), ids: [i, i + 1])
+    end
+
+    return Item(note: nil, ids: nil)
+  end
+end
+
+type Steps
+  first: bool = true
+
+  mut func next(): Step<int?>?
+    if this.first
+      this.first = false
+
+      return Step<int?>(value: nil)
+    end
+
+    return Step<int?>(value: 0)
+  end
+end
+
+func amount(input: text): int?
+  if input === "broken"
+    throw Error("Unreadable amount.", code: "amount.invalid")
+  end
+
+  return int.parse(input)
+end
+
+func tagged(row: text, key: text): text?
+  if row === "done"
+    return key + "!"
+  end
+
+  return nil
+end
+
+func first<T>(items: T?[]): T?
+  return items.findMap { |item| item }
+end
+
+test "keep zero, false and empty text and skip only nil" do
+  const flags: bool?[] = [nil, false, true]
+  const names: text?[] = [nil, "", "later"]
+  const empty: text[] = []
+
+  expect(["unknown", "0", "1"].findMap(int.parse)).toEqual(0)
+  expect(["no", "false", "true"].findMap(bool.parse)).toEqual(false)
+  expect(first(flags)).toEqual(false)
+  expect(first(names)).toEqual("")
+  expect(empty.findMap(int.parse)).toEqual(nil)
+  expect(["x", "y"].findMap(int.parse)).toEqual(nil)
+end
+
+test "a match stops both input and callback while an earlier error propagates" do
+  expect(["x", "7", "broken"].findMap(amount)).toEqual(7)
+  expect { ["broken", "7"].findMap(amount) }.toThrow(code: "amount.invalid")
+  expect(Feed().findMap { |item| item.note }).toEqual("item 1")
+  expect(Feed().findMap { |{ ids }| ids }).toEqual([1, 2])
+  expect(Feed().lazy.findMap { |item| item.ids }).toEqual([1, 2])
+  expect(Steps().findMap { |item| item }).toEqual(0)
+  expect { Feed(limit: 1).findMap { |item| item.ids } }.toThrow(code: "feed.end")
+end
+
+test "table keys, list indexes, ranges and lazy positions follow traversal order" do
+  const tasks = ["a": "open", "b": "done", "c": "done"]
+  const names = ["one", "two", "three"]
+  const high = 9223372036854775807
+  const low = -9223372036854775808
+
+  expect(tasks.findMap(tagged)).toEqual("b!")
+  expect(tasks.findMap { |state, key| state === "done" ? key : nil }).toEqual("b")
+  expect(names.findMap { |name, i| i > 0 ? name.length : nil }).toEqual(3)
+  expect((low..high).findMap { |n, i| i === 1 ? n : nil }).toEqual(low + 1)
+  expect(((high - 1)..high).findMap { |n| n === high ? "last" : nil }).toEqual("last")
+  expect((3..1).findMap { |n| n > 0 ? n : nil }).toEqual(nil)
+  expect((7..10).lazy.findMap { |n, i| n === 9 ? i : nil }).toEqual(2)
+end
+
+test "the output type flows into a missing value and a statement block" do
+  const missing: int? = [1].findMap { |n| nil }
+
+  const firstValid: int? = ["-1", "x", "4", "5"].findMap do |item|
+    const parsed = int.parse(item)
+
+    if parsed.nil? || parsed < 0
+      return nil
+    end
+
+    return parsed
+  end
+
+  expect(missing).toEqual(nil)
+  expect(firstValid).toEqual(4)
+end
+
+test "a borrowed optional can leave a temporary collection or a cursor" do
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  48.times do
+    let saved = Feed().findMap { |item| item.ids } ?? []
+
+    mut saved.push(9)
+
+    expect(saved).toEqual([1, 2, 9])
+    expect([Item(note: "ok", ids: nil)].findMap { |item| item.note }).toEqual("ok")
+    expect { Feed(limit: 1).findMap { |item| item.note } }.toThrow(code: "feed.end")
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "finding a stored optional allocates no result list and copies no buffer" do
+  const values: int?[] = (0..<1024).map { |n| n === 600 ? n : nil }
+  const copies = bufferCopies()
+  const before = heapAllocs()
+  const value = values.findMap { |v| v }
+  const used = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  expect(value).toEqual(600)
+  expect(used).toEqual(0)
+  expect(moved).toEqual(0)
+end

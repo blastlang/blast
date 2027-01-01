@@ -688,6 +688,7 @@ printf '%s\n' 'import "std:regex" { regex as pattern }' 'print(pattern("hi").mat
   grep -Fq '"path":"std:regex/compile","package":null' graph
   if grep -Fq "$root" graph; then exit 1; fi
 )
+./blast test tests/compiler/find-map.blast
 ./blast test --mutate --json tests/compiler/queries.blast > "$work/report"
 for name in Order.free? Order.costsMoreThan? decision?; do
   for value in true false; do
