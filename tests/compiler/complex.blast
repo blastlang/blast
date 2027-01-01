@@ -1,0 +1,140 @@
+import "std:bits" { floatBits, floatFromBits }
+import "std:complex" { Complex as Sample, complex as point, polar }
+import "std:json" { parseJSON }
+import "std:math" { ldexp }
+import "std:perf" { liveObjects, managedBytes }
+
+type Complex
+  label: text
+end
+
+func read(value: Sample): Sample
+  return value.conjugate()
+end
+
+test "complex arithmetic is selected by type, including through aliases" do
+  const a = point(3f, 4f)
+  const b = point(1f, -2f)
+
+  expect(a + b).toEqual(point(4f, 2f))
+  expect(a - b).toEqual(point(2f, 6f))
+  expect(a * b).toEqual(point(11f, -2f))
+  expect(a / b).toEqual(point(-1f, 2f))
+  expect(a * read(a)).toEqual(point(25f))
+  expect(a.magnitude()).toEqual(5f)
+  expect(a.zero?).toEqual(false)
+  expect(point(0f).zero?).toEqual(true)
+  expect(-a).toEqual(point(-3f, -4f))
+  expect(+b).toEqual(b)
+  expect([a, b].map(read)).toEqual([point(3f, -4f), point(1f, 2f)])
+  expect(Complex(label: "mine").label).toEqual("mine")
+  expect(Sample(real: 3f, imaginary: 4f) === a).toEqual(true)
+  expect(a !== b).toEqual(true)
+  expect(parseJSON<Sample>(toJSON(a))).toEqual(a)
+end
+
+test "a real operand on either side keeps the order of subtraction and division" do
+  const z = point(1f, 1f)
+
+  expect(z + 2f).toEqual(point(3f, 1f))
+  expect(2f + z).toEqual(point(3f, 1f))
+  expect(z - 2f).toEqual(point(-1f, 1f))
+  expect(2f - z).toEqual(point(1f, -1f))
+  expect(z * 2f).toEqual(point(2f, 2f))
+  expect(2f * z).toEqual(point(2f, 2f))
+  expect(2f / z).toEqual(point(1f, -1f))
+  expect(z / 2f).toEqual(point(0.5f, 0.5f))
+
+  let value = z
+
+  value *= value
+  value += 2f
+  value /= z
+  value -= point(2f)
+
+  expect(value).toEqual(point(0f))
+  expect(z).toEqual(point(1f, 1f))
+end
+
+test "polar coordinates use radians and a nonnegative radius" do
+  const y = point(0f, 3f)
+  const rotated = polar(3f, y.phase())
+
+  expect(rotated.real).toEqual(0f, within: 2e-16f)
+  expect(rotated.imaginary).toEqual(3f, within: 1e-15f)
+  expect(polar(0f, 3f)).toEqual(point(0f))
+  expect { point(0f).phase() }.toThrow(code: "BLAST_DOMAIN")
+  expect { polar(-1f, 0f) }.toThrow(code: "complex.radius")
+end
+
+test "scaling keeps extreme complex ratios finite and retains small components" do
+  const tiny = floatFromBits(1)
+  const huge = floatFromBits(0x7fefffffffffffff)
+  const skew = point(huge, -tiny)
+
+  for x of [tiny, -tiny, -1f, 1e-200f, 1e200f, huge, -huge]
+    const z = point(x, x)
+
+    expect(z / z).toEqual(point(1f))
+    expect(z / z.conjugate()).toEqual(point(0f, 1f))
+  end
+
+  expect(skew / point(1f)).toEqual(skew)
+  expect(skew * point(0f, 1f)).toEqual(point(tiny, huge))
+  expect(point(tiny, huge) / point(0f, 1f)).toEqual(skew)
+  expect(floatBits((point(-tiny) / 2f).real)).toEqual(0)
+  expect((point(huge) / point(huge, huge))).toEqual(point(0.5f, -0.5f))
+  expect { skew / point(0f) }.toThrow(code: "complex.zero")
+  expect { 1f / point(0f) }.toThrow(code: "complex.zero")
+  expect { skew / tiny }.toThrow(code: "BLAST_OVERFLOW")
+  expect { skew * 2f }.toThrow(code: "BLAST_OVERFLOW")
+end
+
+test "cancellation preserves the small difference of two rounded products" do
+  const delta = ldexp(1f, -27)
+  const a = point(1f + delta, 1f)
+  const b = point(1f - delta, 1f)
+  const product = a * b
+
+  expect(product.real).toEqual(-ldexp(1f, -54))
+  expect(product.imaginary).toEqual(2f)
+  expect((a / b.conjugate()).real < 0f).toEqual(true)
+end
+
+test "failed compound division keeps the old value and releases temporaries" do
+  let z = point(3f, 4f)
+
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    try
+      z /= point(0f)
+    catch error
+      expect(error.code).toEqual("complex.zero")
+    end
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+  expect(z).toEqual(point(3f, 4f))
+end
+
+test "a subnormal midpoint uses the product tail before rounding to the final bit" do
+  const a = point(-2.2250738585072014e-308f, 1.164014911365818e-308f)
+  const b = point(-6.62202913144836e-309f, -0.7704087837814998f)
+  const value = a * b
+
+  expect(floatBits(value.real)).toEqual(1815077246753197)
+  expect(floatBits(value.imaginary)).toEqual(3469612711561319)
+  expect(floatBits((-a * b).real)).toEqual(-9221556959608022611)
+end
+
+test "division uses the low part of both the product and the squared magnitude" do
+  const a = point(4.794768636339442e-76f, -6.934362669784645e-233f)
+  const b = point(6.606560993237766e-309f, -5.066276779418796e-309f)
+  const value = a / b
+
+  expect(floatBits(value.real)).toEqual(8087743379214788718)
+  expect(floatBits(value.imaginary)).toEqual(8085811624950307550)
+end

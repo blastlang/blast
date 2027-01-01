@@ -34,6 +34,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:unicode` | `lower`, `upper`, `caseFold`, `normalize`, `NormalForm`, `graphemes`, `graphemeCount` | [Group, convert or compare Unicode text](#text). |
 | `std:regex` | `regex`, `escapeRegex`, `Regex`, `Match` | [Find and capture text](#regular-expressions) with a reusable pattern. |
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
+| `std:complex` | `Complex`, `complex`, `polar` | Work with [complex numbers](#complex-numbers) in Cartesian or polar coordinates. |
 | `std:bigint` | `BigInt`, `Division`, `bigInt`, `parseBigInt` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
 | `std:combinatorics` | `choose`, `permutations`, `factorial` | Count [selections and arrangements](#selections-and-arrangements) without enumerating them. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
@@ -380,6 +381,30 @@ printJSON({distance, samples, weight})
 - `sqrt`, `pow`, `hypot`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `log2` and `log10` take floats. Angles use radians. `floor`, `ceil`, `trunc` and `round` return integral floats. `round` resolves ties away from zero. Use `int` to convert a whole float in range.
 
 Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted line](../examples/fit.blast).
+
+### Complex numbers
+
+Use a pair of floats for a point in the complex plane. The second coordinate defaults to zero.
+
+```blast
+import "std:complex" { complex, polar }
+
+const a = complex(3f, 4f)
+const b = complex(1f, -2f)
+
+print(a.magnitude())
+print(a / b === complex(-1f, 2f))
+print(2f * b === complex(2f, -4f))
+print(polar(5f, 0f).real)
+```
+
+This prints `5`, `true`, `true` and `5`. Use `value.real` and `value.imaginary` to read the coordinates. The same two fields appear in JSON. `value.zero?` requires both coordinates to be zero. `value.conjugate()` flips the sign of the imaginary part.
+
+- Use `+`, `-`, `*` and `/` with another `Complex` or a `float` on either side. Each result is a new `Complex`. For equality, compare two complex values. Write `z === complex(2f)` to compare with a point on the real axis.
+- `polar(radius, angle)` takes radians. A negative radius raises `complex.radius`. `value.phase()` gives the angle in radians and raises `BLAST_DOMAIN` at the origin.
+- Multiplication and division scale the products separately to keep small components and avoid intermediate overflow. Float rounding still applies. A zero divisor raises `complex.zero`. An unrepresentable large result raises `BLAST_OVERFLOW`.
+
+See the [arithmetic and rounding tests](../tests/compiler/complex.blast).
 
 ### Large integers
 

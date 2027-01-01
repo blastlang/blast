@@ -127,7 +127,7 @@ import "../ir/builder" {
   keep,
   drop,
   display,
-  largeTarget,
+  numericTarget,
   writable,
   target,
   recordLayout,
@@ -158,7 +158,7 @@ import "../ir/functions" {
 }
 import "../project/builtins" { primitive, readerLevel, standardDetail, standardInputs }
 import "../project/modules" { qualify }
-import "../project/standard" { largeInteger, unicodeMethods }
+import "../project/standard" { complexNumber, largeInteger, unicodeMethods }
 import "../syntax/cursor" {
   Cursor,
   assignmentOperator,
@@ -261,9 +261,9 @@ end
 
 // Only the actual standard type gets numeric syntax. Resolve every call
 // through the same checked declaration and ownership path as a method.
-func largeCall(mut s: State, at: Token, key: text, inputs: Value[], result: text): Value
+func numberCall(mut s: State, at: Token, key: text, inputs: Value[], result: text): Value
   const types = inputs.map { |input| input.kind }
-  const index = largeTarget(s, at, key, types, result)
+  const index = numericTarget(s, at, key, types, result)
 
   let values = inputs
 
@@ -281,7 +281,7 @@ func widenInteger(mut s: State, at: Token, input: Value): Value
     complain(at, "BLAST_TYPE Expected BigInt or int. Got " + typeName(input.kind) + ".")
   end
 
-  return largeCall(mut s, at, "std:bigint::bigInt", [input], largeInteger)
+  return numberCall(mut s, at, "std:bigint::bigInt", [input], largeInteger)
 end
 
 func largeBinary(mut s: State, at: Token, left: Value, right: Value)
@@ -293,7 +293,7 @@ func largeBinary(mut s: State, at: Token, left: Value, right: Value)
     // The operands have already run in source order.
     const inputs = left.kind === "int" ? [right, left] : [left, right]
 
-    largeCall(mut s, at, "std:bigint::multiplyInt", inputs, largeInteger)
+    numberCall(mut s, at, "std:bigint::multiplyInt", inputs, largeInteger)
 
     return
   end
@@ -302,7 +302,7 @@ func largeBinary(mut s: State, at: Token, left: Value, right: Value)
   const b = widenInteger(mut s, at, right)
 
   if precedence(at.raw) <= 4
-    const order = largeCall(mut s, at, largeInteger + ".compare", [a, b], "int")
+    const order = numberCall(mut s, at, largeInteger + ".compare", [a, b], "int")
 
     instruction(mut s, predicate(at.raw), [order.code, "0"])
 
@@ -318,7 +318,53 @@ func largeBinary(mut s: State, at: Token, left: Value, right: Value)
     _ => ".remainder"
   end
 
-  largeCall(mut s, at, largeInteger + name, [a, b], largeInteger)
+  numberCall(mut s, at, largeInteger + name, [a, b], largeInteger)
+end
+
+func asComplex(mut s: State, at: Token, input: Value): Value
+  if input.kind === complexNumber
+    return input
+  end
+
+  if input.kind !== "float"
+    complain(at, "BLAST_TYPE Expected Complex or float. Got " + typeName(input.kind) + ".")
+  end
+
+  return numberCall(mut s, at, "std:complex::fromReal", [input], complexNumber)
+end
+
+func complexBinary(mut s: State, at: Token, left: Value, right: Value)
+  if at.raw === "*" && (left.kind === "float" || right.kind === "float")
+    const inputs = left.kind === "float" ? [right, left] : [left, right]
+
+    numberCall(mut s, at, complexNumber + ".scale", inputs, complexNumber)
+
+    return
+  end
+
+  const name = match at.raw
+    "+" => ".add"
+    "-" => ".subtract"
+    "*" => ".multiply"
+    "/" => ".divide"
+    _ => ""
+  end
+
+  if name.empty?
+    if precedence(at.raw) === 4
+      complain(
+        at,
+        "BLAST_TYPE Complex numbers have no ordering. Compare their magnitudes or components."
+      )
+    end
+
+    complain(at, "BLAST_TYPE Use +, -, * or / for complex arithmetic.")
+  end
+
+  const a = asComplex(mut s, at, left)
+  const b = asComplex(mut s, at, right)
+
+  numberCall(mut s, at, complexNumber + name, [a, b], complexNumber)
 end
 
 export func binary(mut s: State, t: Token, left: Value, right: Value)
@@ -382,6 +428,18 @@ export func binary(mut s: State, t: Token, left: Value, right: Value)
       sendCall(mut s, t, target(s, index), decl.modes, decl.result, mut inputs)
 
       return
+    end
+  end
+
+  if left.kind === complexNumber || right.kind === complexNumber
+    if precedence(op) !== 3
+      complexBinary(mut s, t, left, right)
+
+      return
+    end
+
+    if left.kind !== right.kind
+      complain(t, "BLAST_TYPE Compare two Complex values. Use complex(x) for a real float.")
     end
   end
 
@@ -3457,9 +3515,11 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
       s.result = value("bool", s.reg)
       s.result.proof = inverted(proof)
-    else if s.result.kind === largeInteger
+    else if s.result.kind === largeInteger || s.result.kind === complexNumber
       if t.raw === "-"
-        largeCall(mut s, t, largeInteger + ".negated", [s.result], largeInteger)
+        const kind = s.result.kind
+
+        numberCall(mut s, t, kind + ".negated", [s.result], kind)
       end
 
       s.result.place = ""

@@ -1,0 +1,181 @@
+import "std:math" { abs, atan2, ceil, cos, floor, hypot, ilogb, ldexp, max, sin }
+
+export type Complex
+  real: float
+  imaginary: float = 0f
+
+  func zero?
+    return this.real === 0f && this.imaginary === 0f
+  end
+
+  func magnitude(): float
+    return hypot(this.real, this.imaginary)
+  end
+
+  func phase(): float
+    return atan2(this.imaginary, this.real)
+  end
+
+  func conjugate(): Complex
+    return complex(this.real, -this.imaginary)
+  end
+
+  func negated(): Complex
+    return complex(-this.real, -this.imaginary)
+  end
+
+  func add(other: Complex): Complex
+    return complex(this.real + other.real, this.imaginary + other.imaginary)
+  end
+
+  func subtract(other: Complex): Complex
+    return complex(this.real - other.real, this.imaginary - other.imaginary)
+  end
+
+  func scale(factor: float): Complex
+    return complex(this.real * factor, this.imaginary * factor)
+  end
+
+  func multiply(other: Complex): Complex
+    const a = this.real
+    const b = this.imaginary
+    const c = other.real
+    const d = other.imaginary
+
+    return complex(component(a, c, -b, d), component(a, d, b, c))
+  end
+
+  func divide(other: Complex): Complex
+    if other.zero?
+      throw Error("Cannot divide by a zero complex number.", code: "complex.zero")
+    end
+
+    const a = this.real
+    const b = this.imaginary
+    const c = other.real
+    const d = other.imaginary
+    const power = ilogb(max(abs(c), abs(d)))
+    const x = ldexp(c, -power)
+    const y = ldexp(d, -power)
+
+    let error = 0f
+
+    const norm = pair(x, x, y, y, mut error)
+
+    return complex(
+      component(a, c, b, d, norm, error, 2 * power),
+      component(b, c, -a, d, norm, error, 2 * power)
+    )
+  end
+end
+
+export func polar(radius: float, angle: float): Complex
+  if radius < 0f
+    throw Error("Use a nonnegative radius.", code: "complex.radius")
+  end
+
+  return complex(radius * cos(angle), radius * sin(angle))
+end
+
+export func complex(real: float, imaginary: float = 0f): Complex
+  return Complex(real, imaginary)
+end
+
+func fromReal(value: float): Complex
+  return complex(value)
+end
+
+// Split a scaled significand at 27 bits. The high parts can multiply
+// exactly, so the four partial products recover rounding lost when
+// two nearly equal products cancel.
+func high(value: float): float
+  const wide = 134217729f * value
+
+  return wide - (wide - value)
+end
+
+func residual(a: float, b: float, product: float): float
+  const x = high(a)
+  const y = high(b)
+  const u = a - x
+  const v = b - y
+
+  return ((x * y - product) + x * v + u * y) + u * v
+end
+
+func sumError(a: float, b: float, sum: float): float
+  return abs(a) >= abs(b) ? (a - sum) + b : (b - sum) + a
+end
+
+func pair(a: float, b: float, c: float, d: float, mut tail: float): float
+  const first = a * b
+  const second = c * d
+  const sum = first + second
+  const correction = sumError(first, second, sum) + (residual(a, b, first) + residual(c, d, second))
+  const value = sum + correction
+
+  tail = sumError(sum, correction, value)
+
+  return value
+end
+
+// In the subnormal range, rounding the scaled value a second time
+// can change the last bit. At a midpoint, the tail decides which
+// adjacent multiple of 2^-1074 is nearer.
+func rounded(value: float, tail: float, shift: int): float
+  if value !== 0f && tail !== 0f && ilogb(value) + shift < -1022
+    const units = ldexp(value, shift + 1074)
+
+    if abs(units) - floor(abs(units)) === 0.5f
+      return ldexp(tail > 0f ? ceil(units) : floor(units), -1074)
+    end
+  end
+
+  return ldexp(value, shift)
+end
+
+// Scale each product independently. Dividing the whole numerator by
+// its largest component first could erase a small imaginary part.
+// Each nonzero factor has exponent at least -1074.
+func component(
+  a: float, b: float, c: float, d: float,
+  divisor: float = 1f, error: float = 0f, shift: int = 0
+): float
+  const empty = -2149
+  const x = a === 0f ? 0 : ilogb(a)
+  const y = c === 0f ? 0 : ilogb(c)
+  const first = a === 0f || b === 0f ? empty : x + ilogb(b)
+  const second = c === 0f || d === 0f ? empty : y + ilogb(d)
+  const power = max(first, second)
+
+  if power === empty
+    return 0f
+  end
+
+  const left = first === empty ? 0f : ldexp(b, x - power)
+  const right = second === empty ? 0f : ldexp(d, y - power)
+
+  let tail = 0f
+
+  const total = pair(ldexp(a, -x), left, ldexp(c, -y), right, mut tail)
+
+  if divisor === 1f && error === 0f
+    return rounded(total, tail, power - shift)
+  end
+
+  // Refine the quotient with the remainder, including the low parts
+  // of both the numerator and the squared magnitude of the divisor.
+  const estimate = total / divisor
+  const product = estimate * divisor
+  const remainder = (total - product) - residual(estimate, divisor, product)
+  const correction = (remainder + (tail - estimate * error)) / divisor
+  const result = estimate + correction
+
+  return rounded(result, sumError(estimate, correction, result), power - shift)
+end
+
+test "both parts must vanish" do
+  expect(complex(0f).zero?).toEqual(true)
+  expect(complex(1f).zero?).toEqual(false)
+  expect(complex(0f, 5e-324f).zero?).toEqual(false)
+end

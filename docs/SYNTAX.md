@@ -1080,6 +1080,8 @@ This prints `32`, `1.25` and `-0.25`. Both lists must have the same element type
 
 Dividing two `int` values produces a decimal. For large integers, `a.divide(b)` gives a quotient and remainder. Use `float(a) / float(b)` for a floating result. An integer that would lose precision in this conversion raises `BLAST_INEXACT`. Converting an existing float keeps its value. Units have their own arithmetic because multiplying two lengths produces an area. See the [numeric tests](../tests/compiler/number-parameters.blast) and the [rejected examples](../tests/ui/numbers/bound-units.blast).
 
+[`Complex`](../library/README.md#complex-numbers) supports arithmetic with another `Complex` or a `float`. The `Number` bound also requires an ordering, so a complex value cannot satisfy it. To order points by distance from zero, use `points.sortBy { |point| point.magnitude() }`.
+
 ### Ordered values
 
 Use `T: Ordered` when a generic function or method needs to compare values with `<`, `<=`, `>` or `>=`.

@@ -16,6 +16,11 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
 ./blast test tests/compiler/combinatorics.blast
+./blast test tests/compiler/complex.blast
+./blast test --mutate=entry --json std:complex > "$work/complex.json"
+for value in true false; do
+  grep -Fq '"name":"Complex.zero?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/complex.json"
+done
 ./blast test --mutate --json std:bigint > "$work/bigint.json"
 grep -Fq '"testCount":2' "$work/bigint.json"
 for name in 'zero?' 'negative?' 'positive?' 'even?' 'odd?'; do
