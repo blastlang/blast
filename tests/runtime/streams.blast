@@ -2,7 +2,18 @@ import "std:async" { cancellation }
 import "std:bytes" { pack }
 import "std:fs" { replaceTextFile }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
-import "std:streams" { Reader, jsonLines, reader }
+import "std:streams" { Reader, Rows, csvRows, tsvRows, records, jsonLines, reader }
+
+enum State
+  sold
+  held
+end
+
+type Order
+  id: text
+  state: State
+  note: text? = "none"
+end
 
 type Reading
   sensor: text
@@ -50,6 +61,20 @@ async func collect(source: Reader): int[]
 
   for row of source
     mut rows.push(int(row))
+  end
+
+  return rows
+end
+
+async func readCells(source: Rows): int[]
+  let rows: int[] = []
+
+  for cells of source
+    if cells.length !== 3 || cells[1] !== cells[0] + "\r\n\"row" || cells[2] !== ""
+      throw "split row"
+    end
+
+    mut rows.push(int(cells[0]))
   end
 
   return rows
@@ -110,6 +135,118 @@ else if mode === "resume"
   end
 
   print(input.line().nil?)
+else if mode === "records"
+  const input = records<Order>(path, rowLimit: int(args[2]))
+
+  input.eachBatch(2) do |rows|
+    printJSON(rows)
+  end
+
+  print(input.next().nil?)
+else if mode === "raw-records"
+  for row of records<JSON>(path)
+    printJSON(row)
+  end
+else if mode === "record-recover"
+  const input = records<Order>(path)
+  const copy = input.withRowLimit(128)
+
+  printJSON(input.next())
+
+  try
+    copy.next()
+  catch error
+    print(error.code)
+    print(error.message)
+  end
+
+  print(copy.closed?)
+  printJSON(input.nextWithin(128))
+  input.close()
+  print(copy.closed?)
+else if mode === "record-storage"
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  128.times do
+    try
+      records<Order>(path)
+    catch error
+      if error.code !== "stream.header"
+        throw error
+      end
+    end
+  end
+
+  print(liveObjects() - objects)
+  print(managedBytes() - bytes)
+else if mode === "cells"
+  const rows = args[2] === "csv" ? csvRows(path) : tsvRows(path)
+
+  for cells of rows
+    printJSON(cells)
+  end
+else if mode === "row-limit"
+  const input = csvRows(path)
+  const rows = input.withRowLimit(int(args[2]))
+
+  try
+    rows.nextWithin(0)
+  catch error
+    print(error.code)
+  end
+
+  print(input.closed?)
+
+  try
+    printJSON(rows.next())
+    printJSON(input.nextWithin(128))
+  catch error
+    print(error.code)
+  end
+
+  print(input.closed?)
+  rows.close()
+  input.close()
+
+  try
+    input.next()
+  catch error
+    print(error.code)
+  end
+else if mode === "row-resume"
+  const rows = csvRows(path)
+
+  printJSON(rows.take(0))
+  printJSON(rows.find { |cells| cells[0] === "hit" })
+  printJSON(rows.next())
+else if mode === "row-early"
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  256.times do
+    const input = csvRows(path)
+
+    if input.next() !== ["first"]
+      throw "missing row"
+    end
+  end
+
+  print(liveObjects() - objects)
+  print(managedBytes() - bytes)
+else if mode === "row-workers"
+  const source = csvRows(path)
+
+  const groups = await parallel(
+    readCells(source), readCells(source), readCells(source), readCells(source),
+    readCells(source), readCells(source), readCells(source), readCells(source)
+  )
+
+  for group of groups
+    for id of group
+      print(id)
+    end
+  end
 else if mode === "typed"
   for row of jsonLines<Reading>(path)
     printJSON(row)

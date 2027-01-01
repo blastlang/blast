@@ -1,7 +1,9 @@
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, sliceBytes }
 
-import "./text" { dataByte }
+func cellByte(source: text, pos: int): int
+  return pos < source.byteLength ? byteAt(source, pos) : -1
+end
 
 func delimitedError(offset: int, message: text)
   fail(`Invalid delimited text at byte ${offset}. ${message}`)
@@ -10,7 +12,7 @@ end
 func readCell(text: text, separator: int, mut pos: int, mut cell: text)
   let start = pos
 
-  if dataByte(text, pos) !== 34
+  if cellByte(text, pos) !== 34
     while pos < byteLength(text)
       const c = byteAt(text, pos)
 
@@ -43,7 +45,7 @@ func readCell(text: text, separator: int, mut pos: int, mut cell: text)
     cell += sliceBytes(text, start, pos)
     pos += 1
 
-    if dataByte(text, pos) !== 34
+    if cellByte(text, pos) !== 34
       return
     end
 
@@ -55,6 +57,67 @@ func readCell(text: text, separator: int, mut pos: int, mut cell: text)
   delimitedError(start, "Missing closing quote.")
 end
 
+// A stream passes one framed row. A whole document keeps the same
+// position across calls so byte offsets still refer to the input file.
+export func readRow(text: text, separator: int, mut pos: int): text[]
+  let row: text[] = []
+
+  while true
+    let cell = ""
+
+    readCell(text, separator, mut pos, mut cell)
+    mut row.push(cell)
+
+    const c = cellByte(text, pos)
+
+    if c === -1
+      break
+    end
+
+    pos += 1
+
+    if c === 13 || c === 10
+      if c === 13 && cellByte(text, pos) === 10
+        pos += 1
+      end
+
+      break
+    end
+
+    if c !== separator
+      delimitedError(pos - 1, "Expected a separator or the end of the row.")
+    end
+  end
+
+  return row
+end
+
+export func checkHeader(names: text[], position: int)
+  let seen: bool[by text] = []
+
+  for name of names
+    if name === "" || seen.has?(name)
+      delimitedError(position, "Headers must be nonempty and unique.")
+    end
+
+    mut seen.setAt(name, true)
+  end
+end
+
+export func record(names: text[], row: text[], position: int): JSON
+  if row.length !== names.length
+    delimitedError(position, "The row width does not match the header.")
+  end
+
+  let fields: text[by text] = []
+
+  for index in row
+    mut fields.setAt(names[index], row[index])
+  end
+
+  return JSON(fields)
+end
+
 // Never infer numbers or formulas. In particular, keep leading zeroes
 // in identifiers, an empty last column and newlines inside quoted text.
 export func delimited(text: text, separator: int, headers: bool): JSON
@@ -63,61 +126,16 @@ export func delimited(text: text, separator: int, headers: bool): JSON
   let pos = 0
 
   while pos < byteLength(text)
-    let row: text[] = []
-
-    while true
-      let cell = ""
-
-      readCell(text, separator, mut pos, mut cell)
-      mut row.push(cell)
-
-      const c = dataByte(text, pos)
-
-      if c === -1
-        break
-      end
-
-      pos += 1
-
-      if c === 13 || c === 10
-        if c === 13 && dataByte(text, pos) === 10
-          pos += 1
-        end
-
-        break
-      end
-
-      if c !== separator
-        delimitedError(pos - 1, "Expected a separator or the end of the row.")
-      end
-    end
+    const row = readRow(text, separator, mut pos)
 
     if !headers
       mut rows.push(JSON(row))
-    else if names.length === 0
-      let seen: bool[by text] = []
-
-      for name of row
-        if name === "" || seen.has(name)
-          delimitedError(pos, "Headers must be nonempty and unique.")
-        end
-
-        mut seen.setAt(name, true)
-      end
+    else if names.empty?
+      checkHeader(row, pos)
 
       names = row
     else
-      if row.length !== names.length
-        delimitedError(pos, "The row width does not match the header.")
-      end
-
-      let fields: text[by text] = []
-
-      for index in row
-        mut fields.setAt(names[index], row[index])
-      end
-
-      mut rows.push(JSON(fields))
+      mut rows.push(record(names, row, pos))
     end
   end
 

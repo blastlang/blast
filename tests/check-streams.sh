@@ -240,6 +240,102 @@ false' values values
 printf '\n' >> values
 reject 'JSON Lines row 4.' values values
 
+printf '\357\273\277id,"name"\n007,"tea\n""🍵"""\r\n,\r\n\r\n2,\000' > cells
+check '["id","name"]
+["007","tea\u000a\"🍵\""]
+["",""]
+[""]
+["2","\u0000"]' cells cells csv
+printf 'a\t"b\tc,d"\t\n' > sheet
+check '["a","b\u0009c,d",""]' cells sheet tsv
+printf '\357\273\277' > bom
+"$program" cells bom csv > actual 2> error
+test ! -s actual && test ! -s error
+printf '\r\n' >> bom
+check '[""]' cells bom csv
+printf 'a,"b\r\nc",\r\nx,y\n' > limited
+check 'BLAST_CHUNK
+false
+["a","b\u000d\u000ac",""]
+["x","y"]
+false
+BLAST_CLOSED' row-limit limited 9
+check 'BLAST_CHUNK
+false
+BLAST_LINE_LIMIT
+true
+BLAST_CLOSED' row-limit limited 8
+printf 'first,"lost\n' > malformed
+check 'BLAST_CHUNK
+false
+stream.row
+true
+BLAST_CLOSED' row-limit malformed 99
+reject 'Missing closing quote.' cells malformed csv
+printf 'ab"c,d\n' > malformed
+reject 'A quoted field must start' cells malformed csv
+printf '"a"b,c\n' > malformed
+reject 'Expected a separator' cells malformed csv
+printf 'skip,1\nhit,"2\n3"\r\nkeep,4\r"bad' > tail
+check '[]
+["hit","2\u000a3"]
+["keep","4"]' row-resume tail
+reject 'Delimited row 4.' cells tail csv
+
+# Cross a refill inside a doubled quote, a scalar and an embedded CRLF.
+for suffix in '""a' '🍵' 'x'; do
+  printf '"%65534s%s\r\nb",last\r\n' '' "$suffix" > split
+  case "$suffix" in
+    '""a') encoded='\"a' ;;
+    *) encoded=$suffix ;;
+  esac
+  printf '["%65534s%s\\u000d\\u000ab","last"]\n' '' "$encoded" > expected
+  "$program" cells split csv > actual 2> error
+  test ! -s error
+  cmp expected actual
+done
+
+awk 'BEGIN { for (i = 0; i < 10000; i++) printf "%d,\"%d\r\n\"\"row\",\r\n", i, i }' > multiline
+awk 'BEGIN { for (i = 0; i < 10000; i++) print i }' > expected
+BLAST_THREADS=8 "$program" row-workers multiline > observed 2> error || { cat error >&2; exit 1; }
+test ! -s error
+LC_ALL=C sort -n observed > actual
+cmp expected actual
+
+printf '\357\273\277state\tid\r\nsold\t007\rheld\t000\nsold\t001' > orders.TSV
+check '[{"id":"007","state":"sold","note":"none"},{"id":"000","state":"held","note":"none"}]
+[{"id":"001","state":"sold","note":"none"}]
+true' records orders.TSV 11
+reject BLAST_LINE_LIMIT records orders.TSV 10
+reject BLAST_CHUNK records orders.TSV 0
+reject stream.format records cells 64
+: > empty.csv
+check 'true' records empty.csv 1
+printf 'id,state\n' > empty.csv
+check 'true' records empty.csv 8
+printf 'id,id\n1,2' > dupe.csv
+reject stream.header records dupe.csv 16
+(ulimit -n 64; check '0
+0' record-storage dupe.csv)
+printf 'id,\r\n1,2' > blank.csv
+reject stream.header records blank.csv 16
+printf 'id,"multi\nline"\r\n01,"x\ry"\n' > multiline.csv
+check '{"id":"01","multi\u000aline":"x\u000dy"}' raw-records multiline.csv
+printf '\357\273\277state,id\r\nsold,007\r\nlost,009\r\nheld,000\r\n' > invalid.CSV
+check '{"id":"007","state":"sold","note":"none"}
+stream.record
+Delimited row 3. Expected a declared enum case at $.state.
+false
+{"id":"000","state":"held","note":"none"}
+true' record-recover invalid.CSV
+printf 'id,state\n01,held\n02,held,extra\n03,sold' > width.csv
+check '{"id":"01","state":"held","note":"none"}
+stream.record
+Delimited row 3. Invalid delimited text at byte 13. The row width does not match the header.
+false
+{"id":"03","state":"sold","note":"none"}
+true' record-recover width.csv
+
 # The sparse input is larger than the reader's whole address-space budget.
 dd if=/dev/zero of=large bs=1048576 count=1 seek=127 2>/dev/null
 if [ "$#" = 0 ] && [ "$(uname -s)" = Linux ]; then
@@ -249,6 +345,8 @@ else
 fi
 printf 'first\n' | dd of=large conv=notrunc 2>/dev/null
 (ulimit -n 64; check 0 early large)
+(ulimit -n 64; check '0
+0' row-early large)
 reject BLAST_LINE_LIMIT lines large 1048576
 printf '"first"\n' | cmp - actual
-printf '%s\n' 'Bounded reads, early exit, shared cursors, UTF-8 boundaries and typed JSON Lines passed.'
+printf '%s\n' 'Bounded reads, early exit, shared cursors, UTF-8 boundaries, typed JSON Lines and delimited records passed.'

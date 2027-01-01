@@ -354,6 +354,38 @@ Open once outside the loop. Copies share the descriptor, buffered bytes and posi
 
 The reader keeps a 64 KiB buffer and builds one bounded line at a time. Invalid UTF-8 and an overlong line close the reader. A JSON decoding error consumes just that row. Use [`eachBatch`](SYNTAX.md#batches) to process a fixed number of lines or records together. Retaining rows, collecting chunks or choosing a large line limit can raise memory use. [Stream checks](../tests/check-streams.sh) exercise the chunk boundary, low descriptor limits, cancellation and early exit before a malformed tail.
 
+## Stream CSV and TSV
+
+Save this as `units.blast`. The first row names the fields, so column order can change.
+
+```blast
+import "std:streams" { records }
+
+type Order
+  code: text
+  qty: text
+end
+
+const orders = records<Order>(args[0])
+const units = orders.sum { |order| int(order.qty) }
+
+print(units)
+```
+
+```sh
+work="$(mktemp -d)"
+printf 'qty,code\n3,007\n2,008\n' > "$work/orders.csv"
+./blast units.blast "$work/orders.csv"
+```
+
+This prints `5`. Each cell starts as text, so `007` keeps its leading zeroes. `records<Order>` recognizes `.csv` and `.tsv`. Use `records<JSON>` for dynamic headers. For files without a header, `csvRows(path)` and `tsvRows(path)` yield every row as a `text[]`, including the first.
+
+Each `next()` reads one logical row. Doubled quotes yield one quote. Line endings inside quoted fields stay intact, including CRLF. Copies share the cursor. Use [`eachBatch`](SYNTAX.md#batches) to bound the number of rows processed together or `find` to stop early.
+
+The default limit is 1 MiB of input per row, including quotes, separators, a leading byte order mark and embedded newlines. The final line ending is excluded. `records<Order>(path, rowLimit: n)` applies the limit to the header too. Use `withRowLimit(n)` for later rows or `nextWithin(n)` for a single read.
+
+An invalid header raises `stream.header`. A width or decoding error raises `stream.record` with the one-based logical row number, counting the header. After catching it you can keep reading. Malformed quoting (`stream.row`), invalid UTF-8 and an overlong row (`BLAST_LINE_LIMIT`) close the cursor. See the [stream tests](../tests/check-streams.sh).
+
 ## Rows and worksheets
 
 ```blast

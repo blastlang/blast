@@ -230,10 +230,38 @@ export func bl_line_width(data: int, length: int): int
   return pos
 end
 
-// Positive values own a complete line, zero means EOF and a negative
-// result carries the error until the caller has released the cursor.
-export func bl_read_line(cursor: int, limit: int): int
-  const slot = scratchWords(1)
+// Framing only. The delimited reader validates the cells after the
+// cursor is released. Two adjacent quotes cancel even across refills.
+export func bl_row_width(data: int, length: int, state: int): int
+  let quoted = readWord(state, 0)
+  let pos = 0
+
+  while pos < length
+    const byte = readOctet(data, pos)
+
+    if byte === 34
+      quoted = bitXor(quoted, 1)
+    else if quoted === 0 && (byte === 10 || byte === 13)
+      break
+    end
+
+    pos = nextWord(pos)
+  end
+
+  writeWord(state, 0, quoted)
+
+  return pos
+end
+
+const delimitedRow = 2
+
+// Positive values own a complete line or row, zero means EOF and a
+// negative result carries the error until the cursor is released.
+export func bl_read_line(cursor: int, limit: int, mode: int): int
+  const slot = scratchWords(2)
+  const state = wordAddress(slot, 1)
+
+  writeWord(state, 0, 0)
 
   let value = 0
   let used = 0
@@ -254,7 +282,7 @@ export func bl_read_line(cursor: int, limit: int): int
     const pos = readWord(cursor, first)
     const data = wordSum(wordAddress(cursor, header), pos)
     const left = wordDifference(readWord(cursor, stop), pos)
-    const n = bl_line_width(data, left)
+    const n = mode === delimitedRow ? bl_row_width(data, left, state) : bl_line_width(data, left)
 
     if n > wordDifference(limit, used)
       releaseWord(value)
@@ -291,6 +319,16 @@ export func bl_read_line(cursor: int, limit: int): int
     return 0
   end
 
+  // A BOM by itself is an empty document. A BOM followed by a line
+  // ending still introduces one empty row.
+  if mode === delimitedRow && used === 3 && readWord(cursor, lineNumber) === 0 &&
+    readWord(cursor, eof) !== 0 && readOctet(bl_data(value), 0) === 239 &&
+    readOctet(bl_data(value), 1) === 187 && readOctet(bl_data(value), 2) === 191
+    releaseWord(value)
+
+    return 0
+  end
+
   writeOctet(bl_data(value), used, 0)
 
   if !bl_valid_utf8(bl_data(value), used)
@@ -302,14 +340,14 @@ export func bl_read_line(cursor: int, limit: int): int
   return value
 end
 
-export func bl_next_line(input: int, limit: int, numbered: int): int
+export func bl_next_line(input: int, limit: int, mode: int): int
   bl_stream_limit(limit)
 
   const cursor = bl_data(input)
 
   bl_claim(cursor)
 
-  const value = bl_read_line(cursor, limit)
+  const value = bl_read_line(cursor, limit, mode)
 
   let number = 0
 
@@ -327,9 +365,9 @@ export func bl_next_line(input: int, limit: int, numbered: int): int
     return callerFailure(wordDifference(0, value))
   end
 
-  // Plain text can transfer ownership directly. Only the JSON Lines
-  // decoder needs a row number for an error after the lock is released.
-  if value === 0 || numbered === 0
+  // Plain text transfers ownership directly. Structured readers need
+  // the row number even after another worker advances the cursor.
+  if value === 0 || mode === 0
     return value
   end
 
@@ -347,4 +385,8 @@ end
 
 export func bl_stream_line(input: int, limit: int): int
   return bl_next_line(input, limit, 1)
+end
+
+export func bl_stream_row(input: int, limit: int): int
+  return bl_next_line(input, limit, delimitedRow)
 end
