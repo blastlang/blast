@@ -1,7 +1,7 @@
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
 import "../check/patterns" { Pattern, itemPattern, literalItem? }
-import "../check/presence" { Presence, proofOf }
+import "../check/presence" { Presence, combined, proofOf }
 import "../check/references" { member as propertyUse }
 import "../check/symbols" { Decl, indexOf, tagged }
 import "../ir/builder" {
@@ -12,6 +12,7 @@ import "../ir/builder" {
   drop,
   fieldsOf,
   invoke,
+  jump,
   keep,
   mark,
   slot,
@@ -35,7 +36,7 @@ end
 
 // Both record and case patterns precede their subject. Resolve field
 // names after evaluating the subject once, before its scope can change.
-func fieldList(mut s: State, close: text): Fields
+func fieldList(mut s: State, close: text, conditional: bool): Fields
   const at = token(s.src.cursor)
 
   let items: Field[] = []
@@ -56,7 +57,11 @@ func fieldList(mut s: State, close: text): Fields
 
       binding = token(s.src.cursor)
 
-      if close === ")" && literalItem?(binding)
+      if literalItem?(binding)
+        if !conditional
+          complain(binding, "BLAST_MATCH A field test can fail. Use if const or while const.")
+        end
+
         const test = itemPattern(mut s.src.cursor)
 
         mut conditions.setAt(name.raw, test)
@@ -85,7 +90,7 @@ export func readFields(mut s: State): Fields?
     return nil
   end
 
-  return fieldList(mut s, ")")
+  return fieldList(mut s, ")", conditional: true)
 end
 
 export func testField(
@@ -111,8 +116,8 @@ export func testField(
   mark(mut s, next)
 end
 
-export func recordFields(mut s: State): Fields
-  const fields = fieldList(mut s, "}")
+export func recordFields(mut s: State, conditional: bool = false): Fields
+  const fields = fieldList(mut s, "}", conditional)
 
   if fields.items.empty?
     complain(fields.at, "BLAST_FIELD Name at least one record field.")
@@ -146,8 +151,13 @@ export func fieldIndex(mut s: State, decl: Decl, at: Token, input: text): int
 end
 
 export func bindRecord(
-  mut s: State, fields: Fields, input: Value, editable: bool, stable: bool = false
-)
+  mut s: State,
+  fields: Fields,
+  input: Value,
+  editable: bool,
+  stable: bool = false,
+  miss: text = ""
+): Presence?
   if optional(input.kind)
     if stable
       complain(
@@ -176,16 +186,38 @@ export func bindRecord(
   // Writable copies and fields of temporary records need their own owner.
   const release = !stable || editable || input.owned
 
-  let used: bool[by int] = []
+  let used: int[] = []
+  let proof = proofOf(input.origin)
 
   for item of fields.items
     const pos = fieldIndex(mut s, decl, item.name, input.code)
 
-    if used.has?(pos)
+    if used.contains?(pos)
       complain(item.name, "BLAST_FIELD Already bound field " + item.name.raw + ".")
     end
 
-    mut used.setAt(pos, true)
+    mut used.push(pos)
+
+    if const test = fields.conditions.get(item.name.raw)
+      const kind = decl.types[pos]
+
+      testField(mut s, test, item.name.raw, kind, input, pos, miss)
+
+      // Only an immutable path can be read again as the same value.
+      if const root = input.origin when input.place === "" && optional(kind) && test.kind !== "nil"
+        proof = combined(proof, proofOf(root.child(pos)), true)
+      end
+    end
+  end
+
+  // Reject a partial match before keeping any of the selected values.
+  for item, i of fields.items
+    if fields.conditions.has?(item.name.raw)
+      continue
+    end
+
+    const pos = used[i]
+
     slot(mut s)
 
     const address = s.reg
@@ -207,6 +239,8 @@ export func bindRecord(
 
   // Each binding keeps its own value even if the original is replaced.
   drop(mut s, input)
+
+  return proof
 end
 
 export func selectRecord(
@@ -214,13 +248,30 @@ export func selectRecord(
 ): Presence?
   const input = s.result
 
-  if !optional(input.kind)
-    complain(fields.at, "BLAST_OPTIONAL A conditional field binding needs an optional record.")
+  if !optional(input.kind) && fields.conditions.empty?
+    complain(
+      fields.at, "BLAST_OPTIONAL A conditional binding needs an optional record or a field test."
+    )
   end
 
-  branchTo(mut s, input.code, yes, no)
-  mark(mut s, yes)
-  bindRecord(mut s, fields, input.with(kind: payload(input.kind)), editable)
+  const cleanup = input.owned && !fields.conditions.empty?
+  const miss = cleanup ? "skipRecord" + text(s.serial) : no
 
-  return proofOf(input.origin)
+  if optional(input.kind)
+    branchTo(mut s, input.code, yes, no)
+  else if cleanup
+    jump(mut s, yes)
+  end
+
+  if cleanup
+    mark(mut s, miss)
+    drop(mut s, input)
+    jump(mut s, no)
+  end
+
+  if optional(input.kind) || cleanup
+    mark(mut s, yes)
+  end
+
+  return bindRecord(mut s, fields, input.with(kind: payload(input.kind)), editable, miss: miss)
 end

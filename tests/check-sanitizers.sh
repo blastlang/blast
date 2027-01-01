@@ -116,6 +116,7 @@ for sanitizer in address thread; do
     tests/compiler/concat.blast tests/compiler/list-spread.blast tests/compiler/number-parameters.blast \
     tests/compiler/case-bindings.blast tests/compiler/list-bindings.blast tests/compiler/list-patterns.blast \
     tests/compiler/list-literals.blast tests/compiler/case-values.blast \
+    tests/compiler/record-values.blast \
     tests/compiler/conditional-values.blast tests/compiler/branch-locals.blast \
     tests/compiler/fractions.blast tests/compiler/fraction-order.blast \
     tests/compiler/wide-numbers.blast tests/compiler/float-errors.blast tests/compiler/float-products.blast \

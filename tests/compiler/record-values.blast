@@ -1,0 +1,146 @@
+import "std:collections" { queue }
+import "std:perf" { liveObjects, managedBytes }
+
+type Reply
+  code: int?
+  cached: bool
+  body: text
+end
+
+func display(reply: Reply?): text
+  return if const { code: 200..<300, cached: true, body } = reply when !body.blank?
+    "cache " + body
+  else if const { code: 200..<300, body } = reply
+    text(reply.code) + " " + body
+  else if const { code: nil } = reply
+    "waiting"
+  else
+    "offline"
+  end
+end
+
+func ok?(reply: Reply)
+  if const { code: 200..<300 } = reply
+    return reply.code >= 200
+  end
+
+  return false
+end
+
+test "a condition can test a required or optional record without binding any names" do
+  const row = Reply(code: 200, cached: true, body: "ready")
+
+  expect(ok?(row)).toEqual(true)
+  expect(ok?(row.with(code: 299))).toEqual(true)
+  expect(ok?(row.with(code: 199))).toEqual(false)
+  expect(ok?(row.with(code: 300))).toEqual(false)
+  expect(ok?(row.with(code: nil))).toEqual(false)
+  expect(display(row)).toEqual("cache ready")
+  expect(display(row.with(body: " "))).toEqual("200  ")
+  expect(display(row.with(cached: false))).toEqual("200 ready")
+  expect(display(row.with(code: nil))).toEqual("waiting")
+  expect(display(nil)).toEqual("offline")
+end
+
+type Entry<T>
+  key: text?
+  value: T
+  enabled: bool?
+  level: int?
+end
+
+type Box
+  entry: Entry<int>
+end
+
+func sum(box: Box): int
+  if const { enabled: false, key: "", level: -3..0, value } = box.entry when box.entry.level <= 0
+    return box.entry.enabled ? 0 : value + box.entry.level + box.entry.key.length
+  end
+
+  return -9
+end
+
+func read(row: Entry<text>?): text
+  if const { value: "a\u0000!", key: name, enabled: nil } = row when name.present?
+    return name
+  end
+
+  return "skip"
+end
+
+test "a literal checks the resolved field type and narrows immutable paths" do
+  const entry = Entry(key: "", value: 5, enabled: false, level: -3)
+
+  expect(sum(Box(entry))).toEqual(2)
+  expect(sum(Box(entry: entry.with(level: 0)))).toEqual(5)
+  expect(sum(Box(entry: entry.with(level: nil)))).toEqual(-9)
+  expect(sum(Box(entry: entry.with(enabled: nil)))).toEqual(-9)
+  expect(sum(Box(entry: entry.with(key: nil)))).toEqual(-9)
+  expect(read(Entry(key: "hello", value: "a\u0000!"))).toEqual("hello")
+  expect(read(Entry(key: "hello", value: "a\u0000?"))).toEqual("skip")
+  expect(read(Entry(key: nil, value: "a\u0000!"))).toEqual("skip")
+end
+
+func nextRow(n: int): Entry<text[]>
+  return Entry(key: text(n), value: [text(n)], enabled: n % 2 === 0, level: n)
+end
+
+func maybeRow(n: int): Entry<text[]>?
+  return n === 0 ? nil : nextRow(n)
+end
+
+test "rejecting a field or a guard drops the temporary on each path" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    if const { value, key, level: -1 } = nextRow(i)
+      throw value.join() + (key ?? "")
+    end
+
+    if let { value: copy, key, enabled: true } = maybeRow(i) when key.present? && key !== "2"
+      mut copy.push(key)
+
+      expect(copy).toEqual([text(i), text(i)])
+    else
+      expect(i <= 2 || i % 2 === 1).toEqual(true)
+    end
+
+    let original = maybeRow(i)
+
+    if let { value, key, enabled: false } = original when key.present?
+      original = nil
+      value[0] = "changed"
+
+      expect(key).toEqual(text(i))
+      expect(value).toEqual(["changed"])
+    end
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "a failed field test ends the loop after evaluating its subject once" do
+  let rows = queue([nextRow(2), nextRow(4), nextRow(5), nextRow(6)])
+  let words: text[] = []
+
+  while let { value, level: 2..5, enabled: true } = mut rows.dequeue()
+    mut value.push("!")
+
+    mut words.push(value.join())
+  end
+
+  expect(words).toEqual(["2!", "4!"])
+  expect(mut rows.dequeue()).toEqual(nextRow(6))
+end
+
+const saved = Reply(code: 200, cached: true, body: "hello")
+const fresh = Reply(code: 201, cached: false, body: "created")
+
+print(display(saved))
+print(display(fresh))
+print(display(fresh.with(code: nil)))
+print(display(nil))
+print(ok?(fresh))

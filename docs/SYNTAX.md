@@ -885,6 +885,51 @@ Use `if const { title } = jobs.peek()` to read fields only when a value is prese
 
 Each field can appear once. An optional field keeps its optional type. The compiler checks [spelling](../tests/ui/records/fields-unknown.blast), [duplicate names](../tests/ui/records/fields-name.blast) and [scope](../tests/ui/records/fields-scope.blast). Private fields follow the same rules as ordinary field access.
 
+### Check a record before binding fields
+
+Use a literal or an integer range in place of a local name. This works on a record or an optional record. A missing record takes the next branch. A present record can have a missing field, which you can check with `nil`.
+
+```blast
+type Reply
+  code: int?
+  cached: bool
+  body: text
+end
+
+func display(reply: Reply?): text
+  return if const { code: 200..<300, cached: true, body } = reply when !body.blank?
+    "cache " + body
+  else if const { code: 200..<300, body } = reply
+    text(reply.code) + " " + body
+  else if const { code: nil } = reply
+    "waiting"
+  else
+    "offline"
+  end
+end
+
+func ok?(reply: Reply)
+  if const { code: 200..<300 } = reply
+    return reply.code >= 200
+  end
+
+  return false
+end
+
+const saved = Reply(code: 200, cached: true, body: "hello")
+const fresh = Reply(code: 201, cached: false, body: "created")
+
+print(display(saved))
+print(display(fresh))
+print(display(fresh.with(code: nil)))
+print(display(nil))
+print(ok?(fresh))
+```
+
+This prints `cache hello`, `201 created`, `waiting`, `offline` and `true`. In the second branch, `reply.code` is an `int` because the range already ruled out `nil`. Blast keeps that information for immutable paths. The test `cached: true` binds no local named `cached`.
+
+Use `when` to check the names you just bound. A failed test or guard skips the branch or ends a `while` loop. A plain declaration, a `for` loop or a block parameter can only bind names. See the [record examples](../tests/compiler/record-values.blast) for generic fields, writable copies and loops.
+
 ### Read fields in a loop
 
 Use a field list in place of the item name. This loop reads two fields and gives the finish position a separate name.
