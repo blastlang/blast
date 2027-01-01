@@ -1,14 +1,115 @@
+import "std:text" { findText, sliceBytes }
+
 import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType, tableType }
 import "./inference" { explicit }
 import "./optional" { maybe, optional, payload }
-import "./parameters" { Parameters, applied, baseName, typeInputs }
+import "./parameters" { Parameters, applied, arity, baseName, checkKey, substitute, typeInputs }
 import "./symbols" { Decl, findDecl }
+
+// Expansion erases the alias, including arguments that its target never
+// uses. Validate the original applications once interfaces are bound.
+export type Application
+  index: int
+  args: text[]
+  at: Token
+end
+
+type Expansion
+  active: text[] = []
+  remaining: int = 16384
+  checks: Application[] = []
+
+  mut func charge(at: Token, count: int)
+    this.remaining -= count
+
+    if this.remaining < 0
+      complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+    end
+  end
+end
+
+// Bound duplication before constructing the substituted text. A short
+// function type can repeat one large argument in many input positions.
+func checkSize(at: Token, kind: text, vars: text[], args: text[], budget: int)
+  let available = budget
+  let start = 0
+
+  while start < kind.byteLength
+    const first = findText(kind, "~", start)
+
+    if first < 0
+      available -= kind.byteLength - start
+
+      break
+    end
+
+    const last = findText(kind, "~", first + 1) + 1
+    const key = sliceBytes(kind, first, last)
+
+    available -= first - start
+
+    let size = key.byteLength
+
+    for i in vars
+      if key === vars[i]
+        size = args[i].byteLength
+
+        break
+      end
+    end
+
+    available -= size
+
+    if available < 0
+      break
+    end
+
+    start = last
+  end
+
+  if available < 0
+    complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
+  end
+end
+
+// Expand the caller's arguments before entering the alias. Id<Id<int>>
+// is finite, while type Id<T> = Id<T[]> is recursive.
+func aliasTarget(
+  decls: Decl[], index: int, args: text[], at: Token, depth: int, mut path: Expansion
+): text
+  const decl = decls[index]
+
+  if path.active.contains?(decl.key)
+    complain(at, "BLAST_ALIAS Recursive type alias " + decl.name + ".")
+  end
+
+  let target = decl.result
+
+  if const params = decl.params
+    arity(at, decl.name, params.kinds.length, args.length)
+    checkSize(at, target, params.kinds, args, path.remaining)
+    mut path.checks.push(Application(index, args, at))
+
+    target = substitute(target, params.kinds, args)
+  else
+    arity(at, decl.name, 0, args.length)
+  end
+
+  mut path.charge(at, target.byteLength + 1)
+  mut path.active.push(decl.key)
+
+  const full = expand(decls, target, at, depth + 1, mut path)
+
+  mut path.active.dropLast()
+
+  return full
+end
 
 // A short spelling and a full spelling must share one specialization.
 // Resolve nested applications before using a type as a declaration key.
 func expand(
-  decls: Decl[], kind: text, at: Token, active: text[], depth: int, mut remaining: int
+  decls: Decl[], kind: text, at: Token, depth: int, mut path: Expansion
 ): text
   if !kind.contains?("::")
     return kind
@@ -19,7 +120,7 @@ func expand(
   end
 
   if optional(kind)
-    const full = expand(decls, payload(kind), at, active, depth + 1, mut remaining)
+    const full = expand(decls, payload(kind), at, depth + 1, mut path)
 
     return maybe(full)
   end
@@ -27,30 +128,39 @@ func expand(
   const item = element(kind)
 
   if item !== ""
-    const full = expand(decls, item, at, active, depth + 1, mut remaining)
+    const full = expand(decls, item, at, depth + 1, mut path)
     const key = keyType(kind)
 
     return key === "" ? full + "[]" : tableType(full, key)
   end
 
   const base = baseName(kind)
-  const index = findDecl(decls, base)
 
   let args = typeInputs(kind)
 
   for i in args
-    const full = expand(decls, args[i], at, active, depth + 1, mut remaining)
+    const full = expand(decls, args[i], at, depth + 1, mut path)
 
     mut args.setAt(i, full)
   end
 
-  if index >= 0 && (decls[index].role === "type" || decls[index].role === "enum")
+  if base === "#table"
+    checkKey(at, args[1])
+
+    return tableType(args[0], args[1])
+  end
+
+  const index = findDecl(decls, base)
+
+  if index >= 0
+    const role = decls[index].role
     const params = decls[index].params
 
-    if params !== nil && !params.defaults.empty? && args.length !== params.names.length
+    if (role === "type" || role === "enum" || role === "alias") &&
+      params !== nil && !params.defaults.empty? && args.length !== params.names.length
       const supplied = args.length
 
-      if supplied === 0 && params.required() > 0
+      if supplied === 0 && params.required() > 0 && role !== "alias"
         return kind
       end
 
@@ -59,44 +169,60 @@ func expand(
       for i of supplied..<args.length
         const slot = base + "#" + text(i)
 
-        if active.contains?(slot)
+        if path.active.contains?(slot)
           complain(
             at,
             "BLAST_GENERIC Recursive default for " + decls[index].name + "." + params.names[i] + "."
           )
         end
 
-        // Bound the whole expansion, including defaults that repeatedly
-        // include smaller defaults through different branches.
-        remaining -= args[i].byteLength + 1
+        mut path.charge(at, args[i].byteLength + 1)
+        mut path.active.push(slot)
 
-        if remaining < 0
-          complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
-        end
+        const full = expand(decls, args[i], at, depth + 1, mut path)
 
-        let nested = active
-
-        mut nested.push(slot)
-
-        const full = expand(decls, args[i], at, nested, depth + 1, mut remaining)
-
+        mut path.active.dropLast()
         mut args.setAt(i, full)
       end
+    end
+
+    if role === "alias"
+      return aliasTarget(decls, index, args, at, depth, mut path)
     end
   end
 
   return args.empty? ? kind : applied(base, args)
 end
 
-export func resolved(decls: Decl[], kind: text, at: Token): text
-  let remaining = 16384
+export func resolve(
+  decls: Decl[], kind: text, at: Token, mut checks: Application[]
+): text
+  if !kind.contains?("::")
+    return kind
+  end
 
-  return expand(decls, kind, at, [], 0, mut remaining)
+  let path = Expansion()
+
+  const full = expand(decls, kind, at, 0, mut path)
+
+  for check of path.checks
+    mut checks.push(check)
+  end
+
+  return full
 end
 
-export func resolveArguments(decls: Decl[], at: Token, mut args: text[])
+// Literal and predicate checks happen during collection. The raw types
+// remain on the declarations for the full pass and its constraints.
+export func preview(decls: Decl[], kind: text, at: Token): text
+  let checks: Application[] = []
+
+  return resolve(decls, kind, at, mut checks)
+end
+
+export func resolveTypes(decls: Decl[], at: Token, mut args: text[], mut checks: Application[])
   for i in args
-    const full = resolved(decls, args[i], at)
+    const full = resolve(decls, args[i], at, mut checks)
 
     if full !== args[i]
       mut args.setAt(i, full)
@@ -104,53 +230,72 @@ export func resolveArguments(decls: Decl[], at: Token, mut args: text[])
   end
 end
 
-func resolveParameters(decls: Decl[], params: Parameters): Parameters
+func resolveParameters(decls: Decl[], params: Parameters, mut checks: Application[]): Parameters
   let defaults = params.defaults
+  let bounds = params.bounds
 
   for i in defaults
     if const initial = defaults[i]
-      const kind = resolved(decls, initial.kind, initial.at)
+      const kind = resolve(decls, initial.kind, initial.at, mut checks)
 
       mut defaults.setAt(i, initial.with(kind))
     end
   end
 
-  return params.with(defaults)
+  for i in bounds
+    const at = bounds[i].at
+
+    resolveTypes(decls, at, mut bounds[i].args, mut checks)
+  end
+
+  return params.with(defaults, bounds)
 end
 
-// Collection precedes checking, so even a type declared later in the
-// file can supply a default to an earlier function's signature.
-export func resolveDeclarations(mut decls: Decl[])
-  let needed = false
+export func needsResolution(decl: Decl): bool
+  if decl.role === "alias" || decl.result.contains?("#table<")
+    return true
+  end
 
-  for decl of decls
-    if decl.role === "type" || decl.role === "enum"
-      if const params = decl.params
-        if !params.defaults.empty?
-          needed = true
-
-          break
-        end
-      end
+  if const params = decl.params
+    if !params.defaults.empty? || !params.bounds.empty?
+      return true
     end
   end
 
-  if !needed
+  for kind of decl.types
+    if kind.contains?("#table<")
+      return true
+    end
+  end
+
+  return false
+end
+
+// Read from an immutable snapshot so an earlier expansion cannot erase
+// a later argument check or hide a recursive definition.
+export func resolveDeclarations(mut decls: Decl[], mut checks: Application[])
+  if !decls.any? { |decl| needsResolution(decl) }
     return
   end
 
-  for i in decls
-    let decl = decls[i]
+  const source = decls
+
+  for i in source
+    let decl = source[i]
 
     if const params = decl.params
-      if !params.defaults.empty?
-        decl.params = resolveParameters(decls, params)
+      if !params.defaults.empty? || !params.bounds.empty?
+        const resolved = resolveParameters(source, params, mut checks)
+
+        decl.params = resolved
       end
     end
 
-    resolveArguments(decls, decl.token, mut decl.types)
+    resolveTypes(source, decl.token, mut decl.types, mut checks)
 
-    decl.result = resolved(decls, decl.result, decl.token)
+    const result = resolve(source, decl.result, decl.token, mut checks)
+
+    decl.result = result
 
     mut decls.setAt(i, decl)
   end

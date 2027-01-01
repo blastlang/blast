@@ -3,7 +3,7 @@ import "std:text" { byteLength, endsWith }
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./collections" { checkContainer, element }
 import "./constraints" { jsonParameter, keyParameter, numberParameter, opaque, orderedParameter }
-import "./defaults" { resolveDeclarations }
+import "./defaults" { Application, resolve, resolveDeclarations, resolveTypes }
 import "./interfaces" { bindInterfaces, requireInterfaces }
 import "./layout" { validateLayouts }
 import "./members" { enumMembers }
@@ -292,11 +292,42 @@ func checkCaseDefault(decls: Decl[], kind: text, initial: Token, probing: bool)
   end
 end
 
+func validateApplications(mut decls: Decl[], checks: Application[])
+  for check of checks
+    if const params = decls[check.index].params
+      for i in check.args
+        validateType(mut decls, check.args[i], check.at)
+        constraint(decls, params, i, check.args, check.at)
+      end
+    end
+  end
+end
+
+export func resolved(mut decls: Decl[], kind: text, at: Token): text
+  let checks: Application[] = []
+
+  const full = resolve(decls, kind, at, mut checks)
+
+  validateApplications(mut decls, checks)
+
+  return full
+end
+
+export func resolveArguments(mut decls: Decl[], at: Token, mut args: text[])
+  let checks: Application[] = []
+
+  resolveTypes(decls, at, mut args, mut checks)
+  validateApplications(mut decls, checks)
+end
+
 export func validateDecls(
   mut decls: Decl[], entry: text = "", memberOffset: int = -1
 )
-  resolveDeclarations(mut decls)
+  let checks: Application[] = []
+
+  resolveDeclarations(mut decls, mut checks)
   bindInterfaces(mut decls)
+  validateApplications(mut decls, checks)
 
   const original = decls.length
 

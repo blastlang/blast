@@ -754,6 +754,38 @@ printJSON(finished)
 
 Only `finished` has the new title and `done` set to true. The compiler checks every field name and type. Private fields can be changed only inside the defining module. A record's own method named `with` takes precedence. See [record updates](../tests/compiler/records.blast) and [module visibility](../tests/compiler/visibility.blast).
 
+## Type aliases
+
+Give a type a short name when the same shape appears in several places.
+
+```blast
+type Prices = decimal[by text]
+type Cart = int[by text]
+
+func total(cart: Cart, prices: Prices): decimal
+  let amount = 0.0
+
+  for count, item of cart
+    const price = prices.get(item) ?? throw `Missing price for ${item}`
+
+    amount += price * count
+  end
+
+  return amount
+end
+
+const prices: Prices = ["tea": 2.5, "coffee": 3.75]
+const cart: Cart = ["tea": 2, "coffee": 1]
+
+print(total(cart, prices))
+```
+
+This prints `8.75`. A missing price stops the calculation and identifies the item. A `Cart` and an `int[by text]` can go wherever the other is accepted. There is no conversion or additional storage. When two values with the same fields must stay distinct, give each its own record declaration.
+
+Use an alias in any type annotation or explicit type argument. Write `type History<T> = T[]` for a list, `type Index<T, K: Key = text> = T[by K]` for a table or `type Transform<T> = (T) => T` for a callback. The compiler checks every supplied type argument, including any constraints on it. Optional types keep the same checks for `nil`.
+
+An alias can refer to a type declared later. It cannot expand back into itself. For a tree, declare a record with a list of children. Construct records by their declared names or use a [record literal](#records-and-methods). An alias only names the type. Share it with `export type` and [import](#modules-and-comments) it like other declarations.
+
 ## Generic records and functions
 
 Type parameters let one implementation work with different values. Each use has a specific type. Here `reversed()` changes `Pair<text, int>` into `Pair<int, text>`.

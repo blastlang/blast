@@ -22,7 +22,7 @@ print(firstOr(lengths, 0))
 
 Both calls print `3`. An argument can establish a type parameter. An expected result can also supply missing information. Every occurrence of the parameter must agree. The result type of `map` constrains the values produced by the block. Its input still determines the type of `word`.
 
-A declaration and its aliases denote the same record. Two declarations with the same fields in separate modules have distinct types. Supplying type arguments specializes the original declaration. It never converts a value. See the [cross-module checks](../tests/check-workspace.sh).
+An [alias](SYNTAX.md#type-aliases) and its target denote the same type. Two declarations with the same fields in separate modules have distinct types. Supplying type arguments specializes the original declaration. It never converts a value. See the [cross-module checks](../tests/check-workspace.sh).
 
 ## Check a value once
 

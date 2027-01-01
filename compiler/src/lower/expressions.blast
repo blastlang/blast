@@ -2,7 +2,6 @@ import "std:text" { startsWith, endsWith }
 
 import "../check/collections" { checkContainer, concatenate?, element, keyType, tableType }
 import "../check/constraints" { numberParameter, opaque, validKey }
-import "../check/defaults" { resolveArguments, resolved }
 import "../check/inference" {
   blockHint,
   dataHint,
@@ -15,6 +14,8 @@ import "../check/inference" {
 import "../check/interfaces" { finishInference, inferInterfaces }
 import "../check/instances" {
   requireData,
+  resolveArguments,
+  resolved,
   specialize,
   template as generic,
   validateType
@@ -475,7 +476,10 @@ func fallbackHint(s: State, at: Token, pattern: text, params: Parameters, args: 
           let kind = ""
 
           readType(mut probe.src, mut kind)
-          infer(inputs[i], resolved(s.decls, kind, at), params, mut solved)
+
+          const full = resolved(mut probe.decls, kind, at)
+
+          infer(inputs[i], full, params, mut solved)
         end
 
         if peek(probe.src.cursor) !== ","
@@ -895,7 +899,7 @@ func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
 
   if peek(s.src.cursor) === "<"
     readTypeArguments(mut s.src, mut args)
-    resolveArguments(s.decls, t, mut args)
+    resolveArguments(mut s.decls, t, mut args)
 
     if params !== nil
       explicitArguments(t, decl.name, params, mut args, inherited.length)
@@ -1529,7 +1533,7 @@ func readStructured(mut s: State, t: Token, row: text[], hint: text)
       complain(t, "BLAST_JSON Supply one result type for " + t.raw + ".")
     end
 
-    kind = resolved(s.decls, types[0], t)
+    kind = resolved(mut s.decls, types[0], t)
 
     validateType(mut s.decls, kind, t)
   else
@@ -1754,6 +1758,10 @@ func call(mut s: State, t: Token, hint: text)
 
   let idx = findDecl(s.decls, key)
 
+  if idx >= 0 && s.decls[idx].role === "alias"
+    complain(t, "BLAST_ALIAS Use " + name + " in a type annotation.")
+  end
+
   if idx >= 0 && s.decls[idx].role === "const"
     complain(t, "BLAST_CALL " + name + " is a constant. Read its value without parentheses.")
   end
@@ -1762,7 +1770,7 @@ func call(mut s: State, t: Token, hint: text)
     let args: text[] = []
 
     readTypeArguments(mut s.src, mut args)
-    resolveArguments(s.decls, t, mut args)
+    resolveArguments(mut s.decls, t, mut args)
 
     if const params = s.decls[idx].params
       explicitArguments(t, s.decls[idx].name, params, mut args)
@@ -3056,6 +3064,8 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
         reference(mut s, t, index, hint)
 
         return
+      else if index >= 0 && s.decls[index].role === "alias"
+        complain(t, "BLAST_ALIAS Use " + t.raw + " in a type annotation.")
       else if index >= 0 && s.decls[index].role === "const"
         if s.options.indexed
           mut s.references.push(declaration(t, s.decls[index]))

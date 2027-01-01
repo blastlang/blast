@@ -152,6 +152,17 @@ func endOfLine(tokens: Token[], start: int, matching: bool = false, condition: b
       return i
     end
 
+    if i >= start + 2 && tokens[i - 1].raw === "?" && token.line > tokens[i - 1].line
+      const name = tokens[i - 2]
+
+      // A predicate reference can end a binding. Keep a spaced
+      // conditional operator attached to its first branch.
+      if tokens[header(tokens, start)].raw === "type" ||
+        (name.kind === "name" && after(name) === tokens[i - 1].offset)
+        return i
+      end
+    end
+
     if i > start &&
       (tokens[i - 1].raw === "?" || tokens[i - 1].raw === ">") &&
       token.line > tokens[i - 1].line &&
@@ -234,6 +245,18 @@ end
 func opensBlock(tokens: Token[], start: int, stop: int): bool
   const index = header(tokens, start)
   const word = tokens[index].raw
+
+  if word === "type"
+    let after = index + 2
+
+    if after < stop && tokens[after].raw === "<"
+      after = through(tokens, after, "<", ">")
+    end
+
+    if after < stop && tokens[after].raw === "="
+      return false
+    end
+  end
 
   if word === "type" || word === "enum" || startsInterface(tokens, index)
     return tokens[stop - 1].raw !== ";" && tokens[stop - 1].raw !== "}"
@@ -867,11 +890,15 @@ func textSpelling(tokens: Token[], start: int, i: int): bool
     return true
   end
 
+  const kind = tokens[header(tokens, start)].raw
+
+  if tokens[i - 1].raw === "=" && kind === "type"
+    return true
+  end
+
   if tokens[i - 1].raw !== ":"
     return false
   end
-
-  const kind = tokens[header(tokens, start)].raw
 
   return kind === "func" || kind === "type" || i === start + 2 ||
     (i === start + 3 && (kind === "const" || kind === "let" || tokens[start].raw === "private"))
@@ -926,7 +953,8 @@ func clean(source: text, tokens: Token[], file: text): text
         end
       else
         if i > start && i + 1 < stop &&
-          (item.raw === "=>" || (item.raw === "=" && tokens[i - 1].raw === ">"))
+          (item.raw === "=>" || (item.raw === "=" &&
+            (tokens[i - 1].raw === ">" || tokens[header(tokens, start)].raw === "type")))
           const left = after(tokens[i - 1])
           const right = tokens[i + 1].offset
 

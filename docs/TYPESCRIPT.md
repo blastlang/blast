@@ -91,6 +91,8 @@ For a list of optional values, `items.compact` keeps every present value, includ
 
 To see a correction, run `./blast check --json tests/ui/queries/filter-arrow.blast`. The [input](../tests/ui/queries/filter-arrow.blast) deliberately uses `filter(n => n > 2)`. The check exits with status 1 and suggests `select { |n| n > 2 }`. An editor gets a fix only when the candidate passes a fresh type check. The source file stays unchanged.
 
+A TypeScript alias like `type Prices = Record<string, number>` can become [`type Prices = decimal[by text]`](SYNTAX.md#type-aliases) for exact prices. Use `type Update<T> = (T) => T` for a reusable callback type.
+
 ## Keep the values that worked
 
 `await parallel(a(), b())` runs a group and returns results in input order. Use `await parallel.settled(...)` to keep each success or failure. A block lets you work with a collection whose length you learn at runtime.

@@ -13,6 +13,8 @@ import "./constraints" {
   validKey,
   validNumber
 }
+import "./declarations" { collect }
+import "./defaults" { Application, needsResolution, resolveDeclarations }
 import "./hints" { Calculation, eligible, note, suggestions }
 import "./instances" { specialize, template }
 import "./interfaces" { bindInterfaces, methodIssue }
@@ -21,7 +23,7 @@ import "./parameters" { arithmeticKind, callable, ordered, signature }
 import "./queries" { checkQuery, cursorQuery? }
 import "./sequences" { positionInput?, sequenceProperty?, withPosition }
 import "./signatures" { requested }
-import "./symbols" { Decl, collect, tagged }
+import "./symbols" { Decl, tagged }
 
 func declarations(source: text): Decl[]
   const file = "example.blast"
@@ -72,6 +74,42 @@ test "a callable signature cannot acquire its parameter's constraint" do
   expect(callable("Lazy<int>")).toEqual(false)
   expect(builtinImport("std:math", "abs")).toEqual(true)
   expect(builtinImport("./math", "abs")).toEqual(false)
+end
+
+test "only declarations that can hide unexpanded types trigger a resolution pass" do
+  const ready = declarations("type Cart\n  items: int[by text]\nend\n")
+
+  expect(needsResolution(ready[0])).toEqual(false)
+
+  let decls = declarations(`type Item = text
+
+type Cart
+  items: int[by Item]
+end
+
+func prices(): int[by Item]
+  return []
+end
+
+type Box<T = int>
+  value: T
+end
+`)
+
+  expect(decls.length).toEqual(4)
+
+  for decl of decls
+    expect(needsResolution(decl)).toEqual(true)
+  end
+
+  let checks: Application[] = []
+
+  resolveDeclarations(mut decls, mut checks)
+
+  expect(decls[1].types).toEqual(["int[by text]"])
+  expect(decls[2].result).toEqual("int[by text]")
+  expect(needsResolution(decls[1])).toEqual(false)
+  expect(needsResolution(decls[2])).toEqual(false)
 end
 
 test "only functions and required methods are callable declarations" do

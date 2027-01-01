@@ -1,7 +1,9 @@
 import "std:json" { parseJSON }
 import "std:perf" { liveObjects, managedBytes }
 
-import "./default-data" { Entry as Row, Stamp as Mark, Reply, entries, read }
+import "./default-data" History, {
+  Entry as Row, Index as Directory, Stamp as Mark, Stored, Transform, Reply, entries, read
+}
 
 type Stamp
   message: text
@@ -140,6 +142,112 @@ test "concrete specializations preserve managed values across await and cleanup"
     expect(dynamic.number.int()).toEqual(5)
     expect(mark.number).toEqual(8)
     expect(local.message).toEqual("received")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+interface Source<T>
+  func latest(): T
+end
+
+type Gauge
+  value: Count
+
+  func latest(): Count
+    return this.value
+  end
+end
+
+type Stream<R: Source<Count>> = History<R>
+
+func readCount<R: Source<Count>>(item: R): Count
+  return item.latest()
+end
+
+type Bucket
+  count: Count = 0
+  values: History<Count> = []
+  label: Label? = nil
+end
+
+func active?(total: Count): Decision
+  return total > 0
+end
+
+func convert<T, U>(items: History<T>, apply: Transform<T, U>): History<U>
+  return items.map { |item| apply(item) }
+end
+
+func insert<K: Key, T>(mut index: Directory<T, K>, key: K, value: T)
+  mut index.setAt(key, value)
+end
+
+const zero: Count = 0
+
+type Decision = bool
+type Label = text
+type Count = int
+type Shared<T> = T
+type Positions = Directory<History<Count?>>
+
+test "an alias names the same value across fields, callbacks and mutable parameters" do
+  const empty = Bucket()
+  const show: Transform<Count, Decision> = active?
+  const output = convert([zero, 2, -3], show)
+
+  expect(empty).toEqual(Bucket(count: 0, values: [], label: nil))
+  expect(output).toEqual([false, true, false])
+
+  let points: Count[by Label] = []
+
+  insert(mut points, "tea", 5)
+
+  const same: Directory<Count> = points
+  const nested: Shared<Shared<Count>> = points.get("tea") ?? zero
+  const copy: Count[by Shared<Label>] = same
+
+  expect(same.get("tea")).toEqual(5)
+  expect(nested).toEqual(5)
+  expect(copy.get("tea")).toEqual(5)
+  expect(convert([1, 3]) { |n: Count| n * 2 }).toEqual([2, 6])
+end
+
+test "alias defaults keep the declaring module and specialize like the full name" do
+  const list: History = [Mark(number: 7)]
+  const stored: Stored = {value: list[0], history: list}
+  const full: Row<Mark, Mark[]> = stored
+  const directory: Directory<Stored, int> = [4: full]
+  const scale: Transform<Count> = echo
+
+  expect(full.empty().length).toEqual(0)
+  expect(directory.get(4)?.value).toEqual(Mark(number: 7))
+  expect(scale(4)).toEqual(4)
+  expect(parseJSON<Stored>(toJSON(stored))).toEqual(full)
+end
+
+test "alias constraints and method signatures use the same concrete type" do
+  const gauges: Stream<Gauge> = [Gauge(value: 53)]
+  const first: Gauge = gauges[0]
+
+  expect(readCount(first)).toEqual(53)
+  expect(first.latest()).toEqual(53)
+end
+
+test "typed decoding and async values preserve nested aliases and optional elements" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<8
+    const result = await read<Positions>(`{"tea":[4,null,7]}`)
+    const normal: int?[][by text] = result
+    const alias: Positions = normal
+    const missing: Shared<Count?>? = nil
+
+    expect(alias.get("tea")).toEqual([4, nil, 7])
+    expect(missing.nil?).toEqual(true)
+    expect(normal.has?("juice")).toEqual(false)
   end
 
   expect(liveObjects() - before).toEqual(0)
