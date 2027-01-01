@@ -441,6 +441,24 @@ print(packet.slice(2, 2 + count).text())
 
 Use `readBytes(path)` for any binary format. Combine two byte sequences with `+` or append a chunk with `+=`. Both preserve every byte, including zeros. `packet[i]` returns a byte. `slice(start, stop)` excludes the end. `validUtf8?` checks whether `text()` can decode the bytes. `findByte(value, start)` searches from a byte offset.
 
+Look for a whole byte sequence without decoding the input.
+
+```blast
+import "std:bytes" { pack }
+
+const frame = pack([0xff, 0x00, 0xff, 0x00, 0xff])
+const marker = pack([0xff, 0x00, 0xff])
+
+if frame.startsWith?(marker) && frame.endsWith?(marker)
+  printJSON(frame.indexOf(marker))
+  printJSON(frame.lastIndexOf(marker))
+end
+```
+
+This prints `0` and `2`. Matches may overlap. `contains?` tests for a match anywhere. Both index methods return `nil` for a missing pattern. An empty pattern matches at every position, including the end.
+
+For a search starting partway through the input, `frame.findBytes(marker, 1)` returns `2`. Like `findByte`, this accepts a start from zero through the length, returns an absolute byte offset and uses `-1` for a miss. Use `fromText` for a UTF-8 pattern. A byte search can match inside a character.
+
 | Width | Little-endian | Big-endian |
 |---|---|---|
 | 16-bit unsigned integer | `u16LE(offset)` | `u16BE(offset)` |

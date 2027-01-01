@@ -1,5 +1,105 @@
 import "std:bits" { bitOr, floatFromBits, shiftLeft }
+import "std:bytes" { findBytes }
 import "std:internal" { float32 }
+
+export func rt_bytesContains(input: bytes, needle: bytes): bool
+  return findBytes(input, needle, 0) >= 0
+end
+
+export func rt_bytesIndexOf(input: bytes, needle: bytes): int?
+  const offset = findBytes(input, needle, 0)
+
+  return offset < 0 ? nil : offset
+end
+
+export func rt_bytesLastIndexOf(input: bytes, needle: bytes): int?
+  const offset = lastOffset(input, needle)
+
+  return offset < 0 ? nil : offset
+end
+
+// Build prefix lengths for the needle read from the last byte. A mismatch
+// can then reuse a partial match without rescanning any input byte.
+func reversePrefixes(part: bytes): int[]
+  const last = part.length - 1
+
+  let lengths = [0]
+  let matched = 0
+
+  for i of 1..last
+    const current = part[last - i]
+
+    while matched > 0 && part[last - matched] !== current
+      matched = lengths[matched - 1]
+    end
+
+    if part[last - matched] === current
+      matched += 1
+    end
+
+    mut lengths.push(matched)
+  end
+
+  return lengths
+end
+
+// Keep the raw offset so a text caller can slice without counting scalars.
+export func lastOffset(s: bytes, part: bytes): int
+  const size = s.length
+  const width = part.length
+
+  if width === 0
+    return size
+  else if width > size
+    return -1
+  end
+
+  if width <= 8
+    let at = size - width
+
+    while at >= 0
+      let i = 0
+
+      while i < width && s[at + i] === part[i]
+        i += 1
+      end
+
+      if i === width
+        return at
+      end
+
+      at -= 1
+    end
+
+    return -1
+  end
+
+  const lengths = reversePrefixes(part)
+  const last = width - 1
+
+  let matched = 0
+  let pos = size
+
+  while pos > 0
+    pos -= 1
+
+    const current = s[pos]
+
+    while matched > 0 && part[last - matched] !== current
+      matched = lengths[matched - 1]
+    end
+
+    if part[last - matched] === current
+      matched += 1
+
+      if matched === width
+        return pos
+      end
+    end
+  end
+
+  return -1
+end
 
 export func rt_byteGet(data: bytes, index: int): int?
   if index < 0 || index >= data.length

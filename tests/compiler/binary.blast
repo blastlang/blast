@@ -1,5 +1,85 @@
 import "std:bits" { floatBits, floatFromBits, shiftLeft, shiftRight }
-import "std:bytes" { findByte, fromText, joinBytes, pack, slice }
+import "std:bytes" {
+  contains, endsWith, findByte, findBytes, fromText, indexOf, joinBytes, lastIndexOf, pack,
+  slice, startsWith
+}
+
+func framed?(data: bytes, marker: bytes)
+  return data.startsWith?(marker) && data.endsWith?(marker)
+end
+
+test "binary patterns can overlap and include zeroes and invalid UTF-8" do
+  const input = pack([255, 0, 255, 0, 255])
+  const marker = pack([255, 0, 255])
+  const absent: bytes? = nil
+
+  expect(framed?(input, marker)).toEqual(true)
+  expect(framed?(input, pack([255, 0]))).toEqual(false)
+  expect(framed?(input, pack([0, 255]))).toEqual(false)
+  expect(input.contains?(needle: marker)).toEqual(true)
+  expect(input.indexOf(marker)).toEqual(0)
+  expect(input.lastIndexOf(marker)).toEqual(2)
+  expect(input.findBytes(start: 1, needle: marker)).toEqual(2)
+  expect(findBytes(input, marker, 3)).toEqual(-1)
+  expect(startsWith(input, marker)).toEqual(true)
+  expect(endsWith(input, marker)).toEqual(true)
+  expect(contains(marker, input)).toEqual(false)
+  expect(indexOf(marker, input)).toEqual(nil)
+  expect(lastIndexOf(marker, input)).toEqual(nil)
+  expect(absent?.lastIndexOf(marker)).toEqual(nil)
+  expect(absent?.contains?(marker)).toEqual(nil)
+  expect([input].first?.indexOf(marker)).toEqual(0)
+end
+
+test "a byte offset can point inside a scalar" do
+  const input = fromText("🚀x🚀")
+  const tail = pack([154, 128])
+
+  expect(input.indexOf(tail)).toEqual(2)
+  expect(input.lastIndexOf(tail)).toEqual(7)
+  expect(input.findBytes(tail, 3)).toEqual(7)
+  expect(input.endsWith?(suffix: tail)).toEqual(true)
+  expect(input.startsWith?(prefix: tail)).toEqual(false)
+  expect(input.lastIndexOf(fromText("🚀"))).toEqual(5)
+  expect("🚀x🚀".lastIndexOf("🚀")).toEqual(2)
+end
+
+test "every valid start can match an empty byte sequence" do
+  const empty = pack([])
+  const data = pack([128, 0, 254])
+
+  for input of [empty, data]
+    expect(input.startsWith?(empty)).toEqual(true)
+    expect(input.endsWith?(empty)).toEqual(true)
+    expect(input.contains?(empty)).toEqual(true)
+    expect(input.indexOf(empty)).toEqual(0)
+    expect(input.lastIndexOf(empty)).toEqual(input.length)
+    expect(input.findBytes(data, input.length)).toEqual(-1)
+
+    for start of 0..input.length
+      expect(input.findBytes(empty, start)).toEqual(start)
+    end
+
+    for start of [-9223372036854775808, -1, input.length + 1, 9223372036854775807]
+      try
+        print(input.findBytes(empty, start))
+        expect(true).toEqual(false)
+      catch error
+        expect(error.message).toEqual("The byte range is outside the input.")
+      end
+    end
+  end
+end
+
+test "a late partial match can fall back to an overlapping binary pattern" do
+  const pattern = pack([255, 1, 255, 1, 255, 1, 255, 1, 255])
+  const input = pack([0]) + pattern + pack([1, 255, 2, 255, 1, 255, 1, 255, 1, 255])
+
+  expect(input.indexOf(pattern)).toEqual(1)
+  expect(input.lastIndexOf(pattern)).toEqual(3)
+  expect(input.findBytes(pattern, 4)).toEqual(-1)
+  expect(input.lastIndexOf(pattern + pack([254]))).toEqual(nil)
+end
 
 test "every input bit lands in the expected position or shifts out of the word" do
   let powers = [1]

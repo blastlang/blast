@@ -1,5 +1,7 @@
+import "std:bytes" { fromText }
 import "std:text" { byteAt, byteLength, countScalars, findText, sliceBytes }
 
+import "./binary" { lastOffset }
 import "./range" { rt_sliceStop }
 
 // Each ASCII scalar is immutable. A loop can hand out the same value
@@ -238,92 +240,13 @@ export func rt_textLength(s: text): int
   return countScalars(s, 0, byteLength(s))
 end
 
-// Build prefix lengths for the needle read from the last byte. A mismatch
-// can then reuse a partial match without rescanning any input byte.
-func reversePrefixes(part: text): int[]
-  const last = byteLength(part) - 1
-
-  let lengths = [0]
-  let matched = 0
-
-  for i of 1..last
-    const current = byteAt(part, last - i)
-
-    while matched > 0 && byteAt(part, last - matched) !== current
-      matched = lengths[matched - 1]
-    end
-
-    if byteAt(part, last - matched) === current
-      matched += 1
-    end
-
-    mut lengths.push(matched)
-  end
-
-  return lengths
-end
-
-// Valid UTF-8 can only match a complete nonempty needle at a scalar
-// boundary. Keep the byte offset for callers that only need to slice.
-func lastOffset(s: text, part: text): int
-  const size = byteLength(s)
-  const width = byteLength(part)
-
-  if width === 0
-    return size
-  else if width > size
-    return -1
-  end
-
-  if width <= 8
-    let at = size - width
-
-    while at >= 0
-      let i = 0
-
-      while i < width && byteAt(s, at + i) === byteAt(part, i)
-        i += 1
-      end
-
-      if i === width
-        return at
-      end
-
-      at -= 1
-    end
-
-    return -1
-  end
-
-  const lengths = reversePrefixes(part)
-  const last = width - 1
-
-  let matched = 0
-  let pos = size
-
-  while pos > 0
-    pos -= 1
-
-    const current = byteAt(s, pos)
-
-    while matched > 0 && byteAt(part, last - matched) !== current
-      matched = lengths[matched - 1]
-    end
-
-    if byteAt(part, last - matched) === current
-      matched += 1
-
-      if matched === width
-        return pos
-      end
-    end
-  end
-
-  return -1
+// A complete UTF-8 needle can only match at a scalar boundary.
+func lastTextOffset(s: text, part: text): int
+  return lastOffset(fromText(s), fromText(part))
 end
 
 export func rt_textLastIndexOf(s: text, part: text): int?
-  const offset = lastOffset(s, part)
+  const offset = lastTextOffset(s, part)
 
   if offset < 0
     return nil
@@ -350,7 +273,7 @@ export func rt_splitOnce(s: text, separator: text): text[]?
 end
 
 export func rt_splitLast(s: text, separator: text): text[]?
-  return splitAt(s, separator, lastOffset(s, separator))
+  return splitAt(s, separator, lastTextOffset(s, separator))
 end
 
 // Every scalar occupies at least one byte. Advancing by the remaining

@@ -1895,6 +1895,8 @@ This prints `blast`, `2` and `"evening"`. A list or table checks entries from th
 
 Text counts overlapping matches. `"🌍ababa".lastIndexOf("aba")` returns `3`. An empty needle matches at the end, so `"🌍".lastIndexOf("")` returns `1`. Both methods are also available as functions in `std:text`.
 
+On [binary data](FILES.md#binary-data), `indexOf` and `lastIndexOf` take a sequence of bytes and count bytes. For example, `fromText("🚀x").indexOf(fromText("x"))` returns `4` while `"🚀x".indexOf("x")` returns `1`.
+
 Use `findLast` with a condition to read the latest qualifying value. Ask for its position with `findLastIndex` or its key with `findLastKey`.
 
 ```blast

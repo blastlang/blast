@@ -611,6 +611,10 @@ done
 ./blast test tests/compiler/unit-defaults.blast
 ./blast test tests/compiler/terminal.blast
 ./blast test tests/compiler/binary.blast
+./blast test --mutate --json tests/compiler/binary.blast > "$work/binary.json"
+for value in true false; do
+  grep -Fq '"name":"framed?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/binary.json"
+done
 ./blast test tests/compiler/words.blast
 ./blast test library/words_tests.blast
 ./blast test tests/compiler/utf8.blast
