@@ -267,3 +267,71 @@ test "a later named input can make earlier nil arguments optional" do
   expect(pair.second.nil?).toEqual(true)
   expect(empty.nil?).toEqual(true)
 end
+
+func adjust(change: (int) => int, start: int = 40, scale: int = 1): int
+  return change(start) * scale
+end
+
+func combine(
+  first: (int) => int, second: (int) => int, n: int = 0
+): int
+  return second(first(n))
+end
+
+func later(change: (int) => int, start: int = 0): (() => int) => int
+  return { |next| change(start + next()) }
+end
+
+type Sample<T>
+  reading: T
+
+  func series<U>(convert: (T) => U, count: int = 1, prefix: U[] = []): U[]
+    let values = prefix
+
+    for i of 0..<count
+      mut values.push(convert(this.reading))
+    end
+
+    return values
+  end
+end
+
+test "named options can follow the final callback in a signature" do
+  const shift = 2
+  const increment: (int) => int = { |n| n + shift }
+
+  expect(adjust(increment)).toEqual(42)
+  expect(adjust(increment, 4, 5)).toEqual(30)
+  expect(adjust { |n| n + shift }).toEqual(42)
+  expect(adjust() { |n| n * 2 }).toEqual(80)
+  expect(adjust(start: 9) { |n| n * 2 }).toEqual(18)
+  expect(adjust(scale: 2, start: 5) { |n| n - 1 }).toEqual(8)
+  expect(combine(increment, n: 3) { |n| n * 4 }).toEqual(20)
+  expect(later(increment) { 9 }).toEqual(11)
+  expect(later(start: 4, change: increment) { 5 }).toEqual(11)
+end
+
+test "a trailing block infers a method result before forming empty defaults" do
+  const sample = Sample(reading: "A")
+  const suffix = "!"
+
+  const rows = sample.series(count: 2) do |value|
+    return value + suffix
+  end
+
+  expect(rows).toEqual(["A!", "A!"])
+  expect(sample.series(count: 2) { |s| s.length }.sum).toEqual(2)
+  expect(sample.series(prefix: [9]) { |s| s.length }).toEqual([9, 1])
+
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<32
+    const values = sample.series(prefix: [text(i)], count: 2) { |s| s + text(i) }
+
+    expect(values.last).toEqual("A" + text(i))
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end

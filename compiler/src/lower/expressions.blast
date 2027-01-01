@@ -87,7 +87,7 @@ import "../ir/platform" { checkedEntry?, rawEntry? }
 import "../ir/word_ops" { wordOperation }
 import "../ir/slices" { checkIndex, portion, requireIndex, slice }
 import "../ir/records" { defaultValue, required, scalar }
-import "../ir/arguments" { completeInputs, parameterIndex, reserveInput }
+import "../ir/arguments" { blockParameter, completeInputs, parameterIndex, reserveInput }
 import "../ir/constants" { constant }
 import "../ir/arithmetic" {
   numeric,
@@ -569,6 +569,7 @@ func callInputs(
 
   let placed = false
   let trailing = trailingBlock(s, s.src.cursor.pos)
+  let slot = trailing ? blockParameter(types) : -1
 
   if endsWith(t.raw, "?") && peek(s.src.cursor) !== "(" && !trailing
     if values.length !== types.length
@@ -588,14 +589,17 @@ func callInputs(
 
   while true
     if peek(s.src.cursor) === ")"
-      const last = types.length - 1
-
-      trailing = last >= 0 && (last >= values.length || values[last].kind === "") && callable(types[last]) &&
-        trailingBlock(s, s.src.cursor.pos + 1)
-
-      if !trailing
+      if (!placed && values.length === types.length) || !trailingBlock(s, s.src.cursor.pos + 1)
         break
       end
+
+      slot = blockParameter(types)
+
+      if slot < 0 || (slot < values.length && values[slot].kind !== "")
+        break
+      end
+
+      trailing = true
 
       advance(mut s.src.cursor)
     end
@@ -607,8 +611,8 @@ func callInputs(
 
     let i = values.length
 
-    if trailing && index >= 0 && !types.empty? && callable(types[types.length - 1])
-      i = types.length - 1
+    if trailing && index >= 0 && slot >= 0
+      i = slot
       placed = true
 
       reserveInput(mut values, i, at, s.decls[index].names[i])

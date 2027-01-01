@@ -288,7 +288,7 @@ print(price(450, discount: 50))
 print(price(count: 2, cents: 450))
 ```
 
-These calls print `450`, `400` and `900`. Positional arguments come first. Named arguments can follow in any order. Blast evaluates each argument once in the order written. A trailing block supplies the final function parameter. Use `target: mut words` when a named argument permits a write.
+These calls print `450`, `400` and `900`. Positional arguments come first. Named arguments can follow in any order. Blast evaluates each argument once in the order written. Use `target: mut words` when a named argument permits a write.
 
 A misspelled or repeated label points to the label. A wrong argument type points to the value, even when a [later argument](../tests/ui/arguments/deferred-nil.blast) determines the type. For overlapping writes, check the second variable and the earlier argument that refers to the same storage.
 
@@ -335,7 +335,20 @@ print(add(20, 22))
 print(label)
 ```
 
-This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Supply required type arguments before saving a generic function, as in `identity<int>`. If every type parameter has a [default](#default-type-arguments), an expected function type can supply the choices or you can use the defaults. A block can follow a call when the last argument is a function. If the block is the only argument, write `state.update { |n| n + 1 }`.
+This prints `[6,9]`, `42` and `42`. Pass an existing function by name. Supply required type arguments before saving a generic function, as in `identity<int>`. If every type parameter has a [default](#default-type-arguments), an expected function type can supply the choices or you can use the defaults. If a block is the only argument, write `state.update { |n| n + 1 }`.
+
+A trailing block supplies the last parameter with a function type. Ordinary options can follow that parameter in the declaration. Give them names when calling with a block.
+
+```blast
+func adjust(change: (int) => int, start: int = 40): int
+  return change(start)
+end
+
+print(adjust { |n| n + 2 })
+print(adjust(start: 9) { |n| n * 2 })
+```
+
+This prints `42` and `18`. If a function accepts several callbacks, pass the earlier ones inside the parentheses. See the [argument tests](../tests/compiler/arguments.blast).
 
 When the expected function takes no inputs, the expression alone is enough. For example, `const answer: () => int = { 6 * 7 }` saves a calculation and `answer()` runs it. This also works for a [trailing block](#handling-a-result-as-a-value). Without an expected function type, use `{ || 6 * 7 }` to distinguish the block from a record. A block that takes inputs must name them.
 
