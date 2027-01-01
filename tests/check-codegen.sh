@@ -52,7 +52,7 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-for name in 'productLoop?' 'remainderLoop?'; do
+for name in 'productLoop?' 'remainderLoop?' 'wordArithmetic?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -443,6 +443,15 @@ BLAST_OVERFLOW'
 ./blast test compiler/src/ir/flow_tests.blast
 ./blast test compiler/src/ir/reader_tests.blast
 compiler=$(blast_require_compiler "$PWD")
+BLAST_LIBRARY="$PWD/library" "$compiler" --core library/core.blast "$work/words" asm "$blast_host" > "$work/words.s"
+for symbol in bl_mix_key bl_binary_exponent bl_break_mask; do
+  grep -Eq "^_?${symbol}:" "$work/words.s"
+  if grep -Eq "^[[:space:]]*(bl|callq?)[[:space:]]+_?${symbol}([[:space:]]|$)" "$work/words.s"; then
+    printf 'An internal call to %s survived word substitution.\n' "$symbol" >&2
+    exit 1
+  fi
+done
+
 check_reader_library() {
   source_file="tests/compiler/$1.blast"
   destination="$work/readers-$1"

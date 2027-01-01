@@ -437,6 +437,23 @@ For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
 
+### Copying short arithmetic into table operations
+
+The [runtime index](../library/tables.blast) mixes an integer or a word computed from the bytes of a text key. The compiled table workload used to call that five-operation helper at five sites. After [inlining](ARCHITECTURE.md#small-native-calls), those sites contain the arithmetic and the runtime still exports the helper.
+
+The comparison used an Apple M4 Max running macOS 27.2.1 on Arm64, native Blast objects, the system linker, managed accounting enabled and a monotonic clock with 42 ns resolution. One lookup sample covers 32,768 hits and 32,768 misses on a table of 32,768 rows. A hit on text uses an independently created name with the same bytes. The machine was also running verification jobs.
+
+Each process discarded four warmups and recorded 51 observations per operation. A pilot alternated the original and updated builds in the order ABBA BAAB. The second run reversed that order and repeated it three times. The [table checker](../tests/oracles/tables.blast) accepted each report. Times below are microseconds per batch.
+
+| Run | Keys | Samples per build | Mean before | Mean after | Median before | Median after | Slowest before | Slowest after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pilot | Integer | 204 | 947.058 | 908.101 | 927.875 | 898.000 | 1680.250 | 1571.500 |
+| Pilot | Text | 204 | 1785.158 | 1740.825 | 1732.062 | 1699.167 | 4098.041 | 3146.084 |
+| Repeat | Integer | 612 | 948.827 | 929.923 | 930.604 | 896.646 | 2826.542 | 8522.125 |
+| Repeat | Text | 612 | 1793.980 | 1742.653 | 1733.917 | 1692.354 | 5482.625 | 3995.125 |
+
+The means and medians fell in both runs. The slowest integer batch in the second run took 8.52 ms with the updated build. These observations leave worst-case latency open.
+
 ### Removing a block of rows
 
 `removeMiddle` and `removeNames` delete the 16 rows starting at index 16,384 in reverse order. Each run starts with a shared table of 32,768 integer keys or their `asset/` names. After timing, the benchmark checks every position and lookup against the input and checks the original snapshot. `removeTail` uses the same loop at the end of the integer table.

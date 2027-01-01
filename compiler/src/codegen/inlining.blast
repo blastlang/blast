@@ -1,6 +1,7 @@
 import "std:text" { sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Instruction, Routine, Slot }
+import "../ir/platform" { rawEntry? }
 import "../ir/relations" { wordTest? }
 import "./frames" { checkDepth }
 import "./select" { selectInstructions }
@@ -152,6 +153,7 @@ export type Leaf
   result: text
   retained: bool = false
   guarded: bool = false
+  raw: bool = false
 end
 
 func readsBuffer?(step: Instruction)
@@ -235,9 +237,48 @@ func leaf(fn: Routine, sites: int, guarded: bool): Leaf?
   )
 end
 
+// Runtime helpers have no implicit frame or site. Limit expansion to
+// straight integer operations with no memory access or failure path.
+func wordArithmetic?(step: Instruction)
+  if step.result.empty? || !step.target.empty? || !step.otherwise.empty? || step.args.length !== 2
+    return false
+  end
+
+  return match step.op
+    "add", "sub", "mul", "and", "or", "xor", "shiftLeft", "shiftRight" => true
+    _ => false
+  end
+end
+
+func wordLeaf(fn: Routine): Leaf?
+  const last = fn.steps.length - 1
+
+  if fn.bounded || !fn.slots.empty? || !fn.source.empty? || last < 1 || last > 10 ||
+    fn.steps[last].op !== "return" || fn.steps[last].args.length !== 1 ||
+    fn.steps[last].args[0] !== fn.steps[last - 1].result || !rawEntry?(fn.name)
+    return nil
+  end
+
+  for i of 0..<last
+    if !wordArithmetic?(fn.steps[i])
+      return nil
+    end
+  end
+
+  return Leaf(
+    parameters: fn.parameters,
+    name: fn.name,
+    body: fn.steps[0..<last],
+    failures: [],
+    result: fn.steps[last].args[0],
+    raw: true
+  )
+end
+
 export func leaves(unit: Unit): Leaf[by text]
   let found: Leaf[by text] = []
   let guarded: int[by text] = []
+  let words: Leaf[by text] = []
 
   const known = provenCalls(unit, mut guarded)
 
@@ -247,6 +288,28 @@ export func leaves(unit: Unit): Leaf[by text]
     if check || known.has?(fn.name)
       if const value = leaf(fn, check ? guarded[fn.name] : known[fn.name], check)
         mut found.setAt(fn.name, value)
+      end
+    else if const value = wordLeaf(fn)
+      mut words.setAt(fn.name, value)
+    end
+  end
+
+  if !words.empty?
+    // The runtime also serves other objects. Budget every copy and
+    // leave the original symbol available to separately compiled code.
+    let sites: int[by text] = []
+
+    for fn of unit.routines
+      for step of fn.steps
+        if step.op === "call" && words.has?(step.target)
+          mut sites.setAt(step.target, sites.getOr(step.target, 0) + 1)
+        end
+      end
+    end
+
+    for count, name of sites
+      if words[name].body.length * count <= 48
+        mut found.setAt(name, words[name])
       end
     end
   end
@@ -272,7 +335,9 @@ func expand(mut steps: Instruction[], mut failures: Instruction[], call: Instruc
 
   let names: text[by text] = []
 
-  for i of 2..<body.parameters.length
+  const start = body.raw ? 0 : 2
+
+  for i of start..<body.parameters.length
     mut names.setAt(body.parameters[i], call.args[i])
   end
 
@@ -348,7 +413,7 @@ func readsLength?(steps: Instruction[], at: int)
 end
 
 export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
-  if candidates.empty? || fn.bounded
+  if candidates.empty? || fn.bounded || !fn.source.empty?
     return fn
   end
 
@@ -364,7 +429,8 @@ export func expandCalls(fn: Routine, candidates: Leaf[by text]): Routine
 
     const step = fn.steps[i]
 
-    if step.op === "call" && candidates.has?(step.target)
+    if step.op === "call" && !step.result.empty? && candidates.has?(step.target) &&
+      candidates[step.target].parameters.length === step.args.length
       if first
         steps = fn.steps[0..<i]
         first = false

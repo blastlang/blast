@@ -1,3 +1,4 @@
+import "../ir/platform" { borrowsFrame?, checkedEntry?, platformMath?, rawEntry? }
 import "../ir/program" { Instruction, Slot, Unit, Routine, routine }
 import "./frames" { lowerEntry }
 import "./inlining" { leaves, expandCalls }
@@ -108,6 +109,113 @@ func repeated(sites: int, operations: int): Unit
   unit.routines[1].steps = chain
 
   return unit
+end
+
+func wordProgram(calls: int, count: int): Unit
+  let caller = routine("bl_probe", ["key"])
+  let helper = routine("bl_mix_key", ["input"])
+  let word = "input"
+
+  for i of 0..<count
+    const next = "part" + text(i)
+
+    mut helper.steps.push(Instruction(op: "xor", args: [word, "17"], result: next))
+
+    word = next
+  end
+
+  mut helper.steps.push(done(word))
+
+  for i of 0..<calls
+    mut caller.steps.push(Instruction(
+      op: "call", args: ["key"], target: helper.name, result: "out" + text(i)
+    ))
+  end
+
+  mut caller.steps.push(done("out0"))
+
+  return Unit(routines: [caller, helper], data: [])
+end
+
+test "only direct word parameters use the runtime substitution rule" do
+  let unit = wordProgram(1, 1)
+
+  expect(rawEntry?("bl_mix_key")).toEqual(true)
+  expect(checkedEntry?("bl_mix_key")).toEqual(false)
+  expect(borrowsFrame?("bl_mix_key")).toEqual(false)
+  expect(platformMath?("bl_mix_key")).toEqual(false)
+  expect(checkedEntry?("bl_table_read")).toEqual(true)
+  expect(borrowsFrame?("rt_u16BE")).toEqual(true)
+  expect(platformMath?("sqrt")).toEqual(true)
+
+  for target of ["bl_table_read", "rt_u16BE", "sqrt"]
+    unit.routines[0].steps[0].target = target
+    unit.routines[1].name = target
+
+    expect(leaves(unit).empty?).toEqual(true)
+  end
+end
+
+test "a runtime leaf takes its first argument directly and preserves its exported entry" do
+  const unit = wordProgram(2, 2)
+  const candidates = leaves(unit)
+
+  expect(candidates.has?("bl_mix_key")).toEqual(true)
+
+  const caller = unit.routines[0]
+  const output = expandCalls(caller, candidates)
+  const steps = output.steps
+
+  expect(candidates["bl_mix_key"].raw).toEqual(true)
+  expect(steps.length).toEqual(5)
+  expect(steps[0].args).toEqual(["key", "17"])
+  expect(steps[1].args).toEqual([steps[0].result, "17"])
+  expect(steps[1].result).toEqual("out0")
+  expect(steps[2].args).toEqual(["key", "17"])
+  expect(steps[3].args).toEqual([steps[2].result, "17"])
+  expect(steps[3].result).toEqual("out1")
+  expect(steps[2].result === steps[0].result).toEqual(false)
+  expect(steps[4]).toEqual(done("out0"))
+  expect(output.slots.empty?).toEqual(true)
+  expect(expandCalls(caller.with(source: "debug"), candidates).steps).toEqual(caller.steps)
+  expect(expandCalls(caller.with(bounded: true), candidates).steps).toEqual(caller.steps)
+end
+
+test "charge every runtime copy and keep memory, effects and error paths out of word bodies" do
+  expect(leaves(wordProgram(12, 4)).has?("bl_mix_key")).toEqual(true)
+  expect(leaves(wordProgram(13, 4)).empty?).toEqual(true)
+  expect(leaves(wordProgram(1, 10)).has?("bl_mix_key")).toEqual(true)
+  expect(leaves(wordProgram(1, 11)).empty?).toEqual(true)
+
+  let unit = wordProgram(1, 1)
+
+  for op of ["add", "sub", "mul", "and", "or", "xor", "shiftLeft", "shiftRight"]
+    unit.routines[1].steps[0].op = op
+
+    expect(leaves(unit).has?("bl_mix_key")).toEqual(true)
+  end
+
+  for op of ["load", "store", "call", "label", "checkedAdd", "quotient", "remainder", "readLE"]
+    unit.routines[1].steps[0].op = op
+
+    expect(leaves(unit).empty?).toEqual(true)
+  end
+
+  unit.routines[1].steps[0].op = "add"
+  unit.routines[1].steps[0].target = "fail"
+
+  expect(leaves(unit).empty?).toEqual(true)
+
+  unit.routines[1].steps[0].target = ""
+  unit.routines[1].source = "core.blast"
+
+  expect(leaves(unit).empty?).toEqual(true)
+
+  unit.routines[1].source = ""
+  unit.routines[1].name = "ordinary"
+  unit.routines[0].steps[0].target = "ordinary"
+
+  expect(leaves(unit).empty?).toEqual(true)
 end
 
 test "copying long bodies at several sites stays within the growth budget" do
