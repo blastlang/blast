@@ -1,0 +1,69 @@
+import "std:io" { fail }
+
+import "./series" { Series, reportSeries, sample }
+
+func inputs(size: int): int[]
+  let values: int[] = []
+  let state = 1
+
+  for i of 0..<size
+    state = (state * 16807) % 2147483647
+
+    mut values.push(state)
+  end
+
+  return values
+end
+
+func score(values: int[]): int
+  let sum = 0
+
+  for n of values
+    const weight = if n < 1073741824
+      7
+    else
+      19
+    end
+
+    sum += weight
+  end
+
+  return sum
+end
+
+test "the first six Park-Miller values and the threshold have independent answers" do
+  expect(inputs(6)).toEqual([16807, 282475249, 1622650073, 984943658, 1144108930, 470211272])
+  expect(score([])).toEqual(0)
+  expect(score([1073741823])).toEqual(7)
+  expect(score([1073741824])).toEqual(19)
+  expect(score([0, 1073741824, 0, 1073741824])).toEqual(52)
+end
+
+func measure(count: int): Series[]
+  const mixed = inputs(count)
+  const alternating = (0..<count).map { |n| n.even? ? 0 : 1073741824 }
+  const predictable = (0..<count).map { |n| n }
+  const randomScore = { || score(mixed) }
+  const alternatingScore = { || score(alternating) }
+  const predictableScore = { || score(predictable) }
+
+  let random = Series(name: "mixed")
+  let regular = Series(name: "alternating")
+  let fixed = Series(name: "predictable")
+
+  55.times do |i|
+    sample(mut random, randomScore, 1706720)
+    sample(mut regular, alternatingScore, 1703936)
+    sample(mut fixed, predictableScore, 917504)
+  end
+
+  return [random, regular, fixed]
+end
+
+if args.length !== 3
+  fail("Use blast bench choices or blast bench choices --json.")
+end
+
+const count = 131072
+
+reportSeries(args, count, measure(count))

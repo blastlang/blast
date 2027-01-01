@@ -42,6 +42,26 @@ awk '
   END { if (functions!=4 || branches || choices!=2 || tests!=2) exit 1 }
 ' "$work/choices" || { cat "$work/choices" >&2; exit 1; }
 
+./blast test --mutate --json compiler/src/ir/choices_tests.blast > "$work/choices.json"
+for name in candidate 'privateChoice?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/choices.json"
+  done
+done
+./blast test tests/compiler/scalar-choices.blast
+./blast test bench/choices.blast
+./blast tests/compiler/scalar-choices.blast > "$work/observed"
+printf '%s\n' '[41,88,-65,23]' '[0.5,1.5,0.125,1.75]' '[true,false]' | cmp - "$work/observed"
+./blast emit tests/compiler/scalar-choices.blast > "$work/scalar-choices"
+awk '
+  /^func blast_f/ { inside=1; functions++ }
+  /^end$/ { inside=0 }
+  inside && ($1=="branch" || $1=="jump" || $1=="store" || $3=="load") { memoryOrBranch++ }
+  inside && $3=="select" { choices++ }
+  inside && $3=="eq" { inversions++ }
+  END { if (functions!=5 || memoryOrBranch || choices!=4 || inversions!=1) exit 1 }
+' "$work/scalar-choices" || { cat "$work/scalar-choices" >&2; exit 1; }
+
 ./blast test --mutate --json compiler/src/ir/appends_tests.blast > "$work/appends.json"
 for value in true false; do
   grep -Fq '"name":"consumes?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/appends.json"

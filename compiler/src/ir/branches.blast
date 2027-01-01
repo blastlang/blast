@@ -1,4 +1,4 @@
-import "./program" { Instruction, Slot }
+import "./program" { Instruction, Routine, Slot }
 
 // A short-circuit expression can either produce a Boolean value or decide
 // which block runs next. In the latter case, redirect both incoming edges
@@ -43,6 +43,21 @@ func candidate(steps: Instruction[], at: int): bool
     steps[at + 2].op === "branch" && steps[at + 2].args[0] === steps[at + 1].result &&
     steps[at - 1].op === "jump" && steps[at - 1].target === steps[at].target &&
     steps[at - 2].op === "store" && steps[at - 2].args[0] === steps[at + 1].args[0]
+end
+
+test "redirect only a join that branches on its own load" do
+  const steps = [
+    Instruction(op: "label", target: "last", args: []),
+    Instruction(op: "call", target: "test", args: [], result: "value"),
+    Instruction(op: "store", args: ["slot", "value"]),
+    Instruction(op: "jump", target: "done", args: []),
+    Instruction(op: "label", target: "done", args: []),
+    Instruction(op: "load", args: ["slot"], result: "read"),
+    Instruction(op: "branch", args: ["read"], target: "a", otherwise: "b")
+  ]
+
+  expect(candidate(steps, 4)).toEqual(true)
+  expect(candidate(steps, 3)).toEqual(false)
 end
 
 func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
@@ -192,4 +207,166 @@ export func directBranches(input: Instruction[], storage: Slot[]): Instruction[]
   end
 
   return mergeLabels(steps)
+end
+
+// A choice can have one forwarding block per arm. In both spellings
+// the two stores must be followed immediately by a load at their join.
+// Reject any intervening calculation, even a seemingly cheap one.
+func choiceStores(steps: Instruction[], start: int): int
+  let at = start + 1
+
+  while at + 1 < steps.length && at <= start + 3 &&
+    steps[at].op === "label" && steps[at + 1].op === "jump"
+    at += 2
+  end
+
+  if at + 7 < steps.length && steps[at].op === "label" &&
+    steps[at + 1].op === "store" && steps[at + 2].op === "jump" &&
+    steps[at + 3].op === "label" && steps[at + 4].op === "store" &&
+    steps[at + 5].op === "jump" && steps[at + 6].op === "label" && steps[at + 7].op === "load"
+    return at
+  end
+
+  return -1
+end
+
+// Exactly two stores and the final load may reference the result slot.
+// A shared join or an address passed elsewhere makes that slot observable.
+func privateChoice?(steps: Instruction[], at: int, info: Usage, slots: bool[by text]): bool
+  const name = steps[at + 7].args[0]
+  const join = steps[at + 6].target
+
+  return slots.has?(name) && info.reads[name] === 3 &&
+    steps[at + 1].args[0] === name && steps[at + 4].args[0] === name &&
+    steps[at + 2].target === join && steps[at + 5].target === join && info.incoming[join] === 2
+end
+
+func choice(
+  steps: Instruction[],
+  start: int,
+  at: int,
+  info: Usage,
+  slots: bool[by text]
+): Instruction?
+  const branch = steps[start]
+  const load = steps[at + 7]
+
+  if !privateChoice?(steps, at, info, slots)
+    return nil
+  end
+
+  let yes = branch.target
+  let no = branch.otherwise
+
+  for (let i = start + 1; i < at; i += 2)
+    const label = steps[i].target
+
+    if info.incoming.getOr(label, 0) !== 1
+      return nil
+    end
+
+    if yes === label
+      yes = steps[i + 1].target
+    else if no === label
+      no = steps[i + 1].target
+    else
+      return nil
+    end
+  end
+
+  if info.incoming.getOr(yes, 0) !== 1 || info.incoming.getOr(no, 0) !== 1
+    return nil
+  end
+
+  const first = steps[at].target
+  const second = steps[at + 3].target
+  const a = steps[at + 1].args[1]
+  const b = steps[at + 4].args[1]
+
+  if yes === first && no === second
+    return selection(branch, load, a, b)
+  else if yes === second && no === first
+    return selection(branch, load, b, a)
+  end
+
+  return nil
+end
+
+func selection(branch: Instruction, load: Instruction, yes: text, no: text): Instruction
+  const condition = branch.args[0]
+
+  if (yes === "1" && no === "0") || (yes === "0" && no === "1")
+    const op = yes === "1" ? "ne" : "eq"
+
+    return Instruction(op, args: [condition, "0"], result: load.result, line: branch.line)
+  end
+
+  return Instruction(
+    op: "select",
+    args: [condition, yes, no],
+    result: load.result,
+    line: branch.line
+  )
+end
+
+// Run after promotion so arguments and local constants are already
+// available before the branch. The two arms never compute a new value.
+export func directChoices(fn: Routine): Routine
+  if fn.source !== "" || fn.slots.empty? || fn.steps.length < 9
+    return fn
+  end
+
+  let sites: int[by int] = []
+
+  for i in fn.steps
+    if fn.steps[i].op === "branch"
+      const at = choiceStores(fn.steps, i)
+
+      if at >= 0
+        mut sites.setAt(i, at)
+      end
+    end
+  end
+
+  if sites.empty?
+    return fn
+  end
+
+  const info = usage(fn.steps)
+
+  let slots: bool[by text] = []
+  let removed: bool[by text] = []
+  let steps: Instruction[] = []
+  let i = 0
+
+  for slot of fn.slots
+    if slot.words === 1 && slot.name !== "roots" && slot.name !== "frame"
+      mut slots.setAt(slot.name, true)
+    end
+  end
+
+  while i < fn.steps.length
+    if const at = sites.get(i)
+      if const select = choice(fn.steps, i, at, info, slots)
+        mut steps.push(select)
+        mut removed.setAt(fn.steps[at + 7].args[0], true)
+
+        i = at + 8
+
+        continue
+      end
+    end
+
+    mut steps.push(fn.steps[i])
+
+    i += 1
+  end
+
+  if removed.empty?
+    return fn
+  end
+
+  const storage = fn.slots.select { |slot| !removed.has?(slot.name) }
+
+  return fn.with(steps: steps, slots: storage)
 end

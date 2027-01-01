@@ -1,0 +1,101 @@
+import "./branches" { directChoices }
+import "./program" { Instruction, Routine, Slot, routine }
+
+func label(name: text): Instruction
+  return Instruction(op: "label", target: name, args: [])
+end
+
+func jump(name: text): Instruction
+  return Instruction(op: "jump", target: name, args: [])
+end
+
+func result(inputs: text[]): Instruction
+  return Instruction(op: "store", args: inputs)
+end
+
+func example(): Routine
+  let fn = routine("choose", ["ok", "a", "b"])
+
+  fn.slots = [Slot(name: "keep", words: 1), Slot(name: "chosen", words: 1)]
+
+  fn.steps = [
+    Instruction(op: "branch", args: ["ok"], target: "left", otherwise: "right"),
+    label("left"),
+    jump("first"),
+    label("right"),
+    jump("last"),
+    label("first"),
+    result(["chosen", "a"]),
+    jump("done"),
+    label("last"),
+    result(["chosen", "b"]),
+    jump("done"),
+    label("done"),
+    Instruction(op: "load", args: ["chosen"], result: "answer"),
+    Instruction(op: "return", args: ["answer"])
+  ]
+
+  return fn
+end
+
+test "both routes select in source order and remove only the private result word" do
+  let fn = example()
+
+  const selected = directChoices(fn)
+
+  expect(selected.slots).toEqual([Slot(name: "keep", words: 1)])
+
+  expect(selected.steps).toEqual([
+    Instruction(op: "select", args: ["ok", "a", "b"], result: "answer"),
+    Instruction(op: "return", args: ["answer"])
+  ])
+
+  mut fn.steps.setAt(2, jump("last"))
+  mut fn.steps.setAt(4, jump("first"))
+
+  expect(directChoices(fn).steps[0].args).toEqual(["ok", "b", "a"])
+end
+
+test "a shared label, competing load or escaped address keeps the original branch" do
+  const fn = example()
+
+  for extra of [
+    jump("first"),
+    jump("right"),
+    jump("done"),
+    Instruction(op: "load", args: ["chosen"], result: "another"),
+    Instruction(op: "call", args: ["chosen"], target: "escape")
+  ]
+    const shared = fn.with(steps: fn.steps + [extra])
+
+    expect(directChoices(shared)).toEqual(shared)
+  end
+
+  const multiple = fn.with(slots: [Slot(name: "chosen", words: 2)])
+  const debug = fn.with(source: "example.blast")
+
+  expect(directChoices(multiple)).toEqual(multiple)
+  expect(directChoices(debug)).toEqual(debug)
+end
+
+test "unselected work, a different slot and a different join all prevent selection" do
+  const fn = example()
+
+  for replacement of [
+    result(["keep", "a"]),
+    Instruction(op: "call", args: ["a"], target: "work"),
+    Instruction(op: "add", args: ["a", "b"], result: "sum")
+  ]
+    let other = fn
+
+    mut other.steps.setAt(6, replacement)
+
+    expect(directChoices(other)).toEqual(other)
+  end
+
+  let split = fn
+
+  mut split.steps.setAt(7, jump("elsewhere"))
+
+  expect(directChoices(split)).toEqual(split)
+end

@@ -136,6 +136,26 @@ Each cell shows **mean / slowest** in microseconds across 360 timed samples per 
 
 The checked update in B had the lowest mean in 16 of the 24 same-seed comparisons. Across all its samples Blast took 4.3% less time on average than Rust and 4.6% less than Blood. Rust and Blood both had lower means on generation, scan and follow. The unusually long 479.25 µs scan stayed in the results. Even the unchanged reference builds varied across runs, and the earlier comparison at `cc8714a` put the update in a different order. Recheck on another machine before generalizing.
 
+## Conditional values
+
+Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.
+
+- Mixed inputs start with 1 and repeatedly multiply by 16,807 modulo 2,147,483,647. The first input is 16,807. The expected sum is 1,706,720.
+- Alternating inputs switch between 0 and the threshold. The expected sum is 1,703,936.
+- Predictable inputs run from 0 through 131,071. The expected sum is 917,504.
+
+The driver prepares the inputs before timing. Each process takes four warmups followed by 51 timed observations per pattern. The [report checker](../tests/oracles/choices.blast) verifies the ranks, input count, operation order and zero managed allocations, copies and retained bytes. A reading of zero can be below the clock resolution.
+
+The table compares the previous compiler and the [selection pass](../compiler/src/ir/branches.blast) on an Apple M4 Max running macOS 27.2.1 Arm64. Both used default native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported a resolution of 42 ns. Eight pairs of processes alternated the starting build. Each cell covers 408 timed observations. Other compilation and verification work continued on the host.
+
+| Pattern | Previous mean | Previous slowest | Selection mean | Selection slowest |
+|---|---:|---:|---:|---:|
+| Mixed | 367.77 µs | 450.04 µs | 55.53 µs | 151.88 µs |
+| Alternating | 70.78 µs | 203.04 µs | 55.59 µs | 131.54 µs |
+| Predictable | 70.46 µs | 134.79 µs | 55.64 µs | 124.50 µs |
+
+These results cover a choice between two constants. If either arm requires a calculation, read, write or call, the compiler preserves its control flow. Check the [generated instruction tests](../tests/check-codegen.sh) alongside timings.
+
 ## Packed pixels
 
 ```sh
