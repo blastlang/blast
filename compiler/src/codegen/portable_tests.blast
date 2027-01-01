@@ -1,0 +1,61 @@
+import "../ir/program" { DebugBinding, Instruction, Slot, Unit, routine }
+import "./portable" { portable }
+
+test "only a private word can lose its address in an instrumented build" do
+  const visible = DebugBinding(name: "score", kind: "int", line: 7, indirect: false)
+
+  let fn = routine("edit", ["input"])
+
+  fn.slots = [
+    Slot(name: "local", words: 1),
+    Slot(name: "borrowed", words: 1),
+    Slot(name: "tracked", words: 1, binding: visible),
+    Slot(name: "pair", words: 2),
+    Slot(name: "stored", words: 1)
+  ]
+
+  fn.steps = [
+    Instruction(op: "store", args: ["local", "input"]),
+    Instruction(op: "store", args: ["borrowed", "9"]),
+    Instruction(op: "store", args: ["tracked", "4"]),
+    Instruction(op: "store", args: ["stored", "25"]),
+    Instruction(op: "store", args: ["pair", "stored"]),
+    Instruction(op: "call", args: ["borrowed"], target: "change"),
+    Instruction(op: "load", args: ["local"], result: "saved"),
+    Instruction(op: "load", args: ["borrowed"], result: "next"),
+    Instruction(op: "add", args: ["saved", "next"], result: "sum"),
+    Instruction(op: "return", args: ["sum"])
+  ]
+
+  const source = portable(Unit(routines: [fn], data: []))
+
+  expect(source.contains?("W local;")).toEqual(true)
+  expect(source.contains?("local = input;")).toEqual(true)
+  expect(source.contains?("saved = local;")).toEqual(true)
+  expect(source.contains?("s_local[")).toEqual(false)
+
+  for name of ["borrowed", "tracked", "stored"]
+    expect(source.contains?("s_" + name + "[1]")).toEqual(true)
+  end
+
+  expect(source.contains?("s_pair[2]")).toEqual(true)
+end
+
+test "a second return through a saved stack keeps local storage in the frame" do
+  let fn = routine("resume", ["environment"])
+
+  fn.slots = [Slot(name: "state", words: 1)]
+
+  fn.steps = [
+    Instruction(op: "store", args: ["state", "17"]),
+    Instruction(op: "call", args: ["environment", "0"], result: "status", target: "bl_save_stack"),
+    Instruction(op: "load", args: ["state"], result: "current"),
+    Instruction(op: "add", args: ["current", "status"], result: "answer"),
+    Instruction(op: "return", args: ["answer"])
+  ]
+
+  const source = portable(Unit(routines: [fn], data: []))
+
+  expect(source.contains?("s_state[1]")).toEqual(true)
+  expect(source.contains?("current = state;")).toEqual(false)
+end

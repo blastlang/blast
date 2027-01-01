@@ -188,7 +188,7 @@ fi
 /bin/sh tests/check-tensor.sh
 /bin/sh tests/check-kernels.sh
 ./blast test --mutate --json bench/ordering.blast > "$work/order.json"
-for name in 'sequence?' 'stable?'; do
+for name in 'sequence?' 'inputsIntact?' 'stable?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/order.json"
   done

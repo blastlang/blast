@@ -5,6 +5,7 @@ import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Routine, Instruction, Data }
 import "../ir/platform" { platformMath? }
+import "./allocation" { privateCells }
 import "./select" { selectInstructions }
 import "./system" { systemCall?, portableSystemCall }
 
@@ -113,6 +114,13 @@ func declarations(unit: Unit): text
 
   out += "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\ntypedef int64_t W;\n"
   out += "_Static_assert(sizeof(void *) == sizeof(W), \"Blast requires a 64-bit host\");\n"
+
+  // A word may start at any byte in a string. Keep the temporary local to
+  // the copy so an instrumented caller need not take each result's address.
+  out += "#ifndef BLAST_WORD_LOAD\n#define BLAST_WORD_LOAD 1\n"
+  out += "static inline W blast_word_load(W address) {\n"
+  out += "  W word;\n  __builtin_memcpy(&word, (const void *)(intptr_t)address, 8);\n"
+  out += "  return word;\n}\n#endif\n"
 
   out += "#include <float.h>\n#include <math.h>\n"
 
@@ -293,7 +301,7 @@ func floating(step: Instruction): text
   return code + "}"
 end
 
-func statement(step: Instruction): text
+func statement(step: Instruction, cells: int[by text]): text
   const op = step.op
   const dest = step.result
   const lhs = dest === "" ? "" : dest + " = "
@@ -380,8 +388,11 @@ func statement(step: Instruction): text
   else if op === "acquire"
     return `${lhs}__atomic_load_n((const W *)(intptr_t)${a}, __ATOMIC_ACQUIRE);`
   else if op === "load"
-    // The text runtime also loads words at arbitrary byte offsets.
-    return `__builtin_memcpy(&${dest}, (const void *)(intptr_t)${a}, 8);`
+    if cells.has?(a)
+      return `${lhs}${a};`
+    end
+
+    return `${lhs}blast_word_load(${a});`
   end
 
   const b = operand(args[1])
@@ -413,6 +424,10 @@ func statement(step: Instruction): text
   else if op === "select"
     return `${lhs}${a} ? ${b} : ${operand(args[2])};`
   else if op === "store"
+    if cells.has?(a)
+      return `${a} = ${b};`
+    end
+
     return `*(W *)(intptr_t)${a} = ${b};`
   else if op === "publish"
     return `{ W value = ${b}; __builtin_memcpy((void *)(intptr_t)${a}, &value, 8); }`
@@ -463,8 +478,20 @@ func definition(fn: Routine): text
     out += "  W out = (W)(intptr_t)address;\n"
   end
 
+  // Give only addressable storage an array. Keep recovery frames intact
+  // across a second return from setjmp.
+  let cells: int[by text] = []
+
+  if !fn.steps.any? { |step| step.op === "call" && step.target === "bl_save_stack" }
+    cells = privateCells(fn)
+  end
+
   for slot of fn.slots
-    out += `  W s_${slot.name}[${slot.words}], ${slot.name} = (W)(intptr_t)s_${slot.name};\n`
+    if cells.has?(slot.name)
+      out += `  W ${slot.name};\n`
+    else
+      out += `  W s_${slot.name}[${slot.words}], ${slot.name} = (W)(intptr_t)s_${slot.name};\n`
+    end
   end
 
   for step of fn.steps
@@ -474,7 +501,7 @@ func definition(fn: Routine): text
   end
 
   for step of fn.steps
-    out += "  " + statement(step) + "\n"
+    out += "  " + statement(step, cells) + "\n"
   end
 
   return out + "}\n"

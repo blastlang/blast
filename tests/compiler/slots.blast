@@ -148,6 +148,66 @@ test "spare capacity still respects snapshots and every scalar kind" do
   expect(lengths.last).toEqual(-2.5f)
 end
 
+func bump(mut value: int, delta: int)
+  value += delta
+end
+
+func accumulated(limit: int, stop: int): int[]
+  let local = 1
+  let passed = 3
+
+  try
+    for i of 1..limit
+      local *= 2
+
+      bump(mut passed, i)
+
+      if i === stop
+        throw "stop"
+      end
+    end
+  catch error
+    return [local, passed, -1]
+  end
+
+  return [local, passed, 0]
+end
+
+test "direct and borrowed words survive both exits from a loop" do
+  expect(accumulated(6, 4)).toEqual([16, 13, -1])
+  expect(accumulated(6, 1)).toEqual([2, 4, -1])
+  expect(accumulated(6, 0)).toEqual([64, 24, 0])
+end
+
+test "indexed writes detach once and keep each earlier view intact" do
+  let items = (10..14).map { |n| n }
+
+  const original = items
+  const before = bufferCopies()
+
+  items[4] += 1
+  items[0] = 0
+
+  mut items.setAt(2, -1)
+
+  const first = bufferCopies() - before
+  const edited = items
+  const again = bufferCopies()
+
+  mut items.setAt(4, -4)
+
+  items[3] += 5
+  items[1] = items[2]
+
+  const second = bufferCopies() - again
+
+  expect(original).toEqual([10, 11, 12, 13, 14])
+  expect(edited).toEqual([0, 11, -1, 13, 15])
+  expect(items).toEqual([0, -1, -1, 18, -4])
+  expect(first).toEqual(1)
+  expect(second).toEqual(1)
+end
+
 test "list operations and repetition keep the caller's last frame" do
   expect(run(253, 0, 0)).toEqual(-20)
   expect(run(253, 3, 2)).toEqual(42)

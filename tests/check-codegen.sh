@@ -118,6 +118,7 @@ for name in 'systemCall?' 'returnsInt?' 'childCall?'; do
 done
 printf '%s\n' 'IR control flow, runtime entries, system calls, inlining, loop constants and register allocation passed assertion-based mutation checks.'
 ./blast test compiler/src/codegen/windows_tests.blast
+./blast test compiler/src/codegen/portable_tests.blast
 example=tests/compiler/registers.blast
 ./blast test "$example"
 ./blast "$example" > "$work/registers"
