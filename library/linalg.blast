@@ -1,0 +1,372 @@
+import "std:math" { abs, hypot, ilogb, ldexp, max, sqrt }
+import "std:tensor" { Tensor, tensor }
+
+// Store columns contiguously. A reflector starts with an implicit one.
+// Its tail lives below the diagonal of R, in the space it cleared.
+export type QR
+  private rows: int
+  private columns: int
+  private packed: float[]
+  private strengths: float[]
+  private order: int[]
+  private powers: int[]
+  private dimension: int
+
+  func rank(): int
+    return this.dimension
+  end
+
+  func fullRank?
+    return this.dimension === this.columns
+  end
+
+  func pivots(): int[]
+    return this.order
+  end
+
+  func q(): Tensor<float>
+    const rows = this.rows
+    const columns = this.columns
+
+    let result = (0..<this.packed.length).map { |i| 0f }
+
+    for col of 0..<columns
+      const start = col * rows
+
+      result[start + col] = 1f
+
+      let k = col + 1
+
+      while k > 0
+        k -= 1
+
+        reflect(mut result, start + k, this.packed, k * rows + k, rows - k, this.strengths[k])
+      end
+    end
+
+    return tensor([columns, rows], result).transpose()
+  end
+
+  func r(): Tensor<float>
+    const columns = this.columns
+
+    let result = (0..<columns * columns).map { |i| 0f }
+
+    for col of 0..<columns
+      const start = col * this.rows
+      const power = this.powers[col]
+
+      for row of 0..col
+        result[row * columns + col] = ldexp(this.packed[start + row], power)
+      end
+    end
+
+    return tensor([columns, columns], result)
+  end
+
+  func solve(targets: Tensor<float>): Tensor<float>
+    const rows = this.rows
+    const columns = this.columns
+    const count = targetCount(targets, rows)
+
+    if !this.fullRank?
+      throw Error("The columns do not give a unique solution.", code: "linalg.rank")
+    end
+
+    const source = targets.values()
+
+    let result = (0..<columns * count).map { |i| 0f }
+    let work = (0..<rows).map { |i| 0f }
+
+    for target of 0..<count
+      const shift = readColumn(mut work, 0, source, target, count, rows, true)
+
+      for k of 0..<columns
+        reflect(mut work, k, this.packed, k * rows + k, rows - k, this.strengths[k])
+      end
+
+      substitute(mut work, this.packed, rows, columns)
+
+      for k of 0..<columns
+        result[this.order[k] * count + target] = ldexp(work[k], shift - this.powers[k])
+      end
+    end
+
+    const shape = targets.rank() === 1 ? [columns] : [columns, count]
+
+    return tensor(shape, result)
+  end
+end
+
+func targetCount(targets: Tensor<float>, rows: int): int
+  const shape = targets.shape()
+
+  if shape.length === 1 && shape[0] === rows
+    return 1
+  end
+
+  if shape.length === 2 && shape[0] === rows
+    return shape[1]
+  end
+
+  throw Error("Use one value or one row of targets per input row.", code: "linalg.shape")
+end
+
+// Equilibrate the columns in powers of two before comparing lengths.
+// For a right hand side only shift if extra range is needed.
+func readColumn(
+  mut values: float[], start: int, source: float[], col: int, width: int, rows: int, target: bool
+): int
+  let peak = 0f
+
+  for row of 0..<rows
+    peak = max(peak, abs(source[row * width + col]))
+  end
+
+  let power = peak === 0f ? 0 : ilogb(peak)
+
+  if target && power >= -800
+    power = max(0, power - 900)
+  end
+
+  for row of 0..<rows
+    const entry = source[row * width + col]
+    const value = power === 0 ? entry : ldexp(entry, -power)
+
+    if value === 0f && entry !== 0f
+      throw Error("The range of values within a column is too wide.", code: "linalg.scale")
+    end
+
+    values[start + row] = value
+  end
+
+  return power
+end
+
+func correction(total: float, term: float, next: float): float
+  if abs(total) >= abs(term)
+    return (total - next) + term
+  end
+
+  return (term - next) + total
+end
+
+func substitute(mut work: float[], packed: float[], rows: int, columns: int)
+  let k = columns
+
+  while k > 0
+    k -= 1
+
+    let value = work[k]
+    let low = 0f
+
+    for col of k + 1..<columns
+      const term = -packed[col * rows + k] * work[col]
+      const next = value + term
+
+      low += correction(value, term, next)
+      value = next
+    end
+
+    work[k] = (value + low) / packed[k * rows + k]
+  end
+end
+
+func reflect(
+  mut data: float[], start: int, vector: float[], base: int, count: int, strength: float
+)
+  if strength === 0f
+    return
+  end
+
+  let projection = data[start]
+  let low = 0f
+
+  for i of 1..<count
+    const term = vector[base + i] * data[start + i]
+    const next = projection + term
+
+    low += correction(projection, term, next)
+    projection = next
+  end
+
+  const weight = strength * (projection + low)
+
+  data[start] -= weight
+
+  for i of 1..<count
+    data[start + i] -= weight * vector[base + i]
+  end
+end
+
+// Recompute trailing norms after each reflection. A downdate can lose
+// most of its significant digits when two columns nearly agree.
+func norm(data: float[], start: int, count: int): float
+  let scale = 0f
+  let squares = 0f
+
+  for i of start..<start + count
+    const value = abs(data[i])
+
+    if value > scale
+      const ratio = scale / value
+
+      squares = 1f + (squares * ratio) * ratio
+      scale = value
+    else if value > 0f
+      const ratio = value / scale
+
+      squares += ratio * ratio
+    end
+  end
+
+  return scale * sqrt(squares)
+end
+
+func swapColumns(mut data: float[], rows: int, a: int, b: int)
+  const left = a * rows
+  const right = b * rows
+
+  for row of 0..<rows
+    const saved = data[left + row]
+
+    data[left + row] = data[right + row]
+    data[right + row] = saved
+  end
+end
+
+func reduceColumn(mut data: float[], mut vector: float[], start: int, count: int): float
+  const tail = norm(data, start + 1, count - 1)
+
+  if tail === 0f
+    return 0f
+  end
+
+  const first = data[start]
+  const length = hypot(first, tail)
+  const diagonal = first < 0f ? length : -length
+  const divisor = first - diagonal
+
+  data[start] = diagonal
+
+  for i of 1..<count
+    const value = data[start + i] / divisor
+
+    data[start + i] = value
+    vector[i] = value
+  end
+
+  return 1f - first / diagonal
+end
+
+func dimensions(matrix: Tensor<float>): int[]
+  const shape = matrix.shape()
+
+  if shape.length !== 2 || shape[0] < shape[1]
+    throw Error("Use a matrix with at least as many rows as columns.", code: "linalg.shape")
+  end
+
+  return shape
+end
+
+export func qr(matrix: Tensor<float>, tolerance: float? = nil): QR
+  const shape = dimensions(matrix)
+  const rows = shape[0]
+  const columns = shape[1]
+  const relative = tolerance ?? float(rows) * 2.220446049250313e-16f
+
+  if relative <= 0f || relative >= 1f
+    throw Error("Use a relative rank tolerance between zero and one.", code: "linalg.tolerance")
+  end
+
+  const source = matrix.values()
+
+  let packed = (0..<matrix.size()).map { |i| 0f }
+  let powers = (0..<columns).map { |i| 0 }
+  let order = (0..<columns).map { |i| i }
+  let strengths = (0..<columns).map { |i| 0f }
+  let vector = (0..<rows).map { |i| 0f }
+
+  for col of 0..<columns
+    powers[col] = readColumn(mut packed, col * rows, source, col, columns, rows, false)
+  end
+
+  let dimension = 0
+  let threshold = 0f
+
+  for k of 0..<columns
+    const count = rows - k
+
+    let pivot = k
+    let largest = 0f
+
+    for col of k..<columns
+      const length = norm(packed, col * rows + k, count)
+
+      if length > largest
+        pivot = col
+        largest = length
+      end
+    end
+
+    if k === 0
+      threshold = relative * largest
+    end
+
+    if dimension === k && largest > threshold
+      dimension += 1
+    end
+
+    if pivot !== k
+      const original = order[k]
+      const power = powers[k]
+
+      order[k] = order[pivot]
+      order[pivot] = original
+      powers[k] = powers[pivot]
+      powers[pivot] = power
+
+      swapColumns(mut packed, rows, k, pivot)
+    end
+
+    const strength = reduceColumn(mut packed, mut vector, k * rows + k, count)
+
+    strengths[k] = strength
+
+    for col of k + 1..<columns
+      reflect(mut packed, col * rows + k, vector, 0, count, strength)
+    end
+  end
+
+  return QR(rows, columns, packed, strengths, order, powers, dimension)
+end
+
+export func solve(
+  matrix: Tensor<float>, targets: Tensor<float>, tolerance: float? = nil
+): Tensor<float>
+  const shape = dimensions(matrix)
+
+  if shape[0] !== shape[1]
+    throw Error("Use a square matrix or fit the rows with leastSquares.", code: "linalg.shape")
+  end
+
+  return leastSquares(matrix, targets, tolerance)
+end
+
+export func leastSquares(
+  matrix: Tensor<float>, targets: Tensor<float>, tolerance: float? = nil
+): Tensor<float>
+  const shape = dimensions(matrix)
+
+  targetCount(targets, shape[0])
+
+  return qr(matrix, tolerance).solve(targets)
+end
+
+test "only independent columns give a unique solution" do
+  const independent = tensor([2, 2], [0f, 1f, 2f, 0f])
+  const dependent = tensor([2, 2], [1f, 2f, 1f, 2f])
+
+  expect(qr(independent).fullRank?).toEqual(true)
+  expect(qr(dependent).fullRank?).toEqual(false)
+end

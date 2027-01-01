@@ -16,6 +16,15 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast
 ./blast test tests/compiler/combinatorics.blast
+./blast test tests/compiler/linalg.blast
+./blast test --mutate=entry --json std:linalg > "$work/linalg.json"
+for value in true false; do
+  grep -Fq '"name":"QR.fullRank?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/linalg.json"
+done
+./blast examples/alignment.blast > "$work/position"
+printf '%s\n' '{"x":787,"y":306}' > "$work/expected-position"
+cmp "$work/expected-position" "$work/position"
+
 ./blast test tests/compiler/signal.blast
 ./blast test --mutate=entry --json std:signal > "$work/signal.json"
 for value in true false; do

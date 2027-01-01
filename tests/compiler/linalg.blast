@@ -1,0 +1,210 @@
+import "std:bits" { floatFromBits }
+import "std:linalg" { QR, leastSquares, qr, solve }
+import "std:math" { ldexp, near? }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:tensor" { Tensor, matmul, tensor }
+
+func checkEntries(actual: Tensor<float>, expected: float[], tolerance: float = 2e-14f)
+  const values = actual.values()
+
+  if values.length !== expected.length
+    throw "Unexpected answer length."
+  end
+
+  for i in values
+    if !near?(values[i], expected[i], within: tolerance)
+      throw `Entry ${i} should be ${expected[i]}, got ${values[i]}.`
+    end
+  end
+end
+
+test "pivoting keeps answers in the original variable order" do
+  const a = tensor([2, 2], [0f, 3f, 1f, 0f])
+  const b = tensor([2], [15f, -7f])
+  const plan = qr(a)
+
+  expect(plan.pivots()).toEqual([1, 0])
+  expect(plan.rank()).toEqual(2)
+  expect(plan.fullRank?).toEqual(true)
+  expect(solve(a, b).shape()).toEqual([2])
+  expect(solve(a, b).values()).toEqual([-7f, 5f])
+  expect(plan.solve(b).values()).toEqual([-7f, 5f])
+  expect(plan.solve(b.reshape([2, 1])).shape()).toEqual([2, 1])
+
+  const batch = tensor([2, 2], [15f, 6f, -7f, 9f])
+
+  expect(plan.solve(batch).values()).toEqual([-7f, 9f, 5f, 2f])
+  expect(a.values()).toEqual([0f, 3f, 1f, 0f])
+  expect(b.values()).toEqual([15f, -7f])
+end
+
+test "thin factors reconstruct every pivoted input column" do
+  const a = tensor([5, 3], [
+    0f, 3f, 1f,
+    -2f, 1f, 1f,
+    2f, 7f, -1f,
+    1f, 6f, 0f,
+    -2f, -4f, 5f
+  ])
+
+  const plan = qr(a)
+  const q = plan.q()
+  const r = plan.r()
+  const pivot = plan.pivots()
+  const product = matmul(q, r)
+
+  expect(q.shape()).toEqual([5, 3])
+  expect(r.shape()).toEqual([3, 3])
+  expect(pivot.sort).toEqual([0, 1, 2])
+
+  checkEntries(matmul(q.transpose(), q), [1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f])
+
+  for row of 0..<5
+    for col of 0..<3
+      expect(product.at([row, col])).toEqual(a.at([row, pivot[col]]), within: 2e-14f)
+
+      if row < 3 && row > col
+        expect(r.at([row, col])).toEqual(0f)
+      end
+    end
+  end
+end
+
+test "two noisy outputs share a fit and retain their column order" do
+  const input = tensor([4, 2], [1f, -2f, 1f, -1f, 1f, 1f, 1f, 2f])
+  const samples = tensor([4, 2], [-2f, 10f, -1f, 12f, 5f, 8f, 10f, 2f])
+  const model = leastSquares(input, samples)
+
+  expect(model.shape()).toEqual([2, 2])
+
+  checkEntries(model, [3f, 8f, 3f, -2f])
+  checkEntries(qr(input).solve(tensor([4], [-2f, -1f, 5f, 10f])), [3f, 3f])
+end
+
+test "rank tracks dependence after accounting for measurement units" do
+  const zero = tensor([3, 2], [0f, 0f, 0f, 0f, 0f, 0f])
+  const a = tensor([3, 2], [1f, 7f, -1f, -7f, 2f, 14f])
+  const rhs = tensor([3], [0f, 0f, 0f])
+  const plan = qr(a)
+
+  expect(qr(zero).rank()).toEqual(0)
+  expect(plan.rank()).toEqual(1)
+  expect(plan.fullRank?).toEqual(false)
+  expect { plan.solve(rhs) }.toThrow(code: "linalg.rank")
+  expect { leastSquares(zero, rhs) }.toThrow(code: "linalg.rank")
+
+  const close = tensor([2, 2], [1f, 1f, 0f, 1e-9f])
+
+  expect(qr(close).rank()).toEqual(2)
+  expect(qr(close, tolerance: 1e-8f).rank()).toEqual(1)
+  expect { solve(close, tensor([2], [2f, 1e-9f]), 1e-8f) }.toThrow(code: "linalg.rank")
+
+  checkEntries(solve(close, tensor([2], [2f, 1e-9f])), [1f, 1f], 1e-6f)
+end
+
+test "input shapes, target shapes, tolerance and rank errors stay distinct" do
+  const x = tensor([1], [5f])
+  const wide = tensor([1, 2], [1f, 3f])
+  const a = tensor([2, 1], [1f, 3f])
+  const matrix = tensor([1, 1], [4f])
+  const y = tensor([2], [3f, 9f])
+
+  expect { qr(x) }.toThrow(code: "linalg.shape")
+  expect { qr(x.reshape([])) }.toThrow(code: "linalg.shape")
+  expect { qr(wide) }.toThrow(code: "linalg.shape")
+  expect { solve(a, y) }.toThrow(code: "linalg.shape")
+  expect { solve(matrix, y) }.toThrow(code: "linalg.shape")
+  expect { leastSquares(a, x) }.toThrow(code: "linalg.shape")
+  expect { qr(a).solve(y.reshape([1, 2])) }.toThrow(code: "linalg.shape")
+  expect { qr(a).solve(y.reshape([2, 1, 1])) }.toThrow(code: "linalg.shape")
+  expect { qr(a).solve(x.reshape([])) }.toThrow(code: "linalg.shape")
+
+  for tolerance of [-1f, 0f, 1f, 1.1f]
+    expect { qr(a, tolerance) }.toThrow(code: "linalg.tolerance")
+  end
+
+  expect(solve(matrix, x).values()).toEqual([1.25f])
+
+  checkEntries(leastSquares(a, y), [3f])
+end
+
+test "columns and right hand sides with extreme scales preserve finite solutions" do
+  const tiny = floatFromBits(1)
+  const huge = floatFromBits(0x7fefffffffffffff)
+  const small = ldexp(1f, -900)
+  const large = ldexp(1f, 900)
+  const a = tensor([2, 2], [small, 0f, 0f, large])
+  const b = tensor([2], [small, large])
+  const plan = qr(a)
+
+  expect(plan.rank()).toEqual(2)
+  expect(plan.solve(b).values()).toEqual([1f, 1f])
+  expect(plan.r().values()).toEqual(a.values())
+
+  for value of [tiny, huge, -tiny, -huge]
+    const single = tensor([1, 1], [value])
+
+    expect(solve(single, tensor([1], [value])).values()).toEqual([1f])
+  end
+
+  const high = tensor([2, 1], [huge, huge])
+  const low = tensor([2, 1], [tiny, tiny])
+  const unit = tensor([2, 1], [1f, 1f])
+  const pair = tensor([2, 2], [tiny, large, tiny, large])
+
+  checkEntries(leastSquares(high, high), [1f])
+  checkEntries(leastSquares(low, low), [1f])
+
+  const combined = leastSquares(unit, pair)
+
+  expect(combined.at([0, 0])).toEqual(tiny)
+  expect(combined.at([0, 1]) / large).toEqual(1f, within: 1e-14f)
+  expect { qr(high).r() }.toThrow(code: "BLAST_OVERFLOW")
+  expect { qr(tensor([2, 1], [tiny, huge])) }.toThrow(code: "linalg.scale")
+  expect { qr(unit).solve(tensor([2], [tiny, huge])) }.toThrow(code: "linalg.scale")
+end
+
+async func fit(plan: QR, y: Tensor<float>): Tensor<float>
+  return plan.solve(y)
+end
+
+test "a caller can edit a pivot list while tasks reuse an unchanged factorization" do
+  const a = tensor([3, 2], [1f, 1f, 1f, 0f, 1f, -1f])
+  const b = tensor([3], [7f, 4f, 1f])
+  const plan = qr(a)
+
+  let order = plan.pivots()
+
+  order[0] = 99
+
+  const answers = await parallel(fit(plan, b), fit(plan, b * -2f))
+
+  checkEntries(answers[0], [4f, 3f])
+  checkEntries(answers[1], [-8f, -6f])
+  expect(plan.pivots()).toEqual([0, 1])
+  expect(order).toEqual([99, 1])
+end
+
+test "a tall fit needs a single scratch column even with several targets" do
+  const data = (0..<8192).map { |i| i.even? ? 1f : float(i % 17) }
+  const plan = qr(tensor([4096, 2], data))
+  const targets = tensor([4096, 4], (0..<16384).map { |i| float(i % 4) })
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  4.times do
+    const before = heapAllocs()
+    const copies = bufferCopies()
+    const result = plan.solve(targets)
+    const moved = bufferCopies() - copies
+    const used = heapAllocs() - before
+
+    expect(moved).toEqual(0)
+    expect(used <= 5).toEqual(true)
+
+    checkEntries(result, [0f, 1f, 2f, 3f, 0f, 0f, 0f, 0f], 3e-13f)
+  end
+
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end

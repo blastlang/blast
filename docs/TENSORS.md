@@ -102,6 +102,40 @@ Run `./blast bench matrices` to compare [five matrix workloads](PERFORMANCE.md#m
 
 `values()` and `shape()` give snapshots. `reshape(shape)` preserves storage order. `transpose()` swaps the last two axes of each matrix and leaves a vector or scalar alone. `points.map { |value| float(value) }` converts the elements and keeps the shape. These operations also work with [nonnumeric values](../tests/compiler/tensor.blast).
 
+## Solve equations and fit data
+
+Use `solve(a, b)` for a square system of equations with one unique solution. With extra observations, `leastSquares(a, b)` chooses coefficients that minimize the sum of squared residuals.
+
+```blast
+import "std:linalg" { leastSquares }
+import "std:math" { round }
+import "std:tensor" { tensor }
+
+const design = tensor([4, 2], [1f, -2f, 1f, -1f, 1f, 1f, 1f, 2f])
+const readings = tensor([4], [-2f, -1f, 5f, 10f])
+const fit = leastSquares(design, readings)
+
+printJSON(fit.values().map { |value| int(round(value)) })
+```
+
+The result is `[3,3]` after rounding. Each row starts with a one for the intercept. The second column holds the input coordinate. The fitted line is `3 + 3x`.
+
+Both inputs are `Tensor<float>` values. A matrix with `m` rows and `n` columns requires `m >= n`. A target vector with shape `[m]` gives a result of shape `[n]`. Pass a matrix of shape `[m, p]` to fit `p` outputs together and get `[n, p]`. The [alignment example](../examples/alignment.blast) calibrates both screen coordinates from the same five points.
+
+If only the targets change, save `const plan = qr(design)` and reuse `plan.solve(readings)`. Each call uses one temporary column of length `m` plus the result. A plan stores the reflectors and the triangular factor together. Calling `plan.q()` builds the thin `[m, n]` orthogonal factor. Calling `plan.r()` restores the upper triangular `[n, n]` factor in the input units. Column `j` of `matmul(plan.q(), plan.r())` approximates column `plan.pivots()[j]` of the input. The answer from `solve` always follows the original column order.
+
+Blast scales each column by a power of two before [QR with column pivoting](https://netlib.org/lapack/lug/node42.html). The largest absolute entry of each nonzero column lands in `[1, 2)`. The first remaining column norm at or below `tolerance` times the first pivot norm ends the count in `plan.rank()`. The default tolerance is `m` times the spacing between `1f` and the next larger float. Use `qr(design, tolerance: 1e-8f)` to treat nearly dependent columns more conservatively. A full numerical rank alone gives no bound on the accuracy of the solution.
+
+| Error | Cause |
+|---|---|
+| `linalg.shape` | Incompatible dimensions, a wide matrix, or a nonsquare input to `solve` |
+| `linalg.rank` | The columns fail the rank test. Inspect `plan.rank()` and `plan.fullRank?` before solving. |
+| `linalg.tolerance` | The tolerance falls outside the open interval `(0, 1)`. |
+| `linalg.scale` | Rescaling a column or target would turn a nonzero input into zero. |
+| `BLAST_OVERFLOW` | A floating-point operation exceeds the finite range. This can happen when materializing `r()` even if the scaled solve succeeds. |
+
+See the [checked examples](../tests/compiler/linalg.blast) for rank, scaling, and concurrent solves.
+
 ## Turn scores into probabilities
 
 Give each item a score for every class. Put the classes on the last axis or choose another with `axis`. For an item with scores `[1000, -1000]`, the model confidently picks class zero. The true class in this example is one.
