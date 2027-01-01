@@ -630,8 +630,10 @@ for name in 'listed?' 'explicit?' 'priced?'; do
   done
 done
 ./blast test --mutate --json tests/compiler/optional-paths.blast > "$work/report"
-for value in true false; do
-  grep -Fq '"name":"timed?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+for name in 'timed?' 'available?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
 done
 ./blast test --mutate --json tests/compiler/enums.blast > "$work/report"
 for value in true false; do

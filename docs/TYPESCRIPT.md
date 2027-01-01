@@ -85,7 +85,7 @@ Import `parseJSON` from `"std:json"`. A [typed read](FILES.md#read-a-typed-value
 
 Blast uses `nil` for absence. The `name` examples use `text?` and `data` is a JSON value. Missing a key and finding [a JSON `null`](FILES.md#query-a-value) give different answers. Use `const title = user?.name ?? "Guest"` for a fallback or `if const title = user?.name` to use a present name inside a branch.
 
-If only `user` is optional, read `user?.profile.name`. If `profile` is also optional, read `user?.profile?.name`. A missing value skips the remaining required fields and calls in that [path](SYNTAX.md#collections-and-missing-values). If the receiver is present, a bad index or a failing call still raises an error.
+If only `user` is optional, read `user?.profile.name`. If `profile` is also optional, read `user?.profile?.name`. A missing value skips the remaining required fields and calls in that [path](SYNTAX.md#collections-and-missing-values). Use `rows?.[i]` for an optional list and `handler?.(value)` for an optional callback. If the receiver is present, a bad index or a failing call still raises an error. Use `rows?.get(i)` to return `nil` for an out-of-range index.
 
 For a list of optional values, `items.compact` keeps every present value, including `false`, `0` and `""`. Use `orders.filterMap { |order| order.paidOn }` to collect only the dates that exist. [More queries](SYNTAX.md#collections-and-missing-values) work on lists, tables and ranges.
 

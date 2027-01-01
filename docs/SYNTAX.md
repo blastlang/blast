@@ -1474,6 +1474,22 @@ This prints `practice`, `0` and `first lap`. A missing lap skips the index expre
 
 The field `prior` can itself be missing, so it needs its own `?.`. Parentheses end the path. In `(lap?.run)?.course` the grouped value is an optional run. The longer `lap?.run?.course` also works. Use `lap?.run.course.present?` for a Boolean result even when the lap is missing. See the [path tests](../tests/compiler/optional-paths.blast).
 
+Use `?.[index]` when the collection itself is optional and `?.(args)` when a function might be missing.
+
+```blast
+func show(scores: int[]?, announce: ((int) => void)?)
+  if const first = scores?.[0]
+    announce?.(first)
+  end
+end
+
+show([0, 2], { |score| print(score) })
+show(nil, { |score| print(score) })
+show([4], nil)
+```
+
+Only the first call prints a line, `0`. A missing list skips the index expression. A present but empty list raises `BLAST_INDEX`. Use `scores?.get(0)` to accept either situation. A missing callback skips its arguments. A call that returns a value can supply a fallback with `adjust?.(score) ?? score`. A call returning `void` can stand on its own.
+
 Use `??=` to save a default in a writable optional. The right side runs only if the current value is `nil`.
 
 ```blast

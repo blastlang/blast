@@ -1,3 +1,4 @@
+import "std:bytes" { fromText }
 import "std:math" { quotient }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
@@ -153,4 +154,134 @@ test "owned temporaries unwind on a failure in a required call" do
 
   expect(liveObjects() - start).toEqual(0)
   expect(managedBytes() - bytes).toEqual(0)
+end
+
+type Alarm
+  label: text
+
+  func signal(code: int)
+    throw `${this.label} ${code}`
+  end
+end
+
+type Device
+  alarm: Alarm
+  report: ((int) => void)?
+end
+
+func available?(channels: bool[]?, index: int)
+  return channels?.[index] ?? false
+end
+
+test "optional indexes preserve empty values and skip missing receivers" do
+  const rows: int?[][]? = [[7, nil, 0], []]
+  const absent: int[][]? = nil
+  const tags: text[by text]? = ["home": ""]
+  const name: text? = "é⚡a"
+  const data: bytes? = fromText("Aé")
+  const ids: Range? = 2..<9
+  const entry: JSON? = { "key": [4] }
+  const key = "key"
+
+  expect(available?([true, false], 0)).toEqual(true)
+  expect(available?([true, false], 1)).toEqual(false)
+  expect(available?(nil, 3)).toEqual(false)
+  expect(rows?.[0][0]).toEqual(7)
+  expect(rows?.[0][1]).toEqual(nil)
+  expect(rows?.[0][2] ?? 3).toEqual(0)
+  expect(rows?.[1].empty?).toEqual(true)
+  expect(absent?.[invalid()][invalid()]).toEqual(nil)
+  expect(tags?.["home"] ?? "missing").toEqual("")
+  expect(name?.[1]).toEqual("⚡")
+  expect(name?.[0..<2]).toEqual("é⚡")
+  expect(data?.[1]).toEqual(195)
+  expect(ids?.[3]).toEqual(5)
+  expect(entry?.[key][0].int()).toEqual(4)
+end
+
+test "a present receiver keeps the original index and key errors" do
+  const rows: int[]? = []
+  const tags: int[by text]? = []
+
+  let errors: text[] = []
+
+  try
+    const first = rows?.[0]
+  catch error
+    mut errors.push(error.code)
+  end
+
+  try
+    const tag = tags?.["none"]
+  catch error
+    mut errors.push(error.code)
+  end
+
+  expect(errors).toEqual(["BLAST_INDEX", "BLAST_KEY"])
+  expect(rows?.get(0)).toEqual(nil)
+  expect(tags?.get("none")).toEqual(nil)
+end
+
+func lookup(offset: int): ((int) => text[])?
+  const names = ["red", "blue"]
+
+  return { |i| [names[i + offset]] }
+end
+
+func colors(i: int): text
+  try
+    return lookup(1)?.(i)[0].upperASCII() ?? "absent"
+  catch error
+    return error.code
+  end
+end
+
+test "optional calls flatten missing results and release temporary captures" do
+  const absent: ((int) => int)? = nil
+  const pick: ((int) => int?)? = { |i| [0].get(i) }
+  const empty: (() => text)? = { "" }
+
+  expect(absent?.(invalid())).toEqual(nil)
+  expect(pick?.(0) ?? 9).toEqual(0)
+  expect(pick?.(1)).toEqual(nil)
+  expect(empty?.() ?? "missing").toEqual("")
+
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  48.times do
+    expect(colors(-1)).toEqual("RED")
+    expect(colors(0)).toEqual("BLUE")
+    expect(colors(1)).toEqual("BLAST_INDEX")
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func signal(device: Device?, method: bool, early: bool): text
+  try
+    if method
+      device?.alarm.signal(early ? invalid() : 1)
+    else
+      device?.report?.(early ? invalid() : 2)
+    end
+
+    return "quiet"
+  catch error
+    return error.message
+  end
+end
+
+test "void calls skip the entire action when the receiver or callback is missing" do
+  const alarm = Alarm(label: "bell")
+  const muted = Device(alarm: alarm)
+  const ready = Device(alarm, report: { |code| alarm.signal(code) })
+
+  expect(signal(nil, true, true)).toEqual("quiet")
+  expect(signal(nil, false, true)).toEqual("quiet")
+  expect(signal(muted, false, true)).toEqual("quiet")
+  expect(signal(ready, true, false)).toEqual("bell 1")
+  expect(signal(ready, false, false)).toEqual("bell 2")
+  expect(signal(ready, false, true)).toEqual("evaluated the argument")
 end

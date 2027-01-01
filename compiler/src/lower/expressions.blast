@@ -5712,8 +5712,18 @@ end
 func safeMember(mut s: State, hint: text)
   const t = token(s.src.cursor)
   const base = s.result
+  const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
 
   if !optional(base.kind)
+    if next === "[" || next === "("
+      const operation = next === "(" ? "calling" : "indexing"
+
+      complain(
+        t,
+        "BLAST_OPTIONAL Remove ?. before " + operation + " a value that is always present."
+      )
+    end
+
     complain(t, "BLAST_OPTIONAL Use . on a value that is always present.")
   end
 
@@ -5734,27 +5744,54 @@ func safeMember(mut s: State, hint: text)
     end
   end
 
-  member(mut s, hint, true)
+  // Leave the opening delimiter for the ordinary index or call checker.
+  if next === "(" || next === "["
+    advance(mut s.src.cursor)
+  end
 
-  if token(s.src.cursor).offset === t.offset || s.result.kind === "void"
-    complain(t, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
+  if next === "("
+    if !callable(s.result.kind)
+      complain(
+        t,
+        "BLAST_CALL Expected a function before ?.(). Got " + typeName(s.result.kind) + "."
+      )
+    end
+
+    const callee = s.src.cursor.tokens[s.src.cursor.pos - 2]
+
+    indirect(mut s, callee.kind === "name" ? callee : t.with(raw: "callback"))
+  else
+    member(mut s, hint, true)
+  end
+
+  if token(s.src.cursor).offset === t.offset
+    complain(t, "BLAST_OPTIONAL Select a field, index or call after ?.")
   end
 
   // Required fields, indexes and calls share the receiver's presence
   // check. Keep their inputs on the present path as well.
-  postfix(mut s, hint, chained: true)
+  if s.result.kind !== "void"
+    postfix(mut s, hint, chained: true)
+  end
 
   const origin = s.result.origin
 
-  present(mut s, s.result)
+  if s.result.kind !== "void"
+    present(mut s, s.result)
+    keep(mut s, s.result)
+    store(mut s, result, s.result.code)
+  end
 
   const kind = s.result.kind
 
-  keep(mut s, s.result)
-  store(mut s, result, s.result.code)
   jump(mut s, "accessed" + tag)
   mark(mut s, "accessed" + tag)
   drop(mut s, base)
+
+  if kind === "void"
+    return
+  end
+
   instruction(mut s, "load", [result])
   take(mut s, kind, s.reg)
 
@@ -5848,7 +5885,14 @@ func postfix(mut s: State, hint: text, chained: bool = false)
       if op.raw === "(" || trailingBlock(s, start)
         complain(
           op,
-          "BLAST_OPTIONAL Check for nil or supply a fallback with ?? before calling this function."
+          "BLAST_OPTIONAL Use ?.() to call an optional function or ?? to supply a fallback."
+        )
+      end
+
+      if op.raw === "["
+        complain(
+          op,
+          "BLAST_OPTIONAL Use ?.[] to index an optional value or ?? to supply a fallback."
         )
       end
 
@@ -5867,7 +5911,7 @@ func postfix(mut s: State, hint: text, chained: bool = false)
     end
 
     if chained && s.result.kind === "void"
-      complain(op, "BLAST_OPTIONAL Select a field or a value-returning method after ?.")
+      return
     end
   end
 end
