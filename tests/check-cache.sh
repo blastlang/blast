@@ -115,6 +115,26 @@ repeat matched
 set -- "$BLAST_RUN_CACHE"/*.meta
 test "$#" = 1
 read -r key digest stamp < "$1"
+
+# macOS can inspect an executable while another process replaces its
+# cache slot. Neither direction may give it a second name for that image.
+case "$os" in
+  darwin*) (
+    . ./bootstrap/cache.sh
+    slot=${1%.meta}
+    dir="$work/images"
+    mkdir "$dir"
+    runtime="$dir/core"
+    printf '%s\n' "$stamp" > "$runtime.runtime"
+    snapshot_program
+    test ! "$dir/snapshot" -ef "$slot.app"
+    mv "$dir/snapshot" "$dir/program"
+    save_program
+    test ! "$dir/program" -ef "$slot.app"
+    cmp "$dir/program" "$slot.app"
+  ) ;;
+esac
+
 printf '%s %s\n' "$key" "$digest" > "$1"
 repeat compiled
 printf '%s %s %s\n' "$key" "$digest" invalid > "$1"
@@ -140,7 +160,9 @@ for i in 1 2 3 4 5 6 7 8; do
   "$root/blast" run "$work/repeat.blast" > "$work/repeat-$i" &
   pids="$pids $!"
 done
-for child in $pids; do wait "$child"; done
+failed=0
+for child in $pids; do wait "$child" || failed=1; done
+test "$failed" = 0
 for i in 1 3 5 7; do cmp "$work/plain" "$work/repeat-$i"; done
 for i in 2 4 6 8; do cmp "$work/expected" "$work/repeat-$i"; done
 

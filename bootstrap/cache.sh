@@ -31,13 +31,22 @@ prepare_cache() {
   key=$(blast_digest < "$dir/link") || return 1
 }
 
+# A cache slot can be replaced during the OS execution check. On macOS
+# keep the running image on its own inode, including on a cache miss.
+cache_copy() {
+  case "$os" in
+    darwin*) cp -cP "$1" "$2" ;;
+    *) ln "$1" "$2" ;;
+  esac
+}
+
 snapshot_program() {
   [ -f "$slot.meta" ] && [ -x "$slot.app" ] || return 1
   read -r compiled expected signature < "$slot.meta" || return 1
   [ "$compiled" = "$key" ] || return 1
   case "$signature" in *[!0-9a-f]*) return 1 ;; esac
   [ "${#signature}" = 64 ] || return 1
-  ln "$slot.app" "$dir/snapshot" 2>/dev/null || return 1
+  cache_copy "$slot.app" "$dir/snapshot" 2>/dev/null || return 1
   [ -f "$dir/snapshot" ] && [ ! -L "$dir/snapshot" ] || return 1
   actual=$(blast_digest < "$dir/snapshot") || return 1
   [ "$actual" = "$expected" ] || return 1
@@ -48,7 +57,7 @@ save_program() {
   stamp=$(cat "$runtime.runtime") || return 1
   binary=$(blast_digest < "$dir/program") || return 1
   printf '%s %s %s\n' "$key" "$binary" "$stamp" > "$dir/manifest" || return 1
-  ln "$dir/program" "$dir/copy" 2>/dev/null || return 1
+  cache_copy "$dir/program" "$dir/copy" 2>/dev/null || return 1
   mv -f "$dir/copy" "$slot.app" && mv -f "$dir/manifest" "$slot.meta"
 }
 
