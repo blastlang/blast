@@ -137,6 +137,31 @@ func removeSample(mut series: Series, source: int[by int], keys: int[])
   end
 end
 
+func readSample<K: Key>(mut series: Series, rows: int[by K], hits: K[], misses: K[])
+  let total = 0
+
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const start = monotonicNanos()
+
+  for i in hits
+    total += rows.getOr(hits[i], -1)
+    total += rows.getOr(misses[i], -1)
+  end
+
+  const sum = blackBox(total)
+  const elapsed = monotonicNanos() - start
+
+  record(mut series, elapsed, before, copies, bytes)
+
+  const expected = hits.length * (hits.length - 3)
+
+  if sum * 2 !== expected
+    fail("A lookup lost a row or accepted a missing key.")
+  end
+end
+
 func run(count: int): Series[]
   // Each odd stride visits every residue before repeating. Reducing
   // modulo 8192 makes the first quarter the exact expected result.
@@ -146,6 +171,10 @@ func run(count: int): Series[]
   const registers = (100..999).map { |i| "r" + text(i) }
   const doubled = registers.map { |key| key + key }
   const source = index(keys)
+  const missing = keys.map { |key| key + count }
+  const textRows = index(names)
+  const same = keys.map { |key| "asset/" + text(key) }
+  const absent = missing.map { |key| "asset/" + text(key) }
 
   let numbers = Series(name: "insertInt")
   let labels = Series(name: "insertText")
@@ -155,6 +184,8 @@ func run(count: int): Series[]
   let removed = Series(name: "removeTail")
   let short = Series(name: "insertRegisters")
   let pairs = Series(name: "insertDoubled")
+  let byNumber = Series(name: "lookupInt")
+  let byName = Series(name: "lookupText")
 
   55.times do
     insertSample(mut numbers, keys)
@@ -165,9 +196,11 @@ func run(count: int): Series[]
     removeSample(mut removed, source, keys)
     insertSample(mut short, registers)
     insertSample(mut pairs, doubled)
+    readSample(mut byNumber, source, keys, missing)
+    readSample(mut byName, textRows, same, absent)
   end
 
-  return [numbers, labels, integers, strings, projected, removed, short, pairs]
+  return [numbers, labels, integers, strings, projected, removed, short, pairs, byNumber, byName]
 end
 
 if args.length !== 3

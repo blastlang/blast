@@ -437,6 +437,44 @@ For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
 
+### Compact table indexes
+
+The [table index](../library/tables.blast) uses four bytes per bucket through 2,147,483,648 rows. A full table of 32,768 integers retained 786,588 managed bytes, down from 1,048,732. A table of 1,048,576 integer keys and values retained 25,165,980 bytes, down from 33,554,588. Each key was `131071 * i - 43` and each value was `2 * i`. We checked every lookup. These totals cover the table and its buffers. They exclude the input keys and any short-lived storage.
+
+The [table benchmark](../bench/tables.blast) also checks 32,768 hits interleaved with 32,768 misses. It looks up text keys built separately from the stored keys. Both lookup workloads had zero managed allocations and copies. Inserting 32,768 keys used 45 managed allocations and zero buffer copies per table on both builds.
+
+We used an Apple M4 Max running macOS 27.2.1 Arm64, Blast native objects, the system linker, managed accounting and a monotonic clock with 42 ns resolution. A is the previous index. B is the compact version. Each process discarded four warmups and kept 51 samples per workload. We ran B A A B A B B A three times, then A B B A B A A B four times. Each cell gives mean / median / slowest time in microseconds over the indicated samples per build. Other builds and tests were active.
+
+| Operation | A, 612 | B, 612 | A, 816 | B, 816 |
+|---|---:|---:|---:|---:|
+| Insert integers | 923.54 / 913.65 / 1136.13 | 715.64 / 710.52 / 886.79 | 987.46 / 959.25 / 2965.83 | 787.40 / 738.69 / 9302.00 |
+| Insert names | 1337.62 / 1329.44 / 1632.17 | 1112.99 / 1099.38 / 1934.79 | 1457.70 / 1395.48 / 7974.88 | 1216.38 / 1152.10 / 14661.71 |
+| Distinct integers | 747.15 / 737.94 / 1015.42 | 659.11 / 652.44 / 1306.92 | 808.94 / 778.69 / 6710.33 | 712.87 / 681.60 / 5117.75 |
+| Distinct text | 703.85 / 696.77 / 1049.33 | 689.75 / 683.75 / 908.29 | 757.50 / 734.17 / 3908.46 | 745.24 / 714.58 / 6618.17 |
+| Distinct by remainder | 427.61 / 421.48 / 765.21 | 404.77 / 399.27 / 720.92 | 462.52 / 440.25 / 8353.75 | 446.33 / 416.85 / 3754.71 |
+| Remove last 16 | 19.68 / 19.33 / 51.54 | 53.28 / 15.21 / 23046.21 | 21.53 / 19.60 / 549.29 | 16.45 / 15.17 / 158.83 |
+| Insert registers | 35.26 / 34.23 / 47.67 | 28.78 / 28.04 / 38.83 | 37.65 / 35.58 / 952.25 | 30.90 / 28.96 / 682.04 |
+| Insert doubled names | 31.14 / 30.38 / 44.58 | 25.46 / 24.79 / 36.79 | 32.90 / 32.17 / 128.21 | 27.28 / 26.21 / 284.42 |
+| Lookup integers | 953.78 / 942.85 / 1726.50 | 958.25 / 954.60 / 1340.88 | 1063.35 / 996.23 / 18184.00 | 1038.40 / 996.44 / 5311.63 |
+| Lookup text | 1912.95 / 1905.29 / 3195.00 | 1892.46 / 1848.23 / 19372.25 | 2081.81 / 1950.44 / 10675.08 | 1989.48 / 1894.90 / 7794.71 |
+
+Average insertion time fell in both runs. Integer lookup changed little. The slowest tail removal in the first run was 23.05 ms, enough to raise the mean above the earlier version despite a lower median. The repeat had a lower mean. Several other maxima increased as well.
+
+We kept the three pilots below. The first used helpers to access each bucket. The second moved the width choice into the rebuild loop. The third also skipped reservation for privately owned columns with spare capacity, as in the two longer runs. Each pilot used A B B A B A A B with four processes per build. Each cell gives mean / slowest time in microseconds over 204 samples.
+
+| Operation | A1 | B1 | A2 | B2 | A3 | B3 |
+|---|---:|---:|---:|---:|---:|---:|
+| Insert integers | 902.11 / 2442.17 | 981.87 / 2590.92 | 868.29 / 956.67 | 865.21 / 994.42 | 944.64 / 3864.00 | 733.98 / 3059.21 |
+| Insert names | 1288.02 / 2802.71 | 1374.21 / 3171.00 | 1259.82 / 1341.00 | 1268.60 / 1393.13 | 1346.65 / 3032.21 | 1542.55 / 35689.08 |
+| Distinct integers | 729.35 / 1678.71 | 795.68 / 1659.42 | 701.61 / 762.46 | 719.71 / 827.75 | 769.25 / 5789.75 | 755.20 / 14113.96 |
+| Distinct text | 689.39 / 1474.96 | 723.18 / 2909.83 | 659.55 / 709.50 | 676.96 / 1638.92 | 705.79 / 2117.38 | 784.89 / 12838.96 |
+| Distinct by remainder | 421.67 / 932.88 | 440.84 / 956.83 | 397.52 / 462.17 | 408.03 / 459.92 | 426.11 / 1231.67 | 434.69 / 4188.33 |
+| Remove last 16 | 18.99 / 47.13 | 14.47 / 42.63 | 17.59 / 49.50 | 13.50 / 59.83 | 20.71 / 109.58 | 16.44 / 99.08 |
+| Insert registers | 33.52 / 93.21 | 34.58 / 83.83 | 32.27 / 51.42 | 32.00 / 39.96 | 34.80 / 72.92 | 30.22 / 288.17 |
+| Insert doubled names | 29.98 / 66.33 | 32.06 / 78.29 | 28.90 / 34.54 | 29.65 / 40.88 | 31.18 / 68.17 | 26.92 / 210.92 |
+| Lookup integers | 932.50 / 1846.42 | 986.27 / 10684.67 | 893.63 / 987.71 | 898.05 / 958.46 | 952.05 / 1582.38 | 1067.84 / 10965.96 |
+| Lookup text | 1858.86 / 4836.58 | 1867.57 / 4369.88 | 1766.65 / 2091.00 | 1724.62 / 2471.46 | 2029.94 / 11737.71 | 2193.57 / 17032.33 |
+
 ### Rebuilding a table
 
 Growth, shrinking and partial slices rebuild the lookup index. The keys are already distinct. The [runtime](../library/tables.blast) now skips occupied buckets without comparing their keys. A new insertion still checks for an existing key before adding a row.
@@ -460,7 +498,7 @@ Both insertion workloads improved on average in both runs. Several maxima rose. 
 
 The compiler creates names such as `r100`. The [table index](../library/tables.blast) reads the first and last four bytes of a short text key. For a four-byte key the two reads are identical. Combining the upper and lower halves at bit 32 cancelled the varying low bits. With 2,048 slots all 900 names from `r100` through `r999` started at the same slot. Folding at bit 29 spreads these names over the table. The lookup still compares complete keys and preserves insertion order.
 
-The last two workloads of `./blast bench tables` insert those 900 names and 900 doubled names such as `r100r100`. Each builds a fresh table. After timing, the benchmark checks every key, value and position. To compare older releases, build the same benchmark source with both runtime versions.
+Two workloads of `./blast bench tables` insert those 900 names and 900 doubled names such as `r100r100`. Each builds a fresh table. After timing, the benchmark checks every key, value and position. To compare older releases, build the same benchmark source with both runtime versions.
 
 We ran four processes per build on an Apple M4 Max running macOS 27.2.1 Arm64 with Blast native objects, the system linker, managed accounting on and a 42 ns monotonic clock. The order was A B B A B A A B. Each process discarded four warmups and kept 51 observations per workload. Each cell below gives mean / slowest time in microseconds over all 204 observations. The short tables each took 30 managed allocations and zero buffer copies on both builds.
 

@@ -135,14 +135,30 @@ test "a private index can remove rows without allocation while its capacity stay
   expect(detached).toEqual(0)
 end
 
-test "full tables keep one key, one value and two buckets per row" do
+test "full tables keep one key, one value and two four-byte buckets per row" do
   for size of [8, 16, 32, 64, 128, 1024, 2048, 4096]
     const keys = (0..<size).map { |i| i * 17 }
     const before = managedBytes()
     const rows = index(keys)
     const retained = managedBytes() - before
 
-    expect(retained).toEqual(156 + 32 * size)
+    expect(retained).toEqual(156 + 24 * size)
+    expect(matches?(rows, keys, size)).toEqual(true)
+  end
+end
+
+test "index growth preserves adjacent buckets and uses half as many words as buckets" do
+  const sizes = [0, 1, 2, 3, 4, 5, 9, 17, 257, 32_769, 65_537]
+  const buckets = [2, 2, 4, 8, 8, 16, 32, 64, 1024, 131_072, 262_144]
+  const columns = [0, 8, 8, 8, 8, 8, 16, 32, 512, 65_536, 131_072]
+
+  for size, i of sizes
+    const keys = (0..<size).map { |j| j * 131_071 - 43 }
+    const before = managedBytes()
+    const rows = index(keys)
+    const held = managedBytes() - before
+
+    expect(held).toEqual(156 + 16 * columns[i] + 4 * buckets[i])
     expect(matches?(rows, keys, size)).toEqual(true)
   end
 end
