@@ -1721,7 +1721,9 @@ printJSON(settings)
 
 This prints `{"retries":0,"label":"Local"}`. You can fill a local, field or existing collection entry. Blast evaluates each index once. A missing key or invalid position fails before the fallback runs. A present value skips the write and leaves shared storage alone. The right side can itself be optional, so a missing fallback can leave the destination `nil`. See the [assignment tests](../tests/compiler/fill.blast).
 
-Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. Check a local once. When a missing value returns early, the rest of the function sees the payload until something can replace it.
+Use `.nil?` and `.present?` on an optional to ask whether it is missing or holds a value. They mean `=== nil` and `!== nil`. The values `false`, `0`, `""` and `" "` are all present. Use `blank?` on text to check for an empty string or whitespace, or [parse a date](CALENDAR.md#work-with-dates) before storing it in a `Date?` field.
+
+Check a local once. When a missing value returns early, the rest of the function sees the payload until something can replace it.
 
 You can also compare an optional directly with a value of its underlying type. A missing value is unequal to every present value, including zero, `false` and empty text.
 

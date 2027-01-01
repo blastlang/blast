@@ -532,6 +532,14 @@ done
 ./blast examples/invoices.blast > "$work/actual"
 printf '%s\n' '{"Oak":19.95,"Elm":0}' > "$work/expected"
 cmp "$work/expected" "$work/actual"
+
+cp examples/invoices.blast "$work/unparsed.blast"
+printf '\n%s\n' 'const bad = Invoice(customer: "A", amount: 1.00, paidOn: "")' >> "$work/unparsed.blast"
+result=0
+./blast check "$work/unparsed.blast" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+grep -Fq 'BLAST_TYPE · Expected Date?. Got text.' "$work/error"
+
 ./blast test --mutate --json examples/history.blast > "$work/report"
 for name in History.undo History.redo restore; do
   for value in true false; do

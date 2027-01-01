@@ -12,10 +12,12 @@ Run [invoices.blast](../examples/invoices.blast) from the repository root.
 ```
 
 ```blast
+import "std:calendar" { Date, parseDate }
+
 type Invoice
   customer: text
   amount: decimal
-  paidOn: text?
+  paidOn: Date?
 
   func paid?
     return this.paidOn.present?
@@ -30,10 +32,10 @@ func paidTotals(invoices: Invoice[]): decimal[by text]
 end
 
 const invoices: Invoice[] = [
-  {customer: "Oak", amount: 12.50, paidOn: "2026-05-01"},
+  {customer: "Oak", amount: 12.50, paidOn: parseDate("2026-05-01")},
   {customer: "Pine", amount: 9.00},
-  {customer: "Elm", amount: 0.00, paidOn: "2026-05-02"},
-  {customer: "Oak", amount: 7.45, paidOn: "2026-05-03"}
+  {customer: "Elm", amount: 0.00, paidOn: parseDate("2026-05-02")},
+  {customer: "Oak", amount: 7.45, paidOn: parseDate("2026-05-03")}
 ]
 
 printJSON(paidTotals(invoices))
@@ -41,7 +43,9 @@ printJSON(paidTotals(invoices))
 
 The result is `{"Oak":19.95,"Elm":0}`. Oak paid twice. Pine has no payment date, so it has no entry. Elm paid an invoice for zero.
 
-Read `{ |invoice| invoice.paid? }` as “for each invoice, ask whether it was paid.” The name between the bars belongs to this block. The compiler knows its type from `invoices`. The question mark in `paid?` is part of a method name. The one in `text?` makes a value optional. An omitted optional field starts as `nil`.
+Read `{ |invoice| invoice.paid? }` as “for each invoice, ask whether it was paid.” The name between the bars belongs to this block. The compiler knows its type from `invoices`. The question mark in `paid?` is part of a method name. The one in `Date?` makes the date optional. An omitted optional field starts as `nil`.
+
+Check dates as they come in. [The calendar parser](CALENDAR.md#work-with-dates) accepts `2024-02-29` and rejects `2026-02-29`, `""` and whitespace. A bare string in `paidOn` is a type error. The rule `paid?` only has to ask whether a payment date exists.
 
 The leading dots continue the expression across lines. `groupBy` creates a list for each customer. `mapValues` keeps each customer name and replaces the list with its total. The result type `decimal[by text]` reads as “decimal by text key.” `decimal` keeps these amounts exact. Change the last payment to `7.46` and Oak's total becomes `19.96`.
 
