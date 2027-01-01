@@ -52,4 +52,119 @@ test -L "$1"
 printf 'print("stdin");\n' | ./blast - > "$work/output"
 test "$(cat "$work/output")" = stdin
 test "$(wc -l < "$BLAST_LINK_COUNT" | tr -d ' ')" = 6
+
+# Change the launcher copy without touching the user's compiler or library.
+# Count actual runtime objects separately from link invocations. A hit must
+# still compile the application and resolve its runtime input files.
+. ./bootstrap/platform.sh
+BLAST_REAL_COMPILER=$(blast_require_compiler "$PWD")
+export BLAST_REAL_COMPILER
+export BLASTC="$work/observer"
+export BLAST_RUNTIME_LOG="$work/runtimes"
+export BLAST_RUN_CACHE="$work/isolated-cache"
+cat > "$BLASTC" <<'SH'
+#!/bin/sh
+set -eu
+"$BLAST_REAL_COMPILER" "$@"
+if [ "$1" = --core ]; then
+  if [ -s "$3.o" ]; then
+    printf '%s\n' compiled >> "$BLAST_RUNTIME_LOG"
+  else
+    test -s "$3.runtime"
+    printf '%s\n' matched >> "$BLAST_RUNTIME_LOG"
+  fi
+fi
+SH
+chmod 700 "$BLASTC"
+copy="$work/installation"
+mkdir -p "$copy/bootstrap"
+cp blast "$copy/"
+cp bootstrap/*.sh "$copy/bootstrap/"
+cp -R library "$copy/"
+printf '%s\n' 'print("cached")' > "$work/repeat.blast"
+repeat() {
+  "$copy/blast" run "$work/repeat.blast" > "$work/actual"
+  cmp "$work/expected" "$work/actual"
+  test "$(tail -1 "$BLAST_RUNTIME_LOG")" = "$1"
+}
+printf '%s\n' cached > "$work/expected"
+repeat compiled
+repeat matched
+printf '%s\n' '# New compiler build' >> "$BLASTC"
+repeat compiled
+repeat matched
+
+output="$copy/library/output.blast"
+sed 's/bl_output(1, input, 1)/bl_output(1, input, 0)/' library/output.blast > "$output"
+printf '%s' cached > "$work/expected"
+repeat compiled
+repeat matched
+
+sed 's/bl_output(1, input, 1)/bl_output(1, input, false)/' library/output.blast > "$output"
+result=0
+"$copy/blast" run "$work/repeat.blast" > "$work/actual" 2> "$work/rejected" || result=$?
+test "$result" = 1 && test ! -s "$work/actual" && grep -qF BLAST_TYPE "$work/rejected" || exit 1
+
+cp library/output.blast "$output"
+printf '%s\n' cached > "$work/expected"
+repeat compiled
+repeat matched
+
+# Reject obsolete records, malformed stamps and valid-looking stamps
+# that describe a different runtime.
+set -- "$BLAST_RUN_CACHE"/*.meta
+test "$#" = 1
+read -r key digest stamp < "$1"
+printf '%s %s\n' "$key" "$digest" > "$1"
+repeat compiled
+printf '%s %s %s\n' "$key" "$digest" invalid > "$1"
+repeat compiled
+read -r key digest stamp < "$1"
+printf '%s %s %s\n' "$key" "$digest" "$key" > "$1"
+repeat compiled
+repeat matched
+
+# Race two installations against the same slot. The application object
+# is identical, but exactly one runtime prints the trailing newline.
+test "$(grep -c '^matched$' "$BLAST_RUNTIME_LOG")" = 5
+other="$work/second"
+cp -R "$copy" "$other"
+sed 's/bl_output(1, input, 1)/bl_output(1, input, 0)/' library/output.blast > "$other/library/output.blast"
+printf '%s' cached > "$work/plain"
+pids=
+for i in 1 2 3 4 5 6 7 8; do
+  case "$i" in
+    1|3|5|7) root=$other ;;
+    *) root=$copy ;;
+  esac
+  "$root/blast" run "$work/repeat.blast" > "$work/repeat-$i" &
+  pids="$pids $!"
+done
+for child in $pids; do wait "$child"; done
+for i in 1 3 5 7; do cmp "$work/plain" "$work/repeat-$i"; done
+for i in 2 4 6 8; do cmp "$work/expected" "$work/repeat-$i"; done
+
+# The same runtime tree can be compiled for different sets of entry points
+# or with a different provider. Only an exact request may skip emission.
+printf '%s\n' bl_print > "$work/references"
+runtime() {
+  name=$1
+  shift
+  "$BLAST_REAL_COMPILER" --core library/core.blast "$work/$name" obj "$blast_host" \
+    "--needs=$work/references" "$@"
+}
+runtime initial --record
+stamp=$(cat "$work/initial.runtime")
+test -s "$work/initial.o"
+runtime identical "--reuse=$stamp"
+cmp "$work/initial.runtime" "$work/identical.runtime"
+test ! -e "$work/identical.o"
+runtime with-process --process "--reuse=$stamp"
+test -s "$work/with-process.o"
+test "$stamp" != "$(cat "$work/with-process.runtime")"
+printf '%s\n' bl_print_int >> "$work/references"
+runtime extra "--reuse=$stamp"
+test -s "$work/extra.o"
+test "$stamp" != "$(cat "$work/extra.runtime")"
+
 printf '%s\n' 'Native cache contracts passed.'

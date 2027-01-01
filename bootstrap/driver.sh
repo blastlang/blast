@@ -246,8 +246,23 @@ module() {
     runtime="$runtime-crypto"
     set -- "$@" --crypto
   fi
+  saving=no
+  match=
+  if [ "$action" = run ] && prepare_cache; then
+    saving=yes
+    if snapshot_program; then
+      match=$signature
+      set -- "$@" "--reuse=$match"
+    else
+      set -- "$@" --record
+    fi
+  fi
   if [ ! -f "$runtime.$core_format" ]; then
     (cd "$base"; "$compiler" --core "library/$library.blast" "$runtime" "$core_format" "$machine" "$@") > "$runtime.$core_format"
+  fi
+  if [ -n "$match" ] && [ -f "$runtime.runtime" ] && [ "$(cat "$runtime.runtime")" = "$match" ]; then
+    mv "$dir/snapshot" "$dir/program"
+    return
   fi
   case "$format" in
     obj|debug)
@@ -304,6 +319,7 @@ if [ "$profile" = bounded ]; then
   build_bounded
   exit 0
 fi
+if [ "$action" = run ]; then . "$base/bootstrap/cache.sh"; fi
 module "$action" "$dir/input"
 case "$action" in
   emit) cat "$dir/body"; exit 0 ;;
@@ -329,7 +345,6 @@ case "$action" in
     fi
     blast_publish "$dir/product" "$destination" "$permission" ;;
   run)
-    . "$base/bootstrap/cache.sh"
     build_for_run
     "$dir/program" "$@"
     exit 0 ;;

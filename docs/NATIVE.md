@@ -27,6 +27,12 @@ The first run builds and checks the compiler for this host and seed. Later comma
 
 The sweep measures 1,048,576 individual sensor classifications across eight seeds. It keeps every reading and exits with a failure if any call exceeds the selected limit. Each observation includes clock overhead and any interruptions. Read `summary.json` in the new directory, then use `./blast bench telemetry --seed N --row R` to replay a slow input.
 
+## Repeated runs
+
+`./blast run` checks the application and emits its native object on every run. For an unchanged program, Blast can skip compiling the runtime and linking the executable again. It checks the compiler binary, application object, link settings, runtime sources, selected providers and required runtime functions before running a verified copy of the cached program. Program arguments can change between runs.
+
+The launcher uses up to 256 slots under `out/runs`. Set `BLAST_RUN_CACHE` to an absolute path on the same filesystem as the build's temporary directory to choose a different private cache. Keep the directory owned by your account with mode `0700`. Use `./blast run --no-cache examples/hello.blast` or set `BLAST_NO_CACHE=1` to bypass it. Standard input, TLS and programs that link a separate crypto provider bypass the cache automatically.
+
 ## Requirements
 
 Use a 64-bit macOS or Linux host with a POSIX shell, `cc` with the system assembler and linker, gzip and system utilities. The full test suite also compiles generated C11 for comparison and instrumentation. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.

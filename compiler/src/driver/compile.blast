@@ -2,7 +2,7 @@ import "std:bytes" { fromText }
 import "std:crypto" { sha256 }
 import "std:io" { writeText }
 import "std:json" { parseJSON }
-import "std:text" { byteLength, join }
+import "std:text" { byteLength, join, sliceBytes }
 
 import "../check/declarations" { collect }
 import "../check/instances" { validateDecls }
@@ -174,10 +174,33 @@ export func compile(
   json: bool,
   output: Emission,
   providers: text[] = [],
-  required: text[]? = nil
+  required: text[]? = nil,
+  candidate: text = ""
 )
   let config = options
   let files = sources(project, providers)
+
+  // The launcher has already checked the application object, compiler,
+  // link settings and executable. Resolve the runtime again before deciding
+  // whether that executable still represents these exact inputs.
+  if !candidate.empty? &&
+    config.core &&
+    output.format === "obj" &&
+    destination !== "" &&
+    required !== nil
+    const input = sha256(fromText(inputBytes(files)))
+
+    const signature = sha256(fromText(toJSON({
+      input, entry: project.entry, target: output.target, providers, required,
+      peers: config.peers, sessions: config.sessions
+    })))
+
+    writeText(destination + ".runtime", signature)
+
+    if candidate === signature
+      return
+    end
+  end
 
   const decls = declarations(mut files, mut config)
 
@@ -215,6 +238,13 @@ export func compile(
   if destination !== ""
     writeText(destination, config.source)
     writeText(destination + ".file", toJSON(files[files.length - 1].file))
+
+    if action === "run" && output.format === "obj"
+      // One of 256 slots chooses where to look. The slot never authorizes reuse.
+      const path = sha256(fromText(project.entry))
+
+      writeText(destination + ".slot", sliceBytes(path, 0, 2) + "\n")
+    end
 
     if result.crypto
       writeText(destination + ".crypto", "OpenSSL")
