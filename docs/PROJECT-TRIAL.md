@@ -54,9 +54,17 @@ This is a separate check for someone with a physical Arm64 or x86-64 Linux machi
 
 ```sh
 git rev-parse HEAD
-/bin/sh tests/check-bootstrap.sh --report
+/bin/sh tests/check-bootstrap.sh --report > ../host.json
 ```
 
 The command builds three compiler stages in a private temporary directory, compares native objects and the seed, then runs the native suite with the rebuilt compiler. A failed comparison or skipped live test prevents a passing report. The command prints a short JSON result on success. A revision of `unrecorded` means the source could not be tied to a clean commit.
 
-Return the JSON, the Linux distribution and a separate statement confirming whether the OS booted directly on the physical machine. The [report checker](../tests/oracles/host.blast) can verify compiler targets and digests. Its `hardware` field stays `unconfirmed` because a target name alone cannot establish how the OS was hosted.
+Keep the original JSON file outside the checkout, including its final newline. Include the Linux distribution and a separate statement confirming whether the OS booted directly on the physical machine.
+
+On a second machine, check out the same commit with no local changes. For an Arm64 Linux report, run
+
+```sh
+/bin/sh tests/check-bootstrap.sh --verify-report linux-aarch64 < ../host.json
+```
+
+Use `linux-x86_64` for an x86-64 Linux report. The command rebuilds the local compiler, emits the compiler object for the requested target and checks its digest against the report. The [report checker](../tests/oracles/host.blast) also checks the revision, recorded seed, stage count and native suite result. It rejects `unrecorded` revisions. A match establishes consistency with the checkout. It cannot prove who ran the suite or how the OS was hosted. The `hardware` field stays `unconfirmed`.

@@ -14,12 +14,23 @@ type Rebuild
   seedSha256: text
 end
 
-func digest?(value: text)
-  if value.length !== 64
+type Report
+  schema: int
+  revision: text
+  host: text
+  seed: text
+  object: text
+  stages: int
+  nativeSuite: text
+  hardware: text
+end
+
+func digest?(value: text, length: int = 64)
+  if value.length !== length
     return false
   end
 
-  for i of 0..<64
+  for i of 0..<length
     if !"0123456789abcdef".contains?(value[i])
       return false
     end
@@ -42,22 +53,46 @@ func matches?(build: Rebuild, host: text, seed: text)
     digest?(build.objectSha256)
 end
 
-const build = parseJSON<Rebuild>(readStdin())
-
-if !matches?(build, args[0], args[1])
-  throw "The rebuilt compiler did not match the host and recorded seed."
+func confirmed?(report: Report, host: text, seed: text, revision: text, object: text)
+  return report.schema === 1 && report.host === host &&
+    report.stages === 3 && report.nativeSuite === "passed" &&
+    report.hardware === "unconfirmed" &&
+    report.revision === revision && digest?(revision, 40) &&
+    report.seed === seed && digest?(seed) &&
+    report.object === object && digest?(object)
 end
 
-printJSON({
-  schema: 1,
-  revision: args[2],
-  host: build.target,
-  seed: build.seedSha256,
-  object: build.objectSha256,
-  stages: build.stages,
-  nativeSuite: "passed",
-  hardware: "unconfirmed"
-})
+if args.length === 4
+  const input = readStdin()
+  const report = parseJSON<Report>(input)
+
+  if !confirmed?(report, args[0], args[1], args[2], args[3])
+    throw "The report does not match the revision, target, seed, object or required checks."
+  end
+
+  if input !== toJSON(report) + "\n"
+    throw "Use the original report bytes, including the final newline."
+  end
+else if args.length === 3
+  const build = parseJSON<Rebuild>(readStdin())
+
+  if !matches?(build, args[0], args[1])
+    throw "The rebuilt compiler did not match the host and recorded seed."
+  end
+
+  printJSON({
+    schema: 1,
+    revision: args[2],
+    host: build.target,
+    seed: build.seedSha256,
+    object: build.objectSha256,
+    stages: build.stages,
+    nativeSuite: "passed",
+    hardware: "unconfirmed"
+  })
+else
+  throw "Supply a target, seed and revision, plus the object digest to verify a report."
+end
 
 test "changing the target or either seed invalidates the result" do
   const seed = "a".repeat(64)
@@ -81,4 +116,42 @@ test "changing the target or either seed invalidates the result" do
   expect(matches?(sample.with(seedSha256: "def"), "linux-aarch64", seed)).toEqual(false)
   expect(matches?(sample.with(generatedSha256: "def"), "linux-aarch64", seed)).toEqual(false)
   expect(matches?(sample.with(objectSha256: "z".repeat(64)), "linux-aarch64", seed)).toEqual(false)
+end
+
+test "a host report belongs to one revision and one independently emitted target object" do
+  const host = "linux-aarch64"
+  const revision = "0123456789abcdef0123456789abcdef01234567"
+  const seed = "a".repeat(64)
+  const object = "b".repeat(64)
+  const other = "c".repeat(64)
+
+  const report = Report(
+    schema: 1, revision, host, seed, object, stages: 3, nativeSuite: "passed", hardware: "unconfirmed"
+  )
+
+  expect(confirmed?(report, host, seed, revision, object)).toEqual(true)
+  expect(confirmed?(report, "linux-x86_64", seed, revision, object)).toEqual(false)
+  expect(confirmed?(report, host, other, revision, object)).toEqual(false)
+  expect(confirmed?(report, host, seed, "0".repeat(40), object)).toEqual(false)
+  expect(confirmed?(report, host, seed, revision, other)).toEqual(false)
+
+  for bad of [
+    report.with(schema: 2),
+    report.with(stages: 2),
+    report.with(nativeSuite: "skipped"),
+    report.with(hardware: "physical")
+  ]
+    expect(confirmed?(bad, host, seed, revision, object)).toEqual(false)
+  end
+
+  for unverified of ["unrecorded", "0".repeat(39), "0".repeat(41), "A".repeat(40)]
+    const bad = report.with(revision: unverified)
+
+    expect(confirmed?(bad, host, seed, unverified, object)).toEqual(false)
+  end
+
+  const invalid = "x".repeat(64)
+
+  expect(confirmed?(report.with(object: invalid), host, seed, revision, invalid)).toEqual(false)
+  expect(confirmed?(report.with(seed: invalid), host, invalid, revision, object)).toEqual(false)
 end

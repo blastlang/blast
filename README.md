@@ -96,7 +96,7 @@ Use `./blast --help` for commands, `./blast self-test` for the native test suite
 
 ## Project status
 
-This is an unversioned development build. The compiler has bootstrapped on macOS with Apple silicon and in [Linux guests](docs/NATIVE.md#requirements) for AArch64 and x86-64. The [cross-target checks](tests/check-cross.sh) inspect generated ELF objects for AArch64 and x86-64 without executing them on those targets.
+This is an unversioned development build. The compiler has bootstrapped on macOS with Apple silicon, on physical Arm64 Linux and in [Linux guests](docs/NATIVE.md#requirements) for AArch64 and x86-64. The [host check](docs/PROJECT-TRIAL.md#verify-a-linux-host) runs the native suite and produces a report you can verify on a second machine. The [cross-target checks](tests/check-cross.sh) inspect generated ELF objects for AArch64 and x86-64 without executing them on those targets.
 
 ## Working on Blast
 

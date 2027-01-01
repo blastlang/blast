@@ -37,11 +37,26 @@ for file in examples/*.blast; do
 done
 ./blast test tools/guides.blast
 ./blast test --mutate --json tests/oracles/host.blast > "$work/host-tests"
-for name in 'matches?' 'digest?'; do
+for name in 'matches?' 'confirmed?' 'digest?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/host-tests"
   done
 done
+# Pin the wire format independently of the report writer.
+seed=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+object=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+revision=0123456789abcdef0123456789abcdef01234567
+report='{"schema":1,"revision":"'"$revision"'","host":"linux-aarch64","seed":"'"$seed"'","object":"'"$object"'","stages":3,"nativeSuite":"passed","hardware":"unconfirmed"}'
+./blast build tests/oracles/host.blast -o "$work/check-host" >/dev/null
+check_report() {
+  "$work/check-host" linux-aarch64 "$seed" "$revision" "$object"
+}
+printf '%s\n' "$report" | check_report
+result=0
+printf '%s' "$report" | check_report > "$work/result" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq 'Use the original report bytes' "$work/error"
+
 ./blast build tools/guides.blast -o "$work/guides"
 mkdir "$work/snippets"
 "$work/guides" --examples "$work/snippets"
