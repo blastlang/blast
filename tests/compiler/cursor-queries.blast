@@ -94,6 +94,33 @@ test "cursor queries evaluate callbacks in order and return ordinary typed lists
   expect(items.remaining).toEqual(5)
 end
 
+test "indexing stops at the first duplicate even if the next read would throw" do
+  const input = Series(values: ["L", "R", "l", "late"], limit: 3)
+  const rows = data().indexBy { |row| row.id }
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<32
+    let code = ""
+
+    try
+      const bad = input.indexBy { |side| side.lowerASCII() }
+
+      code = toJSON(bad)
+    catch error
+      code = error.code
+    end
+
+    expect(code).toEqual("BLAST_DUPLICATE_KEY")
+  end
+
+  expect(rows.keys()).toEqual([4, 3, 2, 1, 0])
+  expect(rows[2].key).toEqual("g2")
+  expect(input.position).toEqual(0)
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(size)
+end
+
 test "matched records, grouped records and keys survive their source" do
   const chosen = data().find { |row| row.id === 3 }
   const groups = data().groupBy { |row| row.key }

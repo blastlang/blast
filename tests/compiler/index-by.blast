@@ -1,0 +1,95 @@
+import "std:perf" { liveObjects, managedBytes }
+
+func index<T, K: Key>(items: T[], key: (T) => K): T[by K]
+  return items.indexBy(key)
+end
+
+func normalize(value: text): text
+  return value.lowerASCII()
+end
+
+test "each input keeps its position under a distinct text or integer key" do
+  const empty: bool[] = []
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const ids = [0, high, low, 7, -1]
+  const words = ["", "🌍", "A", "A\u0000", "e\u0301", "é"]
+  const byId = index(ids, { |id| id })
+  const byName = index(words, normalize)
+  const present: int?[] = [nil, 0, 1]
+  const lookup = present.indexBy { |value, i| text(i) }
+
+  expect(byId.keys()).toEqual(ids)
+  expect(byId.values()).toEqual(ids)
+  expect(byId[low]).toEqual(low)
+  expect(byName.keys()).toEqual(["", "🌍", "a", "a\u0000", "e\u0301", "é"])
+  expect(byName["a"]).toEqual("A")
+  expect(lookup.keys()).toEqual(["0", "1", "2"])
+  expect(lookup.values()).toEqual(present)
+  expect(empty.indexBy { |ready, i| i }).toEqual([])
+  expect((high..low).indexBy { |id| id }).toEqual([])
+  expect((high - 1..high).indexBy { |id, i| i }.values()).toEqual([high - 1, high])
+end
+
+test "a table offers its original key and a lazy range offers its position" do
+  const totals = ["First": 5, "Last": 0]
+  const sales = totals.indexBy { |amount, key| key.lowerASCII() }
+  const labels = (7..10).lazy.indexBy { |id, i| "n" + text(i) }
+
+  expect(sales).toEqual(["first": 5, "last": 0])
+  expect(labels.keys()).toEqual(["n0", "n1", "n2", "n3"])
+  expect(labels["n3"]).toEqual(10)
+  expect(totals.keys()).toEqual(["First", "Last"])
+end
+
+test "a large index owns the original rows and independent copies can change" do
+  const rows = (0..<2049).map { |n| {id: n - 1024, tags: [text(n)]} }
+  const original = rows.indexBy { |row| row.id }
+
+  let edited = original
+
+  mut edited[0].tags.push("done")
+  mut edited.remove(-1024)
+
+  expect(edited[0].tags).toEqual(["1024", "done"])
+  expect(edited.length).toEqual(2048)
+  expect(original[-1024].tags).toEqual(["0"])
+  expect(original[0].tags).toEqual(["1024"])
+  expect(original.values()).toEqual(rows)
+  expect(rows[1024].tags).toEqual(["1024"])
+end
+
+func key(n: int, limit: int): text
+  if n === limit
+    throw "bad item"
+  end
+
+  return "id-" + text(n % 129)
+end
+
+test "a failed index never replaces a result or retains a key, value or partial table" do
+  let saved = ["kept": [1]]
+
+  const count = liveObjects()
+  const size = managedBytes()
+
+  for stop of [0, 1, 7, 8, 63, 64, 128, 129, 130, 255]
+    let result = ""
+
+    try
+      saved = (0..<256).map { |i| [i] }.indexBy { |row| key(row[0], stop) }
+    catch error
+      if error.code === "BLAST_DUPLICATE_KEY"
+        expect(error.hint.contains?("groupBy")).toEqual(true)
+      end
+
+      result = stop > 129 ? error.code : error.message
+    end
+
+    expect(result).toEqual(stop > 129 ? "BLAST_DUPLICATE_KEY" : "bad item")
+    expect(saved).toEqual(["kept": [1]])
+  end
+
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(size)
+end

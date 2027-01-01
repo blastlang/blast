@@ -25,6 +25,7 @@ done
 ./blast test tests/compiler/windows.blast
 ./blast test tests/compiler/unique.blast
 ./blast test tests/compiler/tally.blast
+./blast test tests/compiler/index-by.blast
 ./blast test --mutate --json tests/compiler/search.blast > "$work/search.json"
 for name in 'ready?' 'second?'; do
   for value in true false; do

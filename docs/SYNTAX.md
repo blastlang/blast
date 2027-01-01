@@ -150,7 +150,7 @@ For north with value 4 followed by west with value 7, the first result is the no
 - `find`, `findIndex`, `indexOf`, `contains?`, `any?`, `all?` and `none?` stop as soon as the answer is known. The optional position counts from the start of that query.
 - [`take(n)`](#taking-and-dropping-items) reads up to `n` items. `drop(n)` skips that many and collects the rest. Both return lists.
 - `count`, `sum`, `reduce`, `min`, `max`, `minBy` and `maxBy` scan to the end. A tie keeps the first item.
-- `select`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
+- `select`, `map`, `scan`, `flatMap`, `filterMap`, `groupBy`, `indexBy`, `unique`, `uniqueBy`, `tally` and `tallyBy` build a list or table. Each call finishes before the next one starts. For large outputs, [batch the input](#batches) and process one group at a time.
 
 An explicit method or field on the receiver takes precedence. See the [cursor query tests](../tests/compiler/cursor-queries.blast) for typed callbacks, ownership and empty inputs.
 
@@ -1652,6 +1652,22 @@ printJSON(totals.take(4))
 ```
 
 This prints `[1,3,6,10]` and reads four numbers. A lazy scan counts positions from zero. When you advance it with `mut totals.next()` on a `let` binding, a failed callback consumes its item and preserves the last successful value. The [scan tests](../tests/compiler/scans.blast) cover copied cursors, optional values and callbacks that throw.
+
+### Look up an item by its key
+
+Use `indexBy` when you expect one item per key. The result is a table, so you can build the index once and reuse it.
+
+```blast
+const orders = [{id: 42, item: "tea"}, {id: 77, item: "milk"}]
+const byId = orders.indexBy { |order| order.id }
+
+print(byId[77].item)
+print(byId.get(99)?.item ?? "missing")
+```
+
+This prints `milk` and `missing`. The block must return a `text` or `int` key. It can also take a second argument for the position, or the original key when indexing a table. The result keeps input order and holds the original values.
+
+The first repeated key raises `BLAST_DUPLICATE_KEY`. A [cursor stops there](../tests/compiler/cursor-queries.blast). Use `groupBy` to keep all matches or [`uniqueBy`](#keeping-distinct-items) to keep the first item for each key. See the [index tests](../tests/compiler/index-by.blast) for lazy inputs, generic keys and copies.
 
 ### Counting occurrences
 
