@@ -1,0 +1,178 @@
+import "std:text" { byteAt, findText, sliceBytes }
+
+export type Host
+  name: text
+  port: int
+  address: bool
+end
+
+func invalid(message: text): Error
+  return Error(message, code: "http.request")
+end
+
+func portNumber(digits: text): int
+  let n = 0
+
+  for c of digits.codePoints()
+    if c < 48 || c > 57
+      throw invalid("Expected an HTTP port from 1 to 65535.")
+    end
+
+    n = n * 10 + c - 48
+
+    if n > 65535
+      throw invalid("Expected an HTTP port from 1 to 65535.")
+    end
+  end
+
+  if n === 0
+    throw invalid("Expected an HTTP port from 1 to 65535.")
+  end
+
+  return n
+end
+
+func digit?(c: int)
+  return c >= 48 && c <= 57
+end
+
+func hex?(c: int)
+  return digit?(c) || (c >= 97 && c <= 102)
+end
+
+func decimalAddress?(name: text)
+  const parts = name.split(".")
+
+  if parts.length !== 4
+    return false
+  end
+
+  for part of parts
+    if part.empty? || part.byteLength > 3 || (part.byteLength > 1 && part.startsWith?("0"))
+      return false
+    end
+
+    let n = 0
+
+    for c of part.codePoints()
+      if !digit?(c)
+        return false
+      end
+
+      n = n * 10 + c - 48
+    end
+
+    if n > 255
+      return false
+    end
+  end
+
+  return true
+end
+
+func ipv6?(name: text)
+  const halves = name.split("::")
+
+  if halves.length > 2 || name.empty?
+    return false
+  end
+
+  let groups = 0
+
+  for half, side of halves
+    if half.empty?
+      continue
+    end
+
+    const parts = half.split(":")
+
+    for part, i of parts
+      if part.empty?
+        return false
+      end
+
+      if part.contains?(".")
+        if side + 1 !== halves.length || i + 1 !== parts.length || !decimalAddress?(part)
+          return false
+        end
+
+        groups += 2
+      else
+        if part.byteLength > 4 || !part.codePoints().all? { |c| hex?(c) }
+          return false
+        end
+
+        groups += 1
+      end
+    end
+  end
+
+  return halves.length === 2 ? groups < 8 : groups === 8
+end
+
+func dnsName?(name: text)
+  if name.byteLength > 253
+    return false
+  end
+
+  const parts = name.split(".")
+
+  for label of parts
+    if label.empty? || label.byteLength > 63 || label.startsWith?("-") || label.endsWith?("-")
+      return false
+    end
+
+    for c of label.codePoints()
+      if !digit?(c) && c !== 45 && (c < 97 || c > 122)
+        return false
+      end
+    end
+  end
+
+  // Reject numeric shorthand that a resolver could treat as an
+  // address while the certificate check expected a DNS name.
+  const last = parts[parts.length - 1]
+
+  if last.startsWith?("0x") && last.codePoints().drop(2).all? { |c| hex?(c) }
+    return false
+  end
+
+  return !last.codePoints().all? { |c| digit?(c) }
+end
+
+export func parseHost(host: text, secure: bool): Host
+  const bracket = host.startsWith?("[")
+  const endName = bracket ? findText(host, "]", 1) : findText(host, ":", 0)
+
+  if bracket && (!secure || endName < 0)
+    throw invalid("Expected a bracketed IPv6 address for HTTPS.")
+  end
+
+  const stop = endName < 0 ? host.byteLength : endName
+  const name = sliceBytes(host, bracket ? 1 : 0, stop).lowerASCII()
+  const colon = bracket ? stop + 1 : stop
+
+  if colon < host.byteLength && byteAt(host, colon) !== 58
+    throw invalid("Expected a colon before the port.")
+  end
+
+  if !secure && name !== "127.0.0.1"
+    throw invalid("Use 127.0.0.1 for plain HTTP.")
+  end
+
+  const address = bracket ? ipv6?(name) : decimalAddress?(name)
+
+  if !address && (bracket || !dnsName?(name))
+    throw invalid("Expected a DNS name, IPv4 address or bracketed IPv6 address.")
+  end
+
+  const defaultPort = secure ? 443 : 80
+
+  const port = colon === host.byteLength ? defaultPort : portNumber(sliceBytes(
+    host,
+    colon + 1,
+    host.byteLength
+  ))
+
+  return Host(name, port, address)
+end

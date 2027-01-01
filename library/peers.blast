@@ -1,11 +1,14 @@
 import "std:internal" {
   newBuffer, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow, releaseWord,
-  callerFailure,
+  callerFailure, wordQuotient, wordProduct, scratchWords, readOctet, targetWord, copyBytes,
+  clearBytes, resolveAddresses, releaseAddresses,
   openSession, sessionIO, closeDescriptor
 }
 
+import "./descriptors" { bl_filename }
 import "./sockets" {
   bl_accept_socket,
+  bl_connect_address,
   bl_connect_socket,
   bl_socket_ready,
   bl_socket_error,
@@ -29,6 +32,8 @@ export const send = 2
 export const shutdown = 3
 
 const pending = 3
+const addressSize = 32
+const maxAddresses = 32
 
 export func bl_close_peer(value: int): int
   if readWord(value, 3) === peerLayout
@@ -58,6 +63,92 @@ export func bl_http_dial(port: int): int
   end
 
   return bl_make_peer(fd)
+end
+
+// Resolve once and copy the socket addresses before any operation
+// that can unwind. No resolver pointer survives into a managed value.
+export func bl_https_resolve(host: int, port: int, numeric: int): int
+  const name = bl_filename(host)
+  const service = bl_filename(port)
+
+  if name === 0 || service === 0 || bl_len(host) === 0 || bl_len(port) === 0
+    return callerFailure(60)
+  end
+
+  const hints = scratchWords(6)
+  const result = scratchWords(1)
+  const numericService = targetWord(4096, 1024, 1024)
+  const numericHost = numeric === 0 ? 0 : 4
+
+  clearBytes(hints, 48)
+  writeWord(hints, 0, wordSum(numericService, numericHost))
+  writeWord(hints, 1, 1)
+  writeWord(result, 0, 0)
+
+  if resolveAddresses(name, service, hints, result) !== 0 || readWord(result, 0) === 0
+    return callerFailure(60)
+  end
+
+  const first = readWord(result, 0)
+  const ipv6 = targetWord(30, 10, 10)
+  const capacity = wordProduct(addressSize, maxAddresses)
+  const list = newBuffer(-2, capacity)
+
+  clearBytes(bl_data(list), capacity)
+
+  let entry = first
+  let used = 0
+
+  while entry !== 0 && used < capacity
+    // Darwin places the canonical name before the address. Linux
+    // reverses the two pointers. Both place the next pointer last.
+    const family = readOctet(entry, 4)
+    const size = readOctet(entry, 16)
+    const address = readWord(entry, targetWord(4, 3, 3))
+
+    if address !== 0 && ((family === 2 && size === 16) || (family === ipv6 && size === 28))
+      const slot = wordSum(bl_data(list), used)
+
+      writeWord(slot, 0, family)
+      writeOctet(slot, 1, size)
+      copyBytes(wordSum(slot, 4), address, size)
+
+      used = wordSum(used, addressSize)
+    end
+
+    entry = readWord(entry, 5)
+  end
+
+  releaseAddresses(first)
+
+  if used === 0
+    releaseWord(list)
+
+    return callerFailure(60)
+  end
+
+  writeWord(list, 1, used)
+  writeOctet(bl_data(list), used, 0)
+
+  return list
+end
+
+export func bl_https_dial(addresses: int, index: int): int
+  if !wordBelow(index, wordQuotient(bl_len(addresses), addressSize))
+    return callerFailure(40)
+  end
+
+  const slot = wordSum(bl_data(addresses), wordProduct(index, addressSize))
+  const family = readOctet(slot, 0)
+  const size = readOctet(slot, 1)
+
+  if !((family === 2 && size === 16) || (family === targetWord(30, 10, 10) && size === 28))
+    return callerFailure(40)
+  end
+
+  const fd = bl_connect_address(family, wordSum(slot, 4), size)
+
+  return fd < 0 ? callerFailure(40) : bl_make_peer(fd)
 end
 
 // The caller owns the peer before waiting. A timeout unwinds that

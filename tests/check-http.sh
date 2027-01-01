@@ -10,6 +10,7 @@ trap 'exit 1' INT TERM HUP
 
 if [ "$#" = 0 ]; then
   ./blast test --mutate library/http_wire_tests.blast
+  ./blast test --mutate library/http_hosts_tests.blast
   ./blast test tests/compiler/http.blast
   ./blast build tests/runtime/http.blast -o "$work/server" >/dev/null
   ./blast build tests/runtime/fetch.blast -o "$work/client" >/dev/null

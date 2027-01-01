@@ -1,12 +1,47 @@
 import "std:bytes" { fromText }
 import "std:http" { Reply }
 import "std:internal" {
-  httpDial, httpConnected, httpRead, httpsContext, httpsConnect, httpsWrite, httpsFinish
+  httpConnected, httpRead, httpsContext, httpsResolve, httpsDial, httpsConnect, httpsWrite, httpsFinish
 }
+import "std:math" { quotient }
 import "std:time" { monotonicNanos }
 
 import "./http/requests" { destination, jsonHeaders, requestText }
 import "./http/wire" { checkLimit, readMessage }
+
+// Each resolver slot contains a four-byte header and up to 28 address bytes.
+const addressSize = 32
+
+// Only the TCP connection can move to another address. Never replay
+// a handshake or a request after sending it to a peer.
+func dial(addresses: bytes, until: int): HTTPPeer
+  const count = quotient(addresses.length, addressSize)
+
+  for i of 0..<count
+    const now = monotonicNanos()
+
+    if now >= until
+      throw Error("The connection timed out.", code: "BLAST_TIMEOUT")
+    end
+
+    const last = i + 1 === count
+    const attempt = last ? until : now + quotient(until - now, count - i)
+
+    try
+      const peer = httpsDial(addresses, i)
+
+      httpConnected(peer, attempt)
+
+      return peer
+    catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
+      if last
+        throw error
+      end
+    end
+  end
+
+  throw Error("No usable addresses.", code: "BLAST_RESOLVE")
+end
 
 export type Client
   private context: TLSContext
@@ -20,10 +55,10 @@ export type Client
     const target = destination(url, secure: true)
     const data = requestText(target, method, headers, body, timeoutMs)
     const until = monotonicNanos() + timeoutMs * 1_000_000
-    const peer = httpDial(target.port)
+    const addresses = httpsResolve(target.name, text(target.port), target.address)
+    const peer = dial(addresses, until)
 
-    httpConnected(peer, until)
-    httpsConnect(peer, this.context, target.name, target.name === "127.0.0.1", until)
+    httpsConnect(peer, this.context, target.name, target.address, until)
     httpsWrite(peer, data, until)
 
     const receive = { || httpRead(peer, 8192, until) }

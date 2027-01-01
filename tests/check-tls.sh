@@ -216,6 +216,25 @@ if [ -x ./https ]; then
   ./https "$address" named
   finish_server
   test ! -s server.err
+
+  # The default certificate identifies an IP address only. The DNS
+  # certificate is selected only when the client supplies matching SNI.
+  "$crypto_tool" s_server -accept 127.0.0.1:0 -tls1_3 -naccept 1 -www \
+    -cert service.pem -key service.key -cert2 named.pem -key2 named.key \
+    -servername localhost -servername_fatal > service.log 2> server.err &
+  server_pid=$!
+  attempt=0
+  while ! grep -q '^ACCEPT 127\.0\.0\.1:[0-9][0-9]*$' service.log; do
+    if ! kill -0 "$server_pid" 2>/dev/null || [ "$attempt" -gt 200 ]; then
+      printf '%s\n' 'The independent TLS server did not announce its port.' >&2
+      exit 1
+    fi
+    sleep 0.02
+    attempt=$((attempt + 1))
+  done
+  port=$(sed -n 's/^ACCEPT 127\.0\.0\.1://p' service.log | head -n 1)
+  ./https "https://localhost:$port/" independent
+  finish_server
   printf '%s\n' 'Verified HTTPS names, trust, shared clients and bounded replies.'
 fi
 printf '%s\n' 'Verified mutual TLS, request limits, deadlines and recovery on loopback.'

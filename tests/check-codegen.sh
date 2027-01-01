@@ -481,10 +481,10 @@ for symbol in bl_open_session bl_close_session bl_session_io bl_close_peer bl_tl
   grep -Eq "^_?${symbol}:" "$work/secure.s"
 done
 ./blast build --emit asm tests/runtime/https.blast -o "$work/client.s" > /dev/null
-for symbol in bl_https_context bl_https_connect bl_https_write bl_https_finish bl_check_peer_name; do
+for symbol in bl_https_context bl_https_resolve bl_https_dial bl_https_connect bl_https_write bl_https_finish bl_check_peer_name; do
   grep -Eq "^_?${symbol}:" "$work/client.s"
 done
-for symbol in SSL_connect X509_VERIFY_PARAM_set1_ip_asc X509_VERIFY_PARAM_set1_host; do
+for symbol in getaddrinfo freeaddrinfo SSL_connect X509_VERIFY_PARAM_set1_ip_asc X509_VERIFY_PARAM_set1_host; do
   grep -qF "$symbol" "$work/client.s"
 done
 ./blast build --emit asm tests/runtime/identity.blast -o "$work/identity.s" > /dev/null

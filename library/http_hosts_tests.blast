@@ -1,0 +1,53 @@
+import "./http_hosts" { parseHost }
+
+func describe(host: text, secure: bool = true): text
+  try
+    const target = parseHost(host, secure)
+    const kind = target.address ? "ip" : "dns"
+
+    return kind + " " + target.name + " " + text(target.port)
+  catch error
+    return error.code
+  end
+end
+
+test "secure service names are separate from the optional port" do
+  expect(describe("API.Example:8443")).toEqual("dns api.example 8443")
+  expect(describe("a-9.8.dev")).toEqual("dns a-9.8.dev 443")
+  expect(describe("localhost")).toEqual("dns localhost 443")
+  expect(describe("localhost", false)).toEqual("http.request")
+  expect(describe("127.0.0.1", false)).toEqual("ip 127.0.0.1 80")
+  expect(describe("127.0.0.1:65535")).toEqual("ip 127.0.0.1 65535")
+  expect(describe("0.1.254.255:1")).toEqual("ip 0.1.254.255 1")
+
+  const full = "a".repeat(63)
+  const name = full + "." + full + "." + full + "." + "b".repeat(61)
+
+  expect(describe(name)).toEqual("dns " + name + " 443")
+  expect(describe(name + "a")).toEqual("http.request")
+  expect(describe(full + "a.example")).toEqual("http.request")
+end
+
+test "the certificate check sees the IP literal without brackets" do
+  expect(describe("[::1]")).toEqual("ip ::1 443")
+  expect(describe("[::]:1")).toEqual("ip :: 1")
+  expect(describe("[2001:DB8::F]:80")).toEqual("ip 2001:db8::f 80")
+  expect(describe("[1:2:3:4:5:6:7:8]")).toEqual("ip 1:2:3:4:5:6:7:8 443")
+  expect(describe("[::ffff:192.0.2.1]")).toEqual("ip ::ffff:192.0.2.1 443")
+  expect(describe("[1:2:3:4:5:6:0.0.0.0]")).toEqual("ip 1:2:3:4:5:6:0.0.0.0 443")
+  expect(describe("[::1]", false)).toEqual("http.request")
+end
+
+test "reject user info, ambiguous numbers and invalid literals before resolution" do
+  for name of [
+    "", "a..b", "a.", ".b", "a.-b", "a-.b", "a_b", "@example", "user:pass@host",
+    "example:0", "example:65536", "example:", "example:443:8", "example:5x", "a#b",
+    "127.0.0.1:8080@host", "1", "127.1", "1.2.3.256", "00.0.0.0", "0x7f.1",
+    "0x7f000001", "1.2.3.0xff", "a.123", "[x]", "[]", "[::1", "::1", "[::1]extra",
+    "[::1]:", "[1::2::3]", "[fe80::1%eth0]", "[::ffff:128.00.1.1]", "[:::]",
+    "[127.0.0.1]", "[1.2.3.4::]", "[::xyz]", "[fffff::]", "[::1:]", "[1:2:3:4:5:6:7]",
+    "[1:2:3:4:5:6:7:8:9]", "[1::2:3:4:5:6:7:8]", "[1:2:3:4:5:6:7:0.0.0.0]"
+  ]
+    expect(describe(name)).toEqual("http.request")
+  end
+end

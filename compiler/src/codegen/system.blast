@@ -30,6 +30,8 @@ end
 // Sign extend once at the call, before testing a result against zero.
 export func returnsInt?(name: text)
   return match name
+    "getaddrinfo" => true
+
     "fcntl", "socket", "setsockopt", "getsockopt", "connect", "bind", "listen", "getsockname", "accept", "poll" => true
 
     "bl_save_stack", "sched_yield" => true
@@ -54,7 +56,7 @@ end
 export func systemCall?(name: text)
   return match name
     "fcntl", "socket", "setsockopt", "getsockopt", "connect", "bind", "listen", "getsockname", "accept",
-      "poll", "recv", "send" => true
+      "poll", "recv", "send", "getaddrinfo", "freeaddrinfo" => true
 
     "bl_save_stack", "siglongjmp", "sched_yield" => true
 
@@ -148,6 +150,14 @@ export func portableSystemCall(name: text, inputs: text[]): text
     return `${name}((int)${first})`
   else if name === "ioctl"
     return `ioctl((int)${first}, (unsigned long)${inputs[1]}, (void *)(intptr_t)${inputs[2]})`
+  else if name === "getaddrinfo"
+    const host = `(const char *)(intptr_t)${first}`
+    const port = `(const char *)(intptr_t)${inputs[1]}`
+    const hints = `(const struct addrinfo *)(intptr_t)${inputs[2]}`
+
+    return `getaddrinfo(${host}, ${port}, ${hints}, (struct addrinfo **)(intptr_t)${inputs[3]})`
+  else if name === "freeaddrinfo"
+    return `(freeaddrinfo((struct addrinfo *)(intptr_t)${first}), 0)`
   else if name === "socket" || name === "fcntl"
     return `${name}((int)${first}, (int)${inputs[1]}, (int)${inputs[2]})`
   else if name === "setsockopt"
