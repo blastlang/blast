@@ -28,6 +28,42 @@ test "optional floating point parsing uses the same finite limits as conversion"
   end
 end
 
+func enabled?(input: text, fallback: bool)
+  return bool.parse(input) ?? fallback
+end
+
+test "a false flag stays present and empty text stays invalid" do
+  const values = ["true", "", "false", "off", "true"]
+  const parse: (text) => bool? = bool.parse
+
+  expect(values.map(parse)).toEqual([true, nil, false, nil, true])
+  expect(values.filterMap(bool.parse)).toEqual([true, false, true])
+  expect(enabled?("false", true)).toEqual(false)
+  expect(enabled?("true", false)).toEqual(true)
+  expect(enabled?("", true)).toEqual(true)
+  expect(enabled?("", false)).toEqual(false)
+  expect(bool("true")).toEqual(true)
+  expect(bool("false")).toEqual(false)
+  expect(bool.parse("fa" + "lse").present?).toEqual(true)
+
+  for invalid of [
+    "",
+    "1",
+    "0",
+    "yes",
+    "no",
+    "TRUE",
+    "False",
+    " false",
+    "true\n",
+    "true\u0000",
+    "✓"
+  ]
+    expect(bool.parse(invalid)).toEqual(nil)
+    expect { bool(invalid) }.toThrow(code: "BLAST_INPUT")
+  end
+end
+
 test "optional parses release temporary inputs and results" do
   const objects = liveObjects()
   const held = managedBytes()
@@ -35,6 +71,8 @@ test "optional parses release temporary inputs and results" do
   256.times do |i|
     expect(float.parse(text(i))).toEqual(float(i))
     expect(float.parse(text(i) + "x")).toEqual(nil)
+    expect(bool.parse(text(i))).toEqual(nil)
+    expect(bool(text(i.even?))).toEqual(i.even?)
   end
 
   expect(liveObjects()).toEqual(objects)

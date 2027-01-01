@@ -1787,13 +1787,48 @@ func readDecimal(mut s: State, at: Token, input: Value, strict: bool)
   take(mut s, strict ? "decimal" : "decimal?", s.reg)
 end
 
-func parsedNumber(mut s: State, at: Token, input: Value)
+func readBoolean(mut s: State, at: Token, input: Value, strict: bool)
+  stringConstant(mut s, "true")
+  invoke(mut s, "bl_equal", [input.code, s.reg])
+
+  const yes = s.reg
+
+  stringConstant(mut s, "false")
+  invoke(mut s, "bl_equal", [input.code, s.reg])
+  instruction(mut s, "select", [yes, "1", s.reg])
+
+  const valid = s.reg
+
+  drop(mut s, input)
+
+  if strict
+    site(mut s, at)
+    requireNonzero(mut s, valid, "62")
+
+    s.result = value("bool", yes)
+  else
+    slot(mut s)
+    store(mut s, s.reg, yes)
+    instruction(mut s, "select", [valid, s.reg, "0"])
+    selected(mut s, "bool", s.reg)
+  end
+end
+
+func parsesText?(name: text)
+  return name === "int" || name === "float" || name === "decimal" || name === "bool"
+end
+
+func parsedScalar(mut s: State, at: Token, input: Value)
   if at.raw === "int"
     readInteger(mut s, at, input, strict: false)
 
     return
   else if at.raw === "decimal"
     readDecimal(mut s, at, input, strict: false)
+
+    return
+  else if at.raw === "bool"
+    readBoolean(mut s, at, input, strict: false)
 
     return
   end
@@ -1804,13 +1839,14 @@ func parsedNumber(mut s: State, at: Token, input: Value)
   drop(mut s, input)
 end
 
-func parseNumber(mut s: State, at: Token)
+func parseScalar(mut s: State, at: Token)
   const kind = at.raw
   const result = kind + "?"
   const method = kind + ".parse"
 
   if s.options.bounded
-    const label = kind === "int" ? "Integer" : kind === "decimal" ? "Decimal" : "Float"
+    const label = kind === "int" ? "Integer" : kind === "decimal" ? "Decimal" :
+      kind === "bool" ? "Boolean" : "Float"
 
     complain(at, "BLAST_BOUNDED " + label + " parsing needs the hosted runtime.")
   end
@@ -1856,7 +1892,7 @@ func parseNumber(mut s: State, at: Token)
 
     beginClosure(s, mut body, at, name)
     instruction(mut body, "load", ["inputs"])
-    parsedNumber(mut body, at, value("text", body.reg))
+    parsedScalar(mut body, at, value("text", body.reg))
     endClosure(mut s, mut body, signature(["text"], result))
 
     return
@@ -1870,7 +1906,7 @@ func parseNumber(mut s: State, at: Token)
     value("", ""), mut values, nil, [], mut solved, result: result
   )
 
-  parsedNumber(mut s, at, values[0])
+  parsedScalar(mut s, at, values[0])
 end
 
 // Capture the user's creation site and task before entering the runtime.
@@ -1901,8 +1937,8 @@ func applicationError(mut s: State, at: Token)
 end
 
 func call(mut s: State, t: Token, hint: text)
-  if (t.raw === "int" || t.raw === "float") && peek(s.src.cursor) === "."
-    parseNumber(mut s, t)
+  if parsesText?(t.raw) && peek(s.src.cursor) === "."
+    parseScalar(mut s, t)
 
     return
   end
@@ -1955,9 +1991,7 @@ func call(mut s: State, t: Token, hint: text)
     name === "print" ||
     name === "text" ||
     name === "string" ||
-    name === "int" ||
-    name === "float" ||
-    name === "decimal"
+    parsesText?(name)
   )
     if requested(s.src)
       throw toJSON({call: intrinsic(name)})
@@ -1969,6 +2003,13 @@ func call(mut s: State, t: Token, hint: text)
 
     if name === "float"
       convertFloat(mut s, t, s.result)
+
+      return
+    end
+
+    if name === "bool"
+      requireType(t, s.result.kind, "text")
+      readBoolean(mut s, t, s.result, strict: true)
 
       return
     end
@@ -3073,7 +3114,7 @@ func namedCall(s: State, t: Token): bool
   const next = peek(s.src.cursor)
 
   if next === "."
-    return ((t.raw === "int" || t.raw === "float") && local(s, t.raw) < 0) ||
+    return (parsesText?(t.raw) && local(s, t.raw) < 0) ||
       (t.raw === "console" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "log")
   end
 
@@ -3369,8 +3410,6 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     t.raw === "false"
   )
     scalar(mut s, t)
-  else if t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
-    parseNumber(mut s, t)
   else if namedCall(s, t)
     if direct
       s.mutableDepth = s.depth

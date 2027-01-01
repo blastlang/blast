@@ -87,7 +87,8 @@ It prints `{"label":"latency","count":5,"results":[{"percentile":50,"value":30},
 
 - A field named `maxRows` accepts `--max-rows 10` or `--max-rows=10`. The compiler rejects two fields with the same flag. Field names can use single underscores between words.
 - Use `text`, `int`, `decimal`, `float`, `bool` or an enum with plain cases. An enum takes an exact case name. Repeat a list option to keep values in order. A second occurrence of a scalar is an error.
-- A field without a default is required unless its type is optional. Use `bool = false` for a switch and `text[] = []` for a list that can be empty. A switch accepts `--json`, `--json=true` and `--json=false`.
+- A field without a default is required unless its type is optional. Use `bool = false` for a switch and `text[] = []` for a list that can be empty.
+- A switch accepts `--json`, `--json=true` and `--json=false`. Explicit values follow [`bool.parse`](../docs/SYNTAX.md#reading-a-switch). An empty, uppercase or numeric value raises a command error.
 - `inputs` keeps positional strings in order. Use `--` before inputs starting with a dash, as in `./blast examples/summary.blast --percentile 0 -- -7 0 12`. Use `--label=--draft` for an option value starting with two dashes.
 
 Catch a [command error](../tests/compiler/cli.blast) by code. The parser reports `cli.unknown` for an unknown option, `cli.duplicate` for a repeated scalar, `cli.required` for an omitted option, `cli.missing` for a missing value and `cli.value` for a failed conversion. The program chooses what to print and when to exit.

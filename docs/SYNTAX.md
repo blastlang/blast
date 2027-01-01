@@ -581,6 +581,20 @@ print(price + price * rate)
 
 This prints `12.915`. Both readers accept an optional sign, digits, an optional fraction and an optional signed exponent. Include digits on both sides of a decimal point. Spaces, separators and currency symbols are invalid. A value that needs rounding returns `nil` from `decimal.parse` and raises `BLAST_INPUT` from `decimal`.
 
+### Reading a switch
+
+Use `bool.parse` for a setting that may be absent or misspelled. Only `"true"` and `"false"` are valid. The fallback applies to `nil`, so a deliberate `false` always wins.
+
+```blast
+const enabled = bool.parse("false") ?? true
+const switches = ["true", "unset", "false"].filterMap(bool.parse)
+
+print(enabled)
+printJSON(switches)
+```
+
+This prints `false` and `[true,false]`. Use `bool(input)` to raise `BLAST_INPUT` for any other spelling. Spaces, uppercase letters and numeric strings are invalid.
+
 ### Numeric predicates
 
 `zero?`, `negative?` and `positive?` work on integers, decimals, floats and quantities. You can ask about a duration without spelling out a unit for zero.
