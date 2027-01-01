@@ -1,0 +1,150 @@
+import "std:internal" { optionSchema }
+import "std:json" { parseJSON }
+import "std:text" { findText, sliceBytes }
+
+export type Command<T>
+  options: T
+  inputs: text[]
+end
+
+type Option
+  name: text
+  flag: text
+  kind: text
+  required: bool
+  many: bool
+  choices: text[]
+
+  func label(): text
+    const item = this.choices.empty? ? this.kind : this.choices.join("|")
+    const suffix = this.kind === "bool" ? "" : " <" + item + ">"
+    const flag = this.flag + suffix + (this.many ? "..." : "")
+
+    return this.required ? flag : "[" + flag + "]"
+  end
+
+  func invalid(): Error
+    const expected = this.choices.empty? ? this.kind : this.choices.join(", ")
+
+    return Error("Expected " + expected + " for " + this.flag + ".", code: "cli.value")
+  end
+
+  func read(raw: text): JSON
+    if this.kind === "text" || this.choices.contains?(raw)
+      return JSON(raw)
+    end
+
+    if this.kind === "bool" && (raw === "true" || raw === "false")
+      return JSON(raw === "true")
+    end
+
+    if this.kind === "int"
+      if const number = int.parse(raw)
+        return JSON(number)
+      end
+    end
+
+    if this.kind === "decimal" || this.kind === "float"
+      try
+        if this.kind === "decimal"
+          return JSON(parseJSON<decimal>(raw))
+        end
+
+        return JSON(parseJSON<float>(raw))
+      catch error
+        throw this.invalid()
+      end
+    end
+
+    throw this.invalid()
+  end
+end
+
+export func usage<T: JSONData>(program: text): text
+  const specs = parseJSON<Option[]>(optionSchema<T>())
+
+  let parts = [program]
+
+  for spec of specs
+    mut parts.push(spec.label())
+  end
+
+  mut parts.push("[--] [inputs...]")
+
+  return parts.join(" ")
+end
+
+export func parseArgs<T: JSONData>(arguments: text[]): Command<T>
+  const specs = parseJSON<Option[]>(optionSchema<T>())
+  const flags = specs.indexBy { |spec| spec.flag }
+
+  let fields: JSON[by text] = []
+  let lists: JSON[][by text] = []
+  let inputs: text[] = []
+  let i = 0
+
+  while i < arguments.length
+    const word = arguments[i]
+
+    i += 1
+
+    if word === "--"
+      for j of i..<arguments.length
+        mut inputs.push(arguments[j])
+      end
+
+      break
+    end
+
+    if word === "-" || !word.startsWith?("-")
+      mut inputs.push(word)
+
+      continue
+    end
+
+    const equal = findText(word, "=", 0)
+    const flag = equal < 0 ? word : sliceBytes(word, 0, equal)
+    const spec = flags.get(flag) ?? throw Error("Unknown option " + flag + ".", code: "cli.unknown")
+
+    if fields.has?(spec.name)
+      throw Error("Supply " + flag + " only once.", code: "cli.duplicate")
+    end
+
+    let raw = "true"
+
+    if equal >= 0
+      raw = sliceBytes(word, equal + 1, word.byteLength)
+    else if spec.kind !== "bool"
+      if i === arguments.length || arguments[i].startsWith?("--")
+        throw Error("Missing value for " + flag + ".", code: "cli.missing")
+      end
+
+      raw = arguments[i]
+      i += 1
+    end
+
+    const value = spec.read(raw)
+
+    if spec.many
+      if !lists.has?(spec.name)
+        mut lists.setAt(spec.name, [])
+      end
+
+      mut lists[spec.name].push(value)
+    else
+      mut fields.setAt(spec.name, value)
+    end
+  end
+
+  for spec of specs
+    if lists.has?(spec.name)
+      mut fields.setAt(spec.name, JSON(lists[spec.name]))
+    end
+
+    if spec.required && !fields.has?(spec.name)
+      throw Error("Supply " + spec.flag + ".", code: "cli.required")
+    end
+  end
+
+  return {options: parseJSON<T>(toJSON(fields)), inputs}
+end

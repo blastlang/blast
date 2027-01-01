@@ -41,6 +41,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
 | `std:path` | `Path`, `path` | [Join paths, list children and read typed files](../docs/FILES.md#work-with-paths). |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
+| `std:cli` | `Command<T>`, `parseArgs`, `usage` | Read [typed command-line options](#command-line-options) and positional inputs. |
 | `std:process` | `run`, `runBytes`, `ProcessResult`, `envOr`, `exit` | [Run a program](#running-a-program), read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
 | `std:random` | `Random`, `random`, `randomStreams` | [Replay a simulation](#reproducible-sampling) or sample a list without changing it. |
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
@@ -53,6 +54,43 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 Use `readTextIfPresent(path)` to distinguish absence (`nil`) from an empty file (`""`). `commitText(path, before, after)` returns `true` on success, `false` when another writer has changed the snapshot and throws on an I/O error. A `nil` expectation creates a new file only. Both operations require regular files and reject a symbolic link as the final path component. [Store](store.blast) pairs these operations with typed JSON.
 
 Use `readChunk(limit)` for a stream on standard input. It returns up to `min(limit, 65536)` bytes after one successful read. An empty result means end of input. A nonpositive limit raises `BLAST_CHUNK`. A read can split a UTF-8 character. The [editor protocol](../compiler/src/driver/protocol.blast) joins bytes before decoding text.
+
+## Command-line options
+
+Declare the options once. The [command parser](cli.blast) reads the arguments and generates a usage line from that record.
+
+```blast
+import "std:cli" { parseArgs, usage }
+
+type Options
+  label: text = "sample"
+  percentile: int[] = []
+  json: bool = false
+end
+
+if args.first === "--help"
+  print(usage<Options>("summary"))
+else
+  const { options, inputs } = parseArgs<Options>(args)
+
+  printJSON({options, inputs})
+end
+```
+
+Try the [complete program](../examples/summary.blast) with five observations.
+
+```sh
+./blast examples/summary.blast --label latency --percentile 50 --percentile 75 --json 50 10 30 20 40
+```
+
+It prints `{"label":"latency","count":5,"results":[{"percentile":50,"value":30},{"percentile":75,"value":40}]}`. Run it with `--help` to see the options.
+
+- A field named `maxRows` accepts `--max-rows 10` or `--max-rows=10`. The compiler rejects two fields with the same flag. Field names can use single underscores between words.
+- Use `text`, `int`, `decimal`, `float`, `bool` or an enum with plain cases. An enum takes an exact case name. Repeat a list option to keep values in order. A second occurrence of a scalar is an error.
+- A field without a default is required unless its type is optional. Use `bool = false` for a switch and `text[] = []` for a list that can be empty. A switch accepts `--json`, `--json=true` and `--json=false`.
+- `inputs` keeps positional strings in order. Use `--` before inputs starting with a dash, as in `./blast examples/summary.blast --percentile 0 -- -7 0 12`. Use `--label=--draft` for an option value starting with two dashes.
+
+Catch a [command error](../tests/compiler/cli.blast) by code. The parser reports `cli.unknown` for an unknown option, `cli.duplicate` for a repeated scalar, `cli.required` for an omitted option, `cli.missing` for a missing value and `cli.value` for a failed conversion. The program chooses what to print and when to exit.
 
 ## Running a program
 

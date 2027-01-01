@@ -10,6 +10,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test tests/compiler/cli.blast
 ./blast test tests/compiler/random.blast
 ./blast test --mutate --json library/random.blast > "$work/random.json"
 for value in true false; do
@@ -204,7 +205,7 @@ test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
-for name in needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
+for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
   done

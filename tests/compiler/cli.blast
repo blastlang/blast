@@ -1,0 +1,134 @@
+import "std:cli" { Command, parseArgs, usage }
+import "std:perf" { liveObjects, managedBytes }
+
+enum Format
+  json
+  tsv
+end
+
+type Report
+  name: text
+  format: Format = .json
+  maxRows: int = 20
+  dryRun: bool = false
+  tag: text[] = []
+  output: text?
+end
+
+type Numeric
+  count: int[]
+  cost: decimal
+  ratio: float
+  verbose: bool?
+  file_type: Format[]?
+end
+
+type Values<T>
+  item: T[]
+end
+
+func parse<T: JSONData>(words: text[]): Command<T>
+  return parseArgs<T>(words)
+end
+
+test "a command uses the record defaults and keeps inputs in order" do
+  const words = ["start", "--name", "two words", "-", "--", "--format", "tsv", ""]
+  const { options, inputs } = parseArgs<Report>(words)
+
+  expect(options).toEqual(Report(name: "two words"))
+  expect(inputs).toEqual(["start", "-", "--format", "tsv", ""])
+  expect(words[1]).toEqual("--name")
+
+  const usageLine = "report --name <text> [--format <json|tsv>] [--max-rows <int>] " +
+    "[--dry-run] [--tag <text>...] [--output <text>] [--] [inputs...]"
+
+  expect(usage<Report>("report")).toEqual(usageLine)
+end
+
+test "a value keeps its equals signs and false and zero override defaults" do
+  const command = parse<Report>([
+    "--tag", "first", "--name=", "--format=tsv", "--dry-run=false", "sales",
+    "--tag=🚀", "--tag", "first", "--output=--flag=a=b", "--max-rows", "0"
+  ])
+
+  const expected = Report(
+    name: "",
+    format: .tsv,
+    maxRows: 0,
+    dryRun: false,
+    output: "--flag=a=b",
+    tag: ["first", "🚀", "first"]
+  )
+
+  expect(command.options).toEqual(expected)
+  expect(command.inputs).toEqual(["sales"])
+  expect(parseArgs<Report>(["--name=x", "--dry-run"]).options.dryRun).toEqual(true)
+  expect(parseArgs<Report>(["--name=x", "--dry-run=true"]).options.dryRun).toEqual(true)
+end
+
+test "lists, optional enums, signed integers and both numeric representations" do
+  const parsed = parseArgs<Numeric>([
+    "--count", "-9223372036854775808", "--count=9223372036854775807", "--ratio=6.25e-1",
+    "--cost", "-0.10", "--file-type=tsv", "--file-type", "json", "--verbose=false"
+  ])
+
+  expect(parsed.options.count).toEqual([-9223372036854775808, 9223372036854775807])
+  expect(parsed.options.cost).toEqual(-0.1)
+  expect(parsed.options.ratio).toEqual(0.625f)
+  expect(parsed.options.verbose).toEqual(false)
+  expect(parsed.options.file_type).toEqual([Format.tsv, Format.json])
+  expect(parsed.inputs).toEqual([])
+
+  const basic = parseArgs<Numeric>(["--count=0", "--ratio", "1", "--cost", "0"])
+
+  expect(basic.options.verbose).toEqual(nil)
+  expect(basic.options.file_type).toEqual(nil)
+  expect(parseArgs<Values<int>>(["--item", "-7"]).options.item).toEqual([-7])
+end
+
+func failure<T: JSONData>(input: text[]): text
+  try
+    parseArgs<T>(input)
+  catch error
+    return error.message.contains?("test-value") ? "unexpected value in diagnostic" : error.code
+  end
+
+  return "succeeded"
+end
+
+test "the command distinguishes option, value, duplicate and presence errors" do
+  expect(failure<Report>([])).toEqual("cli.required")
+  expect(failure<Report>(["--name"])).toEqual("cli.missing")
+  expect(failure<Report>(["--name", "--"])).toEqual("cli.missing")
+  expect(failure<Report>(["--name", "--dry-run"])).toEqual("cli.missing")
+  expect(failure<Report>(["--missing=test-value"])).toEqual("cli.unknown")
+  expect(failure<Report>(["-x"])).toEqual("cli.unknown")
+  expect(failure<Report>(["--name", "A", "--name=B"])).toEqual("cli.duplicate")
+  expect(failure<Report>(["--dry-run=false", "--dry-run"])).toEqual("cli.duplicate")
+
+  for word of [
+    "--dry-run=1", "--format=xml", "--format=", "--max-rows=1.5",
+    "--max-rows=9223372036854775808", "--max-rows=test-value"
+  ]
+    expect(failure<Report>([word])).toEqual("cli.value")
+  end
+
+  for word of ["--cost=test-value", "--cost=null", "--ratio=inf", "--ratio=[]", "--ratio=1e400"]
+    expect(failure<Numeric>([word])).toEqual("cli.value")
+  end
+end
+
+test "a failure after list edits leaves no values behind" do
+  const bytes = managedBytes()
+  const objects = liveObjects()
+
+  for i of 0..<24
+    const command = parseArgs<Report>(["--name", text(i), "--tag", "x", "--tag", "y"])
+
+    expect(command.options.tag).toEqual(["x", "y"])
+    expect(failure<Report>(["--tag=a", "--tag=b", "--format=bad"])).toEqual("cli.value")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

@@ -91,7 +91,7 @@ for sanitizer in address thread; do
     tests/compiler/narrow.blast tests/compiler/patterns.blast tests/compiler/folding.blast tests/compiler/unused.blast \
     library/range_tests.blast bench/optionals.blast bench/records.blast \
     library/words_tests.blast tests/compiler/words.blast tests/compiler/binary.blast tests/compiler/questions.blast tests/compiler/masks.blast \
-    tests/compiler/random.blast \
+    tests/compiler/random.blast tests/compiler/cli.blast \
     tests/compiler/keys.blast tests/compiler/sets.blast tests/compiler/bitsets.blast tests/compiler/unique.blast \
     tests/compiler/table-edits.blast tests/compiler/slices.blast tests/compiler/portions.blast tests/compiler/tally.blast \
     tests/compiler/index-by.blast \
@@ -125,7 +125,7 @@ for sanitizer in address thread; do
       tests/compiler/grouping.blast|tests/compiler/optional-paths.blast) library=json ;;
       tests/compiler/compressed-json.blast) library=json_codecs ;;
       tests/compiler/compression.blast) library=codecs ;;
-      tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast|tests/compiler/type-defaults.blast) library=json ;;
+      tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast|tests/compiler/type-defaults.blast|tests/compiler/cli.blast) library=json ;;
     esac
     instrument "$sanitizer" "$program" test "$library"
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }

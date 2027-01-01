@@ -1,0 +1,59 @@
+import "std:cli" { parseArgs, usage }
+import "std:io" { warn }
+import "std:process" { exit }
+import "std:statistics" { distribution }
+
+type Options
+  label: text = "sample"
+  percentile: int[] = []
+  json: bool = false
+end
+
+func valid?(percentile: int)
+  return percentile >= 0 && percentile <= 100
+end
+
+func summarize(words: text[])
+  if words.first === "--help"
+    print(usage<Options>("summary"))
+
+    return
+  end
+
+  const { options, inputs } = parseArgs<Options>(words)
+  const values = inputs.map { |input| float(input) }
+  const data = distribution(values)
+  const requests = options.percentile.empty? ? [50, 95] : options.percentile
+
+  const results = requests.map do |percentile|
+    if !valid?(percentile)
+      throw "Choose percentiles from 0 through 100."
+    end
+
+    const value = data.quantile(float(percentile) / 100f)
+
+    return {percentile, value}
+  end
+
+  if options.json
+    printJSON({label: options.label, count: data.count(), results})
+  else
+    for row of results
+      print(`${options.label} p${row.percentile} = ${row.value}`)
+    end
+  end
+end
+
+try
+  summarize(args)
+catch error
+  warn(error.message)
+  exit(2)
+end
+
+test "the range includes both endpoints" do
+  expect(valid?(-1)).toEqual(false)
+  expect(valid?(0)).toEqual(true)
+  expect(valid?(100)).toEqual(true)
+  expect(valid?(101)).toEqual(false)
+end

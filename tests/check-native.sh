@@ -38,6 +38,19 @@ Kai · 260' examples/parallel.blast
 ./blast test examples/parallel.blast
 expect_lines '{"weeks":1000,"stock":48,"shortages":204,"p95":53}' examples/restock.blast
 ./blast test --mutate examples/restock.blast
+expect_lines 'summary [--label <text>] [--percentile <int>...] [--json] [--] [inputs...]' examples/summary.blast --help
+expect_lines '{"label":"latency","count":5,"results":[{"percentile":50,"value":30},{"percentile":75,"value":40}]}' \
+  examples/summary.blast --label latency --percentile 50 --percentile 75 --json 50 10 30 20 40
+expect_lines 'sample p0 = -7
+sample p100 = 12' examples/summary.blast --percentile 0 --percentile 100 -- -7 0 12
+result=0
+./blast examples/summary.blast --percentile=101 2 7 9 > "$work/result" 2> "$work/stderr" || result=$?
+test "$result" = 2 && test ! -s "$work/result" || exit 1
+grep -Fxq 'Choose percentiles from 0 through 100.' "$work/stderr"
+./blast test --mutate --json examples/summary.blast > "$work/percentiles.json"
+for value in true false; do
+  grep -Fq '"name":"valid?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/percentiles.json"
+done
 expect_lines '3
 /* visible */
 label /* kept */ 13

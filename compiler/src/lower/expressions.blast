@@ -1,5 +1,6 @@
 import "std:text" { startsWith, endsWith }
 
+import "../check/cli" { optionSchema }
 import "../check/collections" { checkContainer, concatenate?, element, keyType, tableType }
 import "../check/constraints" { numberParameter, opaque, validKey }
 import "../check/inference" {
@@ -1660,6 +1661,23 @@ func reference(mut s: State, t: Token, base: int, hint: text)
   namedFunction(mut s, index)
 end
 
+func commandOptions(mut s: State, t: Token)
+  let types: text[] = []
+
+  readTypeArguments(mut s.src, mut types)
+  resolveArguments(mut s.decls, t, mut types)
+
+  if types.length !== 1
+    complain(t, "BLAST_CLI Supply one option record.")
+  end
+
+  need(mut s.src.cursor, "(")
+  need(mut s.src.cursor, ")")
+  stringConstant(mut s, optionSchema(s.decls, types[0], t))
+
+  s.result = value("text", s.reg)
+end
+
 func structured(key: text): bool
   if key === "std:json::parseJSON"
     return true
@@ -2000,7 +2018,9 @@ func call(mut s: State, t: Token, hint: text)
       s.effects += 1
     end
 
-    if structured(key)
+    if key === "std:internal::optionSchema"
+      commandOptions(mut s, t)
+    else if structured(key)
       readStructured(mut s, t, row, hint)
     else
       primitiveCall(mut s, t, row, value("", ""))
@@ -2969,7 +2989,8 @@ func typeApplication(s: State, name: text): bool
   const key = qualify(s.src, name)
   const index = s.lookup(key)
 
-  return (index >= 0 && s.decls[index].role !== "const") || structured(key)
+  return (index >= 0 && s.decls[index].role !== "const") ||
+    structured(key) || key === "std:internal::optionSchema"
 end
 
 func callsLocal(s: State, name: text): bool
