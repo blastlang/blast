@@ -1,0 +1,112 @@
+import "std:io" { warn }
+import "std:process" { exit }
+
+import "../syntax/lexer" { word? }
+
+func overview()
+  print("Reading a question mark in Blast")
+  print("")
+  print("  text?            Text or nil. Only nil means missing.")
+  print("  text?[]          A list whose items can be nil.")
+  print("  text[]?          A list that can itself be nil.")
+  print("  user?.name       Skip the access when user is nil.")
+  print("  name ?? guest    Use guest only when name is nil.")
+  print("  name ??= guest   Save guest only when name is nil.")
+  print("  item.paid?       A yes or no question. The ? belongs to the name.")
+  print("  ok ? a : b       Choose a if ok is true, otherwise b.")
+  print("")
+  print("Quote punctuation in the shell. Try blast help '??' or blast help 'text?[]'.")
+end
+
+func example(lines: text[])
+  print("")
+  print("Example")
+  print(lines.join("\n"))
+end
+
+func listTopic?(topic: text)
+  for suffix of ["?[]", "[]?"]
+    if const name = topic.stripSuffix(suffix)
+      return name.empty? || word?(name)
+    end
+  end
+
+  return false
+end
+
+test "a question mark beside one list suffix selects the list example" do
+  expect(listTopic?("?[]")).toEqual(true)
+  expect(listTopic?("Score?[]")).toEqual(true)
+  expect(listTopic?("text[]?")).toEqual(true)
+  expect(listTopic?("text?")).toEqual(false)
+  expect(listTopic?("name[]??")).toEqual(false)
+  expect(listTopic?("?.[]")).toEqual(false)
+end
+
+export func showHelp(options: text[])
+  const topic = options.length === 2 ? options[1] : ""
+
+  if ["?", "optional", "optionals", "nil", "missing", "missing value"].contains?(topic) ||
+    (options.length === 3 && options[1] === "missing" && options[2] === "value")
+    overview()
+  else if listTopic?(topic)
+    print("Read from left to right. The ? applies to the type immediately before it.")
+    print("text?[] allows missing items. text[]? allows a missing list.")
+
+    example([
+      "const names: text?[] = [\"Oak\", nil]",
+      "const guests: text[]? = nil",
+      "",
+      "print(names.length)",
+      "print(names[1].nil?)",
+      "print(guests.nil?)"
+    ])
+  else if ["?.", "?.[]", "?.()"].contains?(topic)
+    print("?. skips the rest of the path when the receiver is nil, including arguments.")
+    print("A present list still checks bounds. Use ?.get(i) to accept a missing item too.")
+
+    example([
+      "const names: text[]? = nil",
+      "const empty: text[]? = []",
+      "",
+      "print(names?.[0] ?? \"guest\")",
+      "print(empty?.get(0) ?? \"guest\")"
+    ])
+  else if ["??", "??=", "fallback"].contains?(topic)
+    print("?? evaluates a fallback only for nil. Zero, false and empty text are present.")
+    print("??= also saves the fallback in a writable optional.")
+
+    example([
+      "const score: int? = 0",
+      "let limit: int? = nil",
+      "",
+      "limit ??= 5",
+      "print(score ?? 10)",
+      "print(limit ?? 10)"
+    ])
+  else if ["present?", "nil?", "blank?", "predicate", "predicates"].contains?(topic)
+    print("In invoice.paid? the question mark belongs to the method name.")
+    print("present? checks for a value. nil? checks for absence. blank? checks text.")
+
+    example([
+      "const name: text? = \" \"",
+      "",
+      "print(name.present?)",
+      "print(name.nil?)",
+      "print(\" \".blank?)"
+    ])
+  else if ["?:", "? :", "conditional"].contains?(topic)
+    print("condition ? yes : no evaluates only the chosen branch. The condition must be bool.")
+
+    example([
+      "const price = 0",
+      "",
+      "print(price.zero? ? \"free\" : \"paid\")"
+    ])
+  else if word?(topic.stripSuffix("?") ?? "")
+    overview()
+  else
+    warn("Unknown help topic. Try blast help '?' or blast help 'missing value'.")
+    exit(2)
+  end
+end

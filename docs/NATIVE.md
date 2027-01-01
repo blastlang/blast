@@ -61,7 +61,7 @@ The [bootstrapper](../bootstrap/native.sh) checks the four decompressed assembly
 
 For completion, diagnostics, quick fixes, navigation and formatting, configure your editor to start `./blast lsp` over standard input and output. Give it the absolute path to the launcher and associate `*.blast` with the language ID `blast`.
 
-Use `./blast new myapp` for a private local package. Use `./blast hello.blast` to run a single file, or `./blast build hello.blast -o hello` for a standalone optimized executable. Use a fresh output path. For the local command list, run `./blast --help`.
+Use `./blast new myapp` for a private local package. Use `./blast hello.blast` to run a single file, or `./blast build hello.blast -o hello` for a standalone optimized executable. Use a fresh output path. For the local command list, run `./blast help`. To look up a question mark in code, run `./blast help '?'` or `./blast help missing value`. Quote punctuation so the shell passes it through unchanged. Try `./blast help '??'` for a runnable fallback example. Use `./blast run help` if your package directory is named `help`.
 
 Use `//` or `/* … */` only when useful. A block comment closes at the first `*/`. The [comments fixture](../tests/compiler/comments.blast) shows delimiters inside strings and interpolations. [Values and methods](../examples/player.blast), [loops](../examples/laps.blast), [async file comparison](../examples/async.blast), [exact decimals and metric units](../examples/motion.blast), [arguments and logging](../examples/total.blast) and [local packages](../examples/workspace/dependencies.toml) all run with this compiler.
 

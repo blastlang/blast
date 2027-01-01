@@ -1659,6 +1659,8 @@ printJSON({before, totals})
 
 This prints `{"before":{"stock":[[2,1],[4,6]]},"totals":[6,10]}`. Indexed writes require an existing position. Use `mut rows.push(row)` to append or `mut sheets.setAt(name, rows)` to add a key. Two mutable arguments from the same container need provably separate positions. The checker accepts different literal indexes and rejects [indexes that might coincide](../tests/ui/borrow/indexed-alias.blast). Collection types have a nesting limit of 64. See [nested collections](../tests/compiler/nested.blast) for parallel updates, optional rows and empty cells.
 
+Look up `?` offline with `./blast help '?'`. The question mark in `invoice.paid?` belongs to a method name. In a type, it marks what can be missing. Run `./blast help 'text?[]'` to compare a list with a missing item and a missing list.
+
 A `T?` contains a value of type `T` or `nil`. Use `?.` to continue only when a value exists and `??` to evaluate a fallback only when it is missing. Use `prices.first ?? throw "No prices"` when a missing value should stop the operation. Zero, empty text and `false` are all present values. `text?[]` is a list of optional strings. `text[]?` is an optional list.
 
 One `?.` covers the required fields, indexes and calls that follow it. In the [time-trial view](../examples/workspace/apps/time-trial/src/view.blast), the lap can be missing. Every recorded lap has a run and every run has a course.

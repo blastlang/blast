@@ -5,6 +5,58 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-language.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
+
+./blast help > "$work/usage"
+grep -Fq 'blast help [topic]' "$work/usage"
+
+for topic in '?' 'text?' 'Ready2?' 'paid?' 'missing value'; do
+  ./blast help "$topic" > "$work/lesson"
+  grep -Fq 'Only nil means missing.' "$work/lesson"
+  grep -Fq 'The ? belongs to the name.' "$work/lesson"
+done
+
+./blast help missing value > "$work/lesson"
+grep -Fq 'A list whose items can be nil.' "$work/lesson"
+./blast --help '??' > "$work/lesson"
+grep -Fq 'Zero, false and empty text are present.' "$work/lesson"
+
+# A package with the same name as the command is still runnable by path.
+(
+  tool="$PWD/blast"
+  cd "$work"
+  "$tool" new help > /dev/null
+  "$tool" run help > "$work/greeting"
+  printf '%s\n' 'Hello, Blast!' | cmp - "$work/greeting"
+)
+
+# Run the source the reader sees. Each expected line comes from the language rules.
+help_example() {
+  topic=$1
+  shift
+  ./blast help "$topic" > "$work/lesson"
+  sed '1,/^Example$/d' "$work/lesson" > "$work/lesson.blast"
+  test -s "$work/lesson.blast"
+  ./blast "$work/lesson.blast" > "$work/answer"
+  printf '%s\n' "$@" | cmp - "$work/answer"
+}
+help_example 'text?[]' 2 true true
+help_example 'text[]?' 2 true true
+help_example 'Score2?[]' 2 true true
+help_example '?.' guest guest
+help_example '??' 0 5
+help_example '??=' 0 5
+help_example 'present?' true false true
+help_example '?:' free
+
+for bad in '???' '9?[]' '!' '[]??' '???[]' 'a b?' 'missing value extra'; do
+  result=0
+  ./blast help "$bad" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 2 && test ! -s "$work/out" || exit 1
+  grep -Fq 'Unknown help topic.' "$work/error"
+done
+
+./blast test --mutate=entry compiler/src/driver/help.blast
+
 # Plain checks must report both success and failure without a writable
 # temporary directory. Test paths, stdin, hints and a bundled source.
 (

@@ -11,6 +11,7 @@ usage() {
   cat <<'USAGE'
 Blast · native development toolchain
 
+  blast help [topic]   Try blast help '?' or blast help 'missing value'
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
   blast check [--profile bounded] [path]
@@ -62,7 +63,11 @@ Check, graph, test or verify a bundled source module by name, such as std:bigint
 USAGE
 }
 case "${1:-}" in
-  --help|-h|'') usage; exit 0 ;;
+  help|--help|-h)
+    if [ "$#" = 1 ]; then usage; exit 0; fi
+    action=help
+    shift ;;
+  '') usage; exit 0 ;;
   --version) printf '%s\n' 'Blast · unversioned native development build'; exit 0 ;;
   run|check|emit|build|tokens|fmt|test|verify|new|lock|graph|lsp) action=$1; shift ;;
   *) action=run ;;
@@ -89,6 +94,7 @@ profile=hosted
 target=
 unset BLAST_VERIFY_EDIT BLAST_PROPOSE_EDIT
 export BLAST_DIAGNOSTICS=text
+if [ "$action" = help ]; then exec "$compiler" --help-topic "$@"; fi
 if [ "$action" = lsp ]; then
   if [ "$#" != 0 ]; then tool_error 'Use blast lsp with a language client on stdin and stdout.'; fi
   export BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS=editor
