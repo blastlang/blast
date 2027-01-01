@@ -65,6 +65,57 @@ for action in test verify; do
 done
 
 ./blast test tests/compiler/random.blast
+./blast test --mutate=entry --json std:bigint > "$work/entry-bigint.json"
+sed 's/"mutationScope":"entry",//' "$work/entry-bigint.json" | cmp - "$work/bigint.json"
+mkdir "$work/scope"
+cat > "$work/scope/lib.blast" <<'BLAST'
+export func approved?(n: int)
+  return n === 1
+end
+
+test "library" do
+  expect(approved?(1)).toEqual(true)
+end
+BLAST
+cat > "$work/scope/main.blast" <<'BLAST'
+import "./lib" { approved? as allowed? }
+
+func same?<T>(left: T, right: T)
+  return left === right
+end
+
+test "entry" do
+  expect(allowed?(1)).toEqual(true)
+  expect(same?(1, 1)).toEqual(true)
+  expect(same?("a", "b")).toEqual(false)
+end
+BLAST
+for action in test verify; do
+  ./blast "$action" --mutate=entry --json "$work/scope/main.blast" > "$work/entry.json"
+  grep -Fq '"testCount":2,"tests":["library","entry"]' "$work/entry.json"
+  grep -Fq '"mutationScope":"entry"' "$work/entry.json"
+  for value in true false; do
+    grep -Fq '"name":"same?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/entry.json"
+  done
+  if grep -Fq '"name":"approved?"' "$work/entry.json"; then exit 1; fi
+  result=0
+  ./blast "$action" --mutate --json "$work/scope/main.blast" > "$work/all.json" || result=$?
+  test "$result" = 1
+  grep -Fq '"name":"approved?","returns":true,"verdict":"survived"' "$work/all.json"
+done
+printf '%s\n' 'test "dependency failure" do' '  expect(approved?(1)).toEqual(false)' 'end' >> "$work/scope/lib.blast"
+result=0
+./blast test --mutate=entry --json "$work/scope/main.blast" > "$work/entry.json" || result=$?
+test "$result" = 1
+grep -Fq '"mutationScope":"entry","mutations":[],"failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/entry.json"
+grep -Fq '"file":"lib.blast"' "$work/entry.json"
+for args in 'test --mutate --mutate=entry' 'verify --mutate=entry --mutate' 'test --mutate=bad' 'check --mutate=entry'; do
+  result=0
+  ./blast $args examples/dispatch.blast > "$work/out" 2> "$work/err" || result=$?
+  test "$result" = 2
+  test ! -s "$work/out"
+  grep -Eq 'Choose one mutation scope|Unknown option|Use --mutate with test or verify' "$work/err"
+done
 ./blast test --mutate --json library/random.blast > "$work/random.json"
 for value in true false; do
   grep -Fq '"name":"within?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/random.json"

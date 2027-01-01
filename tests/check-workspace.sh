@@ -56,6 +56,13 @@ grep -qF '"tests":["each cone adds one second","one millisecond over the cutoff 
 grep -qF '"name":"qualifies","returns":true,"verdict":"caught"' "$work/report"
 grep -qF '"name":"qualifies","returns":false,"verdict":"caught"' "$work/report"
 grep -qF '"file":"packages/racing/src/lib.blast"' "$work/report"
+for action in test verify; do
+  result=0
+  ./blast "$action" --frozen --json --mutate=entry "$ws" > "$work/report" || result=$?
+  test "$result" = 1
+  grep -qF '"testCount":3,"tests":["each cone adds one second","one millisecond over the cutoff misses","the exact cutoff counts"]' "$work/report"
+  grep -qF '"mutationScope":"entry","mutations":[],"failure":{"code":"BLAST_NO_MUTATIONS"' "$work/report"
+done
 ./blast build --frozen "$ws" -o "$work/race"
 "$work/race" 73000 2 > "$work/out"
 printf '75 s\nQualified\n' > "$work/want"

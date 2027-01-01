@@ -343,6 +343,7 @@ func moduleCode(
   bodies: int[],
   prefix: text,
   main: bool,
+  entryFile: text,
   options: Options
 )
   const config = options.with(
@@ -351,12 +352,17 @@ func moduleCode(
 
   let s = state(src, registered, prefix, config)
 
+  // A generic instance is lowered in a later pass, even when its
+  // declaration belongs to the entry file. Only the first pass emits main.
+  if options.challenge && !testSource?(src.file, entryFile, options.challengeEntry)
+    s.options.challenge = false
+  end
+
   if src.standard
     s.options.suggest = false
 
-    if !main
+    if src.file !== entryFile
       s.options.testing = false
-      s.options.challenge = false
     end
   end
 
@@ -440,6 +446,7 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
 
   const prefix = options.core ? "core_" : "user_"
   const grouped = bodies.groupBy { |i| decls[i].token.file }
+  const entryFile = files[files.length - 1].file
 
   for i in files
     const main = !options.core && i === files.length - 1
@@ -451,6 +458,7 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
       grouped.getOr(files[i].file, []),
       prefix + text(i) + "_",
       main,
+      entryFile,
       options
     )
   end
@@ -472,6 +480,7 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
         [next],
         prefix + "instance" + text(next) + "_",
         false,
+        entryFile,
         options
       )
     end

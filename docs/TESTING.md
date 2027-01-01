@@ -88,6 +88,18 @@ These checks cannot infer intent or prove arbitrary behavior. For calculations, 
 
 Run a bundled module’s tests directly by name. For example, `./blast test --mutate std:bigint` checks the large integer predicates. This selects only the named module’s tests and mutations. Workspace flags apply to projects.
 
+### Focus mutations on one file
+
+When developing a module, challenge just the Boolean functions and methods it declares.
+
+```sh
+./blast test --mutate=entry compiler/src/ir/queries.blast
+```
+
+All the usual tests still run, including tests from project imports. Only the entry file supplies mutations. The command above checks both forced answers for `zeroMap?` and `ownsBest?`. Each forced answer applies to all the specializations of a generic function declared in that file. Use plain `--mutate` for the whole project.
+
+`verify` accepts the same option. For a package, the entry is its configured main file. If the entry has no Boolean functions to challenge, the command fails with `BLAST_NO_MUTATIONS` even if a dependency defines some. The JSON report includes `"mutationScope":"entry"` when the narrower scope is selected.
+
 ## Value lifetimes
 
 The [ownership tests](../tests/compiler/ownership.blast) keep a closure after a recursive return, edit a separate copy of its captured list and check the cleanup order when tasks throw. The [async checks](../tests/check-async.sh) repeat them with one, two and eight workers. `liveObjects()` counts managed objects after the group has joined and the local scope has ended. It does not measure process memory or detect every invalid access. The [sanitizer checks](../tests/check-sanitizers.sh) also run the portable output with address, undefined behavior and thread instrumentation.

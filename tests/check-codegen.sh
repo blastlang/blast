@@ -185,7 +185,13 @@ if grep -Eq 'call bl_(function|invoke)\(' "$work/queries"; then
   exit 1
 fi
 test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
-./blast test compiler/src/ir/queries.blast
+./blast test --mutate=entry --json compiler/src/ir/queries.blast > "$work/local-queries"
+grep -Fq '"mutationScope":"entry"' "$work/local-queries"
+for name in 'zeroMap?' 'ownsBest?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/local-queries"
+  done
+done
 ./blast test tests/compiler/zero-maps.blast
 ./blast build --emit ir tests/compiler/zero-maps.blast -o "$work/zero-maps" >/dev/null
 test "$(grep -c 'call bl_zero_words(' "$work/zero-maps")" = 4

@@ -17,6 +17,7 @@ read -r count <&3
 report_start() {
   printf '{"schema":1,"stage":"%s","ok":%s,"file":%s,"source":"%s","testCount":%s,"tests":%s,' "$action" "$1" "$file" "$source" "$count" "$names"
   if [ "$action" = verify ]; then printf '"build":"native",'; fi
+  if [ "$mode" = challenge-entry ]; then printf '"mutationScope":"entry",'; fi
 }
 status=0
 # Keep file fixtures outside the project and independent across variants.
@@ -42,7 +43,7 @@ fi
 ok=true
 comma=
 : >"$dir/results"
-if [ "$mode" = challenge ]; then
+if [ "$mode" = challenge ] || [ "$mode" = challenge-entry ]; then
   while read -r index name value <&3; do
     status=0
     export BLAST_TEST_DIR="$dir/fixtures-$index"

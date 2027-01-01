@@ -12,8 +12,8 @@ Blast · native development toolchain
   blast check [--profile bounded] [path]
   blast build [--debug] [--emit exe|obj|asm|ir|c] [path] -o new-output
   blast build --profile bounded [--target host|aarch64-none-elf|x86_64-none-elf] [--emit obj|asm|ir|c] path -o new-output
-  blast test [--mutate] [path]
-  blast verify [--mutate] [path]
+  blast test [--mutate|--mutate=entry] [path]
+  blast verify [--mutate|--mutate=entry] [path]
   blast new folder
   blast graph [path]
   blast lock [--frozen] [path]
@@ -107,8 +107,10 @@ while [ "$#" -gt 0 ]; do
     --no-cache)
       if [ "$action" != run ]; then tool_error 'Use --no-cache with run.'; fi
       reuse=no; shift ;;
-    --mutate)
-      case "$action" in test|verify) mutate=yes ;; *) tool_error 'Use --mutate with test or verify.' ;; esac
+    --mutate|--mutate=entry)
+      case "$action" in test|verify) ;; *) tool_error 'Use --mutate with test or verify.' ;; esac
+      if [ "$mutate" != no ] && [ "$mutate" != "$1" ]; then tool_error 'Choose one mutation scope.'; fi
+      mutate=$1
       shift ;;
     --frozen) frozen=yes; shift ;;
     --json) json=yes; BLAST_DIAGNOSTICS=json; shift ;;
@@ -304,7 +306,10 @@ case "$action" in
       link_program -o "$dir/release-app"
     fi
     mode=test
-    if [ "$mutate" = yes ]; then mode=challenge; fi
+    case "$mutate" in
+      --mutate) mode=challenge ;;
+      --mutate=entry) mode=challenge-entry ;;
+    esac
     module "$mode" "$dir/input"
     if [ "$action" = verify ] && ! cmp -s "$dir/release" "$dir/input"; then
       tool_error 'Sources changed between building and testing. Retry verification.'
