@@ -446,6 +446,16 @@ See [value tests](../tests/compiler/lazy.blast) and [concurrent readers](../test
 
 ## Text and numbers
 
+Write Unicode directly or use [escapes](../tests/compiler/escapes.blast) in quotes and backticks. `"\u{1F680}"` and `"\uD83D\uDE80"` both give you `"🚀"`. Braces take one to six hex digits for a single Unicode scalar. Four digits without braces give one UTF-16 code unit, so a high surrogate needs a low surrogate immediately after it.
+
+```blast
+const flight = 7
+
+print(`\u{1F680} Flight ${flight}\nGate \u0042`)
+```
+
+This prints `🚀 Flight 7` and then `Gate B` on the next line. In backticks, use `\${flight}` to print the placeholder itself. Use `\\` for a literal backslash in either form.
+
 ```blast
 const words = "  Lima   東京  ".split()
 

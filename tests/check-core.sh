@@ -315,6 +315,7 @@ done
 ./blast test tests/compiler/words.blast
 ./blast test library/words_tests.blast
 ./blast test tests/compiler/utf8.blast
+./blast test tests/compiler/escapes.blast
 ./blast test tests/compiler/fill.blast
 ./blast test tests/compiler/narrow.blast
 ./blast test --mutate --json compiler/src/check/presence_tests.blast > "$work/report"

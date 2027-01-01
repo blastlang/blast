@@ -475,26 +475,108 @@ func tokenize(source: text, file: text, firstOnly: bool): Token[]
   return tokens
 end
 
-func hexCode(token: Token, i: int): int
-  if i + 4 >= byteLength(token.raw)
-    complain(token, "Expected four hex digits after a Unicode escape.")
+// A template token points at the closing delimiter. The escape is in
+// its leading text and can be several lines earlier.
+func escapeError(token: Token, at: int, message: text)
+  const first = token.kind === "string" ? token.offset : token.offset - token.leading.byteLength
+  const offset = first + at
+
+  let line = 1
+  let begin = 0
+  let i = 0
+
+  while i < offset
+    const c = byteAt(token.source, i)
+
+    i += 1
+
+    if c === 13 || c === 10
+      if c === 13 && i < offset && byteAt(token.source, i) === 10
+        i += 1
+      end
+
+      line += 1
+      begin = i
+    end
+  end
+
+  lexError(token.source, token.file, offset, line, offset - begin + 1, message)
+end
+
+func hexCode(token: Token, raw: text, first: int, limit: int): int
+  if first + 4 > limit
+    escapeError(token, first - 2, "Expected four hex digits after a Unicode escape.")
   end
 
   let number = 0
-  let offset = 0
 
-  while offset < 4
-    const n = digitValue(byteAt(token.raw, i + offset))
+  for i of first..<(first + 4)
+    const digit = digitValue(byteAt(raw, i))
 
-    if n < 0
-      complain(token, "Expected a hexadecimal digit.")
+    if digit < 0
+      escapeError(token, first - 2, "Expected a hexadecimal digit.")
     end
 
-    number = number * 16 + n
-    offset += 1
+    number = number * 16 + digit
   end
 
   return number
+end
+
+func scalarEscape(token: Token, raw: text, limit: int, mut i: int): int
+  const start = i - 1
+
+  if i + 1 < limit && byteAt(raw, i + 1) === 123
+    i += 2
+
+    const first = i
+
+    let scalar = 0
+
+    while i < limit && byteAt(raw, i) !== 125
+      const digit = digitValue(byteAt(raw, i))
+
+      if digit < 0 || i - first >= 6
+        escapeError(token, start, "Use one to six hex digits inside the braces.")
+      end
+
+      scalar = scalar * 16 + digit
+      i += 1
+    end
+
+    if i === limit
+      escapeError(token, start, "Close this Unicode escape with }.")
+    else if i === first
+      escapeError(token, start, "Use one to six hex digits inside the braces.")
+    else if scalar > 0x10FFFF || (scalar >= 0xD800 && scalar <= 0xDFFF)
+      escapeError(token, start, "Expected a Unicode scalar outside the surrogate range.")
+    end
+
+    return scalar
+  end
+
+  let scalar = hexCode(token, raw, i + 1, limit)
+
+  i += 4
+
+  if scalar >= 0xD800 && scalar <= 0xDBFF
+    if i + 2 >= limit || byteAt(raw, i + 1) !== 92 || byteAt(raw, i + 2) !== 117
+      escapeError(token, start, "Expected a low surrogate.")
+    end
+
+    const low = hexCode(token, raw, i + 3, limit)
+
+    if low < 0xDC00 || low > 0xDFFF
+      escapeError(token, i + 1, "Expected a low surrogate.")
+    end
+
+    scalar = 0x10000 + (scalar - 0xD800) * 1024 + low - 0xDC00
+    i += 6
+  else if scalar >= 0xDC00 && scalar <= 0xDFFF
+    escapeError(token, start, "Unexpected low surrogate.")
+  end
+
+  return scalar
 end
 
 export func decoded(token: Token): text
@@ -522,33 +604,14 @@ export func decoded(token: Token): text
 
       const c = byteAt(raw, i)
 
-      if c === 92 || (template && (c === 96 || c === 36)) || (!template && (c === 34 || c === 47))
+      if c === 92 || c === 34 || c === 47 || (template && (c === 96 || c === 36))
         result += codePoint(c)
-      else if !template && c === 98
+      else if c === 98
         result += codePoint(8)
-      else if !template && c === 102
+      else if c === 102
         result += codePoint(12)
-      else if !template && c === 117
-        let scalar = hexCode(token, i + 1)
-
-        i += 4
-
-        if scalar >= 55296 && scalar <= 56319
-          if i + 2 >= limit || byteAt(raw, i + 1) !== 92 || byteAt(raw, i + 2) !== 117
-            complain(token, "Expected a low surrogate.")
-          end
-
-          const low = hexCode(token, i + 3)
-
-          if low < 56320 || low > 57343
-            complain(token, "Expected a low surrogate.")
-          end
-
-          scalar = 65536 + (scalar - 55296) * 1024 + low - 56320
-          i += 6
-        else if scalar >= 56320 && scalar <= 57343
-          complain(token, "Unexpected low surrogate.")
-        end
+      else if c === 117
+        const scalar = scalarEscape(token, raw, limit, mut i)
 
         result += codePoint(scalar)
       else if c === 110
@@ -558,7 +621,7 @@ export func decoded(token: Token): text
       else if c === 116
         result += "\t"
       else
-        complain(token, "Unsupported escape.")
+        escapeError(token, i - 1, "Unsupported escape.")
       end
 
       first = i + 1
