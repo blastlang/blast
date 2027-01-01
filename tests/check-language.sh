@@ -36,7 +36,7 @@ EXPECTED
 ./blast test tests/compiler/branch-locals.blast
 ./blast test tests/compiler/records.blast
 ./blast test tests/compiler/visibility.blast
-./blast test tests/compiler/grouping.blast
+./blast test --mutate tests/compiler/grouping.blast
 ./blast build tests/runtime/grouping.blast -o "$work/groups" > /dev/null
 "$work/groups" valid > "$work/grouped.blast"
 ./blast "$work/grouped.blast" > "$work/result"
@@ -58,6 +58,7 @@ reject_nesting() {
 reject_nesting missing syntax BLAST_SYNTAX 2 'Expected ).'
 reject_nesting calls types BLAST_DEPTH 4 'nested too deeply'
 reject_nesting same types BLAST_TAUTOLOGY 3 'independent expected value'
+reject_nesting alias types BLAST_TAUTOLOGY 4 'independent expected value'
 
 cp tests/compiler/meter.blast "$work/"
 reject_private_access() {

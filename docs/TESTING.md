@@ -116,7 +116,11 @@ Use `await` inside the braces for an async call. [Edits](../tests/compiler/expec
 ./blast verify --mutate --frozen examples/workspace
 ```
 
-`test` runs test blocks separately from top-level script statements. The compiler rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and [some aliases](../tests/ui/testing/alias.blast). A test that reaches its end without an assertion fails. `--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
+`test` runs test blocks separately from top-level script statements. A test that reaches its end without an assertion fails.
+
+Supply an independent answer. For a two-item order at 7 each, check the total against `14` from the order. Calling the same pricing function twice or assigning its result to `expected` gives the same bug two chances to agree. The compiler rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and follows [immutable aliases](../tests/ui/testing/grouped-alias.blast) through parentheses. It cannot prove that separate calculations are independent.
+
+`--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
 
 These checks cannot infer intent or prove arbitrary behavior. For calculations, compare against independently computed examples and include nearby boundaries. See the [rounding data](../tests/oracles/README.md) and [sensor mutations](../tests/check-telemetry.sh).
 
