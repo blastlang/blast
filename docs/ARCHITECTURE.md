@@ -79,6 +79,8 @@ The [type checker](../compiler/src/check/parameters.blast) gives each parameter 
 
 For a [generic method](SYNTAX.md#generic-methods), the receiver supplies the first type arguments. The checker fixes these before inferring the method's own parameters from its inputs and result. Both sets of arguments identify the specialization. The editor shows only the parameters that the caller can choose.
 
+Before lowering, the compiler [indexes declaration names](../compiler/src/check/symbols.blast) in source order. Each module shares this table. A lookup that misses the table checks the new declarations appended during specialization, including bodies requested from an earlier module.
+
 The compiler [specializes a declaration](../compiler/src/check/instances.blast) when the program uses a concrete set of arguments. A later call with those same types reuses its declaration. Each specialized body is lowered in the module that defined it. The resulting layouts tell the runtime which fields own managed values. The compiler limits specialization to 256 instances per declaration and 4,096 in one program. Source types can nest type arguments up to 32 levels.
 
 A [method constraint](SYNTAX.md#require-a-method) gives the opaque parameter a copy of each required signature. The [interface checker](../compiler/src/check/interfaces.blast) resolves the complete declaration list first, including forward references. At each specialization it compares the public methods after substituting the receiver's arguments. Both the original signatures and the opaque copies stay out of code generation. The resulting program calls the concrete methods directly.

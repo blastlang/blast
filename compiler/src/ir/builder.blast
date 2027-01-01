@@ -8,7 +8,7 @@ import "../check/constraints" { keyParameter, numberParameter }
 import "../check/parameters" { label as typeName }
 import "../check/presence" { Presence, Subject }
 import "../check/references" { Reference, variable }
-import "../check/symbols" { Decl, enumIndex, findDecl, managed, tagged }
+import "../check/symbols" { Decl, DeclarationIndex, enumIndex, findDecl, managed, tagged }
 import "../project/modules" { Source, qualify }
 import "../syntax/diagnostics" { Token, complain }
 import "./program" { Data, Instruction, Routine, Slot, Unit, emptyUnit, routine }
@@ -52,6 +52,7 @@ export type Options
   bounded: bool = false
   suggest: bool = false
   indexed: bool = false
+  symbols: DeclarationIndex? = nil
   peers: bool = false
   sessions: bool = false
   json: bool = false
@@ -107,6 +108,14 @@ export type State
   roots: int[by text]
   protected: bool = false
   assertion: text = "asserted"
+
+  func lookup(key: text): int
+    return findDecl(this.decls, key, this.options.symbols)
+  end
+
+  func enumeration(key: text): int
+    return enumIndex(this.decls, key, this.options.symbols)
+  end
 end
 
 export func value(kind: text, code: text): Value
@@ -198,7 +207,7 @@ export func bindingKind(s: State, name: text): text
     return s.locals[id].kind
   end
 
-  const index = findDecl(s.decls, qualify(s.src, name))
+  const index = s.lookup(qualify(s.src, name))
 
   if index >= 0 && s.decls[index].role === "const"
     return s.decls[index].result
@@ -597,7 +606,7 @@ export func includeReaders(mut s: State, level: int)
 end
 
 export func display(mut s: State, t: Token, x: Value)
-  const enumeration = enumIndex(s.decls, x.kind)
+  const enumeration = s.enumeration(x.kind)
 
   if enumeration >= 0 && tagged(s.decls[enumeration])
     invoke(mut s, "bl_get", [x.code, "0"])

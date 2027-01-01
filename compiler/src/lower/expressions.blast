@@ -69,9 +69,7 @@ import "../check/tensors" { tensorTarget }
 import "../check/symbols" {
   Decl,
   Variant,
-  enumIndex,
   tagged,
-  findDecl,
   readType,
   readTypeArguments,
   skipBody,
@@ -351,7 +349,7 @@ export func binary(mut s: State, t: Token, left: Value, right: Value)
 
     s.result = value("bool", s.reg)
   else if precedence(op) === 3
-    const enumeration = enumIndex(s.decls, payload(left.kind))
+    const enumeration = s.enumeration(payload(left.kind))
 
     if managed(left.kind) && (enumeration < 0 || tagged(s.decls[enumeration]))
       invoke(mut s, "bl_equal", [left.code, right.code])
@@ -967,7 +965,7 @@ func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
 
   specialize(mut s.decls, index, args, t)
 
-  index = findDecl(s.decls, applied(decl.key, args))
+  index = s.lookup(applied(decl.key, args))
 end
 
 // The surrounding annotation describes the result of the whole expression.
@@ -1134,7 +1132,7 @@ func functionInputs(
     finishInference(s.decls, t, params, mut solved)
     specialize(mut s.decls, index, solved, t)
 
-    index = findDecl(s.decls, applied(decl.key, solved))
+    index = s.lookup(applied(decl.key, solved))
   end
 
   if values.length >= 2 && baseName(receiver.kind) === "std:sequence::Sequence"
@@ -1425,7 +1423,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     finishInference(s.decls, t, params, mut solved)
     specialize(mut s.decls, base, solved, t)
 
-    index = findDecl(s.decls, applied(patternDecl.key, solved))
+    index = s.lookup(applied(patternDecl.key, solved))
   end
 
   assembleRecord(mut s, t, index, member, shape, fields, values, sites, original)
@@ -1632,7 +1630,7 @@ func defaultIndex(mut s: State, t: Token, index: int, hint: text = ""): int
   finishInference(s.decls, t, params, mut args)
   specialize(mut s.decls, index, args, t)
 
-  return findDecl(s.decls, applied(decl.key, args))
+  return s.lookup(applied(decl.key, args))
 end
 
 func reference(mut s: State, t: Token, base: int, hint: text)
@@ -1946,7 +1944,7 @@ func call(mut s: State, t: Token, hint: text)
 
   const key = qualify(s.src, name)
 
-  let idx = findDecl(s.decls, key)
+  let idx = s.lookup(key)
 
   if idx >= 0 && s.decls[idx].role === "alias"
     complain(t, "BLAST_ALIAS Use " + name + " in a type annotation.")
@@ -1968,7 +1966,7 @@ func call(mut s: State, t: Token, hint: text)
 
     specialize(mut s.decls, idx, args, t)
 
-    idx = findDecl(s.decls, applied(key, args))
+    idx = s.lookup(applied(key, args))
   end
 
   if idx < 0 && startsWith(key, "std:")
@@ -2025,7 +2023,7 @@ func call(mut s: State, t: Token, hint: text)
     const context = payload(resultHint(s, hint))
 
     if baseName(context) === decl.key && endsWith(context, ">")
-      const concrete = findDecl(s.decls, context)
+      const concrete = s.lookup(context)
 
       if concrete >= 0
         construct(mut s, t, concrete, -1)
@@ -2084,7 +2082,7 @@ func dataElement(s: State, previous: text): text
   end
 
   if at === "{" && !blockHeader(s.src.cursor.tokens, s.src.cursor.pos)
-    const index = findDecl(s.decls, payload(previous))
+    const index = s.lookup(payload(previous))
 
     if index < 0 || s.decls[index].role !== "type"
       return ""
@@ -2373,7 +2371,7 @@ func asyncTarget(s: State, t: Token): int
     return -1
   end
 
-  const idx = findDecl(s.decls, qualify(s.src, t.raw))
+  const idx = s.lookup(qualify(s.src, t.raw))
 
   if idx < 0 && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "("
     complain(
@@ -2438,7 +2436,7 @@ func scheduled(mut s: State, child: Token): Task
     advance(mut s.src.cursor)
 
     at = token(s.src.cursor)
-    index = findDecl(s.decls, baseName(receiver.kind) + "." + at.raw)
+    index = s.lookup(baseName(receiver.kind) + "." + at.raw)
 
     if index < 0 || !s.decls[index].callable? || !s.decls[index].asynchronous
       complain(at, "BLAST_AWAIT Give parallel an async method call.")
@@ -2483,7 +2481,7 @@ func readCancellation(mut s: State): text
   expression(mut s, 1, "std:async::Cancellation")
   requireType(at, s.result.kind, "std:async::Cancellation")
 
-  const index = findDecl(s.decls, s.result.kind)
+  const index = s.lookup(s.result.kind)
 
   if index < 0 ||
     s.decls[index].role !== "type" ||
@@ -2564,7 +2562,7 @@ export func parallelInput(
     return batches
   end
 
-  const method = findDecl(s.decls, baseName(source.kind) + ".next")
+  const method = s.lookup(baseName(source.kind) + ".next")
 
   if method < 0
     if group
@@ -2753,7 +2751,7 @@ func enumMember(mut s: State, head: Token, base: int, hint: text, implicit: bool
     const context = payload(resultHint(s, hint))
 
     if baseName(context) === s.decls[base].key && endsWith(context, ">")
-      const concrete = findDecl(s.decls, context)
+      const concrete = s.lookup(context)
 
       if concrete >= 0
         index = concrete
@@ -2853,7 +2851,7 @@ end
 // declarations to resolve a name or infer a generic specialization.
 func contextualCase(mut s: State, at: Token, hint: text)
   const kind = payload(hint)
-  const index = enumIndex(s.decls, kind)
+  const index = s.enumeration(kind)
 
   if index < 0 || generic(s.decls[index])
     complain(at, "BLAST_ENUM A leading dot needs an enum type. Write the enum name before the dot.")
@@ -2969,7 +2967,7 @@ end
 
 func typeApplication(s: State, name: text): bool
   const key = qualify(s.src, name)
-  const index = findDecl(s.decls, key)
+  const index = s.lookup(key)
 
   return (index >= 0 && s.decls[index].role !== "const") || structured(key)
 end
@@ -3196,7 +3194,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
       return
     end
 
-    const position = findDecl(s.decls, payload(hint))
+    const position = s.lookup(payload(hint))
 
     if position < 0 || s.decls[position].role !== "type"
       inferRecord(mut s, t)
@@ -3220,7 +3218,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   if t.raw === "await"
     awaited(mut s, t, hint)
   else if t.raw === "lazy" && (blockOpening(peek(s.src.cursor)) || peek(s.src.cursor) === "(") &&
-    local(s, t.raw) < 0 && findDecl(s.decls, qualify(s.src, t.raw)) < 0
+    local(s, t.raw) < 0 && s.lookup(qualify(s.src, t.raw)) < 0
     delay(mut s, t, hint)
   else if t.raw === "parallel"
     missingAwait(s, t)
@@ -3296,7 +3294,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     const i = local(s, t.raw)
 
     if i === -1 && peek(s.src.cursor) === "."
-      const index = enumIndex(s.decls, qualify(s.src, t.raw))
+      const index = s.enumeration(qualify(s.src, t.raw))
 
       if index >= 0
         enumMember(mut s, t, index, hint)
@@ -3306,10 +3304,10 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     end
 
     if i === -1
-      let index = findDecl(s.decls, qualify(s.src, t.raw))
+      let index = s.lookup(qualify(s.src, t.raw))
 
       if peek(s.src.cursor) === "?" && token(s.src.cursor).offset === t.offset + t.raw.byteLength
-        const predicate = findDecl(s.decls, qualify(s.src, t.raw + "?"))
+        const predicate = s.lookup(qualify(s.src, t.raw + "?"))
 
         if predicate >= 0 && s.decls[predicate].role === "func"
           index = predicate
@@ -3670,7 +3668,7 @@ func textMethod(mut s: State, base: Value, t: Token)
       complain(t, "BLAST_SYNTAX Use ." + t.raw + "() to convert text.")
     end
 
-    const index = findDecl(s.decls, "std:unicode::" + t.raw)
+    const index = s.lookup("std:unicode::" + t.raw)
     const types = t.raw === "normalize" ? ["text", "std:unicode::NormalForm"] : ["text"]
     const modes = t.raw === "normalize" ? [false, false] : [false]
 
@@ -3872,10 +3870,10 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
     return
   end
 
-  const idx = findDecl(s.decls, baseName(base.kind) + "." + name)
+  const idx = s.lookup(baseName(base.kind) + "." + name)
 
   if idx < 0 && name === "with"
-    const record = findDecl(s.decls, base.kind)
+    const record = s.lookup(base.kind)
 
     if record >= 0 && s.decls[record].role === "type"
       if changes
@@ -4388,7 +4386,7 @@ func callsMethod(s: State, kind: text): bool
 
   // Keep an ordinary comparison such as row.count < limit a field read.
   if tokens[pos + 2].raw === "<"
-    const method = findDecl(s.decls, baseName(kind) + "." + field)
+    const method = s.lookup(baseName(kind) + "." + field)
 
     if method >= 0 && generic(s.decls[method])
       return true
@@ -4396,7 +4394,7 @@ func callsMethod(s: State, kind: text): bool
   end
 
   if tokens[pos + 2].raw === "(" || trailingBlock(s, pos + 2)
-    const record = findDecl(s.decls, kind)
+    const record = s.lookup(kind)
 
     if record >= 0 && s.decls[record].role === "type"
       const index = indexOf(s.decls[record].names, field)
@@ -4468,13 +4466,13 @@ func rangeMember(mut s: State, base: Value)
 end
 
 func implicitCursor(s: State, kind: text, name: text): int
-  const method = findDecl(s.decls, baseName(kind) + ".next")
+  const method = s.lookup(baseName(kind) + ".next")
 
   if method < 0
     return -1
   end
 
-  const owner = findDecl(s.decls, kind)
+  const owner = s.lookup(kind)
 
   if owner >= 0 && implicitLoop?(s.decls[owner], kind, s.decls, name)
     return method
@@ -4492,7 +4490,7 @@ export func readBatches(mut s: State, at: Token, source: Value, tag: text): Batc
   let chunk = source.kind === "Range" ? "int[]" : source.kind
 
   if !batchable(source.kind)
-    const index = findDecl(s.decls, baseName(source.kind) + ".next")
+    const index = s.lookup(baseName(source.kind) + ".next")
 
     if index < 0
       complain(at, "BLAST_TYPE Batches need a list, table, range, text, bytes or cursor.")
@@ -4625,7 +4623,7 @@ func windowInputs(mut s: State, base: Value, name: Token, cursor: int)
     throw toJSON({call: windowCall(typeInputs(input.kind)[0])})
   end
 
-  const index = findDecl(s.decls, "std:sequence::Sequence.windows")
+  const index = s.lookup("std:sequence::Sequence.windows")
 
   if index < 0 || !s.decls[index].callable? || s.decls[index].hidden
     complain(name, "BLAST_PROVIDER The sequence library does not match this compiler.")
@@ -4673,7 +4671,7 @@ func pairInputs(mut s: State, base: Value, name: Token, cursor: int)
     let method = -1
 
     if !batchable(right.kind)
-      const index = findDecl(s.decls, baseName(right.kind) + ".next")
+      const index = s.lookup(baseName(right.kind) + ".next")
 
       if index < 0
         complain(at, problem)
@@ -4876,7 +4874,7 @@ func member(mut s: State, hint: text, chained: bool)
     // Declared types can have ordinary methods or function fields
     // with these names. Built-in receivers use the loop checker.
     if method === "each" || method === "times"
-      const index = findDecl(s.decls, base.kind)
+      const index = s.lookup(base.kind)
 
       if index < 0
         return
@@ -4901,7 +4899,7 @@ func member(mut s: State, hint: text, chained: bool)
 
     if s.taskDepth === s.depth && !chained
       const method = s.src.cursor.tokens[s.src.cursor.pos + 1]
-      const index = findDecl(s.decls, baseName(base.kind) + "." + method.raw)
+      const index = s.lookup(baseName(base.kind) + "." + method.raw)
 
       if index >= 0 && s.decls[index].asynchronous
         return
@@ -5164,7 +5162,7 @@ func member(mut s: State, hint: text, chained: bool)
     advance(mut s.src.cursor)
 
     const field = identifier(s.src.cursor)
-    const idx = findDecl(s.decls, base.kind)
+    const idx = s.lookup(base.kind)
 
     if idx >= 0 && tagged(s.decls[idx])
       complain(
@@ -5614,7 +5612,7 @@ func checkPatternDot(s: State, start: int)
     return
   end
 
-  const index = enumIndex(s.decls, payload(s.result.kind))
+  const index = s.enumeration(payload(s.result.kind))
 
   if index < 0 || !s.decls[index].names.contains?(tokens[start + 1].raw)
     return
@@ -5668,7 +5666,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   end
 
   const base = payload(subject.kind)
-  const index = enumIndex(s.decls, base)
+  const index = s.enumeration(base)
 
   let labels: text[] = []
   let discriminator = subject.code

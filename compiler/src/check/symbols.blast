@@ -60,8 +60,38 @@ export type Decl
   end
 end
 
-export func findDecl(decls: Decl[], key: text): int
+// Once signatures have been checked, lowering only appends new entries.
+// Keep the original declaration order and share this prefix across modules,
+// including the separate states used to check generic function bodies.
+export type DeclarationIndex
+  count: int
+  positions: int[by text]
+end
+
+export func indexDeclarations(decls: Decl[]): DeclarationIndex
+  let positions: int[by text] = []
+
+  for item, i of decls
+    if !positions.has?(item.key)
+      mut positions.setAt(item.key, i)
+    end
+  end
+
+  return DeclarationIndex(count: decls.length, positions)
+end
+
+export func findDecl(decls: Decl[], key: text, known: DeclarationIndex? = nil): int
   let i = 0
+
+  if known !== nil
+    const position = known.positions.getOr(key, -1)
+
+    if position >= 0
+      return position
+    end
+
+    i = known.count
+  end
 
   while i < decls.length
     if decls[i].key === key
@@ -74,12 +104,12 @@ export func findDecl(decls: Decl[], key: text): int
   return -1
 end
 
-export func enumIndex(decls: Decl[], key: text): int
+export func enumIndex(decls: Decl[], key: text, known: DeclarationIndex? = nil): int
   if findText(key, "::", 0) < 0
     return -1
   end
 
-  const i = findDecl(decls, key)
+  const i = findDecl(decls, key, known)
 
   return i >= 0 && decls[i].role === "enum" ? i : -1
 end
@@ -377,6 +407,54 @@ export func reserved(name: text): bool
   return name === "int" || name === "float" || name === "text" || name === "string" ||
     name === "bool" || nativeType(name) || exact(name) || name === "print" ||
     name === "printJSON" || name === "toJSON"
+end
+
+test "indexed lookups include declarations added by specialization" do
+  const token = Token(kind: "name", raw: "Box", leading: "", file: "box", line: 1, column: 1)
+
+  const box = Decl(
+    key: "box::Box",
+    name: "Box",
+    role: "type",
+    exposed: true,
+    privateFields: [],
+    variants: [],
+    simpleReturn: false,
+    names: [],
+    sites: [],
+    defaults: [],
+    types: [],
+    modes: [],
+    result: "void",
+    start: 0,
+    finish: 0,
+    token
+  )
+
+  const color = box.with(key: "box::Color", name: "Color", role: "enum")
+
+  let decls = [box, color, box]
+
+  const known = indexDeclarations(decls)
+
+  expect(findDecl(decls, box.key, known)).toEqual(0)
+  expect(enumIndex(decls, box.key, known)).toEqual(-1)
+  expect(enumIndex(decls, color.key, known)).toEqual(1)
+  expect(findDecl(decls, "other::Box", known)).toEqual(-1)
+
+  mut decls.push(box.with(key: "other::Box"))
+  mut decls.push(color.with(key: "other::Color"))
+
+  expect(findDecl(decls, "other::Box", known)).toEqual(3)
+  expect(enumIndex(decls, "other::Color", known)).toEqual(4)
+  expect(findDecl(decls, "missing", known)).toEqual(-1)
+
+  const empty = indexDeclarations([])
+
+  for name of [box.key, color.key, "other::Box", "other::Color", "missing"]
+    expect(findDecl(decls, name, empty)).toEqual(findDecl(decls, name))
+    expect(findDecl(decls, name, known)).toEqual(findDecl(decls, name))
+  end
 end
 
 test "reserved declarations and managed storage have different boundaries" do
