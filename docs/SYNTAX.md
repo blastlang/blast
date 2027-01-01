@@ -1663,6 +1663,19 @@ Look up `?` offline with `./blast help '?'`. The question mark in `invoice.paid?
 
 A `T?` contains a value of type `T` or `nil`. Use `?.` to continue only when a value exists and `??` to evaluate a fallback only when it is missing. Use `prices.first ?? throw "No prices"` when a missing value should stop the operation. Zero, empty text and `false` are all present values. `text?[]` is a list of optional strings. `text[]?` is an optional list.
 
+The fallback can be optional too. Keep the absence until the point where you actually need a value.
+
+```blast
+func contact(personal: text?, office: text?): text?
+  return personal ?? office
+end
+
+printJSON([contact("", "desk"), contact(nil, "desk"), contact(nil, nil)])
+print(contact(nil, nil) ?? "unlisted")
+```
+
+This prints `["","desk",null]` and `unlisted`. The result of `personal ?? office` is still `text?` when both inputs are optional. A final text value makes `(personal ?? office) ?? "unlisted"` a `text`. Each fallback runs only if all preceding values are missing. See the [queue and ownership tests](../tests/compiler/lazy-edits.blast).
+
 One `?.` covers the required fields, indexes and calls that follow it. In the [time-trial view](../examples/workspace/apps/time-trial/src/view.blast), the lap can be missing. Every recorded lap has a run and every run has a course.
 
 ```blast

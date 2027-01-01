@@ -1,5 +1,5 @@
 import "std:collections" { queue }
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 func advance(mut count: int, amount: int): int
   count += amount
@@ -73,6 +73,86 @@ test "a present zero skips the fallback and a missing value consumes one item" d
   expect(observed).toEqual([0, 8, 3, 12, -1])
   expect(saved.peek()).toEqual(8)
   expect(jobs.empty?).toEqual(true)
+end
+
+func preferred(primary: int?, secondary: int?): int?
+  return primary ?? secondary
+end
+
+test "the last fallback can still be missing" do
+  const zero: int? = 0
+  const missing: int? = nil
+  const disabled: bool? = false
+  const enabled: bool? = true
+
+  expect(preferred(0, 7)).toEqual(0)
+  expect(preferred(nil, 7)).toEqual(7)
+  expect(preferred(nil, nil)).toEqual(nil)
+  expect((zero ?? missing) ?? 12).toEqual(0)
+  expect((missing ?? missing) ?? 12).toEqual(12)
+  expect(disabled ?? enabled).toEqual(false)
+end
+
+test "only a missing override consumes a queued name" do
+  let jobs = queue(["review", "publish"])
+  let names: text?[] = []
+
+  const inputs: text?[] = ["", nil, "local", nil, nil]
+
+  for input of inputs
+    const choice = input ?? mut jobs.dequeue()
+
+    mut names.push(choice)
+  end
+
+  expect(names).toEqual(["", "review", "local", "publish", nil])
+  expect(jobs.empty?).toEqual(true)
+end
+
+test "choosing between borrowed optionals reuses the existing scalar boxes" do
+  const samples: int?[] = [0, 8, nil]
+  const start = heapAllocs()
+
+  let sum = 0
+
+  128.times do
+    sum += preferred(samples[0], samples[1]) ?? -1
+    sum += preferred(samples[2], samples[1]) ?? -1
+    sum += preferred(samples[2], samples[2]) ?? -1
+  end
+
+  const allocated = heapAllocs() - start
+
+  expect(sum).toEqual(896)
+  expect(allocated).toEqual(0)
+end
+
+func pickText(index: int): text?
+  return ["left", "right"].get(index)
+end
+
+test "temporary fallbacks survive selection and unwind after a missing pair" do
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    const first = pickText(0) ?? pickText(1)
+    const second = pickText(2) ?? pickText(1)
+
+    expect(first).toEqual("left")
+    expect(second).toEqual("right")
+
+    try
+      const required = (pickText(2) ?? pickText(3)) ?? throw "both missing"
+
+      throw "unexpected " + required
+    catch error
+      expect(error.message).toEqual("both missing")
+    end
+  end
+
+  expect(liveObjects() - count).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
 end
 
 func clear(mut n: int?): int

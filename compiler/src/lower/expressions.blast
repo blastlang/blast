@@ -6168,19 +6168,17 @@ func fallback(mut s: State, direct: bool)
   end
 
   const tag = text(s.serial)
-  const kind = payload(left.kind)
+
+  let kind = payload(left.kind)
 
   advance(mut s.src.cursor)
   slot(mut s)
 
   const result = s.reg
 
+  // The fallback determines whether absence is still possible. Lower it
+  // first so the present path can reuse a scalar box or extract its value.
   branchTo(mut s, left.code, "existing" + tag, "fallback" + tag)
-  mark(mut s, "existing" + tag)
-  unwrap(mut s, left)
-  keep(mut s, s.result)
-  store(mut s, result, s.result.code)
-  jump(mut s, "settled" + tag)
   mark(mut s, "fallback" + tag)
 
   if peek(s.src.cursor) === "throw"
@@ -6190,6 +6188,11 @@ func fallback(mut s: State, direct: bool)
     const calls = s.mutatingCalls
 
     parseExpression(mut s, 1, kind, direct: direct)
+
+    if optional(s.result.kind) || s.result.kind === "nil"
+      kind = left.kind
+    end
+
     promote(mut s, kind)
     requireType(at, s.result.kind, kind)
     keep(mut s, s.result)
@@ -6201,8 +6204,21 @@ func fallback(mut s: State, direct: bool)
     end
   end
 
+  mark(mut s, "existing" + tag)
+
+  // A managed result has the same address. Transfer an owned temporary
+  // or retain a borrow. Only a required scalar consumes a separate box.
+  if managed(kind)
+    keep(mut s, left)
+    store(mut s, result, left.code)
+  else
+    unwrap(mut s, left)
+    store(mut s, result, s.result.code)
+    drop(mut s, left)
+  end
+
+  jump(mut s, "settled" + tag)
   mark(mut s, "settled" + tag)
-  drop(mut s, left)
   instruction(mut s, "load", [result])
   take(mut s, kind, s.reg)
 end
