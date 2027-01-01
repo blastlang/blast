@@ -52,6 +52,7 @@ Blast · native development toolchain
   blast bootstrap [--check-seed] [-o new-compiler]
 
 Use --json, --frozen or --package NAME before the input. Use - for stdin.
+Check, graph, test or verify a bundled source module by name, such as std:bigint.
 USAGE
 }
 case "${1:-}" in
@@ -303,7 +304,7 @@ combine_objects() {
 case "$action" in
   verify|test)
     if [ "$action" = verify ]; then
-      module build "$dir/release"
+      module verify "$dir/release"
       link_program -o "$dir/release-app"
     fi
     mode=test

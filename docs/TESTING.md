@@ -86,7 +86,20 @@ These checks cannot infer intent or prove arbitrary behavior. For calculations, 
 
 `test` and `verify` include tests from the entry point and the project files and workspace packages it imports. A project with no tests gets `BLAST_NO_TESTS` even when a bundled standard library has its own tests.
 
-Run a bundled module’s tests directly by name. For example, `./blast test --mutate std:bigint` checks the large integer predicates. This selects only the named module’s tests and mutations. Workspace flags apply to projects.
+### Inspect a bundled module
+
+Use a module name wherever you would check, inspect or test a bundled Blast source file. Nested names work too.
+
+```sh
+./blast check std:files/xml
+./blast graph --json std:files/xml
+./blast test --mutate std:bigint
+./blast verify --mutate=entry std:linalg
+```
+
+The first two commands check the XML writer and show its exports and imports. The third checks the large integer predicates. The last builds the solver and challenges its rank test. Only the selected module contributes tests and mutations. A module without tests reports `BLAST_NO_TESTS` even if its dependencies have tests.
+
+Workspace flags apply to projects. To check a built-in like `std:math` that has no separate source module, check a program that imports it.
 
 ### Focus mutations on one file
 

@@ -63,6 +63,35 @@ for option in '--frozen' '--package example'; do
   grep -Fq '"code":"BLAST_MANIFEST"' "$work/err"
 done
 
+# The source name, hash and exports must agree for both phases of
+# verification and for inspection, including nested module names.
+./blast check --json std:files/xml > "$work/std-check"
+grep -Fq '"stage":"check","file":"std:files/xml"' "$work/std-check"
+source=$(sed -n 's/.*"source":"\([0-9a-f]*\)".*/\1/p' "$work/std-check")
+test "${#source}" = 64
+./blast graph --json std:files/xml > "$work/std-graph"
+grep -Fq '"entry":"std:files/xml","source":"'"$source"'"' "$work/std-graph"
+grep -Fq '"exports":["encodeXML"]' "$work/std-graph"
+for action in test verify; do
+  ./blast "$action" --json std:files/xml > "$work/std-$action"
+  grep -Fq '"file":"std:files/xml","source":"'"$source"'","testCount":1' "$work/std-$action"
+done
+grep -Fq '"build":"native"' "$work/std-verify"
+
+for action in check graph test verify; do
+  code=0
+  ./blast "$action" --json --frozen std:files/xml > "$work/out" 2> "$work/err" || code=$?
+  test "$code" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_MANIFEST"' "$work/err"
+
+  code=0
+  ./blast "$action" --json std:unknown/module > "$work/out" 2> "$work/err" || code=$?
+  test "$code" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_PROVIDER"' "$work/err"
+done
+
 # Importing a library must never turn a missing test suite into a pass.
 cat > "$work/main.blast" <<'BLAST'
 import "std:bigint" { bigInt }
