@@ -113,7 +113,11 @@ func functionBody(mut s: State, idx: int)
     end
   end
 
-  if s.options.challenge && decl.result === "bool"
+  if decl.testOnly
+    // The lifetime of this address is the enclosing synchronous test.
+    // A helper that returns early must leave its caller's flag alone.
+    mut s.body.parameters.push(s.assertion)
+  else if s.options.challenge && decl.result === "bool"
     mutation(mut s, decl.params?.origin ?? idx)
   end
 
@@ -121,8 +125,11 @@ func functionBody(mut s: State, idx: int)
     s.analyze = idx
   end
 
+  s.inTest = decl.testOnly
+
   lowerBody(mut s)
 
+  s.inTest = false
   s.analyze = -1
 
   need(mut s.src.cursor, "end")
@@ -384,6 +391,18 @@ func moduleCode(
       for item of check.references
         mut s.references.push(item)
       end
+    else if decl.testOnly && !s.options.testing
+      // A nested handler in a checked test may still call this function.
+      // Keep it through IR verification and let reachability remove both.
+      const measured = s.measured
+      const crypto = s.crypto
+      const threaded = s.threaded
+
+      functionBody(mut s, i)
+
+      s.measured = measured
+      s.crypto = crypto
+      s.threaded = threaded
     else if decl.role === "func"
       functionBody(mut s, i)
     else if decl.role === "test"

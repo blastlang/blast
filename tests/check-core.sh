@@ -12,6 +12,84 @@ trap 'exit 1' INT TERM HUP
 ./blast test tests/compiler/collections.blast
 ./blast test tests/compiler/cli.blast
 ./blast test tests/compiler/handler-names.blast
+./blast verify --json tests/compiler/test-helpers.blast > "$work/helpers"
+grep -Fq '"testCount":6' "$work/helpers"
+./blast emit tests/compiler/test-helpers.blast > "$work/helper-code"
+if grep -Eq 'blast_test|blast_f[0-9]+|bl_expected|asserted' "$work/helper-code"; then exit 1; fi
+
+# A helper belongs to its caller. Its predicates are outside the code under test.
+mkdir "$work/checks"
+cat > "$work/checks/assertions.blast" <<'BLAST'
+export default test func same<T>(actual: T, expected: T)
+  expect(actual).toEqual(expected)
+end
+
+export test func positive?(n: int)
+  same(n > 0, true)
+
+  return n > 0
+end
+BLAST
+cat > "$work/checks/main.blast" <<'BLAST'
+import "./assertions" same, { positive? }
+
+func accepts?(n: int)
+  return n > 0
+end
+
+test "both sides" do
+  same(accepts?(0), false)
+  same(accepts?(1), true)
+  positive?(1)
+end
+BLAST
+./blast verify --json --mutate "$work/checks/main.blast" > "$work/checked"
+grep -Fq '"testCount":1' "$work/checked"
+for value in true false; do
+  grep -Fq '"name":"accepts?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/checked"
+done
+if grep -Fq '"name":"positive?"' "$work/checked"; then exit 1; fi
+
+# An untaken assertion in a helper leaves a fresh test empty.
+cat > "$work/checks/empty.blast" <<'BLAST'
+test func maybe(flag: bool)
+  if flag
+    expect(flag).toEqual(true)
+  end
+end
+
+test "first" do
+  maybe(true)
+end
+
+test "empty" do
+  maybe(false)
+end
+BLAST
+code=0
+./blast test --json "$work/checks/empty.blast" > "$work/empty" || code=$?
+test "$code" = 1
+grep -Fq '"code":"BLAST_EMPTY_TEST"' "$work/empty"
+grep -Fq '"function":"empty"' "$work/empty"
+
+cat > "$work/checks/report.blast" <<'BLAST'
+import "./assertions" same
+
+test "wrong answer" do
+  try
+    same(8, 9)
+  catch
+    expect(1 + 1).toEqual(2)
+  end
+end
+BLAST
+code=0
+./blast verify --json "$work/checks/report.blast" > "$work/wrong" || code=$?
+test "$code" = 1
+grep -Fq '"code":"BLAST_ASSERT"' "$work/wrong"
+grep -Fq '"file":"assertions.blast","line":2' "$work/wrong"
+grep -Fq '"file":"report.blast","line":5' "$work/wrong"
+
 ./blast test tests/compiler/expect-errors.blast
 ./blast test tests/compiler/tolerances.blast
 ./blast test tests/compiler/bigint.blast

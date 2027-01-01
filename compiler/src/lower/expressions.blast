@@ -1092,7 +1092,8 @@ func sendCall(
   callee: text,
   modes: bool[],
   result: text,
-  mut values: Value[]
+  mut values: Value[],
+  testOnly: bool = false
 )
   // Generic defaults have their final layout now. Snapshot borrowed
   // values before the first writable path can detach shared storage.
@@ -1138,6 +1139,10 @@ func sendCall(
     end
 
     i += 1
+  end
+
+  if testOnly
+    mut inputs.push(s.assertion)
   end
 
   if result === "#number"
@@ -1445,6 +1450,13 @@ func checkCount(mut s: State, name: Token, count: text)
 end
 
 func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Value)
+  if s.decls[index].testOnly && !s.inTest
+    complain(
+      t,
+      "BLAST_TEST Call this helper directly from a test or test func. Callbacks cannot use it."
+    )
+  end
+
   let actual = index
   let values: Value[] = []
 
@@ -1481,7 +1493,7 @@ func functionCall(mut s: State, t: Token, index: int, hint: text, receiver: Valu
     mut s.references.push(declaration(t, shown))
   end
 
-  sendCall(mut s, t, target(s, actual), decl.modes, decl.result, mut values)
+  sendCall(mut s, t, target(s, actual), decl.modes, decl.result, mut values, decl.testOnly)
 end
 
 func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value, decodedType: text = "")
@@ -1935,6 +1947,10 @@ func reference(mut s: State, t: Token, base: int, hint: text)
 
   if generic(decl)
     complain(t, "BLAST_FUNCTION Supply the type arguments before taking a generic function.")
+  end
+
+  if decl.testOnly
+    complain(t, "BLAST_TEST Call the test helper directly so its assertions stay in the test.")
   end
 
   if decl.asynchronous
@@ -2438,6 +2454,10 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   if idx === -1
+    if t.raw === "expect" && !s.inTest
+      complain(t, "BLAST_TEST Use expect in a test block or declare the helper with test func.")
+    end
+
     complain(t, "BLAST_NAME Unknown function or type " + name + ".")
   end
 

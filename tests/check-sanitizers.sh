@@ -93,7 +93,7 @@ for sanitizer in address thread; do
     library/words_tests.blast tests/compiler/words.blast tests/compiler/binary.blast tests/compiler/questions.blast tests/compiler/masks.blast \
     tests/compiler/random.blast tests/compiler/bigint.blast tests/compiler/cli.blast \
     tests/compiler/combinatorics.blast tests/compiler/complex.blast tests/compiler/linalg.blast tests/compiler/signal.blast \
-    tests/compiler/handler-names.blast tests/compiler/expect-errors.blast \
+    tests/compiler/handler-names.blast tests/compiler/expect-errors.blast tests/compiler/test-helpers.blast \
     tests/compiler/tolerances.blast library/tolerance.blast \
     tests/compiler/keys.blast tests/compiler/sets.blast tests/compiler/bitsets.blast tests/compiler/unique.blast \
     tests/compiler/table-edits.blast tests/compiler/slices.blast tests/compiler/portions.blast tests/compiler/tally.blast \

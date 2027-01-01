@@ -12,6 +12,7 @@ import "../syntax/cursor" {
   need,
   peek,
   startsInterface,
+  startsTestHelper,
   startsMatch,
   token
 }
@@ -594,6 +595,12 @@ func collectOne(
     advance(mut src.cursor)
   end
 
+  const testOnly = owner === "" && startsTestHelper(src.cursor.tokens, src.cursor.pos)
+
+  if testOnly
+    advance(mut src.cursor)
+  end
+
   const asynchronous = peek(src.cursor) === "async"
 
   if asynchronous
@@ -881,6 +888,7 @@ func collectOne(
     privateFields: privateFields,
     variants,
     asynchronous: asynchronous,
+    testOnly,
     simpleReturn: role === "func" && !required && !asynchronous && simpleReturn(src.cursor, start, modes),
     names: names,
     sites,
@@ -974,9 +982,10 @@ export func collect(
     peek(src.cursor) === "const" ||
     fileDeclaration(peek(src.cursor)) ||
     startsInterface(src.cursor.tokens, src.cursor.pos) ||
+    startsTestHelper(src.cursor.tokens, src.cursor.pos) ||
     (peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string")
   )
-    if peek(src.cursor) === "test"
+    if peek(src.cursor) === "test" && src.cursor.tokens[src.cursor.pos + 1].kind === "string"
       collectTest(
         mut src.cursor,
         mut decls,
@@ -1006,7 +1015,7 @@ export func collect(
       end
 
       if !["func", "type", "enum", "async", "const"].contains?(next.raw) &&
-        !startsInterface(tokens, pos + 2)
+        !startsInterface(tokens, pos + 2) && !startsTestHelper(tokens, pos + 2)
         advance(mut src.cursor)
         advance(mut src.cursor)
         identifier(src.cursor)

@@ -55,6 +55,28 @@ The difference between the stored floats must be at most the tolerance. Both end
 
 Without `within:`, equality stays exact. A negative tolerance raises `math.tolerance`. Use [`near?`](../library/README.md#numbers) for the same comparison outside a test.
 
+## Share assertions between tests
+
+Declare a `test func` when several examples need the same checks. A helper can call another helper, return a value, accept type parameters, or use `mut` like an ordinary function.
+
+```blast
+test func expectTotal(items: int[], amount: int)
+  expect(items.sum).toEqual(amount)
+end
+
+test "sales" do
+  expectTotal([2, 3], 5)
+end
+
+test "refunds" do
+  expectTotal([-2, 1], -1)
+end
+```
+
+These are two tests. A helper counts toward the current test only when an assertion runs. An empty loop over the input can still leave a test with `BLAST_EMPTY_TEST`. The [solver checks](../tests/compiler/linalg.blast) compare the list lengths before checking each entry.
+
+Use `export test func` to share a helper across files. Call it directly from a test or another helper. A stored function, a callback or application code cannot use the caller’s assertion state. Failed checks include the helper and its caller in the error frames. Mutation testing skips the helpers themselves, and application builds discard them. See the [helper tests](../tests/compiler/test-helpers.blast) for recursion and error checks.
+
 ## Check an error
 
 Put one expression inside braces and name the expected [error code](SYNTAX.md#application-errors).
