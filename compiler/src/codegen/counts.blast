@@ -35,12 +35,14 @@ export func testWord(step: Instruction, item: text): WordTest?
 end
 
 // Entries, item loads and the loop counter must agree exactly. The
-// body either adds the item or increments a count on a comparison.
+// body either adds the item or increments a count. A filtered sum
+// must retain the checked addition and its overflow destination.
 func reductionLoop?(s: Instruction[])
   const sum = s.length === 21
+  const update = s[14].op === "checkedAdd" ? "checkedAdd" : "add"
 
   const middle = sum ? ["load", "checkedAdd", "store"] :
-    [s[10].op, "branch", "label", "load", "add", "store", "jump", "label"]
+    [s[10].op, "branch", "label", "load", update, "store", "jump", "label"]
 
   const ops = [
     "call", "store", "jump", "label", "load", "ult", "branch", "label", "call", "load"
@@ -87,14 +89,15 @@ func reductionLoop?(s: Instruction[])
   const skip = s[17].target
   const forward = branch.target === hit && branch.otherwise === skip
   const reverse = branch.target === skip && branch.otherwise === hit
+  const operand = update === "checkedAdd" ? s[9].result : "1"
 
   return hit !== skip && (forward || reverse) && branch.args === [s[10].result] &&
-    s[13].args === [total] &&
-    s[14].args === [s[13].result, "1"] && s[15].args === [total, s[14].result] &&
-    s[16].target === skip
+    s[13].args === [total] && s[14].args === [s[13].result, operand] &&
+    (update === "add" || !s[14].target.empty?) &&
+    s[15].args === [total, s[14].result] && s[16].target === skip
 end
 
-// A reject block increments on the false edge. Complement the relation
+// A reject block adds on the false edge. Complement the relation
 // after putting the element on the left, without adjusting its bound.
 func complement(op: text): text
   return match op
@@ -108,7 +111,7 @@ func complement(op: text): text
   end
 end
 
-func reduction(s: Instruction[]): Instruction?
+func reduction(s: Instruction[], mut filter: text): Instruction?
   if !reductionLoop?(s)
     return nil
   end
@@ -121,10 +124,17 @@ func reduction(s: Instruction[]): Instruction?
 
   if const test = testWord(s[10], s[9].result)
     const op = s[11].target === s[12].target ? test.op : complement(test.op)
+    const args = [s[0].args[0], test.bound]
 
-    return Instruction(
-      op: "countWords", args: [s[0].args[0], test.bound], result: s[25].result, target: op
-    )
+    if s[14].op === "checkedAdd"
+      filter = op
+
+      return Instruction(
+        op: "sumWords", args, result: s[25].result, target: s[14].target, line: s[14].line
+      )
+    end
+
+    return Instruction(op: "countWords", args, result: s[25].result, target: op)
   end
 
   return nil
@@ -184,7 +194,7 @@ export func isolated?(
   return true
 end
 
-export func reduceWords(fn: Routine): Routine
+export func reduceWords(fn: Routine, mut filters: text[][by text]): Routine
   if fn.bounded || !fn.source.empty? || fn.steps.length < 21
     return fn
   end
@@ -200,11 +210,17 @@ export func reduceWords(fn: Routine): Routine
       const stop = i + (fn.steps[i + 10].op === "load" ? 21 : 26)
 
       if stop <= fn.steps.length
-        if const replacement = reduction(fn.steps[i..<stop])
+        let filter = ""
+
+        if const replacement = reduction(fn.steps[i..<stop], mut filter)
           const index = fn.steps[i + 1].args[0]
           const total = fn.steps[stop - 4].args[0]
 
           if isolated?(fn, i, stop, replacement, index, total)
+            if !filter.empty?
+              mut filters.setAt(replacement.result, [filter])
+            end
+
             for j of first..<i
               mut out.push(fn.steps[j])
             end

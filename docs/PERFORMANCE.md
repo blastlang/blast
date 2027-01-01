@@ -439,6 +439,21 @@ Two sets of 36 paired processes ran on a shared Apple M4 Max with macOS 27.2.1 A
 
 The selection means fell in all 72 pairs. The projection mean fell in 70 of 72 pairs. The first set's slowest negative selection and projection were slower with the change. Managed allocations fell from 15 per selection and one per projection to zero. All four workloads had zero buffer copies and zero retained bytes per result.
 
+### Summing simple selections
+
+When the block reads integers and compares them, later evaluations cannot raise an error. The [emitter](../compiler/src/ir/queries.blast) can check each addition directly. For a single comparison against an invariant bound the [native backend](../compiler/src/codegen/counts.blast) can then apply the existing checked vector sum to matching values. More complex blocks keep deferred checks. The [failure tests](../tests/compiler/eager-sums.blast) cover these paths side by side.
+
+I repeated the previous four queries on the same permutation of 131,072 integers. Both builds skip the intermediate collection. The second can also use the vector sum. As before, both used native objects, Apple Clang 21.0.0 as linker driver, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1` on a shared M4 Max running macOS 27.2.1 Arm64. The clock reported 42 ns resolution. Each cell shows **mean / slowest in microseconds** for 1,836 observations across 36 alternating pairs, with four warmups and 51 measurements per process. The repeat reversed the starting order.
+
+| Query | First before | First after | Repeat before | Repeat after |
+| --- | ---: | ---: | ---: | ---: |
+| Positive values | 115.011 / 939.917 | 23.116 / 172.541 | 118.324 / 1404.958 | 23.352 / 96.250 |
+| Negative values | 113.873 / 383.667 | 23.042 / 130.166 | 117.403 / 1307.417 | 24.812 / 2366.292 |
+| Map, then sum | 107.633 / 786.125 | 107.465 / 1063.416 | 110.034 / 480.667 | 109.930 / 899.167 |
+| Sum with a block | 78.458 / 778.500 | 77.902 / 500.834 | 80.447 / 1111.000 | 80.477 / 598.666 |
+
+The positive and negative selections had lower means in every pair. The largest negative selection delay grew to 2,366.292 µs in the repeat. Neither control has a consistent improvement. The projection can overflow during multiplication, so it still uses deferred checks. The last query has a single block and no intermediate collection in either build.
+
 ## Sample quantiles
 
 Run `./blast bench quantiles --json | ./blast tests/oracles/quantiles.blast`. The [driver](../bench/quantiles.blast) uses the 65,536 integers from 0 through 65,535 as floats. An odd stride permutes them for the single query and the distribution build. The ordered input keeps them increasing. A separate sample repeats 0, 1, 2 and 3. The benchmark checks the 87.5th percentile against 57,343.125, the median of the repeated values against 1.5 and the fraction at or below the percentile against 0.875.

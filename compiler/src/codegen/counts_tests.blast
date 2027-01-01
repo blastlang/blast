@@ -1,6 +1,16 @@
 import "../ir/program" { Instruction, Slot, Routine, routine }
 import "./counts" { reduceWords }
 
+test func unfiltered(fn: Routine): Routine
+  let filters: text[][by text] = []
+
+  const result = reduceWords(fn, mut filters)
+
+  expect(filters.empty?).toEqual(true)
+
+  return result
+end
+
 func step(op: text, args: text[], result: text = "", target: text = ""): Instruction
   return Instruction(op, args, result, target)
 end
@@ -61,8 +71,8 @@ test "only a complete comparison count becomes a single instruction" do
     const flipped = step("countWords", ["xs", "limit"], "answer", reversed[i])
     const compare = step(op, ["item", "limit"], "match")
     const swapped = step(op, ["limit", "item"], "match")
-    const forward = reduceWords(change(original, 10, compare))
-    const backward = reduceWords(change(original, 10, swapped))
+    const forward = unfiltered(change(original, 10, compare))
+    const backward = unfiltered(change(original, 10, swapped))
 
     expect(forward.steps).toEqual([normal, original.steps[26]])
     expect(backward.steps).toEqual([flipped, original.steps[26]])
@@ -83,8 +93,8 @@ test "counting the false edge complements each signed relation after swapping op
   for op, i of ops
     const front = step(op, ["item", "limit"], "match")
     const back = step(op, ["limit", "item"], "match")
-    const a = reduceWords(change(source, 10, front))
-    const b = reduceWords(change(source, 10, back))
+    const a = unfiltered(change(source, 10, front))
+    const b = unfiltered(change(source, 10, back))
     const done = step("return", ["answer"])
 
     expect(a.steps).toEqual([step("countWords", ["xs", "limit"], "answer", kept[i]), done])
@@ -93,10 +103,57 @@ test "counting the false edge complements each signed relation after swapping op
 
   for name of ["advance", "matched", "elsewhere"]
     const broken = branch.with(target: name, otherwise: name)
-    const result = reduceWords(change(source, 11, broken))
+    const result = unfiltered(change(source, 11, broken))
 
     expect(result.steps.length).toEqual(27)
     expect(result.steps[11].op).toEqual("branch")
+  end
+end
+
+test "a filtered sum carries the right comparison, line and overflow target" do
+  const add = step("checkedAdd", ["previous", "item"], "next", "overflow").with(line: 19)
+  const include = change(query(), 14, add)
+  const skip = include.steps[11].with(target: "advance", otherwise: "matched")
+  const exclude = change(include, 11, skip)
+  const swapped = step("sle", ["limit", "item"], "match")
+  const sum = step("sumWords", ["xs", "limit"], "answer", "overflow").with(line: 19)
+  const cases = [include, exclude, change(include, 10, swapped), change(exclude, 10, swapped)]
+  const ops = ["slt", "sge", "sge", "slt"]
+
+  for source, i of cases
+    let filters = ["other": ["ne"]]
+
+    const result = reduceWords(source, mut filters)
+
+    expect(result.steps).toEqual([sum, step("return", ["answer"])])
+    expect(result.slots.empty?).toEqual(true)
+    expect(filters.length).toEqual(2)
+    expect(filters["answer"]).toEqual([ops[i]])
+    expect(filters["other"]).toEqual(["ne"])
+  end
+end
+
+test "an unsafe sum cannot leave a predicate for another reduction" do
+  const add = step("checkedAdd", ["previous", "item"], "next", "overflow")
+  const source = change(query(), 14, add)
+
+  const bad = [
+    change(source, 14, add.with(args: ["previous", "1"])),
+    change(source, 14, add.with(args: ["previous", "other"])),
+    change(source, 14, add.with(op: "add")),
+    change(source, 14, add.with(target: "")),
+    change(source, 14, add.with(target: "advance")),
+    change(source, 10, step("eq", ["item", "current"], "match")),
+    change(source, 26, step("return", ["previous"]))
+  ]
+
+  for input of bad
+    const result = unfiltered(input)
+
+    expect(result.steps.length).toEqual(27)
+    expect(result.steps[0].target).toEqual("bl_len")
+    expect(result.steps[11].op).toEqual("branch")
+    expect(result.slots.length).toEqual(2)
   end
 end
 
@@ -107,26 +164,26 @@ test "a different calculation or path retains the original loop" do
     if i < 26
       const changed = change(source, i, step.with(op: "unexpected"))
 
-      expect(reduceWords(changed)).toEqual(changed)
+      expect(unfiltered(changed)).toEqual(changed)
     end
   end
 
   for i of [2, 6, 11, 16, 20, 23]
     const changed = change(source, i, source.steps[i].with(target: "elsewhere"))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for i of [6, 11]
     const changed = change(source, i, source.steps[i].with(otherwise: "elsewhere"))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for i of [0, 1, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 18, 19, 22, 25]
     const changed = change(source, i, source.steps[i].with(args: ["other", "2"]))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 end
 
@@ -137,7 +194,7 @@ test "operands must stay invariant and no private state can escape" do
     const compare = step("eq", ["item", limit], "match")
     const changed = change(source, 10, compare)
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for extra of [
@@ -149,16 +206,16 @@ test "operands must stay invariant and no private state can escape" do
   ]
     const changed = change(source, 26, extra)
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   const debug = source.with(source: "count.blast")
   const bounded = source.with(bounded: true)
   const missing = source.with(slots: [])
 
-  expect(reduceWords(debug)).toEqual(debug)
-  expect(reduceWords(bounded)).toEqual(bounded)
-  expect(reduceWords(missing)).toEqual(missing)
+  expect(unfiltered(debug)).toEqual(debug)
+  expect(unfiltered(bounded)).toEqual(bounded)
+  expect(unfiltered(missing)).toEqual(missing)
 end
 
 func sumQuery(): Routine
@@ -175,7 +232,7 @@ end
 
 test "a checked sum preserves the overflow edge and its location" do
   const input = sumQuery()
-  const reduced = reduceWords(input)
+  const reduced = unfiltered(input)
   const sum = step("sumWords", ["xs"], "answer", "failed").with(line: 47)
 
   expect(reduced.steps).toEqual([sum, input.steps[21]])
@@ -189,19 +246,19 @@ test "checked addition must consume the current value and the previous total exa
   for i of 0..<21
     const changed = change(input, i, input.steps[i].with(op: "unexpected"))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for target of ["", "query", "done", "inspect"]
     const changed = change(input, 11, input.steps[11].with(target))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for i of [0, 1, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 17, 20]
     const changed = change(input, i, input.steps[i].with(args: ["other", "1"]))
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 
   for extra of [
@@ -212,6 +269,6 @@ test "checked addition must consume the current value and the previous total exa
   ]
     const changed = change(input, 21, extra)
 
-    expect(reduceWords(changed)).toEqual(changed)
+    expect(unfiltered(changed)).toEqual(changed)
   end
 end

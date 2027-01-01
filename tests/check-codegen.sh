@@ -348,10 +348,17 @@ example=tests/compiler/eager-sums.blast
 for value in true false; do
   grep -Fq '"name":"priced?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/eager-tests.json"
 done
-printf '%s\n' BLAST_OVERFLOW@7:30 -2 price.currency BLAST_OVERFLOW > "$work/eager-expected"
+printf '%s\n' BLAST_OVERFLOW@7:30 -2 price.currency BLAST_OVERFLOW \
+  '[-42,-39,3,-3,42,39]' > "$work/eager-expected"
 ./blast "$example" > "$work/eager"
 cmp "$work/eager-expected" "$work/eager"
 ./blast build --emit asm "$example" -o "$work/eager.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'and v0.16b, v0.16b, v7.16b' "$work/eager.s" ;;
+  x86_64)
+    grep -Fq 'pshufd $177, %xmm1, %xmm9' "$work/eager.s" ;;
+esac
 cc -x assembler -c "$work/eager.s" -o "$work/eager.o"
 cc "$work/eager.o" $blast_link -o "$work/assembled-eager"
 "$work/assembled-eager" > "$work/eager-asm"
@@ -497,7 +504,7 @@ fi
 test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 ./blast test --mutate=entry --json compiler/src/ir/queries.blast > "$work/local-queries"
 grep -Fq '"mutationScope":"entry"' "$work/local-queries"
-for name in 'zeroMap?' 'ownsBest?'; do
+for name in 'zeroMap?' 'ownsBest?' 'readsOnly?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/local-queries"
   done

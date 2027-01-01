@@ -16,6 +16,7 @@ import "./builder" {
 import "./cursors" { advancePosition, bindItem, nextItem, openCursor }
 import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
+import "./program" { Instruction }
 import "./ranges" { Walk, rangeBounds, startRange, rangeHead, rangePosition, rangeStep }
 import "./tables" { column, replaceValues }
 
@@ -531,6 +532,47 @@ func stopQuery(mut s: State, q: Query)
   jump(mut s, "doneQuery" + q.tag)
 end
 
+// Only a straight line of ordinary loads and comparisons can be skipped
+// after overflow. The last load before the block is the input word.
+func readsOnly?(steps: Instruction[], start: int, item: text)
+  if start < 1 || start > steps.length
+    return false
+  end
+
+  const word = steps[start - 1]
+
+  if word.op !== "load" || word.args !== [item] || word.result.empty?
+    return false
+  end
+
+  for i of start..<steps.length
+    const op = steps[i].op
+
+    if op !== "load" && op !== "eq" && op !== "ne" && op !== "slt" &&
+      op !== "sle" && op !== "sgt" && op !== "sge"
+      return false
+    end
+  end
+
+  return true
+end
+
+test "a checked sum may only skip later reads and comparisons" do
+  const read = Instruction(op: "load", args: ["slot"], result: "n")
+  const limit = Instruction(op: "load", args: ["cutoff"], result: "limit")
+  const test = Instruction(op: "slt", args: ["n", "limit"], result: "match")
+
+  expect(readsOnly?([read], 1, "slot")).toEqual(true)
+  expect(readsOnly?([read, limit, test], 1, "slot")).toEqual(true)
+  expect(readsOnly?([read], 1, "another")).toEqual(false)
+  expect(readsOnly?([read], 0, "slot")).toEqual(false)
+  expect(readsOnly?([], 1, "slot")).toEqual(false)
+
+  for op of ["call", "checkedAdd", "store", "branch", "jump", "label", "other"]
+    expect(readsOnly?([read, limit.with(op), test], 1, "slot")).toEqual(false)
+  end
+end
+
 // An eager block must finish before its sum can raise an error. Track
 // overflow in the sign bit while adding machine words. The sign changes
 // from both operands exactly when a signed addition would overflow.
@@ -834,23 +876,28 @@ end
 
 export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   const item = s.result
+  const total = property?.raw === "sum"
 
   let kind = "bool"
   let partition = -1
   let flags = ""
 
-  if property !== nil && property.raw === "sum"
+  if total && (q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item))
     slot(mut s)
 
     flags = s.reg
   end
 
-  site(mut s, q.at)
+  site(mut s, property ?? q.at)
 
-  if flags !== "" && (q.name === "map" || q.name === "mapValues")
+  if total && (q.name === "map" || q.name === "mapValues")
     kind = "int"
 
-    sumLater(mut s, q.result, flags, item.code)
+    if flags.empty?
+      sum(mut s, q, item)
+    else
+      sumLater(mut s, q.result, flags, item.code)
+    end
   else if const initial = q.initial
     kind = initial.kind
 
@@ -962,9 +1009,9 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   else
     requireType(q.at, item.kind, "bool")
 
-    const counting = q.name === "count" || (property !== nil && flags === "")
+    const counting = q.name === "count" || (property !== nil && !total)
 
-    if counting || flags !== ""
+    if counting || total
       kind = "int"
     else if q.name === "find" || q.name === "findIndex" || q.name === "findKey"
       kind = maybe(matchType(q))
@@ -982,7 +1029,16 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     end
 
     mark(mut s, yes)
-    matched(mut s, q, counting, flags)
+
+    if total && flags.empty?
+      const word = s.body.steps[q.bodyStart - 1].result
+
+      sum(mut s, q, value("int", word))
+      jump(mut s, no)
+    else
+      matched(mut s, q, counting, flags)
+    end
+
     mark(mut s, no)
   end
 
@@ -1006,8 +1062,11 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     watchSlot(mut s, q.seen)
   end
 
-  if flags !== ""
-    store(mut s, flags, "0")
+  if total
+    if flags !== ""
+      store(mut s, flags, "0")
+    end
+
     store(mut s, q.result, "0")
   else
     initialize(mut s, q, kind, partition)
@@ -1047,7 +1106,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     releaseAt(mut s, q.accumulator)
   end
 
-  if flags === "" && q.name === "mapValues"
+  if !total && q.name === "mapValues"
     op(mut s, "load", [q.result])
     replaceValues(mut s, q.source, s.reg)
     store(mut s, q.result, s.reg)
