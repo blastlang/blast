@@ -1,6 +1,6 @@
 import "std:files" {
-  readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readYAML,
-  toTOML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeYAML
+  readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
+  toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
 import "std:json" { parseJSON }
@@ -197,6 +197,119 @@ test "TOML rejects unsupported values before publication and keeps exact numeric
   )
 end
 
+test "XML preserves content order and distinguishes attribute whitespace from text" do
+  const content = "A\tB\nC\rD"
+
+  const node: JSON = {
+    name: "p",
+    attributes: {title: content, id: "a\"&b"},
+    children: [
+      "Hello ",
+      {name: "strong", attributes: {}, children: ["<Blast> & ]]>"]},
+      content,
+      {name: "br", attributes: {}, children: []}
+    ]
+  }
+
+  const expected = "<p title=\"A&#9;B&#10;C&#13;D\" id=\"a&quot;&amp;b\">" +
+    "Hello <strong>&lt;Blast&gt; &amp; ]]&gt;</strong>A\tB\nC&#13;D<br/></p>\n"
+
+  expect(toXML(node)).toEqual(expected)
+  expect(toXML({name: "row"})).toEqual("<row/>\n")
+
+  writeData("mixed.XmL", node)
+  writeXML("page", node)
+
+  expect(readText("mixed.XmL")).toEqual(expected)
+  expect(toJSON(readXML("page"))).toEqual(toJSON(node))
+end
+
+test "namespaces apply to the declaring element regardless of attribute order" do
+  const data = parseJSON(`{
+    "name":"x:doc",
+    "attributes":{"x:id":"42","id":"a","xmlns:x":"urn:one","xml:lang":"es"},
+    "children":[
+      {"name":"x:first","attributes":{"xmlns:x":"urn:two"}},
+      {"name":"x:segundo","children":["✓"]}
+    ]
+  }`)
+
+  writeXML("names.xml", data)
+
+  expect(readXML("names.xml").attributes.get("x:id")?.text()).toEqual("42")
+  expect(readXML("names.xml").children[1].children[0].text()).toEqual("✓")
+
+  const unbound: JSON = {
+    name: "root",
+    children: [{name: "x:first", attributes: ["xmlns:x": "urn:one"]}, {name: "x:second"}]
+  }
+
+  expect(rejected("bad.xml", unbound)).toEqual("Undeclared XML prefix \"x\".")
+
+  const duplicate = parseJSON(`{
+    "name":"root",
+    "attributes":{"xmlns:x":"urn:id","xmlns:y":"urn:id","x:id":"1","y:id":"2"}
+  }`)
+
+  expect(rejected("bad.xml", duplicate)).toEqual("Duplicate XML attribute \"y:id\".")
+end
+
+test "XML validates the full tree before creating a file" do
+  expect(rejected("bad.xml", JSON(5))).toEqual("An XML element needs a record with a name.")
+  expect(rejected("bad.xml", {})).toEqual("An XML element needs a text name.")
+
+  expect(rejected(
+    "bad.xml",
+    {name: "ok", typo: true}
+  )).toEqual("Unknown XML element field \"typo\".")
+
+  expect(rejected(
+    "bad.xml",
+    {name: "a", attributes: {n: 5}}
+  )).toEqual("XML attribute \"n\" needs text.")
+
+  expect(rejected(
+    "bad.xml",
+    {name: "a", children: 1}
+  )).toEqual("XML children need a list of text or elements.")
+
+  for name of ["", "1x", "p:", ":name", "a:b:c", "b c", "a/>", "\u0301a", "a\u00d7"]
+    expect(rejected("bad.xml", {name})).toEqual("Invalid XML name " + toJSON(name) + ".")
+  end
+
+  for invalid of ["\u0000", "a\u0007b", "\ufffe", "x\uffff"]
+    expect(rejected("bad.xml", {name: "a", children: ["ok", invalid]})).toEqual(
+      "This character cannot appear in XML 1.0."
+    )
+  end
+
+  for ns of [
+    "",
+    "urn:two words",
+    "http://www.w3.org/XML/1998/namespace",
+    "http://www.w3.org/2000/xmlns/"
+  ]
+    expect(rejected("bad.xml", {name: "a", attributes: ["xmlns:p": ns]})).toEqual(
+      "Invalid XML namespace declaration \"xmlns:p\"."
+    )
+  end
+
+  let element: JSON = {name: "leaf"}
+
+  for i of 0..<95
+    element = JSON({name: "next", children: [element]})
+  end
+
+  writeXML("deep.xml", element)
+
+  expect(readXML("deep.xml").name.text()).toEqual("next")
+
+  expect(rejected(
+    "bad.xml",
+    {name: "root", children: [element]}
+  )).toEqual("XML nesting exceeds 96 elements.")
+end
+
 test "record headers follow the first row and later keys may arrive out of order" do
   const items = [Code(name: "Pear, green", id: "0007"), Code(name: "a \"quote\"", id: "")]
 
@@ -290,7 +403,7 @@ test "malformed documents fail with a row or cell location before creating any f
   expect(rejected("bad.txt", [])).toEqual("A text file needs a text value.")
 
   for name of ["without", "bad.pdf", "bad.docx", "bad.xlsx", "bad.json.bak"]
-    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, YAML, TOML, CSV, TSV or a plain text extension for writeData.")
+    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, YAML, TOML, XML, CSV, TSV or a plain text extension for writeData.")
   end
 end
 

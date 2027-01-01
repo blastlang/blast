@@ -1,0 +1,243 @@
+import "std:text" { byteAt, scalarAtByte, sliceBytes }
+
+const xmlNamespace = "http://www.w3.org/XML/1998/namespace"
+const declarationNamespace = "http://www.w3.org/2000/xmlns/"
+
+// XML 1.0, fifth edition, productions 4 and 4a. Parse colons separately
+// so each part of a qualified name must start with a valid character.
+func nameStart?(c: int)
+  return match c
+    65..90, 95, 97..122 => true
+    0xc0..0xd6, 0xd8..0xf6, 0xf8..0x2ff => true
+    0x370..0x37d, 0x37f..0x1fff, 0x200c..0x200d => true
+    0x2070..0x218f, 0x2c00..0x2fef, 0x3001..0xd7ff => true
+    0xf900..0xfdcf, 0xfdf0..0xfffd, 0x10000..0xeffff => true
+    _ => false
+  end
+end
+
+func namePart?(part: text)
+  if part.empty?
+    return false
+  end
+
+  for c, i of part.codePoints()
+    if nameStart?(c)
+      continue
+    end
+
+    const continuation = match c
+      45, 46, 48..57, 0xb7, 0x300..0x36f, 0x203f..0x2040 => true
+      _ => false
+    end
+
+    if i === 0 || !continuation
+      return false
+    end
+  end
+
+  return true
+end
+
+func nameParts(name: text): text[]
+  const parts = name.split(":")
+
+  if parts.length > 2 || !parts.all? { |part| namePart?(part) }
+    throw "Invalid XML name " + toJSON(name) + "."
+  end
+
+  return parts
+end
+
+// Gather all declarations before interpreting any names on this element.
+// Copy-on-write keeps a child's bindings out of its siblings.
+func scope(attributes: JSON[by text], inherited: text[by text]): text[by text]
+  let bindings = inherited
+
+  for value, key of attributes
+    if !value.text?
+      throw "XML attribute " + toJSON(key) + " needs text."
+    end
+
+    if key !== "xmlns" && !key.startsWith?("xmlns:")
+      continue
+    end
+
+    const parts = nameParts(key)
+    const prefix = parts.get(1) ?? ""
+    const uri = value.text()
+
+    if prefix === "xmlns" ||
+      uri === declarationNamespace ||
+      (prefix === "xml") !== (uri === xmlNamespace) ||
+      (prefix !== "" && uri.empty?) ||
+      uri.contains?(" ") || uri.contains?("\n") || uri.contains?("\t") || uri.contains?("\r")
+      throw "Invalid XML namespace declaration " + toJSON(key) + "."
+    end
+
+    mut bindings.setAt(prefix, uri)
+  end
+
+  return bindings
+end
+
+// A default namespace applies to elements only. Unprefixed attributes
+// always have an empty namespace, even inside a default namespace.
+func expanded(name: text, bindings: text[by text]): text
+  const parts = nameParts(name)
+
+  if parts.length === 1
+    return "\u0000" + name
+  end
+
+  const prefix = parts[0]
+  const uri = bindings.get(prefix) ?? throw "Undeclared XML prefix " + toJSON(prefix) + "."
+
+  return uri + "\u0000" + parts[1]
+end
+
+func escape(mut out: text, value: text, attribute: bool)
+  let start = 0
+
+  for i of 0..<value.byteLength
+    const byte = byteAt(value, i)
+
+    if (byte < 32 && byte !== 9 && byte !== 10 && byte !== 13) ||
+      (byte === 0xef && scalarAtByte(value, i) >= 0xfffe)
+      throw "This character cannot appear in XML 1.0."
+    end
+
+    const entity = match byte
+      38 => "&amp;"
+      60 => "&lt;"
+      62 => "&gt;"
+      13 => "&#13;"
+      34 if attribute => "&quot;"
+      9 if attribute => "&#9;"
+      10 if attribute => "&#10;"
+      _ => ""
+    end
+
+    if !entity.empty?
+      out += sliceBytes(value, start, i)
+      out += entity
+      start = i + 1
+    end
+  end
+
+  out += sliceBytes(value, start, value.byteLength)
+end
+
+func element(mut out: text, node: JSON, inherited: text[by text], depth: int)
+  if depth > 96
+    throw "XML nesting exceeds 96 elements."
+  end
+
+  if !node.object?
+    throw "An XML element needs a record with a name."
+  end
+
+  const fields = node.fields()
+
+  for field of fields.keys()
+    if field !== "name" && field !== "attributes" && field !== "children"
+      throw "Unknown XML element field " + toJSON(field) + "."
+    end
+  end
+
+  const tag = fields.get("name")
+
+  if tag === nil || !tag.text?
+    throw "An XML element needs a text name."
+  end
+
+  let attributes: JSON[by text] = []
+  let children: JSON[] = []
+
+  if const values = fields.get("attributes")
+    if !values.object?
+      throw "XML attributes need a record or table of text."
+    end
+
+    attributes = values.fields()
+  end
+
+  if const values = fields.get("children")
+    if !values.array?
+      throw "XML children need a list of text or elements."
+    end
+
+    children = values.values()
+  end
+
+  const name = tag.text()
+  const bindings = scope(attributes, inherited)
+
+  expanded(name, bindings)
+
+  out += "<" + name
+
+  let seen: bool[by text] = []
+
+  for value, key of attributes
+    if key !== "xmlns" && !key.startsWith?("xmlns:")
+      const full = expanded(key, bindings)
+
+      if seen.has?(full)
+        throw "Duplicate XML attribute " + toJSON(key) + "."
+      end
+
+      mut seen.setAt(full, true)
+    end
+
+    out += " " + key + "=\""
+
+    escape(mut out, value.text(), true)
+
+    out += "\""
+  end
+
+  if children.empty?
+    out += "/>"
+
+    return
+  end
+
+  out += ">"
+
+  for child of children
+    if child.text?
+      escape(mut out, child.text(), false)
+    else
+      element(mut out, child, bindings, depth + 1)
+    end
+  end
+
+  out += "</" + name + ">"
+end
+
+export func encodeXML(node: JSON): text
+  let out = ""
+
+  element(mut out, node, ["xml": xmlNamespace], 1)
+
+  return out + "\n"
+end
+
+test "an XML name distinguishes its first scalar from later ones" do
+  for start of [65, 95, 0xc0, 0x370, 0x200c, 0x3001, 0x10000, 0xeffff]
+    expect(nameStart?(start)).toEqual(true)
+  end
+
+  for other of [45, 58, 0xb7, 0xd7, 0x37e, 0x203f, 0x3000, 0xd800, 0xf0000]
+    expect(nameStart?(other)).toEqual(false)
+  end
+
+  for valid of ["name", "_9", "a-b", "α.β", "文", "e\u0301", "a\u00b7", "a\u203f"]
+    expect(namePart?(valid)).toEqual(true)
+  end
+
+  for invalid of ["", "-", "2a", ".dot", "a:b", "\u0301e", "a b", "a=", "a\u3000"]
+    expect(namePart?(invalid)).toEqual(false)
+  end
+end

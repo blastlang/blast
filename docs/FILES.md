@@ -63,6 +63,7 @@ This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes i
 | `.jsonl`, `.ndjson` | A list | One complete JSON value per line |
 | `.yaml`, `.yml` | A value satisfying `JSONData` | One YAML document with quoted strings |
 | `.toml` | A record, text-keyed table or JSON object | Top-level assignments with nested inline tables and arrays |
+| `.xml` | One element with a name, optional attributes and optional children | An XML document with escaped text and ordered children |
 | `.csv`, `.tsv` | A list of records | A header in the first record’s field order, then the same fields from each record |
 | `.csv`, `.tsv` | A list of equal-width rows | Cells in order, with no automatic header |
 | `.txt`, `.md`, `.log` | Text | Exact UTF-8 contents, including any final newline |
@@ -116,6 +117,30 @@ files = ["one.txt", "two.txt"]
 ```
 
 The writer treats a dot in a key as part of the name and quotes it. Date and time strings stay text. Use signed 64-bit integers and finite floating-point numbers. The writer checks numeric ranges and keeps the original JSON digits. The [TOML format](https://toml.io/en/v1.0.0) has no `null`. A missing optional value raises an error with its path, such as `rows[1].price`. Choose a value or leave out the field before encoding.
+
+### XML output
+
+Use the same element shape that `readXML` returns. Pass the element to `toXML` for text or to `writeXML` or `writeData` for a new file.
+
+```blast
+import "std:files" { toXML }
+
+const message: JSON = {
+  name: "p",
+  attributes: {id: "a & b"},
+  children: ["Hello ", {name: "em", children: ["<Blast>"]}, "!"]
+}
+
+print(toXML(message).trim())
+```
+
+```xml
+<p id="a &amp; b">Hello <em>&lt;Blast&gt;</em>!</p>
+```
+
+Use text for attribute values. Children are strings or elements. The writer preserves their order without adding indentation. Adjacent strings read back as one text node. Empty text does not create a node.
+
+Declare prefixes in the attributes of the element or an ancestor. The writer checks [XML names and characters](https://www.w3.org/TR/xml/), rejects duplicate attributes in the same [namespace](https://www.w3.org/TR/xml-names/) and allows at most 96 nested elements. Comments, processing instructions and the original choice of entity references are outside this data model.
 
 ## Read a typed value
 

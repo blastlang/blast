@@ -14,9 +14,17 @@ if grep -q '^std:files[/ ]' "$work/readers"; then
   printf '%s\n' 'A reader-only import pulled in the file writers.' >&2
   exit 1
 fi
-grep -Fxq 'std:files -> std:fs, std:files/toml, std:files/yaml' "$work/writers"
+grep -Fxq 'std:files -> std:fs, std:files/toml, std:files/xml, std:files/yaml' "$work/writers"
 grep -Fxq 'std:files/toml -> std:text, std:files/config' "$work/writers"
+grep -Fxq 'std:files/xml -> std:text' "$work/writers"
 grep -Fxq 'std:files/yaml -> std:text, std:files/config' "$work/writers"
+
+./blast test --mutate --json library/formats/xml_output.blast > "$work/xml-rules"
+for name in 'nameStart?' 'namePart?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/xml-rules"
+  done
+done
 
 ./blast test tests/compiler/compression.blast
 ./blast test tests/compiler/compressed-json.blast
