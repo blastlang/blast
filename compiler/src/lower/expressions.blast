@@ -1692,7 +1692,7 @@ func structured(key: text): bool
   return row.length > 2 && (row[2] === "JSON" || row[2] === "JSON[]")
 end
 
-func readStructured(mut s: State, t: Token, row: text[], hint: text)
+func decodeTarget(mut s: State, t: Token, hint: text): text
   const explicit = peek(s.src.cursor) === "<"
 
   let kind = ""
@@ -1712,9 +1712,21 @@ func readStructured(mut s: State, t: Token, row: text[], hint: text)
   else
     kind = resultHint(s, hint)
 
-    if kind === "JSON?" || kind === "void"
+    if kind === "void"
       kind = ""
     end
+  end
+
+  return kind
+end
+
+func readStructured(mut s: State, t: Token, row: text[], hint: text)
+  const explicit = peek(s.src.cursor) === "<"
+
+  let kind = decodeTarget(mut s, t, hint)
+
+  if !explicit && kind === "JSON?"
+    kind = ""
   end
 
   if row[2] === "JSON[]" && kind !== ""
@@ -3532,6 +3544,38 @@ func noArguments(mut s: State)
   end
 end
 
+// The receiver already holds a checked document. Start decoding at
+// this value without validating or copying its source a second time.
+func decodeValue(mut s: State, base: Value, t: Token, hint: text)
+  advance(mut s.src.cursor)
+
+  const kind = decodeTarget(mut s, t, hint)
+
+  if requested(s.src)
+    throw toJSON({call: provided(t.raw, [], nil, kind === "" ? "T" : kind)})
+  end
+
+  if kind === ""
+    complain(t, "BLAST_JSON Use .decode<Row>() or give the result a type.")
+  end
+
+  need(mut s.src.cursor, "(")
+  need(mut s.src.cursor, ")")
+
+  if s.options.indexed
+    mut s.references.push(variable(t, nil, kind))
+  end
+
+  if kind === "JSON"
+    s.result = base
+
+    return
+  end
+
+  includeReaders(mut s, 1)
+  decode(mut s, t, kind, base)
+end
+
 func jsonMethod(mut s: State, base: Value, t: Token)
   const name = t.raw === "has?" ? "has" : t.raw
 
@@ -3579,7 +3623,7 @@ func jsonMethod(mut s: State, base: Value, t: Token)
   const i = indexOf(names, name === "has" ? "has?" : name)
 
   if i < 0
-    misspelled(t, "BLAST_JSON", "Unknown method " + name + " on JSON.", names)
+    misspelled(t, "BLAST_JSON", "Unknown method " + name + " on JSON.", names + ["decode"])
   end
 
   advance(mut s.src.cursor)
@@ -3871,7 +3915,11 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
       complain(t, "BLAST_MUT JSON values are immutable.")
     end
 
-    jsonMethod(mut s, base, t)
+    if name === "decode"
+      decodeValue(mut s, base, t, hint)
+    else
+      jsonMethod(mut s, base, t)
+    end
 
     return
   end
@@ -4407,6 +4455,10 @@ func callsMethod(s: State, kind: text): bool
 
   // Keep an ordinary comparison such as row.count < limit a field read.
   if tokens[pos + 2].raw === "<"
+    if kind === "JSON" && field === "decode"
+      return true
+    end
+
     const method = s.lookup(baseName(kind) + "." + field)
 
     if method >= 0 && generic(s.decls[method])

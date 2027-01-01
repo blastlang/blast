@@ -940,6 +940,8 @@ const stream = Stream(value: "hello")
   completeAt(uri, 47, source + "await stream.re", 9, 15)
   completeAt(uri, 48, source + "await parallel(stream.re", 9, 24)
   completeAt(uri, 49, source + "await stream.read().tr", 9, 22)
+  completeAt(uri, 50, packet + "print(packet.dec)", 1, 16)
+  completeAt(uri, 51, packet + "print(packet.decode<text>().tr)", 1, 30)
   close(uri)
   done()
 end
@@ -955,7 +957,7 @@ func edit(reply: JSON, name: text): JSON
 end
 
 func checkCompletions(rows: JSON[])
-  require(rows.length === 101, `Unexpected completion reply count ${rows.length}.`)
+  require(rows.length === 105, `Unexpected completion reply count ${rows.length}.`)
   initialized(rows[0])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
@@ -968,7 +970,7 @@ func checkCompletions(rows: JSON[])
 
   let choices: JSON[] = []
 
-  for i of 1..49
+  for i of 1..51
     const notification = rows[2 * i - 1]
 
     require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
@@ -1089,8 +1091,14 @@ func checkCompletions(rows: JSON[])
   end
 
   require(labels(choices[48]).contains?("trim"), "Missing awaited text result.")
-  diagnostics(rows[99], "untitled:Members", 49, 0)
-  finished(rows[100])
+
+  const decode = edit(choices[49], "decode")
+
+  require(decode.detail.text() === "JSON.decode<T>(): T", "Missing checked JSON result.")
+  require(decode.textEdit.newText.text() === "decode", "Keep the type argument position open.")
+  require(labels(choices[50]).contains?("trim"), "Missing decoded text result.")
+  diagnostics(rows[103], "untitled:Members", 51, 0)
+  finished(rows[104])
 end
 
 type ImportCase
@@ -1458,6 +1466,8 @@ func callExamples(): CallExample[]
     ),
     CallExample(source: "JSON({}).get(|)", signature: "func get(text | int): JSON?", active: 0),
     CallExample(source: "JSON({}).kind(|)", signature: "func kind(): text"),
+    CallExample(source: "JSON({}).decode<Point>(|)", signature: "func decode(): Point"),
+    CallExample(source: "JSON({}).decode(|)", signature: "func decode(): T"),
     CallExample(source: "int(|)", signature: "func int(text | float): int", active: 0),
     CallExample(
       source: "[1].get(|)", signature: "func get(index: int): int?", active: 0,

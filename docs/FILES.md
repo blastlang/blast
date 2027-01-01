@@ -224,6 +224,28 @@ This prints `{"title":"Tea ☕","tags":["green","hot"],"stock":{"count":0,"next"
 
 An implicit document must satisfy the data constraint all the way down. Choose the public fields to include when a record also holds private state. See the [inference tests](../tests/compiler/json.blast) and a [request handler](APPS.md#handle-a-request).
 
+## Decode part of a document
+
+Use `.decode<T>()` when the surrounding JSON can vary and one part has a known shape.
+
+```blast
+type Item
+  id: int
+  name: text
+  active: bool = true
+end
+
+const reply = JSON({result: {id: 2, name: "Café"}, page: 1})
+const item: Item = reply.result.decode()
+
+printJSON(item)
+printJSON(reply.get("next")?.decode<Item>())
+```
+
+The first line is `{"id":2,"name":"Café","active":true}`. The second is `null` because the response has no `next` field. You can also write `reply.result.decode<Item>()` without a type annotation on the binding.
+
+The decoder applies the [same checks and defaults](#read-a-typed-value) as `parseJSON<Item>`. Paths start at the selected value, so a missing name here reports `$.name`. Optional access skips an absent field. To accept JSON `null` as well, use `.decode<Item?>()`. See the [decoding tests](../tests/compiler/decoding.blast) for nested lists, enums and tables.
+
 ## Query a value
 
 ```blast

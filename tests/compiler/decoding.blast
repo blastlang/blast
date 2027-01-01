@@ -250,3 +250,53 @@ test "malformed input fails before applying the schema" do
 
   expect(messages.all? { |item| item.contains?("JSON") }).toEqual(true)
 end
+
+func restore<T: JSONData>(node: JSON): T
+  return node.decode<T>()
+end
+
+test "choose a type after locating a nested JSON value" do
+  const message = JSON({result: {id: 2, name: "Tea"}, decode: "field"})
+  const row: Row = message.result.decode()
+
+  expect(row).toEqual(Row(id: 2, name: "Tea"))
+  expect(message.result.decode<Row>().label).toEqual("untitled")
+  expect(message.decode.text()).toEqual("field")
+  expect(message.get("result")?.decode<Row>().name).toEqual("Tea")
+  expect(message.get("absent")?.decode<Row>()).toEqual(nil)
+
+  expect(restore<Result<int>>(JSON({found: {value: 4, note: null}}))).toEqual(
+    Result<int>.found(value: 4, note: nil)
+  )
+end
+
+test "a target can contain optional values, raw JSON or a typed table" do
+  const input = JSON({ids: [0, null, -1], counts: {"-2": 7}, missing: null})
+  const ids: int?[] = input.ids.decode()
+  const empty: JSON? = input.missing.decode()
+  const counts = input.counts.decode<int[by int]>()
+
+  expect(ids).toEqual([0, nil, -1])
+  expect(empty).toEqual(nil)
+  expect(input.missing.decode<JSON>().null?).toEqual(true)
+  expect(input.missing.decode<text?>()).toEqual(nil)
+  expect(counts[-2]).toEqual(7)
+  expect(JSON({value: 0}).decode<Box<JSON>>().value.int()).toEqual(0)
+end
+
+test "a partial decode reports a path from the selected value and releases its prefix" do
+  const reply = JSON({data: [{id: 1, name: "ok"}, {id: 2, name: false}]})
+  const objects = liveObjects()
+
+  32.times do
+    expect { reply.data.decode<Row[]>() }.toThrow(code: "BLAST_FAILURE")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+
+  try
+    reply.data.decode<Row[]>()
+  catch error
+    expect(error.message).toEqual("Expected text at $[1].name.")
+  end
+end
