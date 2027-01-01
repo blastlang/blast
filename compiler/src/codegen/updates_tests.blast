@@ -1,0 +1,135 @@
+import "../ir/program" { Instruction, Routine, Slot, routine }
+import "./updates" { updateLoops }
+
+func step(
+  op: text,
+  args: text[],
+  result: text = "",
+  target: text = "",
+  otherwise: text = ""
+): Instruction
+  return Instruction(op, args, result, target, otherwise)
+end
+
+func sample(): Routine
+  let fn = routine("adjust", ["items", "bias"])
+
+  fn.slots = [Slot(name: "i", words: 1), Slot(name: "total", words: 1)]
+
+  fn.steps = [
+    step("store", ["total", "0"]),
+    step("call", ["items", "0"], "list", "bl_reserve"),
+    step("call", ["list"], "length", "bl_len"),
+    step("call", ["list"], "data", "bl_data"),
+    step("store", ["i", "0"]),
+    step("branch", ["length"], target: "loop", otherwise: "exit"),
+    step("label", [], target: "loop"),
+    step("load", ["i"], "position"),
+    step("loadIndex", ["data", "position"], "x"),
+    step("checkedMul", ["x", "3"], "product", "badScale"),
+    step("checkedAdd", ["product", "bias"], "value", "badBias"),
+    step("storeIndex", ["data", "position", "value"]),
+    step("load", ["total"], "prior"),
+    step("checkedAdd", ["prior", "value"], "sum", "badTotal"),
+    step("store", ["total", "sum"]),
+    step("jump", [], target: "advance"),
+    step("label", [], target: "advance"),
+    step("add", ["position", "1"], "next"),
+    step("store", ["i", "next"]),
+    step("ult", ["next", "length"], "more"),
+    step("branch", ["more"], target: "loop", otherwise: "exit"),
+    step("label", [], target: "exit"),
+    step("load", ["total"], "answer"),
+    step("return", ["answer"])
+  ]
+
+  return fn
+end
+
+func change(input: Routine, i: int, step: Instruction): Routine
+  let copy = input
+
+  mut copy.steps.setAt(i, step)
+
+  return copy
+end
+
+test "a failed proof skips both stores and resumes the original loop" do
+  const input = sample()
+  const steps = updateLoops(input).steps
+
+  expect(steps.length).toEqual(input.steps.length + 7)
+
+  const op = steps[6]
+
+  expect(steps[0..<5]).toEqual(input.steps[0..<5])
+  expect(steps[5]).toEqual(step("and", ["length", "-8"], op.args[3]))
+  expect(op.op).toEqual("updateAdd")
+  expect(op.args[0..<3]).toEqual(["list", "3", "bias"])
+  expect(steps[7]).toEqual(step("store", ["total", op.result]))
+  expect(steps[8]).toEqual(step("store", ["i", op.args[3]]))
+  expect(steps[9]).toEqual(step("label", [], target: op.target))
+  expect(steps[10].args).toEqual(["i"])
+  expect(steps[11]).toEqual(step("ult", [steps[10].result, "length"], steps[12].args[0]))
+  expect(steps[12]).toEqual(input.steps[5].with(args: [steps[11].result]))
+  expect(steps[13..<steps.length]).toEqual(input.steps[6..<input.steps.length])
+end
+
+test "positive scales need at most a shift and one addition" do
+  const input = sample()
+
+  for scale of ["1", "2", "3", "9", "4294967297", "4611686018427387904", "4611686018427387905"]
+    const changed = change(input, 9, input.steps[9].with(args: [scale, "x"]))
+    const op = updateLoops(changed).steps[6]
+
+    expect(op.op).toEqual("updateAdd")
+    expect(op.args[1]).toEqual(scale)
+  end
+
+  for scale of ["0", "-1", "7", "10", "9223372036854775807", "bias", "x"]
+    const changed = change(input, 9, input.steps[9].with(args: ["x", scale]))
+
+    expect(updateLoops(changed)).toEqual(changed)
+  end
+end
+
+test "each write and its failure edges must belong to that iteration" do
+  const input = sample()
+
+  for i in input.steps
+    if i < 22
+      const missing = change(input, i, step("stop", []))
+
+      expect(updateLoops(missing)).toEqual(missing)
+    end
+  end
+
+  for value of ["i", "total", "length", "data", "position", "x", "product", "prior", "sum"]
+    const local = change(input, 10, input.steps[10].with(args: ["product", value]))
+
+    expect(updateLoops(local)).toEqual(local)
+  end
+
+  for i of [9, 10, 13]
+    for label of ["", "loop", "advance", "exit"]
+      const changed = change(input, i, input.steps[i].with(target: label))
+
+      expect(updateLoops(changed)).toEqual(changed)
+    end
+  end
+
+  for changed of [
+    input.with(source: "edit.blast"), input.with(bounded: true), input.with(slots: []),
+    change(input, 0, step("store", ["total", "1"])),
+    change(input, 1, input.steps[1].with(args: ["items", "1"])),
+    change(input, 3, input.steps[3].with(args: ["items"])),
+    change(input, 10, step("checkedSub", ["bias", "product"], "value", "badBias")),
+    change(input, 11, step("storeIndex", ["data", "position", "product"])),
+    change(input, 17, input.steps[17].with(args: ["position", "2"])),
+    change(input, 23, step("return", ["product"])),
+    change(input, 23, step("call", ["total"], target: "use")),
+    change(input, 23, step("jump", [], target: "advance"))
+  ]
+    expect(updateLoops(changed)).toEqual(changed)
+  end
+end

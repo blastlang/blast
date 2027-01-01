@@ -1,0 +1,123 @@
+func adjust(mut items: int[], offset: int): int
+  let total = 0
+
+  for mut item of items
+    item = item * 3 + offset
+
+    total += item
+  end
+
+  return total
+end
+
+func outcome(mut items: int[], offset: int): text
+  try
+    return text(adjust(mut items, offset))
+  catch error
+    return `${error.code} @${error.line}:${error.column}`
+  end
+end
+
+func subtract(mut items: int[], amount: int): int
+  let total = 0
+
+  for mut item of items
+    item = item * 4 - amount
+
+    total += item
+  end
+
+  return total
+end
+
+func shift(mut items: int[], amount: int): int
+  let total = 0
+
+  for mut item of items
+    item += amount
+
+    total += item
+  end
+
+  return total
+end
+
+func observe(at: int, value: int, offset: int): text
+  let items = (0..<39).map { |i| 0 }
+
+  items[at] = value
+
+  const copy = items
+  const result = outcome(mut items, offset)
+
+  return `${result} ${copy[0]} ${items[at - 1]} ${items[at]} ${items[at + 1]}`
+end
+
+const high = 9223372036854775807
+const low = -9223372036854775808
+const third = 3074457345618258602
+
+test "each element is changed once and the original list stays readable" do
+  for base of [0, 8, 24, 32, 40, 128, 1024]
+    for extra of 0..<8
+      const n = base + extra
+      const copy = (0..<n).map { |i| 2 * i + 1 }
+
+      let items = copy
+
+      expect(adjust(mut items, -7)).toEqual(3 * n * n - 7 * n)
+      expect(items).toEqual((0..<n).map { |i| 6 * i - 4 })
+      expect(subtract(mut items, -11)).toEqual(12 * n * n - 17 * n)
+      expect(items).toEqual((0..<n).map { |i| 24 * i - 5 })
+      expect(shift(mut items, 6)).toEqual(12 * n * n - 11 * n)
+      expect(items).toEqual((0..<n).map { |i| 24 * i + 1 })
+      expect(copy).toEqual((0..<n).map { |i| 2 * i + 1 })
+    end
+  end
+end
+
+test "large magnitudes may cancel without an error" do
+  let items = (0..<65).map { |i| i.even? ? high : low }
+
+  items[64] = 0
+
+  expect(shift(mut items, 0)).toEqual(-32)
+
+  let other = (0..<64).map { |i| i.even? ? third : -third }
+
+  expect(adjust(mut other, 0)).toEqual(0)
+  expect(other[62]).toEqual(high - 1)
+  expect(other[63]).toEqual(low + 2)
+end
+
+test "a valid final sum cannot hide prefix underflow" do
+  let items = (0..<64).map { |i| i.even? ? low : high }
+  let failure = ""
+
+  try
+    shift(mut items, 0)
+  catch error
+    failure = `${error.code} @${error.line}:${error.column}`
+  end
+
+  expect(failure).toEqual("BLAST_OVERFLOW @39:11")
+end
+
+test "multiply and add fail before writing but the sum fails after writing" do
+  for at of 1..37
+    expect(observe(at, high, 1)).toEqual("BLAST_OVERFLOW @5:17 0 1 9223372036854775807 0")
+    expect(observe(at, third, 2)).toEqual("BLAST_OVERFLOW @5:21 0 2 3074457345618258602 0")
+    expect(observe(at, third, 1)).toEqual("BLAST_OVERFLOW @7:11 0 1 9223372036854775807 0")
+    expect(observe(at, low, -1)).toEqual("BLAST_OVERFLOW @5:17 0 -1 -9223372036854775808 0")
+  end
+end
+
+let values = (0..<39).map { |i| 2 * i + 1 }
+
+print(adjust(mut values, -7))
+print(subtract(mut values, -11))
+print(shift(mut values, 6))
+printJSON([values[0], values[31], values[32], values[38]])
+print(observe(7, high, 1))
+print(observe(31, third, 2))
+print(observe(32, third, 1))

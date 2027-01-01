@@ -1,0 +1,207 @@
+import "std:bits" { bitAnd }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./counts" { isolated? }
+import "./for_sums" { startsAtZero? }
+
+// A positive scale of 2^n or 2^n + 1 needs one shift and at most one
+// addition per vector. One denotes a plain increment.
+func simpleScale?(word: text)
+  if !immediate(word) || int(word) <= 0
+    return false
+  end
+
+  const n = int(word)
+  const previous = n - 1
+
+  return bitAnd(n, previous) === 0 || bitAnd(previous, previous - 1) === 0
+end
+
+type Update
+  operation: Instruction
+  total: text
+end
+
+// Match the load, transform, write and accumulation together. The
+// original checked loop remains available when any bound is inconclusive.
+func update(fn: Routine, start: int): Update?
+  const steps = fn.steps
+  const reserve = steps[start - 1]
+
+  if reserve.target !== "bl_reserve" || reserve.op !== "call" ||
+    reserve.args.length !== 2 || reserve.args[1] !== "0"
+    return nil
+  end
+
+  const list = reserve.result
+  const first = steps[start..<start + 7]
+
+  if first[0].op !== "call" || first[0].target !== "bl_len" || first[0].args !== [list] ||
+    first[1].op !== "call" || first[1].target !== "bl_data" || first[1].args !== [list] ||
+    first[2].op !== "store" || first[2].args.length !== 2 || first[2].args[1] !== "0" ||
+    first[3].op !== "branch" || first[3].args !== [first[0].result] ||
+    first[4].op !== "label" || first[3].target !== first[4].target ||
+    first[5].op !== "load" || first[5].args !== [first[2].args[0]] ||
+    first[6].op !== "loadIndex" || first[6].args !== [first[1].result, first[5].result]
+    return nil
+  end
+
+  const index = first[2].args[0]
+  const data = first[1].result
+  const position = first[5].result
+
+  let i = start + 7
+  let item = first[6].result
+  let scale = "1"
+  let bias = "0"
+  let op = "updateAdd"
+
+  const multiply = steps[i]
+
+  if multiply.op === "checkedMul"
+    if multiply.args.length !== 2
+      return nil
+    end
+
+    const side = multiply.args[0] === item ? 0 : 1
+
+    scale = multiply.args[1 - side]
+
+    if multiply.args[side] !== item || !simpleScale?(scale) || multiply.target.empty?
+      return nil
+    end
+
+    item = multiply.result
+    i += 1
+  end
+
+  const add = steps[i]
+
+  if add.op === "checkedAdd" || add.op === "checkedSub"
+    if add.args.length !== 2
+      return nil
+    end
+
+    const side = add.op === "checkedAdd" && add.args[1] === item ? 1 : 0
+
+    if add.args[side] !== item || add.target.empty?
+      return nil
+    end
+
+    bias = add.args[1 - side]
+    op = add.op === "checkedAdd" ? "updateAdd" : "updateSub"
+    item = add.result
+    i += 1
+  end
+
+  if i === start + 7 || i + 11 > steps.length
+    return nil
+  end
+
+  const tail = steps[i..<i + 11]
+
+  const shape = [
+    "storeIndex", "load", "checkedAdd", "store", "jump", "label",
+    "add", "store", "ult", "branch", "label"
+  ]
+
+  for code, j of shape
+    if tail[j].op !== code
+      return nil
+    end
+  end
+
+  if tail[1].args.length !== 1
+    return nil
+  end
+
+  const total = tail[1].args[0]
+
+  if total === index || tail[0].args !== [data, position, item] ||
+    tail[2].args !== [tail[1].result, item] || tail[2].target.empty? ||
+    tail[3].args !== [total, tail[2].result] || tail[4].target !== tail[5].target ||
+    tail[6].args !== [position, "1"] || tail[7].args !== [index, tail[6].result] ||
+    tail[8].args !== [tail[6].result, first[0].result] || tail[9].args !== [tail[8].result] ||
+    tail[9].target !== first[4].target || tail[9].otherwise !== tail[10].target ||
+    first[3].otherwise !== tail[10].target || !startsAtZero?(steps, start - 1, total)
+    return nil
+  end
+
+  const labels = [first[4].target, tail[5].target, tail[10].target]
+
+  if labels.contains?(multiply.target) || labels.contains?(add.target) ||
+    labels.contains?(tail[2].target)
+    return nil
+  end
+
+  const result = "__updated" + item
+
+  const operation = Instruction(
+    op, args: [list, scale, bias, result + "Count"], result, target: result + "Resume"
+  )
+
+  if !isolated?(fn, start, i + 11, operation, index, total, storeTotal: true)
+    return nil
+  end
+
+  return Update(operation, total)
+end
+
+export func updateLoops(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 20
+    return fn
+  end
+
+  let steps: Instruction[] = []
+  let first = 0
+
+  for i of 1..<(fn.steps.length - 18)
+    if fn.steps[i].target !== "bl_len"
+      continue
+    end
+
+    if const plan = update(fn, i)
+      for j of first..<i + 3
+        mut steps.push(fn.steps[j])
+      end
+
+      const length = fn.steps[i].result
+      const index = fn.steps[i + 2].args[0]
+      const branch = fn.steps[i + 3]
+      const count = plan.operation.args[3]
+      const value = plan.operation.result
+      const at = value + "At"
+      const more = value + "More"
+
+      // A failed proof jumps past both stores with the original zero
+      // index and total. Success leaves at most seven scalar iterations.
+      mut steps.push(Instruction(op: "and", args: [length, "-8"], result: count))
+      mut steps.push(plan.operation)
+      mut steps.push(Instruction(op: "store", args: [plan.total, value]))
+      mut steps.push(Instruction(op: "store", args: [index, count]))
+      mut steps.push(Instruction(op: "label", args: [], target: plan.operation.target))
+      mut steps.push(Instruction(op: "load", args: [index], result: at))
+      mut steps.push(Instruction(op: "ult", args: [at, length], result: more))
+      mut steps.push(branch.with(args: [more]))
+
+      first = i + 4
+    end
+  end
+
+  if first === 0
+    return fn
+  end
+
+  return fn.with(steps: steps + fn.steps[first..<fn.steps.length])
+end
+
+test "the multiplier is a positive power of two with at most a unit offset" do
+  for scale of ["1", "2", "3", "4", "5", "9", "17", "4611686018427387905"]
+    expect(simpleScale?(scale)).toEqual(true)
+  end
+
+  for scale of ["", "x", "-9223372036854775808", "-1", "0", "6", "7", "9223372036854775807"]
+    expect(simpleScale?(scale)).toEqual(false)
+  end
+end

@@ -214,6 +214,27 @@ Time cells show **mean / slowest** in microseconds over 270 recorded samples per
 
 Generate and Scan had lower means for Blast in all 36 pairs of processes against each reference. The other two workloads were closer. The repeat includes a 43 ms Follow sample and a 3.3 ms Update sample. Rust had lower means on both in that run. These measurements do not isolate the effect of individual compiler changes or predict performance on another machine.
 
+### Checked in-place updates
+
+The [update pass](../compiler/src/codegen/updates.blast) checks a bound before editing groups of eight words on Arm64. The [workload](../bench/kernels.blast) edits 262,144 integers in place, tripling each value, adding a changing offset and summing the new values. The same list goes through all 18 edits in a process. A [separate calculation](../bench/check-kernels.blast) checks every result, including warmups.
+
+The [preceding experiment](#native-runtime-selection) gives the host, flags, six seeds, build commands and process order. On the same shared M4 Max, I alternated the preceding compiler A and the new compiler B in order A B B A B A A B. Each set rebuilt and ran all three programs. All 10,368 result checks passed. The clock reported 42 ns and every process observed a minimum step of 41 ns. Each cell gives **mean / slowest** in microseconds over 360 samples per language and workload per compiler, keeping every observation after the three warmups per process.
+
+| Compiler | Workload | Blast | Rust | Blood |
+| --- | --- | ---: | ---: | ---: |
+| A | Generate | 1,507.33 / 3,899.58 | 3,537.82 / 6,079.58 | 3,543.64 / 5,799.50 |
+| A | Scan | 41.61 / 131.13 | 106.73 / 334.88 | 109.30 / 1,124.42 |
+| A | Follow | 4,567.04 / 21,062.96 | 4,648.06 / 16,291.25 | 4,594.18 / 17,308.42 |
+| A | Update | 129.43 / 613.63 | 140.35 / 392.13 | 138.17 / 461.04 |
+| B | Generate | 1,442.49 / 3,303.08 | 3,393.39 / 20,048.08 | 3,441.91 / 41,803.71 |
+| B | Scan | 39.18 / 128.96 | 100.70 / 665.96 | 97.58 / 235.00 |
+| B | Follow | 4,017.19 / 13,212.08 | 4,168.54 / 10,169.17 | 4,154.30 / 17,758.50 |
+| B | Update | 65.23 / 197.38 | 132.97 / 382.92 | 127.71 / 448.88 |
+
+With B, Update had a lower mean for Blast in all 24 paired processes against each reference. Dividing the batch time by the element count gives **249 / 753 ps per item** for Update and **149 / 492 ps per item** for Scan. These figures measure throughput. Each Follow lookup depends on the previous one. It took **7.66 / 25.20 ns per link**, with lower means in only 15 of 24 pairs against Rust and 12 of 24 against Blood. Other builds were running throughout.
+
+The Blast executable grew from 20,520 to 20,844 bytes of instructions. Its file size held at 60,056 bytes before stripping and 53,624 after. Peak RSS over 24 processes averaged 8,315,563 bytes for A and 8,317,611 for B. Both peaked at 8,323,072 bytes.
+
 ## Executable size
 
 These are complete executable files in bytes on an Apple M4 Max running macOS 27.2.1 arm64. Each cell shows **linked / stripped** for one build. Byte counts use `stat -f %z`. No timing is involved. All executables linked only to the system's `libSystem.B.dylib`.

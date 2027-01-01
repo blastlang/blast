@@ -297,6 +297,30 @@ cc -x assembler -c "$work/counts.s" -o "$work/counts.o"
 cc "$work/counts.o" $blast_link -o "$work/assembled-counts"
 "$work/assembled-counts" | cmp - "$work/counts"
 
+./blast test compiler/src/codegen/updates_tests.blast
+./blast test --mutate=entry --json compiler/src/codegen/updates.blast > "$work/scales.json"
+for value in true false; do
+  grep -Fq '"name":"simpleScale?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/scales.json"
+done
+
+example=tests/compiler/updates.blast
+./blast test "$example"
+./blast "$example" > "$work/updates"
+printf '%s\n' 4290 17589 17823 '[1,745,769,913]' \
+  'BLAST_OVERFLOW @5:17 0 1 9223372036854775807 0' \
+  'BLAST_OVERFLOW @5:21 0 2 3074457345618258602 0' \
+  'BLAST_OVERFLOW @7:11 0 1 9223372036854775807 0' | cmp - "$work/updates"
+./blast build --emit asm "$example" -o "$work/updates.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'shl v6.2d, v0.2d, #1' "$work/updates.s"
+    grep -Fq 'sub v4.2d, v4.2d, v5.2d' "$work/updates.s"
+    test "$(grep -c 'stp q3, q4, \[x0, #64\]' "$work/updates.s")" -eq 3 ;;
+esac
+cc -x assembler -c "$work/updates.s" -o "$work/updates.o"
+cc "$work/updates.o" $blast_link -o "$work/assembled-updates"
+"$work/assembled-updates" | cmp - "$work/updates"
+
 example=tests/compiler/sums.blast
 ./blast test "$example"
 ./blast "$example" > "$work/sums"
