@@ -1,0 +1,185 @@
+import "std:bits" { floatBits }
+import "std:perf" { heapAllocs, bufferCopies, liveObjects }
+import "std:random" { Random, random, randomStreams }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func firstWord(start: Random): int
+  let stream = start
+
+  return mut stream.next()
+end
+
+test "SplitMix64 seeding and xoshiro256++ follow the reference words" do
+  let source = random(seed: 0)
+
+  for word of [
+    5987356902031041503, 7051070477665621255, 6633766593972829180, 211316841551650330,
+    9136120204379184874, 379361710973160858, -2633320696210193810, -2849859482894481063
+  ]
+    const result = mut source.next()
+
+    expect(result).toEqual(word)
+  end
+
+  let another = random(42)
+
+  const value = mut another.float()
+
+  expect(floatBits(value)).toEqual(4605509828241559245)
+end
+
+test "jumped streams follow logical jobs independent of the worker count" do
+  const streams = randomStreams(seed: 42, count: 5)
+
+  const expected = [
+    -3425465463722317665, -4560188475093345563, -4820399626332961717,
+    7847739724056603228, -3077499648751466746
+  ]
+
+  const actual = await parallel(streams) do |stream|
+    return firstWord(stream)
+  end
+
+  expect(actual).toEqual(expected)
+  expect(streams.map(firstWord)).toEqual(expected)
+  expect(randomStreams(42, 0).empty?).toEqual(true)
+
+  let copy = streams[0]
+
+  mut copy.jump()
+
+  expect(firstWord(copy)).toEqual(expected[1])
+  expect(firstWord(streams[0])).toEqual(expected[0])
+end
+
+test "integer draws reject unused patterns and include both ends of a closed range" do
+  let closed = random(42)
+  let open = closed
+
+  for expected of [3, 6, 5, 2, 5, 2, 5, 6, 1, 4]
+    const a = mut closed.int(1..6)
+    const b = mut open.int(1..<7)
+
+    expect(a).toEqual(expected)
+    expect(b).toEqual(expected)
+  end
+
+  let full = random(0)
+  let singleton = full
+
+  const only = mut singleton.int(high..high)
+  const bottom = mut singleton.int(low..<low + 1)
+  const entire = mut full.int(low..high)
+
+  expect(only).toEqual(high)
+  expect(bottom).toEqual(low)
+  expect(entire).toEqual(-3236015134823734305)
+  expect(firstWord(singleton)).toEqual(5987356902031041503)
+
+  for i of 0..<256
+    const wide = mut full.int(low..0)
+    const narrow = mut full.int(high - 1..high)
+    const fraction = mut full.float()
+
+    expect(wide <= 0).toEqual(true)
+    expect(narrow >= high - 1).toEqual(true)
+    expect(fraction >= 0f && fraction < 1f).toEqual(true)
+  end
+end
+
+test "sampling a prefix uses positions and preserves the input" do
+  const items = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+  const expected = [5, 3, 6, 4, 8, 0, 7, 9, 1, 2]
+
+  for n of 0..items.length
+    let rng = random(42)
+
+    const selected = mut rng.sample(items, count: n)
+
+    expect(selected).toEqual(expected[0..<n])
+  end
+
+  let rng = random(42)
+  let again = rng
+
+  const shuffled = mut rng.shuffled(items)
+  const choice = mut again.pick(items)
+
+  expect(choice).toEqual(5)
+  expect(shuffled).toEqual(expected)
+  expect(items).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+
+  const empty: text[] = []
+  const none = mut rng.pick(empty)
+  const same = mut rng.shuffled(empty)
+  const repeated = mut rng.sample(["a", "a"], count: 2)
+
+  expect(none).toEqual(nil)
+  expect(same).toEqual(empty)
+  expect(repeated).toEqual(["a", "a"])
+end
+
+test "invalid ranges and counts leave the generator unchanged" do
+  let rng = random(-1)
+  let codes: text[] = []
+
+  for span of [2..1, 3..<3, low..<low]
+    try
+      mut rng.int(span)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  for n of [-1, 4]
+    try
+      mut rng.sample(["one", "two", "three"], n)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  try
+    randomStreams(seed: 77, count: -1)
+  catch error
+    mut codes.push(error.code)
+  end
+
+  expect(codes).toEqual([
+    "random.range", "random.range", "random.range",
+    "random.count", "random.count", "random.count"
+  ])
+
+  expect(firstWord(rng)).toEqual(firstWord(random(-1)))
+end
+
+test "drawing from a unique stream uses no managed allocation" do
+  let rng = random(0)
+
+  const dice = 1..6
+  const before = heapAllocs()
+  const copied = bufferCopies()
+  const live = liveObjects()
+
+  let total = 0
+
+  for i of 0..<10000
+    mut rng.next()
+    mut rng.float()
+
+    const roll = mut rng.int(dice)
+
+    total += roll
+  end
+
+  const allocated = heapAllocs() - before
+  const copies = bufferCopies() - copied
+  const remaining = liveObjects() - live
+
+  expect(total).toEqual(35081)
+  expect(allocated).toEqual(0)
+  expect(copies).toEqual(0)
+  expect(remaining).toEqual(0)
+end

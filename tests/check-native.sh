@@ -36,6 +36,8 @@ expect_lines '1 managed! 2 changed managed!' tests/runtime/copies.blast managed
 expect_lines 'Nova · 110
 Kai · 260' examples/parallel.blast
 ./blast test examples/parallel.blast
+expect_lines '{"weeks":1000,"stock":48,"shortages":204,"p95":53}' examples/restock.blast
+./blast test --mutate examples/restock.blast
 expect_lines '3
 /* visible */
 label /* kept */ 13

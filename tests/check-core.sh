@@ -10,6 +10,11 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 ./blast test tests/compiler/collections.blast
+./blast test tests/compiler/random.blast
+./blast test --mutate --json library/random.blast > "$work/random.json"
+for value in true false; do
+  grep -Fq '"name":"within?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/random.json"
+done
 ./blast test tests/compiler/concat.blast
 ./blast test tests/compiler/number-parameters.blast
 ./blast test --mutate --json tests/compiler/table-edits.blast > "$work/edits.json"

@@ -1,0 +1,197 @@
+import "std:bits" {
+  bitAnd, bitXor, leadingZeros, rotateLeft, shiftLeft, shiftRight, wrappingAdd, wrappingMultiply,
+  wrappingSubtract
+}
+
+// Based on the public-domain SplitMix64 and xoshiro256++ algorithms by
+// Sebastiano Vigna and David Blackman. See docs/REUSE.md for the references.
+// SplitMix64 expands one signed seed into four distinct words. The constants
+// use the signed spelling of each 64-bit bit pattern.
+const increment = -0x61c8864680b583eb
+const sign = -9223372036854775808
+const jumpWords = [0x180ec6d33cfd0aba, -0x2a59ed990f36c6d4, -0x56a7d9e71fc03656, 0x39abdc4529b1661c]
+
+func mix(x: int): int
+  const a = wrappingMultiply(bitXor(x, shiftRight(x, 30)), -0x40a7b892e31b1a47)
+  const b = wrappingMultiply(bitXor(a, shiftRight(a, 27)), -0x6b2fb644ecceee15)
+
+  return bitXor(b, shiftRight(b, 31))
+end
+
+// Flipping the sign bit puts unsigned words in signed comparison order.
+func within?(offset: int, limit: int)
+  return bitXor(offset, sign) <= bitXor(limit, sign)
+end
+
+test "an unsigned offset must fit even when the limit crosses the sign bit" do
+  expect(within?(0, 0)).toEqual(true)
+  expect(within?(1, 0)).toEqual(false)
+  expect(within?(sign, 9223372036854775807)).toEqual(false)
+  expect(within?(9223372036854775807, sign)).toEqual(true)
+  expect(within?(sign, sign)).toEqual(true)
+  expect(within?(-1, sign)).toEqual(false)
+  expect(within?(-1, -1)).toEqual(true)
+end
+
+export type Random
+  private a: int
+  private b: int
+  private c: int
+  private d: int
+
+  // xoshiro256++ 1.0. Compute every dependency from the previous state
+  // before writing the four new words.
+  mut func next(): int
+    const result = wrappingAdd(rotateLeft(wrappingAdd(this.a, this.d), 23), this.a)
+    const across = bitXor(this.c, this.a)
+    const down = bitXor(this.d, this.b)
+    const shifted = shiftLeft(this.b, 17)
+
+    this.a = bitXor(this.a, down)
+    this.b = bitXor(this.b, across)
+    this.c = bitXor(across, shifted)
+    this.d = rotateLeft(down, 45)
+
+    return result
+  end
+
+  mut func float(): float
+    const word = mut this.next()
+
+    return float(shiftRight(word, 11)) / 9007199254740992f
+  end
+
+  private mut func between(first: int, last: int): int
+    if first === last
+      return first
+    end
+
+    // Draw just enough bits for the largest possible offset. Compare in
+    // unsigned order even when the interval spans more than 2^63 values.
+    const limit = wrappingSubtract(last, first)
+    const skip = leadingZeros(limit)
+
+    while true
+      const word = mut this.next()
+      const offset = shiftRight(word, skip)
+
+      if within?(offset, limit)
+        return wrappingAdd(first, offset)
+      end
+    end
+  end
+
+  mut func int(range: Range): int
+    if range.empty?
+      throw Error("Choose a nonempty integer range.", code: "random.range")
+    end
+
+    return mut this.between(range.start, range.inclusive? ? range.stop : range.stop - 1)
+  end
+
+  mut func pick<T>(items: T[]): T?
+    if items.empty?
+      return nil
+    end
+
+    const index = mut this.between(0, items.length - 1)
+
+    return items[index]
+  end
+
+  mut func shuffled<T>(items: T[]): T[]
+    let result = items
+
+    for i in result
+      const index = mut this.between(i, result.length - 1)
+
+      if index !== i
+        const value = result[i]
+
+        result[i] = result[index]
+        result[index] = value
+      end
+    end
+
+    return result
+  end
+
+  mut func sample<T>(items: T[], count: int): T[]
+    if count < 0 || count > items.length
+      throw Error("Choose at most one item per position.", code: "random.count")
+    end
+
+    // A partial Fisher-Yates shuffle needs only the positions it moves.
+    let moved: int[by int] = []
+    let result: T[] = []
+
+    for i of 0..<count
+      const index = mut this.between(i, items.length - 1)
+      const selected = moved.getOr(index, index)
+
+      if index !== i
+        const replacement = moved.getOr(i, i)
+
+        mut moved.setAt(index, replacement)
+      end
+
+      mut result.push(items[selected])
+    end
+
+    return result
+  end
+
+  // Advance by 2^128 steps using the published jump polynomial.
+  mut func jump()
+    let a = 0
+    let b = 0
+    let c = 0
+    let d = 0
+
+    for mask of jumpWords
+      for bit of 0..<64
+        if bitAnd(mask, shiftLeft(1, bit)) !== 0
+          a = bitXor(a, this.a)
+          b = bitXor(b, this.b)
+          c = bitXor(c, this.c)
+          d = bitXor(d, this.d)
+        end
+
+        mut this.next()
+      end
+    end
+
+    this.a = a
+    this.b = b
+    this.c = c
+    this.d = d
+  end
+end
+
+export func random(seed: int): Random
+  const a = wrappingAdd(seed, increment)
+  const b = wrappingAdd(a, increment)
+  const c = wrappingAdd(b, increment)
+  const d = wrappingAdd(c, increment)
+
+  return Random(a: mix(a), b: mix(b), c: mix(c), d: mix(d))
+end
+
+export func randomStreams(seed: int, count: int): Random[]
+  if count < 0
+    throw Error("Choose a nonnegative stream count.", code: "random.count")
+  end
+
+  let next = random(seed)
+  let streams: Random[] = []
+
+  for i of 0..<count
+    if i > 0
+      mut next.jump()
+    end
+
+    mut streams.push(next)
+  end
+
+  return streams
+end

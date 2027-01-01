@@ -1,0 +1,68 @@
+import "std:files" { readJSON }
+import "std:math" { quotient }
+import "std:random" { randomStreams }
+
+type Plan
+  weeks: int
+  stock: int
+  shortages: int
+  p95: int
+end
+
+func valid?(daily: int[], stock: int)
+  return stock >= 0 && !daily.empty? && daily.all? { |n| n >= 0 }
+end
+
+async func simulate(daily: int[], stock: int, seed: int): Plan
+  if !valid?(daily, stock)
+    throw "Supply daily sales and stock in nonnegative units."
+  end
+
+  const streams = randomStreams(seed, count: 1000)
+  const positions = 0..<daily.length
+
+  const demand = await parallel(streams) do |start|
+    let rng = start
+    let total = 0
+
+    for day of 0..<7
+      const index = mut rng.int(positions)
+
+      total += daily[index]
+    end
+
+    return total
+  end
+
+  const shortages = demand.count { |units| units > stock }
+  const rank = quotient(demand.length * 95 + 99, 100)
+
+  return Plan(weeks: demand.length, stock, shortages, p95: demand.sort[rank - 1])
+end
+
+const history = [4, 7, 8, 5, 9, 5, 3, 6, 10, 7, 8, 4, 4, 8]
+const daily: int[] = args.empty? ? history : readJSON(args[0])
+const stock = args.length < 2 ? 48 : int(args[1])
+
+printJSON(await simulate(daily, stock, seed: 42))
+
+test "the sample needs observations and nonnegative counts" do
+  expect(valid?([], 1)).toEqual(false)
+  expect(valid?([3, -1], 1)).toEqual(false)
+  expect(valid?([1], -1)).toEqual(false)
+  expect(valid?([0], 0)).toEqual(true)
+end
+
+test "constant demand at capacity never runs short" do
+  const plan = await simulate([7], stock: 49, seed: 123)
+
+  expect(plan.shortages).toEqual(0)
+  expect(plan.p95).toEqual(49)
+end
+
+test "one missing unit matters" do
+  const plan = await simulate([7, 7], stock: 48, seed: -7)
+
+  expect(plan.shortages).toEqual(plan.weeks)
+  expect(plan.p95).toEqual(49)
+end

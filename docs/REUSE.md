@@ -38,6 +38,17 @@ The [grapheme generator](../tools/unicode-graphemes.blast) combines `auxiliary/G
 
 When updating the Unicode version, review the license and context rules, update the digests and rerun the [Unicode tests](../tests/compiler/unicode.blast).
 
+## Reproducible random streams
+
+The [Blast implementation](../library/random.blast) follows [xoshiro256++ 1.0](https://prng.di.unimi.it/xoshiro256plusplus.c) by David Blackman and Sebastiano Vigna and [SplitMix64](https://prng.di.unimi.it/splitmix.c) by Sebastiano Vigna. The authors dedicated both reference programs to the public domain and granted permission to use, modify and distribute them for any purpose. Each Blast value stores its own state. The range, sampling and shuffle methods use Blast's checked types and explicit word operations.
+
+| Reference | SHA-256 of the inspected source |
+|---|---|
+| xoshiro256++ 1.0 | `c60fa97279fea9da87b0ffa047eccb6f85d66102ce559aaed8bb5a7217809919` |
+| SplitMix64 | `920282fcf60da413d5d823b4049b4962db16816de59d5cc63507d816f2938742` |
+
+When updating the generator, Blast maintainers should check the [reference words and jumps](../tests/compiler/random.blast) and [stock simulation](../examples/restock.blast). A change in the sequence affects reproducibility.
+
 ## Commercial releases
 
 You can sell software built with Blast and keep your application source private. The MIT License imposes no royalty or on-screen credit requirement. Include Blast’s copyright and permission notices when distributing copies or substantial portions of Blast.

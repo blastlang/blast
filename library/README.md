@@ -41,6 +41,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
 | `std:process` | `envOr`, `exit` | Read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
+| `std:random` | `Random`, `random`, `randomStreams` | [Replay a simulation](#reproducible-sampling) or sample a list without changing it. |
 | `std:thread` | `threadId` | Identify the current native thread. See [async calls](../docs/SYNTAX.md#async-calls-and-errors). |
 | `std:calendar` | `date`, `parseDate`, `parseDateTime`, `timeZone`, `timeZoneData`, `fixedOffset` | [Calculate dates and convert local times](../docs/CALENDAR.md), including skipped and repeated hours. |
 | `std:time` | `unixSeconds`, `monotonicNanos`, `clockResolutionNanos`, `sleep`, `TickClock`, `tickClock` | Read the wall clock in whole seconds, measure elapsed nanoseconds or [advance a simulation](#simulation-clocks). `sleep(10.ms)` blocks the current thread. Give it a nonnegative `Duration`. |
@@ -309,6 +310,36 @@ printJSON({distance, samples, weight})
 - `sqrt`, `pow`, `hypot`, `sin`, `cos`, `tan`, `atan2`, `exp`, `log`, `log2` and `log10` take floats. Angles use radians. `floor`, `ceil`, `trunc` and `round` return integral floats. `round` resolves ties away from zero. Use `int` to convert a whole float in range.
 
 Check the [float boundary cases](../tests/compiler/floats.blast) and the [fitted line](../examples/fit.blast).
+
+## Reproducible sampling
+
+Give each experiment a seed. Copy the generator to replay from the current position. Each `mut` call advances only its receiver.
+
+```blast
+import "std:random" { random }
+
+let rng = random(seed: 42)
+let replay = rng
+
+print(mut rng.int(1..6))
+print(mut replay.int(1..<7))
+```
+
+Both lines print `3`. The [generator](random.blast) uses [xoshiro256++ 1.0 with SplitMix64 seeding](../docs/REUSE.md#reproducible-random-streams). Its output is predictable. Never use it for passwords, secret keys or tokens.
+
+| Operation | Result |
+|---|---|
+| `mut rng.next()` | One signed 64-bit integer. |
+| `mut rng.float()` | A float in `[0, 1)` using the high 53 bits of one word. |
+| `mut rng.int(range)` | A draw from a closed or half-open integer range. Out-of-range bit patterns are discarded. An empty range raises `random.range`. A singleton consumes no word. |
+| `mut rng.pick(items)` | An item chosen by position, or `nil` for an empty list. |
+| `mut rng.shuffled(items)` | A shuffled copy of the list. |
+| `mut rng.sample(items, count: n)` | The first `n` positions of the same shuffle, using storage proportional to `n`. Equal items at different positions can both appear. Negative or excessive counts raise `random.count`. |
+| `mut rng.jump()` | Advance by 2¹²⁸ words. |
+
+For parallel work, create `randomStreams(seed: 42, count: jobs.length)` once. The first stream starts at the seed. Adjacent streams start 2¹²⁸ steps apart. Assign them by job index so scheduling cannot change the results. A negative count raises `random.count`.
+
+The [stock example](../examples/restock.blast) simulates 1,000 weeks by drawing seven days independently from past sales. Run `./blast examples/restock.blast` for the sample or pass a JSON file containing a list of daily counts and a stock level. The sample runs short in 204 weeks with 48 units. Its nearest-rank 95th percentile is 53 units. Resampling assumes the recorded days reflect future demand and ignores seasonality.
 
 ## Word operations
 
