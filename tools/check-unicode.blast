@@ -1,0 +1,98 @@
+import "std:text" { codePoint }
+import "std:unicode" { NormalForm }
+
+import "./unicode-data" { lines, sequence }
+
+func sample(field: text): text
+  return sequence(field).map { |point| codePoint(point) }.join("")
+end
+
+func check(form: NormalForm, source: text, expected: text, number: int)
+  const actual = source.normalize(form)
+
+  if actual !== expected
+    const got = toJSON(actual.codePoints())
+    const want = toJSON(expected.codePoints())
+
+    throw `NormalizationTest line ${number} failed for ${form}. Expected ${want}, got ${got}.`
+  end
+end
+
+func normalization(root: text)
+  const cases = lines(
+    root,
+    "NormalizationTest",
+    "25a50d816764b04abfb4a646d3eb2b2a803284c3873d9a06757b94fe4513dde3"
+  )
+
+  let partOne = false
+  let listed: bool[by int] = []
+  let rows = 0
+
+  for line, i of cases
+    const data = line.split("#")[0].trim()
+
+    if data.empty?
+      continue
+    end
+
+    if data.startsWith?("@")
+      partOne = data === "@Part1"
+
+      continue
+    end
+
+    const fields = data.split(";")
+    const columns = fields[0..<5].map { |item| sample(item) }
+
+    if partOne
+      const points = columns[0].codePoints()
+
+      if points.length !== 1
+        throw "Expected a single scalar in Part 1."
+      end
+
+      mut listed.setAt(points[0], true)
+    end
+
+    for input, j of columns
+      check(NormalForm.nfc, input, columns[j < 3 ? 1 : 3], i + 1)
+      check(NormalForm.nfd, input, columns[j < 3 ? 2 : 4], i + 1)
+      check(NormalForm.nfkc, input, columns[3], i + 1)
+      check(NormalForm.nfkd, input, columns[4], i + 1)
+    end
+
+    rows += 1
+  end
+
+  if rows !== 20171 || listed.empty?
+    throw "Unexpected Unicode 18 normalization case count."
+  end
+
+  print(`Checked ${rows} rows across all five inputs and four normalization forms.`)
+
+  let unchanged = 0
+
+  for point of 0..0x10ffff
+    if (point >= 0xd800 && point <= 0xdfff) || listed.has?(point)
+      continue
+    end
+
+    const value = codePoint(point)
+
+    if value.normalize() !== value || value.normalize(NormalForm.nfd) !== value ||
+      value.normalize(NormalForm.nfkc) !== value || value.normalize(NormalForm.nfkd) !== value
+      throw `An unlisted scalar changed during normalization. Decimal value ${point}.`
+    end
+
+    unchanged += 1
+  end
+
+  print(`Checked ${unchanged} unlisted scalars.`)
+end
+
+if args.length !== 1
+  throw "Pass the path to the Unicode 18.0.0 ucd directory."
+end
+
+normalization(args[0])

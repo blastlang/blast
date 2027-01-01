@@ -498,6 +498,18 @@ printJSON(unique)
 
 This prints `ος`, `STRASSE` and `["Straße","Café"]`. These operations use [Unicode default casing](../library/README.md#text). For a protocol that names only ASCII letters, use `lowerASCII()` or `upperASCII()`.
 
+When an accent arrives separately from its letter, `normalize()` gives both spellings the same canonical form. Use a compatibility form only when you want to merge additional distinctions.
+
+```blast
+import "std:unicode" { NormalForm }
+
+print("Cafe\u0301".normalize() === "Café")
+print("①".normalize())
+print("①".normalize(NormalForm.nfkc))
+```
+
+The results are `true`, `①` and `1`. The default is `NormalForm.nfc`. Choose `NormalForm.nfd` or `NormalForm.nfkd` for decomposed text.
+
 ```blast
 import "std:bytes" { fromText }
 

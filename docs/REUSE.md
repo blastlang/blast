@@ -23,7 +23,14 @@ To reproduce the tables, point the generator to the directory containing those f
 ./blast tools/unicode.blast /path/to/ucd | cmp - library/unicode/data.blast
 ```
 
-When updating the Unicode version, review the license and context rules, update the digests and rerun the [case tests](../tests/compiler/unicode.blast).
+The [normalization generator](../tools/unicode-forms.blast) also reads `DerivedNormalizationProps.txt`. It packs decomposition and composition mappings and combines adjacent combining classes into ranges. The [checker](../tools/check-unicode.blast) reads `NormalizationTest.txt` separately. It compares all five inputs in each row against the four expected forms and checks the remaining individual scalars.
+
+```sh
+./blast tools/unicode-forms.blast /path/to/ucd | cmp - library/unicode/forms.blast
+./blast tools/check-unicode.blast /path/to/ucd
+```
+
+When updating the Unicode version, review the license and context rules, update the digests and rerun the [Unicode tests](../tests/compiler/unicode.blast).
 
 ## Commercial releases
 

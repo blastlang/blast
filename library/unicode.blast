@@ -1,7 +1,23 @@
+import "std:bits" { bitAnd, shiftLeft, shiftRight }
 import "std:math" { quotient }
 import "std:text" { byteAt, codePoint, scalarAtByte, sliceBytes }
 
 import "./unicode/data" { cased, ignored, lowerRanges, upperRanges, foldRanges, expansions }
+import "./unicode/forms" { classes, decompositions, additions, compositions }
+
+export enum NormalForm
+  nfc
+  nfd
+  nfkc
+  nfkd
+end
+
+const scalarMask = 0x1fffff
+const hangul = 0xac00
+const syllables = 11172
+const leading = 0x1100
+const vowel = 0x1161
+const trailing = 0x11a7
 
 func ascii?(value: text)
   for i of 0..<value.byteLength
@@ -132,6 +148,182 @@ end
 
 export func caseFold(value: text): text
   return ascii?(value) ? value.lowerASCII() : change(value, foldRanges, false)
+end
+
+// Decomposition keys occupy the high bits of each row. Composition
+// keys are two adjacent 21-bit scalars.
+func lookup(table: int[], key: int, shift: int): int
+  let low = 0
+  let high = table.length
+
+  while low < high
+    const mid = quotient(low + high, 2)
+    const entry = table[mid]
+    const item = shiftRight(entry, shift)
+
+    if item < key
+      low = mid + 1
+    else if item > key
+      high = mid
+    else
+      return entry
+    end
+  end
+
+  return -1
+end
+
+func combiningClass(point: int): int
+  if point < 0x300
+    return 0
+  end
+
+  const at = locate(classes, 3, point)
+
+  return at < 0 ? 0 : classes[at + 2]
+end
+
+func expand(mut units: int[], point: int, compatibility: bool)
+  if point >= hangul && point < hangul + syllables
+    const offset = point - hangul
+    const consonant = offset % 28
+
+    mut units.push(leading + quotient(offset, 588))
+    mut units.push(vowel + quotient(offset % 588, 28))
+
+    if consonant !== 0
+      mut units.push(trailing + consonant)
+    end
+
+    return
+  end
+
+  const entry = point < 0xa0 ? -1 : lookup(decompositions, point, 27)
+
+  if entry < 0 || (!compatibility && bitAnd(entry, 0x4000000) !== 0)
+    mut units.push(shiftLeft(combiningClass(point), 21) + point)
+
+    return
+  end
+
+  const length = bitAnd(shiftRight(entry, 21), 31)
+  const start = bitAnd(entry, scalarMask)
+
+  if length === 1
+    expand(mut units, start, compatibility)
+
+    return
+  end
+
+  for i of start..<start + length
+    expand(mut units, additions[i], compatibility)
+  end
+end
+
+// Only reorder a run of combining marks when it has an inversion.
+// Stable sorting preserves input order within a combining class.
+func order(mut units: int[])
+  let start = 0
+  let previous = 0
+  let unordered = false
+
+  for i of 0..units.length
+    const rank = i === units.length ? 0 : shiftRight(units[i], 21)
+
+    if rank === 0
+      if unordered
+        const sorted = units[start..<i].sortBy { |unit| shiftRight(unit, 21) }
+
+        for item, at of sorted
+          units[start + at] = item
+        end
+      end
+
+      start = i + 1
+      unordered = false
+    else if rank < previous
+      unordered = true
+    end
+
+    previous = rank
+  end
+end
+
+func combine(left: int, right: int): int
+  if left >= leading && left < leading + 19 && right >= vowel && right < vowel + 21
+    return hangul + ((left - leading) * 21 + right - vowel) * 28
+  end
+
+  if left >= hangul && left < hangul + syllables && (left - hangul) % 28 === 0 &&
+    right > trailing && right < trailing + 28
+    return left + right - trailing
+  end
+
+  const pair = shiftLeft(left, 21) + right
+  const entry = lookup(compositions, pair, 21)
+
+  return entry < 0 ? -1 : bitAnd(entry, scalarMask)
+end
+
+// A mark blocks a later composition of the same or lower rank.
+// A successful composition consumes the mark and leaves no blocker.
+func compose(mut units: int[]): int
+  let starter = -1
+  let previous = 0
+  let stop = 0
+
+  for i of 0..<units.length
+    const unit = units[i]
+    const rank = shiftRight(unit, 21)
+    const point = bitAnd(unit, scalarMask)
+
+    if starter >= 0 && (previous === 0 || previous < rank)
+      const merged = combine(units[starter], point)
+
+      if merged >= 0
+        units[starter] = merged
+
+        continue
+      end
+    end
+
+    if rank === 0
+      starter = stop
+    end
+
+    units[stop] = point
+    previous = rank
+    stop += 1
+  end
+
+  return stop
+end
+
+export func normalize(value: text, form: NormalForm = NormalForm.nfc): text
+  if ascii?(value)
+    return value
+  end
+
+  const compatibility = form === NormalForm.nfkc || form === NormalForm.nfkd
+  const composed = form === NormalForm.nfc || form === NormalForm.nfkc
+
+  let units: int[] = []
+
+  for point of value.codePoints()
+    expand(mut units, point, compatibility)
+  end
+
+  order(mut units)
+
+  const count = composed ? compose(mut units) : units.length
+
+  let result = ""
+
+  for i of 0..<count
+    result += codePoint(bitAnd(units[i], scalarMask))
+  end
+
+  return result
 end
 
 test "the ASCII path stops at the first non-ASCII scalar" do

@@ -1,4 +1,4 @@
-import "std:unicode" { lower, upper, caseFold }
+import "std:unicode" { NormalForm, lower, upper, caseFold, normalize }
 
 test "case conversion can change the number of scalars" do
   expect("Straße".upper()).toEqual("STRASSE")
@@ -46,4 +46,35 @@ test "case folding compares text without changing the original labels" do
   const none: text[] = []
 
   expect(none.first?.caseFold()).toEqual(nil)
+end
+
+test "canonical forms preserve distinctions that compatibility forms can merge" do
+  const name = "Cafe\u0301"
+
+  expect(name.normalize()).toEqual("Café")
+  expect(normalize("Café", form: NormalForm.nfd)).toEqual(name)
+  expect("①Ⅳﬁ".normalize()).toEqual("①Ⅳﬁ")
+  expect("①Ⅳﬁ".normalize(NormalForm.nfkc)).toEqual("1IVfi")
+  expect("ﬃé".normalize(NormalForm.nfkd)).toEqual("ffie\u0301")
+  expect("Å".normalize()).toEqual("Å")
+  expect("Å".normalize(NormalForm.nfd)).toEqual("A\u030a")
+  expect([name].first?.normalize()).toEqual("Café")
+  expect("A\u0000\u030a".normalize()).toEqual("A\u0000\u030a")
+  expect("".normalize()).toEqual("")
+end
+
+test "composition obeys blocking and canonical order" do
+  expect("A\u030a\u0301".normalize()).toEqual("Ǻ")
+  expect("A\u0305\u030a".normalize()).toEqual("A\u0305\u030a")
+  expect("A\u0327\u030a".normalize()).toEqual("Å\u0327")
+  expect("\u0344".normalize()).toEqual("\u0308\u0301")
+  expect("\u0308\u0327a".normalize()).toEqual("\u0327\u0308a")
+  expect("\u1100\u1161\u11a8".normalize()).toEqual("각")
+  expect("각".normalize(NormalForm.nfd)).toEqual("\u1100\u1161\u11a8")
+
+  const input = "\u0301\u0327\u0308".repeat(2048)
+  const ordered = "\u0327".repeat(2048) + "\u0301\u0308".repeat(2048)
+
+  expect(input.normalize()).toEqual(ordered)
+  expect(ordered.normalize()).toEqual(ordered)
 end
