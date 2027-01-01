@@ -437,6 +437,22 @@ For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
 
+### Removing a block of rows
+
+`removeMiddle` and `removeNames` delete the 16 rows starting at index 16,384 in reverse order. Each run starts with a shared table of 32,768 integer keys or their `asset/` names. After timing, the benchmark checks every position and lookup against the input and checks the original snapshot. `removeTail` uses the same loop at the end of the integer table.
+
+When capacity stays fixed, the [runtime](../library/tables.blast) repairs one chain and updates the row numbers in the index. The old version rebuilt the entire index after each middle removal. Both retained 786,588 managed bytes and made four managed allocations per result. Middle removal now detaches the shared index, for four buffer copies in place of three. Removing the last rows took four copies on both builds.
+
+We used Blast native objects with the system linker and managed accounting on an Apple M4 Max running macOS 27.2.1 Arm64. The monotonic clock reported 42 ns resolution. A is the earlier version. The pilot ran A B B A B A A B. The repeat reversed that order and ran it three times. Each process discarded four warmups and kept 51 observations per workload. The table gives mean / slowest time in microseconds over 204 or 612 measurements per build. Other verification jobs were running.
+
+| Removed rows | A, 204 | B, 204 | A, 612 | B, 612 |
+|---|---:|---:|---:|---:|
+| Last 16 integers | 14.68 / 21.54 | 14.71 / 37.17 | 17.78 / 101.58 | 17.64 / 98.79 |
+| Middle 16 integers | 1,933.00 / 2,393.50 | 327.53 / 351.17 | 2,038.16 / 5,141.58 | 352.49 / 635.29 |
+| Middle 16 names | 3,323.12 / 4,820.00 | 371.75 / 491.04 | 3,571.83 / 6,114.00 | 402.35 / 2,226.17 |
+
+Tail removal kept a similar mean and had a higher maximum in the pilot. Middle removal still takes time proportional to table size because it preserves row order.
+
 ### Compact table indexes
 
 The [table index](../library/tables.blast) uses four bytes per bucket through 2,147,483,648 rows. A full table of 32,768 integers retained 786,588 managed bytes, down from 1,048,732. A table of 1,048,576 integer keys and values retained 25,165,980 bytes, down from 33,554,588. Each key was `131071 * i - 43` and each value was `2 * i`. We checked every lookup. These totals cover the table and its buffers. They exclude the input keys and any short-lived storage.

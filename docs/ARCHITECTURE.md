@@ -324,7 +324,9 @@ A [table](../library/tables.blast) stores keys and values in insertion order. It
 
 A lookup returns the row on a hit and the bitwise complement of the first vacant position on a miss. An insertion reuses that position, even if detaching the index changes its address. Removal asks for the bucket number on a hit. A rebuild starts with distinct keys, so it can stop at the first empty bucket without reading any earlier key. It visits rows in insertion order, wrapping around at the end of the index.
 
-The last row was inserted after every other row, even when the index was rebuilt. A lookup for an earlier row can never depend on the last row's bucket. Removing the last row clears just that bucket if the index keeps its size. Removing an earlier row changes subsequent row numbers. The runtime rebuilds in insertion order and reuses an exclusively owned index of the right size. The [table edit tests](../tests/compiler/table-edits.blast) compare the surviving rows with a fresh table and check every lookup through repeated removals and reinsertions.
+The last row was inserted after every other row, even when the index was rebuilt. A lookup for an earlier row can never depend on the last row's bucket. Removing the last row clears just that bucket if the index keeps its size. For an earlier row, the runtime walks forward from the vacancy until it reaches an empty bucket. It moves a row back only if the row's original lookup path crosses the vacancy. The first such row was the first that could have taken the empty position. This preserves the order a fresh rebuild would produce.
+
+Before erasing the row from both columns, a pass over the index decrements larger row numbers, handling two at a time in a packed index. Only a change in capacity requires a rebuild. The [table edit tests](../tests/compiler/table-edits.blast) compare the surviving rows with a fresh table and check every lookup through repeated removals and reinsertions.
 
 ## Closures and lazy values
 

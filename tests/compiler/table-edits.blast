@@ -316,6 +316,50 @@ test "a run of adjacent buckets wraps around across rebuilds and slices" do
   ])
 end
 
+test "closing a gap skips keys at home, wraps at zero and preserves later deletions" do
+  // At 16 buckets these keys start at 15, 0, 15, 2, 1, 0 and 15.
+  const keys = [16, 0, 32, 5, 14, 7, 49]
+  const source = index(keys)
+
+  for a of keys
+    for b of keys
+      let rows = source
+
+      mut rows.remove(a)
+      mut rows.remove(b)
+
+      const saved = rows
+
+      for c of keys
+        let partial = rows
+        let expected: int[by int] = []
+
+        mut partial.remove(c)
+
+        for key, i of keys
+          if key !== a && key !== b && key !== c
+            mut expected.setAt(key, i)
+          end
+        end
+
+        expect(partial).toEqual(expected)
+
+        for key of keys
+          expect(partial.get(key)).toEqual(expected.get(key))
+        end
+
+        mut partial.setAt(a, 77)
+        mut partial.remove(a)
+
+        expect(partial).toEqual(expected)
+      end
+
+      expect(rows).toEqual(saved)
+      expect(matches?(source, keys, keys.length)).toEqual(true)
+    end
+  end
+end
+
 test "signed boundary keys keep their own rows across table growth" do
   const low = -9223372036854775808
   const high = 9223372036854775807

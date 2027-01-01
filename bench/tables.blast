@@ -105,16 +105,17 @@ func projectSample(mut series: Series, keys: int[])
   end
 end
 
-func removeSample(mut series: Series, source: int[by int], keys: int[])
+func removeSample<K: Key>(mut series: Series, source: int[by K], keys: K[], first: int)
   let rows = source
 
+  const stop = first + 16
   const before = heapAllocs()
   const copies = bufferCopies()
   const bytes = managedBytes()
   const start = monotonicNanos()
 
   for i of 1..16
-    mut rows.remove(keys[keys.length - i])
+    mut rows.remove(keys[stop - i])
   end
 
   const count = blackBox(rows.length)
@@ -122,17 +123,21 @@ func removeSample(mut series: Series, source: int[by int], keys: int[])
 
   record(mut series, elapsed, before, copies, bytes)
 
-  if count !== keys.length - 16 ||
-    !prefix?(rows.keys(), keys, count) ||
-    source.length !== keys.length
+  const kept = rows.keys()
+
+  if count !== keys.length - 16 || source.length !== keys.length
     fail("Removal changed the wrong keys or wrote through a snapshot.")
   end
 
   for i in keys
-    const expected = i < count ? i : -1
+    const expected = i >= first && i < stop ? -1 : i
 
     if rows.getOr(keys[i], -1) !== expected || source[keys[i]] !== i
       fail("A lookup after removal returned the wrong value.")
+    end
+
+    if i < count && kept[i] !== keys[i < first ? i : i + 16]
+      fail("Removal changed the order of surviving keys.")
     end
   end
 end
@@ -186,6 +191,8 @@ func run(count: int): Series[]
   let pairs = Series(name: "insertDoubled")
   let byNumber = Series(name: "lookupInt")
   let byName = Series(name: "lookupText")
+  let middle = Series(name: "removeMiddle")
+  let paths = Series(name: "removeNames")
 
   55.times do
     insertSample(mut numbers, keys)
@@ -193,14 +200,18 @@ func run(count: int): Series[]
     uniqueSample(mut integers, keys, count)
     uniqueSample(mut strings, repeated, 8192)
     projectSample(mut projected, keys)
-    removeSample(mut removed, source, keys)
+    removeSample(mut removed, source, keys, count - 16)
+    removeSample(mut middle, source, keys, 16_384)
+    removeSample(mut paths, textRows, names, 16_384)
     insertSample(mut short, registers)
     insertSample(mut pairs, doubled)
     readSample(mut byNumber, source, keys, missing)
     readSample(mut byName, textRows, same, absent)
   end
 
-  return [numbers, labels, integers, strings, projected, removed, short, pairs, byNumber, byName]
+  return [
+    numbers, labels, integers, strings, projected, removed, middle, paths, short, pairs, byNumber, byName
+  ]
 end
 
 if args.length !== 3

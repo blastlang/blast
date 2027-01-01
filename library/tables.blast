@@ -421,6 +421,74 @@ export func bl_erase_row(address: int, i: int): int
   return 0
 end
 
+// Close only the probe chain that crosses the vacancy. A row can move
+// back exactly when its search would visit the gap before its own slot.
+// Compare circular distances so a chain can cross bucket zero.
+export func bl_close_gap(index: int, keys: int, position: int): int
+  const mask = previousWord(bl_bucket_count(index))
+  const strings = readWord(keys, 3) === 1
+
+  let gap = position
+  let scan = bitAnd(nextWord(gap), mask)
+
+  while true
+    const row = bl_bucket_row(index, scan)
+
+    if row === 0
+      return bl_put_bucket(index, gap, 0)
+    end
+
+    const key = bl_get(keys, previousWord(row))
+    const bits = strings ? bl_text_bucket(key) : key
+    const home = bitAnd(bl_mix_key(bits), mask)
+
+    if bitAnd(wordDifference(gap, home), mask) < bitAnd(wordDifference(scan, home), mask)
+      bl_put_bucket(index, gap, row)
+
+      gap = scan
+    end
+
+    scan = bitAnd(nextWord(scan), mask)
+  end
+end
+
+// The columns have one fewer row. Decrement every larger row number,
+// leaving zero and every earlier row untouched.
+export func bl_renumber(index: int, removed: int): int
+  const words = bl_len(index)
+
+  let i = 0
+
+  if words <= packedWords
+    // Each half holds at most 2^31. The removed row was not the last,
+    // so it fits in 31 bits. Set its high bit in each half before
+    // subtracting. No borrow crosses halves. A cleared high bit marks
+    // a row above the cutoff, which is always safe to decrement.
+    const ones = 0x0000000100000001
+    const cutoff = bitOr(wordProduct(removed, ones), shiftLeft(ones, 31))
+
+    while i < words
+      const pair = bl_get(index, i)
+      const keep = bitAnd(shiftRight(wordDifference(cutoff, pair), 31), ones)
+
+      bl_put(index, i, wordDifference(pair, bitXor(keep, ones)))
+
+      i = nextWord(i)
+    end
+  else
+    while i < words
+      const row = bl_get(index, i)
+      const later = shiftRight(wordDifference(removed, row), 63)
+
+      bl_put(index, i, wordDifference(row, later))
+
+      i = nextWord(i)
+    end
+  end
+
+  return 0
+end
+
 export func bl_table_remove(address: int, key: int): int
   const original = readWord(address, 0)
   const bucket = bl_probe(original, key, true)
@@ -431,23 +499,26 @@ export func bl_table_remove(address: int, key: int): int
 
   const position = previousWord(bucket)
   const table = reserveWords(address, 0)
-  const i = previousWord(bl_bucket_row(bl_get(table, 2), position))
+  const keys = bl_get(table, 0)
+  const removed = bl_bucket_row(bl_get(table, 2), position)
+  const i = previousWord(removed)
+  const remaining = previousWord(bl_len(keys))
+  const same = bl_index_fits(bl_bucket_count(bl_get(table, 2)), remaining)
+
+  if same
+    const index = reserveWords(bl_slot(table, 2), 0)
+
+    if i === remaining
+      // An earlier lookup can never depend on the last row's bucket.
+      bl_put_bucket(index, position, 0)
+    else
+      bl_close_gap(index, keys, position)
+      bl_renumber(index, removed)
+    end
+  end
 
   bl_erase_row(bl_slot(table, 0), i)
   bl_erase_row(bl_slot(table, 1), i)
 
-  const remaining = bl_len(bl_get(table, 0))
-  const capacity = bl_bucket_count(bl_get(table, 2))
-
-  // A later insertion can depend on an earlier bucket in its probe
-  // chain. Removing the final row leaves every earlier chain intact.
-  if i === remaining && bl_index_fits(capacity, remaining)
-    const index = reserveWords(bl_slot(table, 2), 0)
-
-    bl_put_bucket(index, position, 0)
-
-    return 0
-  end
-
-  return bl_reindex(table)
+  return same ? 0 : bl_reindex(table)
 end
