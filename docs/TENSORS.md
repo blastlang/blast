@@ -46,7 +46,7 @@ The column totals are `[10,7,10]`. Each row has its own average, so the averages
 
 | Operation | Slice result |
 |---|---|
-| `sum` | Checked addition in index order for integers, decimals or floats |
+| `sum` | Addition in index order for `int`, `BigInt`, `decimal` or `float` |
 | `mean` | Scaled and compensated [floating-point average](STATISTICS.md) |
 | `minimum`, `maximum` | Smallest or largest ordered value |
 | `argmin`, `argmax` | Zero-based position of the first minimum or maximum in the slice |
@@ -72,6 +72,19 @@ print(dot([1.5, 2.0], [0.5, 0.25]))
 The shape is `[2,2]`. The first row of the result is `[22,28]` and the second is `[49,64]`. Transposing `points` gives `[1,4,2,5,3,6]` in storage order. The dot product is `1.25`.
 
 Use `dot` for two lists of equal length and `matmul` for tensors. The two inputs use the same [number type](SYNTAX.md#generic-arithmetic). Products accumulate in index order. Integer overflow, decimal errors and nonfinite float results stop the calculation. An empty dot product such as `dot<int>([], [])` returns zero.
+
+For exact products that may exceed the signed 64-bit range, start with [large integers](../library/README.md#large-integers). The element type stays the same from the inputs through the final sum.
+
+```blast
+import "std:bigint" { bigInt }
+import "std:tensor" { dot }
+
+const counts = [bigInt(9223372036854775807), bigInt(2)]
+
+print(dot(counts, counts))
+```
+
+This prints `85070591730234615847396907784232501253`. Allow space for the digits of each result when planning memory. A limit on the number of elements only controls the shape.
 
 | Left shape | Right shape | Result |
 |---|---|---|

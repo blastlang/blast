@@ -1,3 +1,4 @@
+import "std:bits" { floatBits, floatFromBits, leadingZeros, shiftLeft, trailingZeros }
 import "std:math" { quotient }
 import "std:text" { byteAt }
 
@@ -131,6 +132,45 @@ export type BigInt
     end
 
     return this.sign * value
+  end
+
+  func toFloat(): float?
+    if this.zero?
+      return 0f
+    end
+
+    // Even the smallest 36-word magnitude has 316 decimal digits.
+    if this.words.length > 35
+      return nil
+    end
+
+    let parts = this.words
+    let shift = 0
+
+    // Three words have at least 60 bits, four at least 90. To fit
+    // 53 significant bits these low bits must all be zero.
+    while parts.length > 2
+      const bits = parts.length === 3 ? 7 : 29
+      const part = divideWord(parts, parts.length, shiftLeft(1, bits))
+
+      if part.left !== 0
+        return nil
+      end
+
+      parts = part.words
+      shift += bits
+    end
+
+    const magnitude = parts.length === 2 ? parts[1] * base + parts[0] : parts[0]
+    const high = 63 - leadingZeros(magnitude)
+
+    if high + shift > 1023 || high - trailingZeros(magnitude) > 52
+      return nil
+    end
+
+    const bits = floatBits(float(this.sign * magnitude))
+
+    return floatFromBits(bits + shiftLeft(shift, 52))
   end
 
   func toText(): text

@@ -400,6 +400,7 @@ print(ways === parseBigInt("51090942171709440000"))
 This prints `51090942171709440000` followed by `true` twice. `int` arithmetic keeps its checked 64-bit limits. Convert operands before an operation that may exceed them.
 
 - `parseBigInt(input)` reads the same optional minus and ASCII digits as `int.parse`. It returns `nil` for invalid input. Leading zeros and a minus on zero disappear. Use `toText()` for a canonical decimal string. [JSON](../docs/FILES.md#exact-json-counts) preserves a `BigInt` as a whole number. `toInt()` returns `nil` outside the signed range.
+- `n.toFloat()` returns `nil` unless a finite binary64 value represents the entire integer exactly. `float(n)` raises `BLAST_INEXACT` in that case. For example, `9223372036854775808` converts exactly. Its successor would round to the same value and is rejected.
 - Use `+`, `-`, `*`, `%` and comparisons with another `BigInt` or an `int`. Either side can be the big integer. Mixed arithmetic yields a `BigInt`, so `ways *= n` keeps every digit. Both operands run in source order. A calculation on two ordinary integers still has to fit before it can be combined with a big integer.
 - `a.add(b)`, `a.subtract(b)`, `a.multiply(b)` and `a.remainder(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ. `print`, `text` and interpolation display the full decimal value.
 - Use `negated()` and `abs()` to change the sign. The predicates `zero?`, `negative?`, `positive?`, `even?` and `odd?` have the same meaning as for `int`.
@@ -415,7 +416,7 @@ print(inventory.sum)
 printJSON(inventory.sort)
 ```
 
-This prints `9223372036854775808` and `[1,9223372036854775807]`. Use a `BigInt` score in `sortBy`, `minBy` and `maxBy` to keep ties in input order. A `BigInt` satisfies [`Ordered`](../docs/SYNTAX.md#ordered-values). Use `BigInt` for every argument of the `std:math` functions `min`, `max`, `clamp` and `abs` when working with large integers.
+This prints `9223372036854775808` and `[1,9223372036854775807]`. Use a `BigInt` score in `sortBy`, `minBy` and `maxBy` to keep ties in input order. A `BigInt` satisfies [`Ordered`](../docs/SYNTAX.md#ordered-values) and [`Number`](../docs/SYNTAX.md#generic-arithmetic). Use `BigInt` for every argument of the `std:math` functions `min`, `max`, `clamp` and `abs` when working with large integers.
 
 `divide` computes both parts of a whole-number division. The quotient rounds toward zero. A nonzero remainder has the sign of the dividend. A zero divisor raises `bigint.zero`.
 

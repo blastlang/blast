@@ -1,4 +1,5 @@
 import "std:bigint" { BigInt, bigInt, parseBigInt }
+import "std:bits" { floatBits }
 import "std:json" { parseJSON }
 import "std:math" { abs, clamp, max, min }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
@@ -83,6 +84,55 @@ test "failed totals and temporary comparison keys release their working storage"
 
   expect(liveObjects()).toEqual(before)
   expect(managedBytes()).toEqual(bytes)
+end
+
+test "a binary64 conversion must be finite and keep every significant bit" do
+  const wide = bigInt(9223372036854775807) + 1
+  const gap = bigInt(9007199254740993)
+  const large = number("1" + "0".repeat(90000))
+  const high = 0x7fefffffffffffff
+
+  expect(bigInt(0).toFloat()).toEqual(0f)
+  expect(floatBits(float(wide))).toEqual(0x43e0000000000000)
+  expect(float(-wide)).toEqual(float(-9223372036854775808))
+  expect(gap.toFloat()).toEqual(nil)
+  expect((gap + 1).toFloat()).toEqual(9007199254740994f)
+  expect((wide + 1).toFloat()).toEqual(nil)
+  expect { float(gap) }.toThrow(code: "BLAST_INEXACT")
+  expect { float(wide + 1) }.toThrow(code: "BLAST_INEXACT")
+
+  let limit = bigInt(9007199254740991)
+
+  971.times do
+    limit *= 2
+  end
+
+  expect(floatBits(float(limit))).toEqual(high)
+  expect(floatBits(float(-limit))).toEqual(-4503599627370497)
+  expect((limit - 1).toFloat()).toEqual(nil)
+  expect((limit + 1).toFloat()).toEqual(nil)
+  expect((limit * 2).toFloat()).toEqual(nil)
+  expect { float(limit * 2) }.toThrow(code: "BLAST_INEXACT")
+
+  const before = heapAllocs()
+  const rejected = large.toFloat()
+  const after = heapAllocs()
+
+  expect(rejected).toEqual(nil)
+  expect(after - before).toEqual(0)
+end
+
+test "failed conversions release temporary magnitudes" do
+  const bytes = managedBytes()
+  const live = liveObjects()
+
+  32.times do
+    expect { float(number("18446744073709551617")) }.toThrow(code: "BLAST_INEXACT")
+    expect(float(number("18446744073709551616"))).toEqual(18446744073709551616f)
+  end
+
+  expect(managedBytes()).toEqual(bytes)
+  expect(liveObjects()).toEqual(live)
 end
 
 test "signed decimal input is canonical and narrows only when it fits" do

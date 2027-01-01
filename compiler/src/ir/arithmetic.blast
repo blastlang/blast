@@ -2,6 +2,7 @@ import "std:text" { byteAt }
 
 import "../check/constraints" { numberParameter }
 import "../check/numbers" { exact, resultType, scale, literalRatio, literalFloat, checkQuotient }
+import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   take,
@@ -9,12 +10,16 @@ import "./builder" {
   Value,
   value,
   produced,
+  target,
+  largeTarget,
+  requireNonzero,
   requireType,
   invoke,
   op as instruction,
   site,
   drop
 }
+import "./optional" { unwrap }
 
 export func literalNumber(mut s: State, t: Token, negative: bool)
   if t.kind === "floatLiteral"
@@ -114,6 +119,20 @@ export func convertFloat(mut s: State, t: Token, x: Value)
 
   if x.kind === "int"
     operation = "bl_int_float"
+  else if x.kind === largeInteger
+    const method = largeTarget(s, t, largeInteger + ".toFloat", [largeInteger], "float?")
+
+    site(mut s, t)
+    invoke(mut s, target(s, method), ["frame", s.location, x.code])
+    drop(mut s, x)
+
+    const result = produced("float?", s.reg)
+
+    requireNonzero(mut s, result.code, "32")
+    unwrap(mut s, result)
+    drop(mut s, result)
+
+    return
   else if x.kind === "float"
     s.result = value("float", x.code)
 
@@ -123,7 +142,7 @@ export func convertFloat(mut s: State, t: Token, x: Value)
   else if x.kind === "text"
     operation = "bl_text_float"
   else
-    complain(t, "BLAST_FLOAT Convert an int, decimal, float or text with float(value).")
+    complain(t, "BLAST_FLOAT Convert an int, BigInt, decimal, float or text with float(value).")
   end
 
   site(mut s, t)

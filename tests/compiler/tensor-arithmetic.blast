@@ -1,5 +1,6 @@
+import "std:bigint" { bigInt }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
-import "std:tensor" { Tensor as Grid, add, multiply, subtract, tensor }
+import "std:tensor" { Tensor as Grid, add, dot, matmul, multiply, subtract, sum, tensor }
 
 func failure(operation: () => int): text
   try
@@ -11,6 +12,24 @@ end
 
 func affine<T: Number>(input: Grid<T>, weight: T, bias: Grid<T>): Grid<T>
   return weight * input + bias
+end
+
+test "large counts broadcast and accumulate without narrowing" do
+  const n = bigInt(9223372036854775807) + 1
+  const zero = bigInt(0)
+  const one = bigInt(1)
+  const pair = [n, one]
+  const matrix = tensor([2, 2], [n, one, -n, one])
+  const weights = tensor([2], [one, n])
+
+  expect((matrix + weights).values()).toEqual([n + 1, n + 1, 1 - n, n + 1])
+  expect((matrix * n).values()).toEqual([n * n, n, -n * n, n])
+  expect((n - matrix).values()).toEqual([zero, n - 1, n * 2, n - 1])
+  expect((n + weights).values()).toEqual([n + 1, n * 2])
+  expect(matmul(matrix, weights).values()).toEqual([n * 2, zero])
+  expect(dot(pair, pair).toText()).toEqual("85070591730234615865843651857942052865")
+  expect(sum(matrix, axis: 0).values()).toEqual([zero, bigInt(2)])
+  expect(affine(matrix, one, weights).values()).toEqual([n + 1, n + 1, 1 - n, n + 1])
 end
 
 test "arithmetic preserves shape and scalar order" do

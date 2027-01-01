@@ -1060,7 +1060,7 @@ The [stream and sink example](../tests/compiler/bound.blast) connects a reader a
 
 ### Generic arithmetic
 
-Use `T: Number` when one calculation works on integers, decimals or floats. This dot product keeps the type of its inputs. For two empty lists, `sum` produces zero of that type.
+Use `T: Number` when one calculation works on `int`, [`BigInt`](../library/README.md#large-integers), `decimal` or `float`. This dot product keeps the type of its inputs. For two empty lists, `sum` produces zero of that type.
 
 ```blast
 func dot<T: Number>(left: T[], right: T[]): T
@@ -1078,7 +1078,7 @@ print(dot([3f, -1f], [0.25f, 1f]))
 
 This prints `32`, `1.25` and `-0.25`. Both lists must have the same element type. Within the generic function, `+`, `-`, `*` and `%` on two values of type `T` produce another `T`. You can compare the values, ask `value.zero?`, `value.positive?` and `value.negative?`, and pass them to `Ordered` and `JSONData` parameters.
 
-Dividing two integers produces a decimal. Use `float(a) / float(b)` if the result should always be a float. Converting an existing float keeps its value. Units have their own arithmetic because multiplying two lengths produces an area. See the [numeric tests](../tests/compiler/number-parameters.blast) and the [rejected examples](../tests/ui/numbers/bound-units.blast).
+Dividing two `int` values produces a decimal. For large integers, `a.divide(b)` gives a quotient and remainder. Use `float(a) / float(b)` for a floating result. An integer that would lose precision in this conversion raises `BLAST_INEXACT`. Converting an existing float keeps its value. Units have their own arithmetic because multiplying two lengths produces an area. See the [numeric tests](../tests/compiler/number-parameters.blast) and the [rejected examples](../tests/ui/numbers/bound-units.blast).
 
 ### Ordered values
 

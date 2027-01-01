@@ -1,3 +1,4 @@
+import "std:bigint" { BigInt, bigInt }
 import "std:json" { parseJSON }
 import "std:math" { abs, clamp, max }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
@@ -131,6 +132,32 @@ test "updates and explicit float division use the concrete arithmetic rules" do
   expect(ratio(1, 2)).toEqual(0.5f)
   expect(ratio(0.25, 0.5)).toEqual(0.5f)
   expect(ratio(4f, 8f)).toEqual(0.5f)
+end
+
+test "large integer specialization keeps exact operations and return types" do
+  const wide = bigInt(9223372036854775807) + 1
+  const two = bigInt(2)
+  const zero = bigInt(0)
+  const empty: BigInt[] = []
+  const values = Vector(items: [wide, -wide, two])
+
+  expect(dot(empty, empty)).toEqual(zero)
+  expect(dot([wide, two], [two, two]).toText()).toEqual("18446744073709551620")
+  expect(positive([zero, -wide, wide])).toEqual([wide])
+  expect(values.total()).toEqual(two)
+  expect(values.scaled(two)).toEqual([wide * 2, wide * -2, bigInt(4)])
+  expect(bound(two, wide, -wide)).toEqual(wide)
+  expect(cost(wide).toText()).toEqual("-85070591730234615865843651857942052864")
+  expect(copy(wide)).toEqual(wide)
+  expect(ratio(wide, wide)).toEqual(1f)
+  expect { ratio(wide + 1, wide) }.toThrow(code: "BLAST_INEXACT")
+  expect(remainder(wide, zero)).toEqual("bigint.zero")
+
+  let item = wide
+
+  adjust(mut item, two, bigInt(17))
+
+  expect(item).toEqual(bigInt(3))
 end
 
 test "specialized machine arithmetic does not box individual numbers" do
