@@ -5,6 +5,7 @@ import "std:internal" {
   openSession, sessionIO, closeDescriptor
 }
 
+import "./cancellation" { rt_monotonicNanos }
 import "./descriptors" { bl_filename }
 import "./sockets" {
   bl_accept_socket,
@@ -133,9 +134,15 @@ export func bl_https_resolve(host: int, port: int, numeric: int): int
   return list
 end
 
-export func bl_https_dial(addresses: int, index: int): int
-  if !wordBelow(index, wordQuotient(bl_len(addresses), addressSize))
+export func bl_https_dial(addresses: int, index: int, until: int): int
+  const count = wordQuotient(bl_len(addresses), addressSize)
+
+  if count === 0
+    return callerFailure(60)
+  else if !wordBelow(index, count)
     return callerFailure(40)
+  else if rt_monotonicNanos() >= until
+    return callerFailure(41)
   end
 
   const slot = wordSum(bl_data(addresses), wordProduct(index, addressSize))

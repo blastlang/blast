@@ -12,35 +12,55 @@ import "./http/wire" { checkLimit, readMessage }
 // Each resolver slot contains a four-byte header and up to 28 address bytes.
 const addressSize = 32
 
-// Only the TCP connection can move to another address. Never replay
-// a handshake or a request after sending it to a peer.
+func connect(addresses: bytes, index: int, until: int): HTTPPeer
+  const peer = httpsDial(addresses, index, until)
+
+  httpConnected(peer, until)
+
+  return peer
+end
+
+// Only a TCP connection attempt can move to another address. The last
+// attempt gets all the time remaining after resolution and earlier tries.
 func dial(addresses: bytes, until: int): HTTPPeer
   const count = quotient(addresses.length, addressSize)
 
-  for i of 0..<count
+  let index = 0
+
+  while index + 1 < count
     const now = monotonicNanos()
 
     if now >= until
-      throw Error("The connection timed out.", code: "BLAST_TIMEOUT")
+      break
     end
 
-    const last = i + 1 === count
-    const attempt = last ? until : now + quotient(until - now, count - i)
+    const attempt = now + quotient(until - now, count - index)
 
     try
-      const peer = httpsDial(addresses, i)
-
-      httpConnected(peer, attempt)
-
-      return peer
+      return connect(addresses, index, attempt)
     catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
-      if last
-        throw error
-      end
+      index += 1
     end
   end
 
-  throw Error("No usable addresses.", code: "BLAST_RESOLVE")
+  return connect(addresses, index, until)
+end
+
+test "no usable address is a resolution error" do
+  expect { dial(fromText(""), 0) }.toThrow(code: "BLAST_RESOLVE")
+end
+
+test "an expired deadline is checked before trying the first address" do
+  const slot = fromText("x".repeat(addressSize))
+
+  expect { dial(slot, 0) }.toThrow(code: "BLAST_TIMEOUT")
+  expect { dial(fromText("x".repeat(2 * addressSize)), 0) }.toThrow(code: "BLAST_TIMEOUT")
+end
+
+test "a malformed address with time remaining keeps its connection error" do
+  const invalid = fromText("x".repeat(2 * addressSize))
+
+  expect { dial(invalid, 9223372036854775807) }.toThrow(code: "BLAST_CONNECTION")
 end
 
 export type Client
