@@ -99,12 +99,7 @@ func outcome(source: Reader, limit: int): text
   end
 end
 
-const mode = args[0]
-const path = args[1]
-
-if mode === "chunks"
-  print(scan(path, int(args[2])))
-else if mode === "early"
+func exitEarly(path: text)
   const before = liveObjects()
 
   for i of 0..<256
@@ -122,15 +117,19 @@ else if mode === "early"
   end
 
   print(liveObjects() - before)
-else if mode === "lines"
+end
+
+func readLines(path: text, limit: text)
   const source = reader(path)
 
-  while const line = source.lineWithin(int(args[2]))
+  while const line = source.lineWithin(int(limit))
     printJSON(line)
   end
 
   print(source.line().nil?)
-else if mode === "resume"
+end
+
+func resumeIteration(path: text)
   const input = reader(path)
 
   for line of input
@@ -146,19 +145,19 @@ else if mode === "resume"
   end
 
   print(input.line().nil?)
-else if mode === "records"
-  const input = records<Order>(path, rowLimit: int(args[2]))
+end
+
+func readOrders(path: text, limit: text)
+  const input = records<Order>(path, rowLimit: int(limit))
 
   input.eachBatch(2) do |rows|
     printJSON(rows)
   end
 
   print(input.next().nil?)
-else if mode === "raw-records"
-  for row of records<JSON>(path)
-    printJSON(row)
-  end
-else if mode === "record-recover"
+end
+
+func recoverFromBadOrder(path: text)
   const input = records<Order>(path)
   const copy = input.withRowLimit(128)
 
@@ -175,7 +174,9 @@ else if mode === "record-recover"
   printJSON(input.nextWithin(128))
   input.close()
   print(copy.closed?)
-else if mode === "sales"
+end
+
+func readSales(path: text)
   const input = records<Sale>(path)
 
   while !input.closed?
@@ -192,7 +193,9 @@ else if mode === "sales"
   end
 
   input.close()
-else if mode === "record-storage"
+end
+
+func measureRecordStorage(path: text)
   const objects = liveObjects()
   const bytes = managedBytes()
 
@@ -208,15 +211,19 @@ else if mode === "record-storage"
 
   print(liveObjects() - objects)
   print(managedBytes() - bytes)
-else if mode === "cells"
-  const rows = args[2] === "csv" ? csvRows(path) : tsvRows(path)
+end
+
+func readCellsByFormat(path: text, format: text)
+  const rows = format === "csv" ? csvRows(path) : tsvRows(path)
 
   for cells of rows
     printJSON(cells)
   end
-else if mode === "row-limit"
+end
+
+func limitRowSize(path: text, limit: text)
   const input = csvRows(path)
-  const rows = input.withRowLimit(int(args[2]))
+  const rows = input.withRowLimit(int(limit))
 
   try
     rows.nextWithin(0)
@@ -242,13 +249,17 @@ else if mode === "row-limit"
   catch error
     print(error.code)
   end
-else if mode === "row-resume"
+end
+
+func resumeRows(path: text)
   const rows = csvRows(path)
 
   printJSON(rows.take(0))
   printJSON(rows.find { |cells| cells[0] === "hit" })
   printJSON(rows.next())
-else if mode === "row-early"
+end
+
+func leaveRowsEarly(path: text)
   const objects = liveObjects()
   const bytes = managedBytes()
 
@@ -262,7 +273,9 @@ else if mode === "row-early"
 
   print(liveObjects() - objects)
   print(managedBytes() - bytes)
-else if mode === "row-workers"
+end
+
+async func shareRowsAcrossWorkers(path: text)
   const source = csvRows(path)
 
   const groups = await parallel(
@@ -275,11 +288,9 @@ else if mode === "row-workers"
       print(id)
     end
   end
-else if mode === "typed"
-  for row of jsonLines<Reading>(path)
-    printJSON(row)
-  end
-else if mode === "search"
+end
+
+func searchReadings(path: text)
   const rows = jsonLines<Reading>(path)
   const answer = rows.find { |row| row.sensor === "ok" }
 
@@ -292,7 +303,9 @@ else if mode === "search"
   end
 
   printJSON(rows.next())
-else if mode === "one"
+end
+
+func findSingleLine(path: text)
   const lines = reader(path)
 
   const single = lines.one? do |line, i|
@@ -303,7 +316,9 @@ else if mode === "one"
 
   printJSON(single)
   printJSON(lines.next())
-else if mode === "partition"
+end
+
+func partitionAmounts(path: text)
   const lines = reader(path)
 
   const amounts = lines.partition do |line, i|
@@ -314,14 +329,18 @@ else if mode === "partition"
 
   printJSON(amounts)
   printJSON(lines.next())
-else if mode === "firstNumber"
+end
+
+func firstNumber(path: text)
   const lines = reader(path)
 
   printJSON(lines.findMap(int.parse))
   printJSON(lines.next())
   printJSON(lines.findMap(int.parse))
   printJSON(lines.next())
-else if mode === "queries"
+end
+
+func queryLines(path: text)
   const lines = reader(path)
 
   printJSON(lines.findIndex { |line| line === "" })
@@ -330,15 +349,19 @@ else if mode === "queries"
   printJSON(lines.next())
   printJSON(reader(path).minBy { |line| line.length })
   printJSON(reader(path).tally)
-else if mode === "batches"
+end
+
+func readBatches(path: text, size: text)
   const input = reader(path)
 
-  input.eachBatch(int(args[2])) do |lines, i|
+  input.eachBatch(int(size)) do |lines, i|
     printJSON({i, lines})
   end
 
-  printJSON(reader(path).batches(int(args[2])))
-else if mode === "windows"
+  printJSON(reader(path).batches(int(size)))
+end
+
+func readWindows(path: text)
   const rows = jsonLines<int>(path)
   const pairs = rows.lazy.windows(2)
 
@@ -359,7 +382,9 @@ else if mode === "windows"
   printJSON(input.lazy.windows(2, step: 3).take(2))
   printJSON(input.next())
   input.close()
-else if mode === "scan"
+end
+
+func scanLines(path: text)
   const input = jsonLines<int>(path)
   const totals = input.lazy.scan(10) { |sum, n| sum + n }
 
@@ -368,10 +393,12 @@ else if mode === "scan"
   printJSON(input.next())
   printJSON(input.scan(0) { |sum, n, i| sum + n * i })
   printJSON(input.next())
-else if mode === "lineLimit"
+end
+
+func limitLineSize(path: text, limit: text)
   const open: (text) => Reader = reader
   const input = open(path)
-  const lines = input.withLineLimit(int(args[2]))
+  const lines = input.withLineLimit(int(limit))
 
   printJSON(lines.lazy.take(0))
   printJSON(lines.take(2))
@@ -385,11 +412,13 @@ else if mode === "lineLimit"
   end
 
   print(input.closed?)
-else if mode === "invalidLimit"
+end
+
+func rejectInvalidLimit(path: text, limit: text)
   const rows = jsonLines<int>(path)
 
   try
-    const limited = rows.withLineLimit(int(args[2]))
+    const limited = rows.withLineLimit(int(limit))
 
     print(limited.closed?)
   catch error
@@ -397,8 +426,10 @@ else if mode === "invalidLimit"
   end
 
   printJSON(rows.next())
-else if mode === "limitedRows"
-  const rows = jsonLines<int>(path).withLineLimit(int(args[2]))
+end
+
+func readWithLimit(path: text, limit: text)
+  const rows = jsonLines<int>(path).withLineLimit(int(limit))
 
   printJSON(rows.find { |value| value === 12 })
 
@@ -417,8 +448,10 @@ else if mode === "limitedRows"
   end
 
   print(rows.closed?)
-else if mode === "limitedParallel"
-  const input = reader(path).withLineLimit(int(args[2]))
+end
+
+async func parallelWithLimit(path: text, limit: text)
+  const input = reader(path).withLineLimit(int(limit))
 
   try
     const values = await parallel(input) do |line|
@@ -431,7 +464,9 @@ else if mode === "limitedParallel"
   end
 
   print(input.closed?)
-else if mode === "cancel"
+end
+
+func cancelBatches(path: text)
   const input = reader(path)
   const job = cancellation()
 
@@ -452,15 +487,9 @@ else if mode === "cancel"
 
   printJSON(input.next())
   printJSON(input.batches(2))
-else if mode === "grouped"
-  jsonLines<Reading>(path).eachBatch(2) do |records|
-    printJSON(records.map { |item| item.value })
-  end
-else if mode === "values"
-  jsonLines<JSON>(path).each do |row|
-    printJSON(row)
-  end
-else if mode === "pairs"
+end
+
+func pairReaders(path: text)
   const lines = reader(path)
   const other = reader(path)
 
@@ -474,7 +503,9 @@ else if mode === "pairs"
 
   lines.close()
   other.close()
-else if mode === "settled"
+end
+
+async func settleBatches(path: text)
   const source = reader(path)
   const stop = cancellation()
 
@@ -496,7 +527,9 @@ else if mode === "settled"
   printJSON([rest.length, rest[0], rest[20]])
 
   source.close()
-else if mode === "parallel"
+end
+
+async func failParallelRows(path: text)
   const source = reader(path)
 
   try
@@ -516,7 +549,9 @@ else if mode === "parallel"
   printJSON(source.next())
 
   source.close()
-else if mode === "lazy"
+end
+
+func lazyScores(path: text)
   const rows = jsonLines<Reading>(path)
   const scores = rows.lazy.select { |row| row.value !== 0 }.map { |row| row.value }
 
@@ -531,7 +566,9 @@ else if mode === "lazy"
 
   printJSON(scores.take(1))
   rows.close()
-else if mode === "prefix"
+end
+
+func takePrefix(path: text)
   const rows = jsonLines<Reading>(path)
 
   printJSON(rows.take(0))
@@ -539,7 +576,9 @@ else if mode === "prefix"
   printJSON(rows.take(1).map { |row| row.value })
 
   rows.close()
-else if mode === "first"
+end
+
+func firstReading(path: text)
   const rows = jsonLines<Reading>(path)
 
   for { sensor } of rows
@@ -549,12 +588,16 @@ else if mode === "first"
   end
 
   rows.close()
-else if mode === "shared"
+end
+
+async func shareReader(path: text)
   const source = reader(path)
   const counts = await parallel(consume(source), consume(source), consume(source))
 
   print(counts[0] + counts[1] + counts[2])
-else if mode === "rows"
+end
+
+async func shareReadings(path: text)
   const source = reader(path)
 
   const batches = await parallel(
@@ -567,7 +610,9 @@ else if mode === "rows"
       print(id)
     end
   end
-else if mode === "blocks"
+end
+
+func readBlocks(path: text)
   const source = reader(path)
   const first = source.chunk(65_536) ?? pack([])
   const second = source.chunk(9223372036854775807) ?? pack([])
@@ -582,13 +627,17 @@ else if mode === "blocks"
   print(second.text() === "b".repeat(65_536))
   print(tail === pack([0, 255, 1]))
   print(retained)
-else if mode === "switch"
+end
+
+func switchReadModes(path: text)
   const source = reader(path)
 
   print((source.line() ?? "").byteLength)
   print((source.chunk(65_536) ?? pack([])).text() === "end\n")
   print(source.line().nil?)
-else if mode === "storage"
+end
+
+func measureLineStorage(path: text)
   const source = reader(path)
   const owners = liveObjects()
   const before = heapAllocs()
@@ -605,17 +654,21 @@ else if mode === "storage"
   print(count)
   print(allocations)
   print(extra)
-else if mode === "status"
+end
+
+func inspectReader(path: text, limit: text)
   const source = reader(path)
   const copy = source
 
   print(outcome(source, 0))
   print(copy.closed?)
-  print(outcome(copy, int(args[2])))
+  print(outcome(copy, int(limit)))
   print(source.closed?)
   print(outcome(source, 1))
   copy.close()
-else if mode === "pipe"
+end
+
+func readPipe(path: text)
   const source = reader(path)
 
   print(source.line() ?? "missing")
@@ -623,14 +676,18 @@ else if mode === "pipe"
   print(source.line() ?? "missing")
   print(source.line() ?? "missing")
   print(source.chunk(1).nil?)
-else if mode === "replace"
+end
+
+func replaceWhileReading(path: text)
   const source = reader(path)
 
   replaceTextFile(path, "replacement\n")
 
   print(source.line() ?? "missing")
   print(first(path))
-else if mode === "close"
+end
+
+func closeReader(path: text)
   const source = reader(path)
   const copy = source
 
@@ -639,10 +696,119 @@ else if mode === "close"
   copy.close()
   print(copy.closed?)
   print(copy.line() ?? "unexpected")
-else if mode === "binary"
+end
+
+func readBytes(path: text)
   const source = reader(path)
 
   print((source.chunk(3) ?? pack([])) === pack([0, 255, 1]))
   print((source.chunk(1) ?? pack([])) === pack([10]))
   print(source.chunk(1).nil?)
+end
+
+const mode = args[0]
+const path = args[1]
+
+if mode === "chunks"
+  print(scan(path, int(args[2])))
+else if mode === "early"
+  exitEarly(path)
+else if mode === "lines"
+  readLines(path, args[2])
+else if mode === "resume"
+  resumeIteration(path)
+else if mode === "records"
+  readOrders(path, args[2])
+else if mode === "raw-records"
+  for row of records<JSON>(path)
+    printJSON(row)
+  end
+else if mode === "record-recover"
+  recoverFromBadOrder(path)
+else if mode === "sales"
+  readSales(path)
+else if mode === "record-storage"
+  measureRecordStorage(path)
+else if mode === "cells"
+  readCellsByFormat(path, args[2])
+else if mode === "row-limit"
+  limitRowSize(path, args[2])
+else if mode === "row-resume"
+  resumeRows(path)
+else if mode === "row-early"
+  leaveRowsEarly(path)
+else if mode === "row-workers"
+  await shareRowsAcrossWorkers(path)
+else if mode === "typed"
+  for row of jsonLines<Reading>(path)
+    printJSON(row)
+  end
+else if mode === "search"
+  searchReadings(path)
+else if mode === "one"
+  findSingleLine(path)
+else if mode === "partition"
+  partitionAmounts(path)
+else if mode === "firstNumber"
+  firstNumber(path)
+else if mode === "queries"
+  queryLines(path)
+else if mode === "batches"
+  readBatches(path, args[2])
+else if mode === "windows"
+  readWindows(path)
+else if mode === "scan"
+  scanLines(path)
+else if mode === "lineLimit"
+  limitLineSize(path, args[2])
+else if mode === "invalidLimit"
+  rejectInvalidLimit(path, args[2])
+else if mode === "limitedRows"
+  readWithLimit(path, args[2])
+else if mode === "limitedParallel"
+  await parallelWithLimit(path, args[2])
+else if mode === "cancel"
+  cancelBatches(path)
+else if mode === "grouped"
+  jsonLines<Reading>(path).eachBatch(2) do |records|
+    printJSON(records.map { |item| item.value })
+  end
+else if mode === "values"
+  jsonLines<JSON>(path).each do |row|
+    printJSON(row)
+  end
+else if mode === "pairs"
+  pairReaders(path)
+else if mode === "settled"
+  await settleBatches(path)
+else if mode === "parallel"
+  await failParallelRows(path)
+else if mode === "lazy"
+  lazyScores(path)
+else if mode === "prefix"
+  takePrefix(path)
+else if mode === "first"
+  firstReading(path)
+else if mode === "shared"
+  await shareReader(path)
+else if mode === "rows"
+  await shareReadings(path)
+else if mode === "blocks"
+  readBlocks(path)
+else if mode === "switch"
+  switchReadModes(path)
+else if mode === "storage"
+  measureLineStorage(path)
+else if mode === "status"
+  inspectReader(path, args[2])
+else if mode === "pipe"
+  readPipe(path)
+else if mode === "replace"
+  replaceWhileReading(path)
+else if mode === "close"
+  closeReader(path)
+else if mode === "binary"
+  readBytes(path)
+else
+  throw "Unknown stream test case."
 end

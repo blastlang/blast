@@ -33,6 +33,8 @@ reject() {
 }
 
 : > empty
+reject 'Unknown stream test case.' missing-case empty
+test ! -s actual
 check 'true' lines empty 1
 check 'null
 true' resume empty
