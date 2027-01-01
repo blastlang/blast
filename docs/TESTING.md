@@ -118,7 +118,9 @@ Use `await` inside the braces for an async call. [Edits](../tests/compiler/expec
 
 `test` runs test blocks separately from top-level script statements. A test that reaches its end without an assertion fails.
 
-Supply an independent answer. For a two-item order at 7 each, check the total against `14` from the order. Calling the same pricing function twice or assigning its result to `expected` gives the same bug two chances to agree. The compiler rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and follows [immutable aliases](../tests/ui/testing/grouped-alias.blast) through parentheses. It cannot prove that separate calculations are independent.
+Supply an independent answer. For a two-item order at 7 each, check the total against `14` from the order. Calling the same pricing function twice or assigning its result to `expected` gives the same bug two chances to agree.
+
+Blast rejects [direct self-comparisons](../tests/ui/testing/same-call.blast) and follows [immutable aliases](../tests/ui/testing/grouped-alias.blast) through parentheses. It recognizes [saved results](../tests/ui/testing/saved-results.blast) from simple functions called with the same fixed inputs. Even `expect(total <= total).toEqual(true)` checks nothing. A [quantity that changes between calls](../tests/compiler/grouping.blast) can give different prices. Check each price against its own expected amount.
 
 `--mutate` substitutes constant Boolean results and checks for assertion failures. Crashes, timeouts and surviving substitutions fail the challenge. The JSON result records the variant and relevant source locations. `verify` also builds an optimized program and checks that both passes saw the same sources.
 

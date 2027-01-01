@@ -1,0 +1,99 @@
+import "std:text" { byteLength }
+
+import "../check/numbers" { literalRatio, literalFloat }
+import "../ir/builder" { State, local }
+import "../project/modules" { qualify }
+import "../syntax/cursor" { outerPairs }
+import "../syntax/lexer" { decoded }
+
+export func fingerprint(s: State, start: int, stop: int): text
+  const tokens = s.src.cursor.tokens
+  const pairs = outerPairs(tokens, start, stop)
+  const left = start + pairs
+  const right = stop - pairs
+
+  let result = ""
+  let i = left
+
+  while i < right
+    const t = tokens[i]
+
+    let text = t.raw
+
+    if t.kind === "number" || t.kind === "decimalLiteral"
+      const ratio = literalRatio(t, i > left && tokens[i - 1].raw === "-")
+
+      text = text(ratio.top) + "/" + text(ratio.bottom)
+    else if t.kind === "floatLiteral"
+      text = text(literalFloat(t, false))
+    else if t.kind === "string" || t.kind === "close" || t.kind === "interpolation"
+      text = decoded(t)
+    else if (
+      t.kind === "name" &&
+      (i === left || (tokens[i - 1].raw !== "." && tokens[i - 1].raw !== "?.")) &&
+      tokens[i + 1].raw !== "(" &&
+      tokens[i + 1].raw !== ":"
+    )
+      const id = local(s, t.raw)
+
+      if id >= 0
+        const item = s.locals[id]
+
+        // Expand a saved computation only when it is the whole value.
+        // Substituting every use can double the key at each binding.
+        if left + 1 === right && !item.testCall.empty?
+          return item.testCall
+        end
+
+        text = item.original
+      end
+    end
+
+    result += t.kind + ":" + text(byteLength(text)) + ":" + text
+    i += 1
+  end
+
+  return result
+end
+
+// Only remember direct calls to simple functions on stable inputs.
+// A mutable argument or a fresh observation can legitimately change.
+export func savedCall(s: State, first: int, stop: int): text
+  const tokens = s.src.cursor.tokens
+  const pairs = outerPairs(tokens, first, stop)
+  const start = first + pairs
+  const endAt = stop - pairs
+
+  if start + 3 > endAt || tokens[start].kind !== "name" || tokens[start + 1].raw !== "(" ||
+    tokens[endAt - 1].raw !== ")" || (start + 3 < endAt && outerPairs(tokens, start + 1, endAt).zero?)
+    return ""
+  end
+
+  const index = s.lookup(qualify(s.src, tokens[start].raw))
+
+  if index < 0 || !s.decls[index].simpleReturn
+    return ""
+  end
+
+  for i of (start + 2)..<(endAt - 1)
+    const t = tokens[i]
+
+    if t.raw === "{" || t.raw === "." || t.raw === "?." || t.raw === "mut"
+      return ""
+    end
+
+    if t.kind === "name"
+      if tokens[i + 1].raw === "("
+        return ""
+      end
+
+      const id = local(s, t.raw)
+
+      if id >= 0 && s.locals[id].editable
+        return ""
+      end
+    end
+  end
+
+  return fingerprint(s, start, endAt)
+end

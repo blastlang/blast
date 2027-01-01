@@ -12,6 +12,7 @@ import "../ir/builder" {
 import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
+import "./test_values" { savedCall }
 
 func listItem(at: Token, input: Value): text
   const kind = payload(input.kind)
@@ -274,7 +275,9 @@ func testOrigin(s: State, first: int, stop: int): int
 end
 
 // Only publish the name after its initializer.
-export func bindLocal(mut s: State, t: Token, expected: text, first: int, editable: bool)
+export func bindLocal(
+  mut s: State, t: Token, expected: text, first: int, editable: bool, effects: int
+)
   let kind = expected
 
   if kind === ""
@@ -297,7 +300,9 @@ export func bindLocal(mut s: State, t: Token, expected: text, first: int, editab
   slot(mut s)
 
   const addr = s.reg
-  const origin = s.inTest && !editable ? testOrigin(s, first, stop) : -1
+  const stable = s.inTest && !editable && effects === s.effects
+  const origin = stable ? testOrigin(s, first, stop) : -1
+  const call = stable && origin < 0 ? savedCall(s, first, stop) : ""
 
   bind(mut s, t, t.raw, kind, editable, true, addr, binding: true)
 
@@ -305,10 +310,15 @@ export func bindLocal(mut s: State, t: Token, expected: text, first: int, editab
     copyFields(mut s, addr, s.result.code)
   end
 
-  if origin >= 0 && !s.locals[origin].editable
+  if stable && (!call.empty? || (origin >= 0 && !s.locals[origin].editable))
     let last = s.locals[s.locals.length - 1]
 
-    last.original = s.locals[origin].original
+    if origin >= 0
+      last.original = s.locals[origin].original
+      last.testCall = s.locals[origin].testCall
+    else
+      last.testCall = call
+    end
 
     mut s.locals.setAt(s.locals.length - 1, last)
   end

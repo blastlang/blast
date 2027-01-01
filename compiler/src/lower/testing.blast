@@ -1,6 +1,4 @@
-import "std:text" { byteLength }
-
-import "../check/numbers" { exact, literalRatio, literalFloat }
+import "../check/numbers" { exact }
 import "../check/presence" { common }
 import "../check/symbols" { managed }
 import "../ir/builder" {
@@ -8,7 +6,6 @@ import "../ir/builder" {
   Value,
   state,
   restore,
-  local,
   requireType,
   display,
   stringConstant,
@@ -25,50 +22,8 @@ import "../ir/builder" {
 import "../ir/handlers" { Handler, setup, beginHandler, endHandler }
 import "../syntax/cursor" { advance, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
-import "../syntax/lexer" { decoded }
 import "./expressions" { directValue, expression }
-
-func fingerprint(s: State, start: int, stop: int): text
-  const tokens = s.src.cursor.tokens
-  const pairs = outerPairs(tokens, start, stop)
-  const left = start + pairs
-  const right = stop - pairs
-
-  let result = ""
-  let i = left
-
-  while i < right
-    const t = tokens[i]
-
-    let text = t.raw
-
-    if t.kind === "number" || t.kind === "decimalLiteral"
-      const ratio = literalRatio(t, i > left && tokens[i - 1].raw === "-")
-
-      text = text(ratio.top) + "/" + text(ratio.bottom)
-    else if t.kind === "floatLiteral"
-      text = text(literalFloat(t, false))
-    else if t.kind === "string" || t.kind === "close" || t.kind === "interpolation"
-      text = decoded(t)
-    else if (
-      t.kind === "name" &&
-      (i === left || tokens[i - 1].raw !== ".") &&
-      tokens[i + 1].raw !== "(" &&
-      tokens[i + 1].raw !== ":"
-    )
-      const id = local(s, t.raw)
-
-      if id >= 0
-        text = s.locals[id].original
-      end
-    end
-
-    result += t.kind + ":" + text(byteLength(text)) + ":" + text
-    i += 1
-  end
-
-  return result
-end
+import "./test_values" { fingerprint }
 
 func obvious(s: State, first: int, last: int, expected: int, limit: int): bool
   const tokens = s.src.cursor.tokens
@@ -104,8 +59,10 @@ func obvious(s: State, first: int, last: int, expected: int, limit: int): bool
 
   while i < stop - 1
     const op = tokens[i].raw
+    const equal = op === "===" || op === ">=" || op === "<="
+    const strict = op === "!==" || op === "<" || op === ">"
 
-    if (op === "===" && want === "true") || (op === "!==" && want === "false")
+    if (equal && want === "true") || (strict && want === "false")
       if fingerprint(s, start, i) === fingerprint(s, i + 1, stop)
         return true
       end
