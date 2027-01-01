@@ -1,5 +1,6 @@
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
+import "../check/patterns" { Pattern, itemPattern, literalItem? }
 import "../check/presence" { Presence, proofOf }
 import "../check/references" { member as propertyUse }
 import "../check/symbols" { Decl, indexOf, tagged }
@@ -17,6 +18,7 @@ import "../ir/builder" {
   store,
   value
 }
+import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain, misspelled }
 
@@ -28,6 +30,7 @@ end
 export type Fields
   at: Token
   items: Field[]
+  conditions: Pattern[by text] = []
 end
 
 // Both record and case patterns precede their subject. Resolve field
@@ -36,6 +39,7 @@ func fieldList(mut s: State, close: text): Fields
   const at = token(s.src.cursor)
 
   let items: Field[] = []
+  let conditions: Pattern[by text] = []
 
   advance(mut s.src.cursor)
 
@@ -52,8 +56,14 @@ func fieldList(mut s: State, close: text): Fields
 
       binding = token(s.src.cursor)
 
-      identifier(s.src.cursor)
-      advance(mut s.src.cursor)
+      if close === ")" && literalItem?(binding)
+        const test = itemPattern(mut s.src.cursor)
+
+        mut conditions.setAt(name.raw, test)
+      else
+        identifier(s.src.cursor)
+        advance(mut s.src.cursor)
+      end
     else if close === "}" && peek(s.src.cursor) === "as"
       complain(token(s.src.cursor), "BLAST_FIELD Rename a field with " + name.raw + ": localName.")
     end
@@ -67,7 +77,7 @@ func fieldList(mut s: State, close: text): Fields
 
   advance(mut s.src.cursor)
 
-  return Fields(at, items)
+  return Fields(at, items, conditions)
 end
 
 export func readFields(mut s: State): Fields?
@@ -76,6 +86,29 @@ export func readFields(mut s: State): Fields?
   end
 
   return fieldList(mut s, ")")
+end
+
+export func testField(
+  mut s: State, condition: Pattern, name: text, kind: text, input: Value, position: int, miss: text
+)
+  if condition.kind === "nil"
+    if !optional(kind)
+      complain(condition.at, "BLAST_MATCH Only an optional field can be nil.")
+    end
+  else if condition.kind !== payload(kind)
+    complain(
+      condition.at,
+      "BLAST_MATCH Expected " + label(kind) + " for field " + name + ". Got " + condition.kind + "."
+    )
+  end
+
+  const next = "fieldMatch" + text(s.serial)
+
+  s.serial += 1
+
+  invoke(mut s, "bl_get", [input.code, text(position)])
+  testLiteral(mut s, value(kind, s.reg), condition, next, miss)
+  mark(mut s, next)
 end
 
 export func recordFields(mut s: State): Fields

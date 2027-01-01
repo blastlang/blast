@@ -1397,6 +1397,47 @@ Use the same named fields as a record. A case declared as `moved(x: int, y: int)
 
 In a match, `moved(y, x)` binds both fields by name. Use `moved(x: left)` to bind just `x` as `left`. The names are read-only and local to that arm. Use `moved` alone to ignore its data. Group cases only when the arm needs no bindings. An arm can throw a message or an `Error`. At least one arm must produce a value.
 
+To select a case by its contents, put a literal or an integer range after the field name. Here `code: 200..<300` accepts a successful reply, `cached: true` checks where it came from and `body` gives the arm a local name for the text.
+
+```blast
+enum Reply
+  data(code: int, body: text, cached: bool, note: text?)
+  offline
+end
+
+func show(reply: Reply?): text
+  return match reply
+    data(code: 200..<300, cached: true, body) => "cache " + body
+    data(code: 200..<300, body) => body
+    data(code: 404, note: nil) => "missing"
+    data(note) => note ?? "failed"
+    offline, nil => "offline"
+  end
+end
+
+func available?(reply: Reply?)
+  if const .data(code: 200, body, cached: false) = reply when !body.blank?
+    return true
+  end
+
+  return false
+end
+
+const fresh = Reply.data(code: 201, body: "created", cached: false)
+const saved = Reply.data(code: 200, body: "hello", cached: true)
+const missing = Reply.data(code: 404, body: "", cached: false)
+
+print(show(fresh))
+print(show(saved))
+print(show(missing))
+print(show(nil))
+print(available?(saved))
+```
+
+This prints `created`, `cache hello`, `missing`, `offline` and `false`. A field test accepts text, integers, booleans and `nil` for an optional field. A present value must match the field type. A missing value matches only `nil`. A test like `code: 404` introduces no local named `code`.
+
+Blast checks all the named fields before binding values and running a guard. If any test fails, the next arm gets a turn. Keep a general arm like `data(note)` after the narrower ones. A broader unguarded arm placed first would make the narrower arm unreachable. The same field tests work in [conditional and loop bindings](../tests/compiler/case-values.blast).
+
 Methods follow the last case in the enum. See [generic methods, snapshots and error recovery](../tests/compiler/variants.blast). Equality compares the case and its fields. `text(event)` shows the case name. JSON writes a case with fields as `{"moved":{"x":7,"y":3}}` and a case without fields as its name. `parse` and `values` are available when every case has no fields. See [plain enums](../tests/compiler/enums.blast) for examples. The [bounded profile](BOUNDED.md) accepts scalar functions only.
 
 ### Binding one case

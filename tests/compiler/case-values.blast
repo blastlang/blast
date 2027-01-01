@@ -1,0 +1,158 @@
+import "std:collections" { queue }
+import "std:perf" { liveObjects, managedBytes }
+
+enum Reply
+  data(code: int, body: text, cached: bool, note: text?)
+  offline
+end
+
+func show(reply: Reply?): text
+  return match reply
+    data(code: 200..<300, cached: true, body) => "cache " + body
+    data(code: 200..<300, body) => body
+    data(code: 404, note: nil) => "missing"
+    data(note) => note ?? "failed"
+    offline, nil => "offline"
+  end
+end
+
+func available?(reply: Reply?)
+  if const .data(code: 200, body, cached: false) = reply when !body.blank?
+    return true
+  end
+
+  return false
+end
+
+enum Event<T>
+  start
+  record(raw: T, attempt: int?, accepted: bool?, label: text?)
+  finish
+end
+
+func rank(event: Event<int[]>?, skip: bool): int
+  return match event
+    record(raw, attempt: -3..-1, accepted: false) if skip => -raw.length
+    record(attempt: -3..-1, label: "a\u0000!", raw, accepted: false) => raw.sum
+    record(accepted: false) => 4
+    record(attempt: 0, accepted: true) => 3
+    record(accepted: nil, label: nil) => 2
+    record(label: "🌱") => 1
+    record, start => 0
+    finish, nil => -1
+  end
+end
+
+test "a matching tag still needs each named value and the guard" do
+  const row: Event<int[]> = .record(raw: [7, 6], attempt: -1, accepted: false, label: "a\u0000!")
+
+  expect(rank(row, true)).toEqual(-2)
+  expect(rank(row, false)).toEqual(13)
+  expect(rank(.record(raw: [], attempt: -4, accepted: false), false)).toEqual(4)
+  expect(rank(.record(raw: [], attempt: 0, accepted: true), false)).toEqual(3)
+  expect(rank(.record(raw: [], attempt: 0), false)).toEqual(2)
+  expect(rank(.record(raw: [], label: "🌱"), false)).toEqual(1)
+  expect(rank(.record(raw: [], accepted: true), false)).toEqual(0)
+  expect(rank(.start, false)).toEqual(0)
+  expect(rank(.finish, true)).toEqual(-1)
+  expect(rank(nil, false)).toEqual(-1)
+end
+
+test "a conditional case can check values, bind names and refine a guard" do
+  expect(available?(.data(code: 200, body: "x", cached: false))).toEqual(true)
+  expect(available?(.data(code: 200, body: " ", cached: false))).toEqual(false)
+  expect(available?(.data(code: 201, body: "x", cached: false))).toEqual(false)
+  expect(available?(.data(code: 200, body: "x", cached: true))).toEqual(false)
+  expect(available?(.offline)).toEqual(false)
+  expect(available?(nil)).toEqual(false)
+  expect(show(.data(code: 299, body: "ok", cached: true))).toEqual("cache ok")
+  expect(show(.data(code: 300, body: "x", cached: true))).toEqual("failed")
+  expect(show(.data(code: 404, body: "x", cached: false, note: "gone"))).toEqual("gone")
+end
+
+func consume(rows: Reply[]): text[]
+  let inbox = queue(rows)
+  let result: text[] = []
+
+  while const .data(body: name, cached: true, code: 200..<300) = mut inbox.dequeue()
+    mut result.push(name)
+  end
+
+  if const reply = mut inbox.dequeue()
+    mut result.push(show(reply))
+  end
+
+  return result
+end
+
+func query(input: Event<text>?): text
+  return if const .record(attempt: 0, label, accepted: false) = input when label.present?
+    label
+  else if const .record(raw: "?", attempt: nil) = input
+    "missing"
+  else
+    "skipped"
+  end
+end
+
+test "a failed field test consumes one row and ends the loop" do
+  const rows: Reply[] = [
+    .data(code: 200, body: "a", cached: true),
+    .data(code: 299, body: "b", cached: true),
+    .data(code: 300, body: "stop", cached: true),
+    .data(code: 201, body: "c", cached: false)
+  ]
+
+  expect(consume(rows)).toEqual(["a", "b", "c"])
+  expect(query(.record(raw: "?", accepted: false))).toEqual("missing")
+  expect(query(.record(raw: "?", attempt: 0, label: "zero", accepted: false))).toEqual("zero")
+  expect(query(.record(raw: "?", attempt: 0, accepted: false))).toEqual("skipped")
+end
+
+func event(i: int): Event<text[]>?
+  return .record(raw: [text(i)], accepted: i % 2 === 0, label: text(i), attempt: i)
+end
+
+test "a later mismatch cannot retain an earlier field and a writable binding is independent" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    if const .record(raw, label, attempt: -7) = event(i)
+      throw raw.join() + (label ?? "")
+    end
+
+    if let .record(raw, accepted: true, attempt: 0..39) = event(i)
+      mut raw.push("ok")
+
+      expect(raw).toEqual([text(i), "ok"])
+    else
+      expect(i % 2).toEqual(1)
+    end
+
+    let source = event(i)
+
+    if let .record(label, raw, accepted: false) = source when label.present?
+      source = nil
+      raw[0] = "new"
+
+      expect(label).toEqual(text(i))
+      expect(raw).toEqual(["new"])
+    else
+      expect(i % 2).toEqual(0)
+    end
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+const fresh = Reply.data(code: 201, body: "created", cached: false)
+const saved = Reply.data(code: 200, body: "hello", cached: true)
+const missing = Reply.data(code: 404, body: "", cached: false)
+
+print(show(fresh))
+print(show(saved))
+print(show(missing))
+print(show(nil))
+print(available?(saved))

@@ -50,7 +50,7 @@ import "../check/parameters" {
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
-import "../check/patterns" { Coverage, listPattern, patterns, checkCoverage }
+import "../check/patterns" { Coverage, listPattern, patterns, checkCoverage, coverFields }
 import "../check/presence" {
   Presence,
   Subject,
@@ -6245,7 +6245,7 @@ func enumCase(
   index: int,
   discriminator: text,
   labels: text[],
-  mut seen: bool[by text],
+  mut covered: Coverage,
   body: text
 ): text
   const decl = s.decls[index]
@@ -6263,7 +6263,7 @@ func enumCase(
       misspelled(at, "BLAST_MATCH", "Unknown case " + name + " for " + decl.name + ".", labels)
     end
 
-    if (seen.get(name) ?? false) || group.contains?(name)
+    if covered.words.getOr(name, false) || group.contains?(name)
       complain(at, "BLAST_MATCH Already handled " + name + ".")
     end
 
@@ -6297,9 +6297,19 @@ func enumCase(
 
   mark(mut s, body)
 
+  let constrained = false
+
   if pattern >= 0
     if const fields = readFields(mut s)
-      bindFields(mut s, fields, decl, pattern, subject)
+      bindFields(mut s, fields, decl, pattern, subject, next)
+
+      if !fields.conditions.empty?
+        const guarded = peek(s.src.cursor) === "if"
+
+        coverFields(mut covered, fields.at, group[0], fields.conditions, guarded)
+
+        constrained = true
+      end
     end
 
     if peek(s.src.cursor) === ","
@@ -6310,7 +6320,7 @@ func enumCase(
   const guarded = peek(s.src.cursor) === "if"
 
   for name of group
-    mut seen.setAt(name, !guarded)
+    mut covered.words.setAt(name, !guarded && !constrained)
   end
 
   if !group.contains?("nil")
@@ -6407,7 +6417,6 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     )
   end
 
-  let seen: bool[by text] = []
   let covered = Coverage()
   let arms: Arm[] = []
   let kind = ""
@@ -6436,7 +6445,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     let next = ""
 
     if index >= 0
-      const continuation = enumCase(mut s, subject, index, discriminator, labels, mut seen, body)
+      const continuation = enumCase(mut s, subject, index, discriminator, labels, mut covered, body)
 
       next = continuation
     else
@@ -6580,12 +6589,20 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     end
   end
 
+  const seen = covered.words
+
   if index < 0
     checkCoverage(start, subject.kind, covered)
   else if seen.length !== labels.length || seen.values().contains?(false)
     const missing = labels.select { |label| !(seen.get(label) ?? false) }
     const guard = missing.any? { |label| seen.has?(label) }
-    const advice = guard ? " A condition can fail. Add an unguarded arm." : ""
+    const fields = missing.any? { |label| covered.cases.has?(label) }
+
+    const advice = if fields
+      " A field test can fail. Add an arm without field tests or a guard."
+    else
+      guard ? " A condition can fail. Add an unguarded arm." : ""
+    end
 
     complain(
       start,

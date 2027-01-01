@@ -16,9 +16,15 @@ export type ListPattern
   end
 end
 
-// In a conditional binding the list expression follows the pattern.
-// Parse each literal first and check its type once the input is known.
-func itemPattern(mut c: Cursor): Pattern
+export func literalItem?(at: Token)
+  return at.kind === "string" || at.kind === "number" ||
+    at.kind === "decimalLiteral" || at.kind === "floatLiteral" ||
+    at.raw === "+" || at.raw === "-" || at.raw === "true" || at.raw === "false" || at.raw === "nil"
+end
+
+// A conditional binding precedes its subject. Parse each literal first
+// and check its type once the input is known.
+export func itemPattern(mut c: Cursor): Pattern
   const at = token(c)
 
   if at.kind === "string"
@@ -60,8 +66,7 @@ export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
       complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
     end
 
-    if at.kind === "string" || at.kind === "number" || at.kind === "decimalLiteral" ||
-      at.raw === "+" || at.raw === "-" || at.raw === "true" || at.raw === "false" || at.raw === "nil"
+    if literalItem?(at)
       if !conditional
         complain(at, "BLAST_MATCH Check a list item with match, if const or while const.")
       end
@@ -108,6 +113,7 @@ export type Coverage
   words: bool[by text] = []
   spans: Span[] = []
   lists: ListPattern[] = []
+  cases: Pattern[by text][][by text] = []
 end
 
 export type Choices
@@ -311,6 +317,45 @@ func position(pattern: ListPattern, index: int, exact: int): int
   return exact < 0 ? trailing : trailing + exact
 end
 
+func coversLiteral?(prior: Pattern, candidate: Pattern)
+  return prior.kind === candidate.kind && prior.word === candidate.word &&
+    prior.first <= candidate.first && prior.last >= candidate.last
+end
+
+func coversFields?(prior: Pattern[by text], candidate: Pattern[by text])
+  for expected, name of prior
+    const actual = candidate.get(name)
+
+    if actual === nil || !coversLiteral?(expected, actual)
+      return false
+    end
+  end
+
+  return true
+end
+
+// A case with a field test leaves the general case open. A prior
+// unguarded arm can still cover this exact choice of fields and values.
+export func coverFields(
+  mut coverage: Coverage, at: Token, name: text, conditions: Pattern[by text], guarded: bool
+)
+  if const prior = coverage.cases.get(name)
+    for earlier of prior
+      if coversFields?(earlier, conditions)
+        complain(at, "BLAST_MATCH An earlier " + name + " arm already covers these fields.")
+      end
+    end
+  end
+
+  if !guarded
+    if coverage.cases.has?(name)
+      mut coverage.cases[name].push(conditions)
+    else
+      mut coverage.cases.setAt(name, [conditions])
+    end
+  end
+end
+
 func coversList?(prior: ListPattern, candidate: ListPattern)
   const exact = candidate.rest < 0 ? candidate.minimum() : -1
 
@@ -324,8 +369,7 @@ func coversList?(prior: ListPattern, candidate: ListPattern)
     let matched = false
 
     for actual, j of candidate.conditions
-      if position(candidate, j, exact) === at && expected.kind === actual.kind &&
-        expected.word === actual.word && expected.first <= actual.first && expected.last >= actual.last
+      if position(candidate, j, exact) === at && coversLiteral?(expected, actual)
         matched = true
 
         break
@@ -472,6 +516,16 @@ export func checkCoverage(at: Token, kind: text, seen: Coverage)
   end
 end
 
+test "a value test starts with a literal or sign and leaves names for binding" do
+  for source of ["nil", "true", "false", "3", "-2", "+1", "\"text\""]
+    expect(literalItem?(scan(source, "test")[0])).toEqual(true)
+  end
+
+  for source of ["value", "_", "..."]
+    expect(literalItem?(scan(source, "test")[0])).toEqual(false)
+  end
+end
+
 test "adjacent ranges merge without stepping past either machine limit" do
   const low = -9223372036854775808
   const high = 9223372036854775807
@@ -541,6 +595,21 @@ test func list(source: text): ListPattern
   let cursor = Cursor(tokens: scan(source, "list"), pos: 0)
 
   return listPattern(mut cursor, conditional: true)
+end
+
+test "field constraints compare names and values in any order" do
+  const whole = list("[1..5]").conditions[0]
+  const small = list("[2..3]").conditions[0]
+  const other = list("[2..6]").conditions[0]
+  const flag = list("[false]").conditions[0]
+  const prior = ["code": whole, "sent": flag]
+
+  expect(coversLiteral?(whole, small)).toEqual(true)
+  expect(coversLiteral?(whole, flag)).toEqual(false)
+  expect(coversFields?(prior, ["sent": flag, "code": small, "left": other])).toEqual(true)
+  expect(coversFields?(prior, ["sent": flag, "code": other])).toEqual(false)
+  expect(coversFields?(prior, ["code": small])).toEqual(false)
+  expect(coversFields?(prior, ["sent": flag, "id": small])).toEqual(false)
 end
 
 test "a constrained arm compares positions and ranges at both ends" do

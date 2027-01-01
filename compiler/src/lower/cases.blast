@@ -7,7 +7,7 @@ import "../ir/builder" {
 }
 import "../ir/enums" { caseAddress, matchTag }
 import "../syntax/diagnostics" { Token, complain, misspelled }
-import "./fields" { Fields }
+import "./fields" { Fields, testField }
 
 export func bindFields(
   mut s: State,
@@ -15,6 +15,7 @@ export func bindFields(
   decl: Decl,
   member: int,
   subject: Value,
+  miss: text,
   mode: text = ""
 )
   if member >= decl.names.length || decl.variants[member].names.empty?
@@ -47,6 +48,20 @@ export func bindFields(
     end
 
     mut used.push(pos)
+
+    if const condition = fields.conditions.get(name)
+      testField(mut s, condition, name, decl.types[variant.start + pos], subject, pos + 1, miss)
+    end
+  end
+
+  // No field binding takes ownership until every test has passed.
+  for item, i of fields.items
+    if fields.conditions.has?(item.name.raw)
+      continue
+    end
+
+    const pos = used[i]
+
     slot(mut s)
 
     const address = s.reg
@@ -98,9 +113,9 @@ export func selectCase(
   matchTag(mut s, decl, subject)
   op(mut s, "eq", [s.reg, caseAddress(s, index, member)])
 
-  if subject.owned
-    const skip = "skipCase" + text(s.serial)
+  const skip = subject.owned ? "skipCase" + text(s.serial) : no
 
+  if subject.owned
     branchTo(mut s, s.reg, yes, skip)
     mark(mut s, skip)
     drop(mut s, subject)
@@ -112,7 +127,7 @@ export func selectCase(
   mark(mut s, yes)
 
   if fields !== nil
-    bindFields(mut s, fields, decl, member, subject, mode)
+    bindFields(mut s, fields, decl, member, subject, skip, mode)
   end
 
   drop(mut s, subject)
