@@ -250,6 +250,8 @@ verify="$work/verify-exact"
 reject_series 's/"rows":20000/"rows":19999/' 'Unexpected exact arithmetic workload length'
 reject_series 's/"name":"large"/"name":"round"/' 'Unexpected exact arithmetic operation'
 reject_series 's/"allocations":0/"allocations":20000/' 'exact arithmetic workload allocated'
+reject_series 's/"allocations":51/"allocations":0/' 'exact arithmetic workload allocated'
+reject_series 's/"allocations":51/"allocations":1020000/' 'exact arithmetic workload allocated'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'exact arithmetic workload allocated'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'exact arithmetic workload allocated'
 

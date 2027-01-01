@@ -9,7 +9,7 @@ import "../check/symbols" { managed }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
-  take, watchSlot, forget, Local, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
+  take, watch, watchSlot, forget, Local, State, Value, value, produced, requireType, site, slot, invoke, effect, releaseAt,
   op, store, appendReserved, branchTo, jump, mark, keep, drop, releaseTo, restore, requireNonzero,
   numericTarget, recordLayout, target
 }
@@ -471,6 +471,54 @@ func appendList(mut s: State, q: Query, list: Value)
   drop(mut s, list)
 end
 
+// Only the two components cross the loop edge. Arithmetic still uses
+// the checked operation at the sum site. Its operands and result can
+// live in local number slots for the duration of a single iteration.
+func addFraction(mut s: State, q: Query, item: Value, denominator: text)
+  const plain = item.kind === "decimal" ? "1" : "0"
+
+  op(mut s, "load", [q.result])
+
+  const numerator = s.reg
+
+  op(mut s, "load", [denominator])
+  invoke(mut s, "bl_fraction", [numerator, s.reg])
+
+  const prior = s.reg
+
+  watch(mut s, prior)
+  invoke(mut s, "bl_exact", ["frame", s.location, "43", prior, item.code, plain])
+
+  const next = s.reg
+
+  forget(mut s, prior)
+  effect(mut s, "bl_drop", [prior])
+  drop(mut s, item)
+  invoke(mut s, "bl_get", [next, "0"])
+  store(mut s, q.result, s.reg)
+  invoke(mut s, "bl_get", [next, "1"])
+  store(mut s, denominator, s.reg)
+  effect(mut s, "bl_drop", [next])
+end
+
+func finishFraction(mut s: State, q: Query, denominator: text)
+  op(mut s, "load", [q.result])
+
+  const numerator = s.reg
+
+  branchTo(mut s, numerator, "subtotal" + q.tag, "zeroTotal" + q.tag)
+  mark(mut s, "subtotal" + q.tag)
+  op(mut s, "load", [denominator])
+  invoke(mut s, "bl_fraction", [numerator, s.reg])
+  store(mut s, q.result, s.reg)
+  jump(mut s, "total" + q.tag)
+  mark(mut s, "zeroTotal" + q.tag)
+  invoke(mut s, "bl_fraction", ["0", "1"])
+  store(mut s, q.result, s.reg)
+  jump(mut s, "total" + q.tag)
+  mark(mut s, "total" + q.tag)
+end
+
 func sum(mut s: State, q: Query, item: Value)
   op(mut s, "load", [q.result])
 
@@ -486,12 +534,6 @@ func sum(mut s: State, q: Query, item: Value)
     drop(mut s, item)
   else if item.kind === "float"
     invoke(mut s, "bl_float_op", ["frame", s.location, "43", prior, item.code])
-  else if exact(item.kind) || numberParameter(item.kind)
-    const plain = item.kind === "decimal" ? "1" : "0"
-
-    invoke(mut s, "bl_exact", ["frame", s.location, "43", prior, item.code, plain])
-    effect(mut s, "bl_drop", [prior])
-    drop(mut s, item)
   else
     complain(q.at, "BLAST_QUERY Sum expects numbers or quantities.")
   end
@@ -786,9 +828,6 @@ func initialize(mut s: State, q: Query, kind: text, partition: int)
 
     invoke(mut s, target(s, zero), ["frame", s.location, "0"])
     store(mut s, q.result, s.reg)
-  else if q.name === "sum" && (exact(kind) || numberParameter(kind))
-    invoke(mut s, "bl_fraction", ["0", "1"])
-    store(mut s, q.result, s.reg)
   else
     store(mut s, q.result, q.name === "all?" || q.name === "none?" ? "1" : "0")
   end
@@ -1009,6 +1048,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   let kind = "bool"
   let partition = -1
   let flags = ""
+  let denominator = ""
 
   if total && (q.source.kind !== "int[]" || !readsOnly?(s.body.steps, q.bodyStart, q.item))
     slot(mut s)
@@ -1056,7 +1096,15 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
   else if q.name === "sum"
     kind = item.kind
 
-    sum(mut s, q, item)
+    if exact(kind) || numberParameter(kind)
+      slot(mut s)
+
+      denominator = s.reg
+
+      addFraction(mut s, q, item, denominator)
+    else
+      sum(mut s, q, item)
+    end
   else if q.name === "groupBy"
     const groups = appendGroup(mut s, q, item)
 
@@ -1195,7 +1243,10 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     watchSlot(mut s, q.seen)
   end
 
-  if total
+  if !denominator.empty?
+    store(mut s, q.result, "0")
+    store(mut s, denominator, "1")
+  else if total
     if flags !== ""
       store(mut s, flags, "0")
     end
@@ -1216,7 +1267,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     if ownsBest?(q)
       watchSlot(mut s, q.result)
     end
-  else if managed(kind)
+  else if managed(kind) && denominator.empty?
     watchSlot(mut s, q.result)
   end
 
@@ -1230,7 +1281,7 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
 
   if q.score !== ""
     finishBest(mut s, q, item.kind)
-  else
+  else if denominator.empty?
     forget(mut s, q.result)
   end
 
@@ -1256,6 +1307,10 @@ export func closeQuery(mut s: State, q: Query, property: Token? = nil)
     op(mut s, "load", [flags])
     op(mut s, "sge", [s.reg, "0"])
     requireNonzero(mut s, s.reg, "2")
+  end
+
+  if !denominator.empty?
+    finishFraction(mut s, q, denominator)
   end
 
   op(mut s, "load", [q.result])

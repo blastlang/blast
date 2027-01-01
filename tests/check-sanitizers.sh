@@ -91,7 +91,7 @@ for sanitizer in address thread; do
     tests/compiler/scalars.blast tests/compiler/products.blast tests/compiler/byte-arithmetic.blast tests/compiler/registers.blast \
     tests/compiler/shifted-operands.blast \
     tests/compiler/loop-constants.blast tests/compiler/choices.blast tests/compiler/counts.blast tests/compiler/sums.blast \
-    tests/compiler/eager-sums.blast tests/compiler/query-bounds.blast \
+    tests/compiler/eager-sums.blast tests/compiler/fraction-sums.blast tests/compiler/query-bounds.blast \
     tests/compiler/for-sums.blast tests/compiler/scalar-choices.blast tests/compiler/repeated-products.blast \
     tests/compiler/fill.blast tests/compiler/zero-maps.blast tests/compiler/indexed-loops.blast \
     tests/compiler/narrow.blast tests/compiler/patterns.blast tests/compiler/folding.blast tests/compiler/unused.blast \

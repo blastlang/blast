@@ -50,6 +50,8 @@ The hosted entry point supplies one [flags word](../library/flags.blast) for acc
 
 The [exact arithmetic pass](../compiler/src/ir/fractions.blast) stores equal literal fractions once per compilation unit. For example, `1 / (60000.hz / 1001)` becomes a shared pair of integers, `1001` and `60000`. The compiler folds a calculation only when it can prove each intermediate fits in a signed word and the result is representable. Other calculations use the runtime's wider intermediates and keep their original error locations. The [fraction tests](../tests/compiler/fractions.blast) cover heap use, shared constants and failures.
 
+For `.sum` over decimals and measured quantities, the [query compiler](../compiler/src/ir/queries.blast) carries two integers between iterations. They hold the reduced numerator and denominator. The checked addition uses local number slots within an iteration. A nonzero total gets its own storage after the loop. The [sum tests](../tests/compiler/fraction-sums.blast) exercise mixed scales, cancellation, nested rows and cleanup on the first failed addition.
+
 Try changing just the operator. Both expressions parse. The second command should stop at the plus sign during type checking.
 
 ```sh

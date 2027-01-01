@@ -343,6 +343,8 @@ cc -x assembler -c "$work/sums.s" -o "$work/sums.o"
 cc "$work/sums.o" $blast_link -o "$work/assembled-sums"
 "$work/assembled-sums" | cmp - "$work/sums"
 
+./blast test tests/compiler/fraction-sums.blast
+
 example=tests/compiler/eager-sums.blast
 ./blast test --mutate --json "$example" > "$work/eager-tests.json"
 for value in true false; do

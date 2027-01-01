@@ -1,0 +1,96 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+const high = 9223372036854775807.0
+const low = -9223372036854775808.0
+
+func total<T: Number>(values: T[]): T
+  return values.sum
+end
+
+func amount(n: decimal, i: int): decimal
+  if i === 2
+    throw Error("Missing currency.", code: "invoice.currency")
+  end
+
+  return n * 1.0
+end
+
+func outcome(values: decimal[]): text
+  try
+    return text(values.sum { |n, i| amount(n, i) })
+  catch error
+    return error.code + "@" + text(error.line) + ":" + text(error.column)
+  end
+end
+
+test "decimal subtotals survive later rows and edits to the input" do
+  let batches = [[0.10, 0.20], [12.5, -0.25, 0.01], [], [-0.003, 0.003], [-0.01]]
+
+  const amounts = batches.map { |row| row.sum }
+
+  batches[0][1] = 9.0
+
+  expect(amounts).toEqual([0.3, 12.26, 0.0, 0.0, -0.01])
+  expect(amounts.sum).toEqual(12.55)
+  expect(batches.sum { |row| row.sum }).toEqual(21.35)
+  expect(total([high, low, 0.75])).toEqual(-0.25)
+  expect(total([0.000000000000000001, -1.0])).toEqual(-0.999999999999999999)
+  expect(total([-4, 7, 2])).toEqual(5)
+end
+
+test "unit totals keep fractional periods and normalize mixed scales" do
+  const step = 1 / 120.hz
+
+  expect([step, step, step].sum).toEqual(25.ms)
+  expect([0.5.khz, 60.hz, -4.hz].sum).toEqual(556.hz)
+  expect([0.1.km, 25.cm, -2.mm].sum).toEqual(100248.mm)
+  expect([36.kmh, 0.25.mps, -9.kmh].sum).toEqual(7.75.mps)
+  expect([1.m * 50.cm, 2.m * 3.m].sum).toEqual(6.5.m * 1.m)
+  expect([5.mps / 2.s, 36.kmh / 4.s].sum).toEqual(5.mps / 1.s)
+end
+
+test "overflow stops the fold before later callbacks or cancellation" do
+  expect(outcome([high, 1.0, -1.0])).toEqual("BLAST_OVERFLOW@20:24")
+  expect(outcome([low, -1.0, 1.0])).toEqual("BLAST_OVERFLOW@20:24")
+  expect(outcome([high, 0.0, -1.0])).toEqual("invoice.currency@12:11")
+  expect(outcome([low, high])).toEqual("-1")
+  expect { total([high, 0.5, -0.5]) }.toThrow(code: "BLAST_OVERFLOW")
+end
+
+test "only a nonzero result needs an owned number" do
+  const empty: decimal[] = []
+  const amounts = [0.125, 0.3, -0.25, 0.05, 2.5]
+  const period = 1 / 120.hz
+  const times = [period, period, period, -25.ms, 3.ns]
+  const offsets = ["debit": -0.1, "credit": 0.1]
+  const start = heapAllocs()
+  const cash = amounts.sum
+  const afterCash = heapAllocs()
+  const elapsed = times.sum
+  const afterTime = heapAllocs()
+  const balance = offsets.sum
+  const none = empty.sum
+  const endCount = heapAllocs()
+
+  expect(cash).toEqual(2.725)
+  expect(elapsed).toEqual(3.ns)
+  expect(balance).toEqual(0.0)
+  expect(none).toEqual(0.0)
+  expect(afterCash - start).toEqual(1)
+  expect(afterTime - afterCash).toEqual(1)
+  expect(endCount - afterTime).toEqual(0)
+end
+
+test "unwinding a projection or addition releases the unfinished subtotal" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    expect(outcome([high, 1.0])).toEqual("BLAST_OVERFLOW@20:24")
+    expect(outcome([1.0, -0.3, 1.0])).toEqual("invoice.currency@12:11")
+    expect(outcome([0.12, 0.03])).toEqual("0.15")
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

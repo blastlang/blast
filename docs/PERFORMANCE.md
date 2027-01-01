@@ -1101,7 +1101,7 @@ The revised comparisons made zero managed allocations on these four inputs. The 
 
 ### Exact arithmetic
 
-Run `./blast bench exact --json | ./blast tests/oracles/exact.blast`. The [four loops](../bench/exact.blast) each take 20,000 inputs starting at zero. They calculate a duration in milliseconds, divide a price by eight with ties rounded to even, add two halves of a duration close to the largest signed integer, and take a remainder modulo seven. Each loop checks its result. The [checker](../tests/oracles/exact.blast) validates the reported statistics and rejects any managed allocation, buffer copy or retained storage.
+Run `./blast bench exact --json | ./blast tests/oracles/exact.blast`. The [six workloads](../bench/exact.blast) each take 20,000 inputs. The first four calculate a duration in milliseconds, divide a price by eight with ties rounded to even, add two halves of a duration close to the largest signed integer, and take a remainder modulo seven. The last two total prices and time intervals. Each workload checks its answer. The [checker](../tests/oracles/exact.blast) validates the statistics and allocation totals. It rejects buffer copies and retained storage in all six workloads.
 
 An Apple M4 Max running macOS 27.2.1 Arm64 ran pairs of native processes in alternating order alongside other verification work. Both builds used managed accounting and Apple Clang 21.0.0 with `-std=c11 -O2 -fno-strict-aliasing` for the platform runtime. Clock resolution was 42 ns. Each process discarded four warmups and kept 51 observations per loop. The table compares the earlier arithmetic with the Blast implementation including temporary storage across cleanup branches. Each column covers 12 processes and 612 observations per row.
 
@@ -1113,6 +1113,21 @@ An Apple M4 Max running macOS 27.2.1 Arm64 ran pairs of native processes in alte
 | Remainders | 3,675,372 ns | 41,008,625 ns | 1,160,194 ns | 17,851,584 ns |
 
 The large duration exposed a regression in the first implementation. Eight pairs under the same protocol gave 408 observations per build. Its mean rose from 2,074,144 ns to 3,605,663 ns, with slowest times of 14,708,584 ns and 8,127,875 ns. A direct path for equal denominators brought the mean to 1,291,045 ns and the slowest time to 3,937,500 ns across ten pairs. The paired baseline averaged 2,314,386 ns with a slowest time of 34,110,166 ns. Both experiments still allocated once per input. Moving the last temporary to the stack removed all 20,000 allocations per measurement. Other loads on the machine varied, so compare within each pair of builds.
+
+#### Summing prices and time intervals
+
+The price list repeats `[0.125, 0.25, -0.14, 0.015]` 5,000 times. Each group adds 25 cents. The time list repeats `[1 / 120.hz, 1 / 60.hz, -5.ms, 0.ms]` 5,000 times. Each group adds 20 milliseconds. Both inputs are built before timing. Each sample includes checking the result against 1,250 or 100 seconds respectively.
+
+The compiler keeps a running numerator and denominator in local storage. It still checks every addition in source order. The first overflow stops the sum even if a later credit would have brought the total back in range. These two sums each allocate one managed result per sample, down from 20,000. The checker expects 51 allocations per sum across the measured samples and zero for each of the first four workloads. Empty sums and sums that cancel to zero reuse a constant.
+
+An Apple M4 Max on macOS 27.2.1 Arm64 ran 12 pairs of native builds in alternating order alongside other verification work. Blast compiled the program and runtime to native objects with `BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1 ./blast build bench/exact.blast`. The driver linked them through Apple Clang 21.0.0. The monotonic clock resolution was 42 ns. Each process ran four warmups and recorded 51 samples per workload, giving 612 observations per build in each row.
+
+| 20,000 inputs | Earlier mean | Earlier slowest | Local sums mean | Local sums slowest |
+| --- | ---: | ---: | ---: | ---: |
+| Prices | 690,476 ns | 2,066,542 ns | 374,876 ns | 1,212,583 ns |
+| Time intervals | 847,291 ns | 2,081,917 ns | 505,970 ns | 1,212,416 ns |
+
+Each of these two sums had a lower median in all 12 pairs. The four other workloads had slightly higher means in this run. Both benchmark executables occupied 83,256 bytes on this host.
 
 #### Integer scaling
 
