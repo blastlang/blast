@@ -660,8 +660,10 @@ for value in true false; do
   grep -Fq '"name":"moved?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json tests/compiler/guards.blast > "$work/report"
-for value in true false; do
-  grep -Fq '"name":"affordable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+for name in 'affordable?' 'positive?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
 done
 ./blast test --mutate --json compiler/src/check/patterns.blast > "$work/report"
 for name in apart coversValues exact numericKind optional listSubject; do

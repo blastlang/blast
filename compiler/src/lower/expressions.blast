@@ -6610,68 +6610,119 @@ func bindingValue(mut s: State, direct: bool)
   s.bindingInput = outer
 end
 
-export func guard(mut s: State, yes: text, no: text, direct: bool = true): Presence?
-  const start = s.src.cursor.pos
-  const t = token(s.src.cursor)
+// Only the successful path initializes these locals. The caller keeps
+// them through a condition and the body, including an expression result.
+func branchBinding(mut s: State, t: Token, yes: text, no: text, direct: bool): Presence?
+  if s.options.bounded
+    complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
+  end
 
-  if t.raw === "const" || t.raw === "let"
-    if s.options.bounded
-      complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
-    end
+  advance(mut s.src.cursor)
 
+  if peek(s.src.cursor) === "."
     advance(mut s.src.cursor)
 
-    if peek(s.src.cursor) === "."
-      advance(mut s.src.cursor)
-
-      const name = token(s.src.cursor)
-
-      identifier(s.src.cursor)
-      advance(mut s.src.cursor)
-
-      const fields = readFields(mut s)
-
-      bindingValue(mut s, direct)
-      headerEnd(mut s, false)
-
-      return selectCase(mut s, name, fields, t.raw, yes, no)
-    else if peek(s.src.cursor) === "["
-      const at = token(s.src.cursor)
-      const pattern = listPattern(mut s.src.cursor)
-
-      bindingValue(mut s, direct)
-      headerEnd(mut s, false)
-
-      return selectList(mut s, at, pattern, t.raw === "let", yes, no)
-    else if peek(s.src.cursor) === "{"
-      const fields = recordFields(mut s)
-
-      bindingValue(mut s, direct)
-      headerEnd(mut s, false)
-
-      return selectRecord(mut s, fields, t.raw === "let", yes, no)
-    end
-
-    const binding = token(s.src.cursor)
+    const name = token(s.src.cursor)
 
     identifier(s.src.cursor)
     advance(mut s.src.cursor)
 
-    if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "."
-      complain(binding, "BLAST_MATCH Start a case binding with a dot, as in .found(value).")
-    end
+    const fields = readFields(mut s)
 
     bindingValue(mut s, direct)
 
-    if !optional(s.result.kind)
-      complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
+    return selectCase(mut s, name, fields, t.raw, yes, no)
+  else if peek(s.src.cursor) === "["
+    const at = token(s.src.cursor)
+    const pattern = listPattern(mut s.src.cursor)
+
+    bindingValue(mut s, direct)
+
+    return selectList(mut s, at, pattern, t.raw === "let", yes, no)
+  else if peek(s.src.cursor) === "{"
+    const fields = recordFields(mut s)
+
+    bindingValue(mut s, direct)
+
+    return selectRecord(mut s, fields, t.raw === "let", yes, no)
+  end
+
+  const name = token(s.src.cursor)
+
+  identifier(s.src.cursor)
+  advance(mut s.src.cursor)
+
+  if peek(s.src.cursor) === "(" || peek(s.src.cursor) === "."
+    complain(name, "BLAST_MATCH Start a case binding with a dot, as in .found(value).")
+  end
+
+  bindingValue(mut s, direct)
+
+  if !optional(s.result.kind)
+    complain(t, "BLAST_OPTIONAL A conditional binding needs an optional value.")
+  end
+
+  const proof = proofOf(s.result.origin)
+
+  branchTo(mut s, s.result.code, yes, no)
+  mark(mut s, yes)
+  bindPayload(mut s, name, name.raw, t.raw === "let")
+
+  return proof
+end
+
+func filterBinding(
+  mut s: State, proof: Presence?, depth: int, yes: text, no: text
+): Presence?
+  const at = token(s.src.cursor)
+
+  advance(mut s.src.cursor)
+
+  const first = token(s.src.cursor)
+
+  if endsStatement(s.src.cursor) || first.raw === "end" || first.raw === "else"
+    complain(at, "BLAST_SYNTAX Write a Boolean condition after when.")
+  end
+
+  const before = s.known
+
+  s.known = given(before, proof, true)
+
+  expression(mut s, 1, "bool")
+  requireType(first, s.result.kind, "bool")
+  headerEnd(mut s, false)
+
+  s.known = before
+
+  // A pattern miss goes straight to no. Only a rejected condition
+  // must release the payloads created on the successful pattern path.
+  branchTo(mut s, s.result.code, "accepted" + yes, "rejected" + yes)
+  mark(mut s, "rejected" + yes)
+  releaseTo(mut s, depth)
+  jump(mut s, no)
+  mark(mut s, "accepted" + yes)
+
+  return combined(proof, s.result.proof, true)
+end
+
+export func guard(mut s: State, yes: text, no: text, direct: bool = true): Presence?
+  const t = token(s.src.cursor)
+
+  if t.raw === "const" || t.raw === "let"
+    const depth = s.locals.length
+    const proof = branchBinding(mut s, t, yes, no, direct)
+
+    if peek(s.src.cursor) === "when" && !endsStatement(s.src.cursor)
+      return filterBinding(mut s, proof, depth, yes, no)
     end
 
-    s.result.proof = proofOf(s.result.origin)
-  else
-    parseExpression(mut s, 1, "bool", direct: direct)
-    requireType(t, s.result.kind, "bool")
+    headerEnd(mut s, false)
+
+    return proof
   end
+
+  parseExpression(mut s, 1, "bool", direct: direct)
+  requireType(t, s.result.kind, "bool")
 
   if t.raw !== "("
     headerEnd(mut s, false)
@@ -6681,23 +6732,8 @@ export func guard(mut s: State, yes: text, no: text, direct: bool = true): Prese
 
   branchTo(mut s, s.result.code, yes, no)
   mark(mut s, yes)
-  bindPresent(mut s, start)
 
   return proof
-end
-
-// This code runs only for a present payload. Keep a borrowed value
-// before the body can change its source. Release a scalar's box here.
-func bindPresent(mut s: State, start: int)
-  const keyword = s.src.cursor.tokens[start].raw
-
-  if keyword !== "let" && keyword !== "const"
-    return
-  end
-
-  const name = s.src.cursor.tokens[start + 1]
-
-  bindPayload(mut s, name, name.raw, keyword === "let")
 end
 
 // A guarded binding belongs to its true arm. A borrowed result must

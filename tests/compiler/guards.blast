@@ -1,3 +1,4 @@
+import "std:collections" { queue }
 import "std:perf" { liveObjects, managedBytes }
 
 enum Offer
@@ -196,4 +197,120 @@ test "false and throwing guards release temporaries and retain a returned field"
   expect(failures).toEqual(64)
   expect(liveObjects() - before).toEqual(0)
   expect(managedBytes() - bytes).toEqual(0)
+end
+
+type Label
+  name: text
+  cost: int?
+end
+
+func positive?(input: text)
+  return if const n = int.parse(input) when n > 0
+    true
+  else
+    false
+  end
+end
+
+func entry(line: text): text
+  return if const [name, value] = line.splitOnce("=") when !name.blank?
+    name + ":" + value
+  else if const tag = line.stripPrefix("#") when !tag.blank?
+    tag
+  else
+    "skip"
+  end
+end
+
+test "evaluate a condition after the binding succeeds and fall through on false" do
+  expect(positive?("2")).toEqual(true)
+  expect(positive?("-1")).toEqual(false)
+  expect(positive?("0")).toEqual(false)
+  expect(positive?("missing")).toEqual(false)
+  expect(entry("name=a=b")).toEqual("name:a=b")
+  expect(entry("=x")).toEqual("skip")
+  expect(entry("a=")).toEqual("a:")
+  expect(entry("#sale")).toEqual("sale")
+  expect(entry("# ")).toEqual("skip")
+  expect(entry("missing")).toEqual("skip")
+end
+
+func amount(row: Label?): int
+  if const { name, cost } = row when row.name === name && cost.present?
+    return cost
+  end
+
+  return -1
+end
+
+func reduced(offer: Offer?): int
+  if let .listed(cents: price) = offer when price.present? && price > 0
+    price -= 1
+
+    return price
+  end
+
+  return -1
+end
+
+test "narrow optional input and bound fields within the selected branch" do
+  expect(amount(nil)).toEqual(-1)
+  expect(amount(Label(name: "old"))).toEqual(-1)
+  expect(amount(Label(name: "new", cost: 0))).toEqual(0)
+  expect(reduced(nil)).toEqual(-1)
+  expect(reduced(Offer.paused)).toEqual(-1)
+  expect(reduced(Offer.listed(name: "Tea"))).toEqual(-1)
+  expect(reduced(Offer.listed(name: "Tea", cents: 0))).toEqual(-1)
+  expect(reduced(Offer.listed(name: "Tea", cents: 7))).toEqual(6)
+end
+
+test "a while condition consumes each row once and stops after a rejection" do
+  let jobs = queue([[2, 3], [1, 4], [0, 9], [3, 5]])
+  let result: int[] = []
+
+  while let [count, price] = mut jobs.dequeue() when count > 0
+    price *= count
+
+    mut result.push(price)
+  end
+
+  expect(result).toEqual([6, 4])
+  expect(mut jobs.dequeue()).toEqual([3, 5])
+  expect(mut jobs.dequeue()).toEqual(nil)
+end
+
+func selected(input: text): text
+  if const [name, ...tags, priority] = input.split(":") when int(priority) > 0
+    return name + tags.join()
+  end
+
+  return "skip"
+end
+
+test "rejected and throwing conditions release owned fields and slices" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  100.times do |i|
+    const id = text(i)
+
+    expect(selected("none")).toEqual("skip")
+    expect(selected(id + ":tea:0")).toEqual("skip")
+    expect(selected(id + ":tea:4")).toEqual(id + "tea")
+    expect { selected(id + ":tea:bad") }.toThrow(code: "BLAST_INPUT")
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func when(n: int): int
+  return n + 1
+end
+
+test "the word when remains an ordinary name on the next line" do
+  if const n = int.parse("4")
+    when(n)
+    expect(when(n)).toEqual(5)
+  end
 end

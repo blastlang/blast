@@ -228,7 +228,21 @@ print(label)
 
 This prints `Join now`. Each branch ends with a value or throws. Include an `else` and close the whole chain with one `end`. An `if` used as a statement can still omit `else`.
 
-A branch may bind an optional value, record fields or an enum case. Its names stay in that branch. Returning `nil` on one path makes the result optional. Other values must [agree in type](../tests/ui/control/if-types.blast). See the [checked examples](../tests/compiler/conditional-values.blast) for nested choices, early errors and calls that edit a value.
+A branch may bind an optional value, record fields, list items or an enum case. Its names stay in that branch. Returning `nil` on one path makes the result optional. Other values must [agree in type](../tests/ui/control/if-types.blast). See the [checked examples](../tests/compiler/conditional-values.blast) for nested choices, early errors and calls that edit a value.
+
+Use `when` to check a condition with the names you just bound. Blast evaluates the source once and checks the condition only when the binding succeeds.
+
+```blast
+for line of ["host=local", "invalid", "=empty", "query=a=b"]
+  if const [key, value] = line.splitOnce("=") when !key.blank?
+    printJSON({key, value})
+  end
+end
+```
+
+This prints `{"key":"host","value":"local"}` and `{"key":"query","value":"a=b"}`. The second line has no separator. The third has an empty key. Both skip the body.
+
+Keep `when` on the same line as the end of the source expression. Its condition must be read-only and produce a `bool`. If it returns `false`, Blast continues to the next branch. In a `while` binding, the loop stops. A read such as `mut jobs.dequeue()` has already consumed the rejected item. See the [guard tests](../tests/compiler/guards.blast) for records, enum cases and queues.
 
 Use `const` or `let` for intermediate values. The last expression gives the branch its result. A name can be reused in a sibling branch.
 
