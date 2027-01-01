@@ -1,0 +1,142 @@
+import "../ir/program" { Instruction, Routine, Slot, routine }
+import "./counts_tests" { query }
+import "./for_sums" { lowerBound, sumLoops }
+
+func step(
+  op: text,
+  args: text[],
+  result: text = "",
+  target: text = "",
+  otherwise: text = ""
+): Instruction
+  return Instruction(op, args, result, target, otherwise)
+end
+
+func sample(): Routine
+  let fn = routine("collect", ["items", "low", "high"])
+
+  fn.slots = [Slot(name: "i", words: 1), Slot(name: "total", words: 1)]
+
+  fn.steps = [
+    step("store", ["total", "0"]),
+    step("call", ["items"], target: "bl_keep"),
+    step("call", ["items"], "length", "bl_len"),
+    step("call", ["items"], "data", "bl_data"),
+    step("store", ["i", "0"]),
+    step("branch", ["length"], target: "loop", otherwise: "exit"),
+    step("label", [], target: "loop"),
+    step("load", ["i"], "position"),
+    step("loadIndex", ["data", "position"], "x"),
+    step("sle", ["low", "x"], "left"),
+    step("branch", ["left"], target: "right", otherwise: "advance"),
+    step("label", [], target: "right"),
+    step("slt", ["x", "high"], "inside"),
+    step("branch", ["inside"], target: "accept", otherwise: "advance"),
+    step("label", [], target: "accept"),
+    step("load", ["total"], "prior"),
+    step("checkedAdd", ["prior", "x"], "updated", "failure").with(line: 35),
+    step("store", ["total", "updated"]),
+    step("jump", [], target: "advance"),
+    step("label", [], target: "advance"),
+    step("add", ["position", "1"], "next"),
+    step("store", ["i", "next"]),
+    step("ult", ["next", "length"], "more"),
+    step("branch", ["more"], target: "loop", otherwise: "exit"),
+    step("label", [], target: "exit"),
+    step("call", ["items"], target: "bl_drop"),
+    step("load", ["total"], "answer"),
+    step("return", ["answer"])
+  ]
+
+  return fn
+end
+
+func optimize(fn: Routine): Routine
+  let tests: text[][by text] = []
+
+  return sumLoops(fn, mut tests)
+end
+
+func change(fn: Routine, at: int, step: Instruction): Routine
+  let copy = fn
+
+  mut copy.steps.setAt(at, step)
+
+  return copy
+end
+
+test "only a fresh sum with a unit step can consume the whole list" do
+  const input = sample()
+  const first = change(input, 0, step("store", ["total", "17"]))
+  const stride = change(input, 20, step("add", ["position", "2"], "next"))
+
+  let tests: text[][by text] = []
+
+  const after = sumLoops(input, mut tests)
+  const value = step("sumWords", ["items", "low", "high"], "updated", "failure").with(line: 35)
+
+  expect(after.steps).toEqual([
+    input.steps[0], input.steps[1], value, input.steps[17], input.steps[25], input.steps[26], input.steps[27]
+  ])
+
+  expect(tests["updated"]).toEqual(["sge", "slt"])
+  expect(after.slots).toEqual([Slot(name: "total", words: 1)])
+  expect(optimize(first)).toEqual(first)
+  expect(optimize(stride)).toEqual(stride)
+end
+
+test "unknown steps, skipped checks and loop-carried bounds keep the scalar path" do
+  const input = sample()
+
+  for i of 2..24
+    const modified = change(input, i, input.steps[i].with(op: "unknown"))
+
+    expect(optimize(modified)).toEqual(modified)
+  end
+
+  for i of [5, 10, 13, 23]
+    const wrong = change(input, i, input.steps[i].with(otherwise: "wrong"))
+    const rerouted = change(input, i, input.steps[i].with(target: "wrong"))
+
+    expect(optimize(wrong)).toEqual(wrong)
+    expect(optimize(rerouted)).toEqual(rerouted)
+  end
+
+  for threshold of ["total", "i", "position", "updated", "next", "data", "length", "x"]
+    const local = change(input, 9, step("slt", ["x", threshold], "left"))
+
+    expect(optimize(local)).toEqual(local)
+  end
+
+  for extra of [
+    step("jump", [], target: "advance"), step("return", ["x"]), step("return", ["updated"]),
+    step("load", ["i"], "escaped"), step("call", ["total"], target: "inspect")
+  ]
+    const changed = change(input, 27, extra)
+
+    expect(optimize(changed)).toEqual(changed)
+  end
+
+  const count = query()
+
+  expect(optimize(count)).toEqual(count)
+
+  const debug = input.with(source: "sum.blast")
+  const bare = input.with(bounded: true)
+
+  expect(optimize(debug)).toEqual(debug)
+  expect(optimize(bare)).toEqual(bare)
+end
+
+test "an inclusive endpoint can measure distance in either direction" do
+  for pair of [["sge", "slt"], ["sge", "sle"], ["sgt", "sle"]]
+    expect(lowerBound(pair)).toEqual(0)
+    expect(lowerBound([pair[1], pair[0]])).toEqual(1)
+  end
+
+  expect(lowerBound([])).toEqual(-1)
+  expect(lowerBound(["slt"])).toEqual(-1)
+  expect(lowerBound(["sgt", "slt"])).toEqual(-1)
+  expect(lowerBound(["sge", "sgt"])).toEqual(-1)
+  expect(lowerBound(["eq", "ne"])).toEqual(-1)
+end

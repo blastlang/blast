@@ -1,17 +1,21 @@
 import "../ir/program" { Instruction, Routine }
 
+export type WordTest
+  op: text
+  bound: text
+end
+
 // A word comparison must use one loaded element and one loop invariant.
 // Normalize the element to the left without negating either operand.
-func comparison(s: Instruction[]): Instruction?
-  const op = s[10].op
+export func testWord(step: Instruction, item: text): WordTest?
+  const op = step.op
 
   if op !== "eq" && op !== "ne" && op !== "slt" && op !== "sle" &&
     op !== "sgt" && op !== "sge"
     return nil
   end
 
-  const args = s[10].args
-  const item = s[9].result
+  const args = step.args
 
   if args.length !== 2 || (args[0] === item) === (args[1] === item)
     return nil
@@ -27,10 +31,7 @@ func comparison(s: Instruction[]): Instruction?
     _ => op
   end
 
-  return Instruction(
-    op: "countWords", args: [s[0].args[0], swap ? args[0] : args[1]],
-    result: s[25].result, target: swap ? reverse : op
-  )
+  return WordTest(op: swap ? reverse : op, bound: swap ? args[0] : args[1])
 end
 
 // Entries, item loads and the loop counter must agree exactly. The
@@ -98,15 +99,20 @@ func reduction(s: Instruction[]): Instruction?
     )
   end
 
-  return comparison(s)
+  if const test = testWord(s[10], s[9].result)
+    return Instruction(
+      op: "countWords", args: [s[0].args[0], test.bound], result: s[25].result, target: test.op
+    )
+  end
+
+  return nil
 end
 
 // An incoming edge or use of a private word would make replacing the
 // region unsafe. Only the final result may escape.
-func isolated?(fn: Routine, start: int, endIndex: int, result: Instruction)
-  const index = fn.steps[start + 1].args[0]
-  const total = fn.steps[endIndex - 4].args[0]
-
+export func isolated?(
+  fn: Routine, start: int, endIndex: int, result: Instruction, index: text, total: text, storeTotal: bool = false
+)
   if !fn.slots.any? { |slot| slot.name === index && slot.words === 1 } ||
     !fn.slots.any? { |slot| slot.name === total && slot.words === 1 }
     return false
@@ -118,12 +124,12 @@ func isolated?(fn: Routine, start: int, endIndex: int, result: Instruction)
   mut hidden.setAt(index, true)
   mut hidden.setAt(total, true)
 
-  for i of start..<(endIndex - 1)
+  for i of start..<endIndex
     const step = fn.steps[i]
 
     if step.op === "label"
       mut labels.setAt(step.target, true)
-    else if !step.result.empty?
+    else if (storeTotal || i + 1 !== endIndex) && !step.result.empty?
       mut hidden.setAt(step.result, true)
     end
   end
@@ -138,7 +144,14 @@ func isolated?(fn: Routine, start: int, endIndex: int, result: Instruction)
         return false
       end
 
-      for name of step.args
+      for name, operand of step.args
+        if storeTotal &&
+          name === total &&
+          operand === 0 &&
+          (step.op === "load" || step.op === "store")
+          continue
+        end
+
         if hidden.has?(name)
           return false
         end
@@ -166,14 +179,17 @@ export func reduceWords(fn: Routine): Routine
 
       if stop <= fn.steps.length
         if const replacement = reduction(fn.steps[i..<stop])
-          if isolated?(fn, i, stop, replacement)
+          const index = fn.steps[i + 1].args[0]
+          const total = fn.steps[stop - 4].args[0]
+
+          if isolated?(fn, i, stop, replacement, index, total)
             for j of first..<i
               mut out.push(fn.steps[j])
             end
 
             mut out.push(replacement)
-            mut removed.setAt(fn.steps[i + 1].args[0], true)
-            mut removed.setAt(fn.steps[stop - 4].args[0], true)
+            mut removed.setAt(index, true)
+            mut removed.setAt(total, true)
 
             i = stop
             first = i

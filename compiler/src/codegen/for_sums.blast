@@ -1,0 +1,203 @@
+import "../ir/program" { Instruction, Routine }
+import "./counts" { isolated?, testWord }
+
+// Only a fresh local initialized in the same basic block can start at
+// zero. Keep the snapshot, any unwind roots and the eventual drop intact.
+func startsAtZero?(steps: Instruction[], start: int, total: text)
+  let i = start
+
+  while i > 0 && start - i < 8
+    i -= 1
+
+    const step = steps[i]
+
+    if step.op === "store" && step.args[0] === total
+      return step.args[1] === "0"
+    end
+
+    if step.op !== "store" && step.op !== "storeIndex" && step.op !== "add" &&
+      !(step.op === "call" && step.target === "bl_keep")
+      return false
+    end
+  end
+
+  return false
+end
+
+// The header checks for an empty input and the back edge tests the next
+// position. Each comparison may enter the next test or skip to that step.
+func sumLoop?(s: Instruction[], body: int)
+  if s[0].op !== "call" || s[0].target !== "bl_len" || s[0].args.length !== 1 ||
+    s[1].op !== "call" || s[1].target !== "bl_data" || s[1].args !== s[0].args ||
+    s[2].op !== "store" || s[2].args.length !== 2 || s[2].args[1] !== "0" ||
+    s[3].op !== "branch" || s[3].args !== [s[0].result] || s[3].target !== s[4].target ||
+    s[3].otherwise !== s[body + 9].target || s[4].op !== "label" ||
+    s[5].op !== "load" || s[5].args !== [s[2].args[0]] ||
+    s[6].op !== "loadIndex" || s[6].args !== [s[1].result, s[5].result]
+    return false
+  end
+
+  const ops = [
+    "load",
+    "checkedAdd",
+    "store",
+    "jump",
+    "label",
+    "add",
+    "store",
+    "ult",
+    "branch",
+    "label"
+  ]
+
+  for op, i of ops
+    if s[body + i].op !== op
+      return false
+    end
+  end
+
+  const initial = s[body]
+  const add = s[body + 1]
+  const skip = s[body + 4].target
+  const next = s[body + 5]
+  const last = s[body + 8]
+
+  if initial.args.length !== 1 || initial.args[0] === s[2].args[0] ||
+    add.args !== [initial.result, s[6].result] || add.target.empty? ||
+    s[body + 2].args !== [initial.args[0], add.result] || s[body + 3].target !== skip ||
+    next.args !== [s[5].result, "1"] || s[body + 6].args !== [s[2].args[0], next.result] ||
+    s[body + 7].args !== [next.result, s[0].result] || last.args !== [s[body + 7].result] ||
+    last.target !== s[4].target || last.otherwise !== s[3].otherwise
+    return false
+  end
+
+  for (let i = 7; i < body; i += 3)
+    const edge = s[i + 1]
+
+    if edge.op !== "branch" || edge.args !== [s[i].result] || edge.otherwise !== skip ||
+      s[i + 2].op !== "label" || edge.target !== s[i + 2].target
+      return false
+    end
+  end
+
+  return true
+end
+
+func loopSum(fn: Routine, start: int, mut filters: text[][by text]): Instruction?
+  let body = 7
+
+  while body < 13 && fn.steps[start + body].op !== "load"
+    body += 3
+  end
+
+  const stop = start + body + 10
+
+  if stop > fn.steps.length
+    return nil
+  end
+
+  const s = fn.steps[start..<stop]
+
+  if !sumLoop?(s, body)
+    return nil
+  end
+
+  const index = s[2].args[0]
+  const total = s[body].args[0]
+  const add = s[body + 1]
+
+  if !startsAtZero?(fn.steps, start, total)
+    return nil
+  end
+
+  let args = s[0].args
+  let conditions: text[] = []
+
+  for (let i = 7; i < body; i += 3)
+    if const predicate = testWord(s[i], s[6].result)
+      mut args.push(predicate.bound)
+      mut conditions.push(predicate.op)
+    else
+      return nil
+    end
+  end
+
+  const sum = Instruction(
+    op: "sumWords",
+    args,
+    result: add.result,
+    target: add.target,
+    line: add.line
+  )
+
+  if !isolated?(fn, start, stop, sum, index, total, storeTotal: true)
+    return nil
+  end
+
+  if !conditions.empty?
+    mut filters.setAt(add.result, conditions)
+  end
+
+  return sum
+end
+
+export func sumLoops(fn: Routine, mut filters: text[][by text]): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 17
+    return fn
+  end
+
+  let first = 0
+  let i = 0
+  let removed: bool[by text] = []
+  let steps: Instruction[] = []
+
+  while i + 17 <= fn.steps.length
+    if fn.steps[i].target === "bl_len" && fn.steps[i + 1].target === "bl_data"
+      if const sum = loopSum(fn, i, mut filters)
+        for j of first..<i
+          mut steps.push(fn.steps[j])
+        end
+
+        const body = i + 7 + (sum.args.length - 1) * 3
+
+        mut removed.setAt(fn.steps[i + 2].args[0], true)
+        mut steps.push(sum)
+        mut steps.push(fn.steps[body + 2])
+
+        i = body + 10
+        first = i
+
+        continue
+      end
+    end
+
+    i += 1
+  end
+
+  if first === 0
+    return fn
+  end
+
+  for j of first..<fn.steps.length
+    mut steps.push(fn.steps[j])
+  end
+
+  return fn.with(steps, slots: fn.slots.reject { |slot| removed.has?(slot.name) })
+end
+
+// One inclusive endpoint supplies a base for an unsigned distance
+// test. Two strict ends still use the original pair of comparisons.
+export func lowerBound(tests: text[]): int
+  if tests.length === 2
+    for i of 0..1
+      const a = tests[i]
+      const b = tests[1 - i]
+
+      if (a === "sge" && (b === "slt" || b === "sle")) || (a === "sgt" && b === "sle")
+        return i
+      end
+    end
+  end
+
+  return -1
+end

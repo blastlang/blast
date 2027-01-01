@@ -136,6 +136,24 @@ Each cell shows **mean / slowest** in microseconds across 360 timed samples per 
 
 The checked update in B had the lowest mean in 16 of the 24 same-seed comparisons. Across all its samples Blast took 4.3% less time on average than Rust and 4.6% less than Blood. Rust and Blood both had lower means on generation, scan and follow. The unusually long 479.25 µs scan stayed in the results. Even the unchanged reference builds varied across runs, and the earlier comparison at `cc8714a` put the update in a different order. Recheck on another machine before generalizing.
 
+### Summing an interval
+
+These measurements used the initial interval implementation before the Arm64 allocator reserved `x8` for temporary results. The [scan](../bench/kernels.blast) adds the readings in a half-open interval over 262,144 integers. The [Arm64 loop](ARCHITECTURE.md#closures-and-lazy-values) checks an upper bound for every partial sum once, before it processes groups of eight. We ran `./blast bench kernels --compare` four times with the original inputs, reference programs and order rotations. Builds and guest tests ran in the background.
+
+The host was an Apple M4 Max on macOS 27.2.1 arm64. Clock resolution was 42 ns with a minimum observed increment of 41 ns. Blast used native output with managed accounting off. Apple Clang 21.0.0 built its runtime with `-std=c11 -O2 -fno-strict-aliasing`. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+Each cell shows **mean / slowest** in microseconds over 360 timed samples per task and language. Peak RSS is mean / largest in bytes over 24 processes. All 1,728 results per language matched, including warmups.
+
+| Task | Blast | Rust | Blood |
+| --- | ---: | ---: | ---: |
+| Generate | 3,336.91 / 8,473.08 | 3,251.00 / 4,816.75 | 3,261.93 / 7,841.75 |
+| Scan | 40.07 / 149.25 | 98.42 / 245.42 | 99.83 / 350.13 |
+| Follow | 4,454.00 / 19,141.67 | 4,234.47 / 10,758.42 | 4,212.74 / 13,250.50 |
+| Update | 118.89 / 890.38 | 129.41 / 429.08 | 134.16 / 4,208.13 |
+| Peak RSS | 8,318,976 / 8,323,072 | 8,400,896 / 8,404,992 | 8,420,693 / 8,421,376 |
+
+Blast had the lowest mean scan time for all 24 paired seeds. Its overall mean was lower on update and higher on generate and follow. The slowest follow sample took more than four times the mean. These numbers cover one machine under load.
+
 ## Conditional values
 
 Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.

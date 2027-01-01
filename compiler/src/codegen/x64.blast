@@ -602,9 +602,53 @@ func countWords(mut m: Machine, step: Instruction)
   end
 end
 
+// The signed high halves decide order unless they agree. With equal
+// high halves, subtracting the two words fills the high half with
+// exactly the borrow from the unsigned low halves. SSE2 can then
+// broadcast each high half to mask both halves of its original word.
+func maskPair(mut m: Machine, op: text, bound: int)
+  if op === "eq" || op === "ne"
+    vectorMove(mut m, 1, 0)
+    vectorPair(mut m, "pcmpeqd", 0x76, 1, bound)
+    packed(mut m, 0x66, 0x70, 0xc0, 9, 1)
+    byte(mut m, 0xb1)
+
+    if m.listing
+      line(mut m, "pshufd $177, %xmm1, %xmm9")
+    end
+
+    vectorPair(mut m, "pand", 0xdb, 1, 9)
+  else
+    const swap = op === "sgt" || op === "sle"
+    const left = swap ? bound : 0
+    const right = swap ? 0 : bound
+
+    vectorMove(mut m, 1, right)
+    vectorPair(mut m, "pcmpgtd", 0x66, 1, left)
+    vectorMove(mut m, 9, left)
+    vectorPair(mut m, "pcmpeqd", 0x76, 9, right)
+    vectorMove(mut m, 12, left)
+    vectorPair(mut m, "psubq", 0xfb, 12, right)
+    vectorPair(mut m, "pand", 0xdb, 9, 12)
+    vectorPair(mut m, "por", 0xeb, 1, 9)
+    bytesOf(mut m, [0x66, 0x0f, 0x70, 0xc9, 0xf5])
+
+    if m.listing
+      line(mut m, "pshufd $245, %xmm1, %xmm1")
+    end
+  end
+
+  if op === "ne" || op === "sge" || op === "sle"
+    vectorPair(mut m, "pandn", 0xdf, 1, 0)
+    vectorMove(mut m, 0, 1)
+  else
+    vectorPair(mut m, "pand", 0xdb, 0, 1)
+  end
+end
+
 // A bit in x XOR (x << 1) marks a transition between adjacent bits.
 // Its highest bit bounds |x| even for INT64_MIN. This needs only SSE2.
-func addAndBound(mut m: Machine, lane: int)
+func addAndBound(mut m: Machine, lane: int, tests: text[])
   const displacement = 32 + 16 * lane
 
   bytesOf(mut m, [0xf3, 0x0f, 0x6f, 0x40, displacement])
@@ -613,11 +657,15 @@ func addAndBound(mut m: Machine, lane: int)
     line(mut m, `movdqu ${displacement}(%rax), %xmm0`)
   end
 
+  for op, at of tests
+    maskPair(mut m, op, 10 + at)
+  end
+
   vectorPair(mut m, "paddq", 0xd4, 4 + lane, 0)
   vectorMove(mut m, 1, 0)
   vectorPair(mut m, "paddq", 0xd4, 0, 0)
   vectorPair(mut m, "pxor", 0xef, 0, 1)
-  vectorPair(mut m, "por", 0xeb, 8 + lane, 0)
+  vectorPair(mut m, "por", 0xeb, tests.empty? ? 8 + lane : 8, 0)
 end
 
 func swapHalves(mut m: Machine, dst: int, src: int)
@@ -631,10 +679,13 @@ end
 
 // Reject both signed multiplication overflow and a negative product.
 // In particular, a set sign bit in the bound must always force replay.
-func checkSum(mut m: Machine, retry: text)
-  vectorPair(mut m, "por", 0xeb, 8, 9)
-  vectorPair(mut m, "por", 0xeb, 10, 11)
-  vectorPair(mut m, "por", 0xeb, 8, 10)
+func checkSum(mut m: Machine, retry: text, filtered: bool)
+  if !filtered
+    vectorPair(mut m, "por", 0xeb, 8, 9)
+    vectorPair(mut m, "por", 0xeb, 10, 11)
+    vectorPair(mut m, "por", 0xeb, 8, 10)
+  end
+
   swapHalves(mut m, 1, 8)
   vectorPair(mut m, "por", 0xeb, 1, 8)
 
@@ -676,11 +727,24 @@ func savePrefix(mut m: Machine)
 end
 
 func sumWords(mut m: Machine, step: Instruction)
+  const tests = m.sumFilters.getOr(step.result, [])
   const loop = "__sum" + step.result
   const retry = "__retry" + step.result
   const tail = "__tail" + step.result
   const last = "__last" + step.result
   const done = "__done" + step.result
+  const advance = "__advance" + step.result
+
+  for i in tests
+    loadInto(mut m, step.args[i + 1], 0)
+    bytesOf(mut m, [0x66, 0x4c, 0x0f, 0x6e, 0xd0 + i * 8])
+
+    if m.listing
+      line(mut m, `movq %rax, %xmm${10 + i}`)
+    end
+
+    vectorPair(mut m, "punpcklqdq", 0x6c, 10 + i, 10 + i)
+  end
 
   loadInto(mut m, step.args[0], 0)
   memory(mut m, 0x8b, 1, 0, -1, 8)
@@ -698,7 +762,9 @@ func sumWords(mut m: Machine, step: Instruction)
     line(mut m, "movq %rcx, %xmm3")
   end
 
-  for lane of 4..11
+  const lastBound = tests.empty? ? 11 : 8
+
+  for lane of 4..lastBound
     vectorPair(mut m, "pxor", 0xef, lane, lane)
   end
 
@@ -707,7 +773,7 @@ func sumWords(mut m: Machine, step: Instruction)
   mark(mut m, loop)
 
   for lane of 0..<4
-    addAndBound(mut m, lane)
+    addAndBound(mut m, lane, tests)
   end
 
   // Check at most 128 groups apart and always before the scalar tail.
@@ -726,7 +792,7 @@ func sumWords(mut m: Machine, step: Instruction)
     line(mut m, "movq %rcx, %xmm12")
   end
 
-  checkSum(mut m, retry)
+  checkSum(mut m, retry, !tests.empty?)
   bytesOf(mut m, [0x66, 0x4c, 0x0f, 0x7e, 0xe1])
 
   if m.listing
@@ -755,6 +821,26 @@ func sumWords(mut m: Machine, step: Instruction)
   pair(mut m, 0x85, "testq", 1, 1)
   condition(mut m, 4, done)
   mark(mut m, last)
+
+  if !tests.empty?
+    bytesOf(mut m, [0x66, 0x4c, 0x0f, 0x6e, 0xe1])
+
+    if m.listing
+      line(mut m, "movq %rcx, %xmm12")
+    end
+
+    for op, at of tests
+      bytesOf(mut m, [0x66, 0x4c, 0x0f, 0x7e, 0xd1 + at * 8, 0x48, 0x39, 0x48, 32])
+
+      if m.listing
+        line(mut m, `movq %xmm${10 + at}, %rcx`)
+        line(mut m, "cmpq %rcx, 32(%rax)")
+      end
+
+      condition(mut m, bitXor(comparison(op), 1), advance)
+    end
+  end
+
   bytesOf(mut m, [0x48, 0x03, 0x50, 32])
 
   if m.listing
@@ -762,6 +848,16 @@ func sumWords(mut m: Machine, step: Instruction)
   end
 
   condition(mut m, 0, step.target)
+
+  if !tests.empty?
+    mark(mut m, advance)
+    bytesOf(mut m, [0x66, 0x4c, 0x0f, 0x7e, 0xe1])
+
+    if m.listing
+      line(mut m, "movq %xmm12, %rcx")
+    end
+  end
+
   bytesOf(mut m, [0x48, 0x83, 0xc0, 8, 0x48, 0x83, 0xe9, 1])
 
   if m.listing

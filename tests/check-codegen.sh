@@ -78,8 +78,8 @@ cc -x assembler -c "$work/registers.s" -o "$work/registers.o"
 cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
 "$work/assembled-registers" | cmp - "$work/registers"
 
-./blast test --mutate --json compiler/src/codegen/counts_tests.blast > "$work/counts.json"
-for name in 'reductionLoop?' 'isolated?'; do
+./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
+for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/counts.json"
   done
@@ -119,6 +119,21 @@ esac
 cc -x assembler -c "$work/sums.s" -o "$work/sums.o"
 cc "$work/sums.o" $blast_link -o "$work/assembled-sums"
 "$work/assembled-sums" | cmp - "$work/sums"
+
+example=tests/compiler/for-sums.blast
+./blast test "$example"
+./blast "$example" > "$work/for-sums"
+printf '%s\n' 524800 11 BLAST_OVERFLOW@11 | cmp - "$work/for-sums"
+./blast build --emit asm "$example" -o "$work/for-sums.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'cmhi v7.2d, v27.2d, v7.2d' "$work/for-sums.s" ;;
+  x86_64)
+    grep -Fq 'pshufd $245, %xmm1, %xmm1' "$work/for-sums.s" ;;
+esac
+cc -x assembler -c "$work/for-sums.s" -o "$work/for-sums.o"
+cc "$work/for-sums.o" $blast_link -o "$work/assembled-for-sums"
+"$work/assembled-for-sums" | cmp - "$work/for-sums"
 
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"

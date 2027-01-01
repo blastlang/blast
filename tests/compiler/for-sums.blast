@@ -1,0 +1,158 @@
+import "std:perf" { liveObjects, managedBytes }
+
+const low = -9223372036854775808
+const high = 9223372036854775807
+
+func selected(input: int[], first: int, last: int): int
+  let total = 0
+
+  for n of input
+    if n >= first && n < last
+      total += n
+    end
+  end
+
+  return total
+end
+
+func closed(input: int[], first: int, last: int): int
+  let total = 0
+
+  for n of input
+    if last >= n && first <= n
+      total += n
+    end
+  end
+
+  return total
+end
+
+func through(input: int[], first: int, last: int): int
+  let total = 0
+
+  for n of input
+    if n > first && n <= last
+      total += n
+    end
+  end
+
+  return total
+end
+
+func except(input: int[], skip: int): int
+  let total = 0
+
+  for n of input
+    if n !== skip
+      total += n
+    end
+  end
+
+  return total
+end
+
+func all(input: int[]): int
+  let total = 0
+
+  for n of input
+    total += n
+  end
+
+  return total
+end
+
+func shifted(input: int[]): int
+  let total = 30
+
+  for n of input
+    total += n
+  end
+
+  return total
+end
+
+func untilNegative(input: int[]): int
+  let total = 0
+
+  for n of input
+    if n < 0
+      throw Error("Invalid reading.", code: "invalid.reading")
+    end
+
+    total += n
+  end
+
+  return total
+end
+
+func result(input: int[]): text
+  try
+    return text(selected(input, low, high))
+  catch error
+    return error.code + "@" + text(error.line)
+  end
+end
+
+test "a selected sum includes only the requested endpoints" do
+  const values = (0..<3075).map { |i| i - 1024 }
+
+  expect(selected([], low, high)).toEqual(0)
+  expect(selected(values, -5, 6)).toEqual(0)
+  expect(through(values, -5, 6)).toEqual(11)
+  expect(closed(values, -5, 6)).toEqual(6)
+  expect(through(values, 23, 23)).toEqual(0)
+  expect(closed(values, 23, 23)).toEqual(23)
+  expect(selected(values, 23, 23)).toEqual(0)
+  expect(selected(values, 9, -10)).toEqual(0)
+  expect(closed(values, 9, -10)).toEqual(0)
+
+  for size of 0..41
+    const odds = (0..<size).map { |i| 2 * i + 1 }
+
+    expect(all(odds)).toEqual(size * size)
+    expect(shifted(odds)).toEqual(size * size + 30)
+    expect(except(odds, -1)).toEqual(size * size)
+    expect(selected(odds, 1, 2 * size)).toEqual(size * size)
+  end
+end
+
+test "signed limits and neighbors in the same high word stay distinct" do
+  const values = [low, high, -4294967296, -4294967295, -1, 0, 1, 4294967295, 4294967296, 4294967297]
+
+  expect(closed(values, low, low)).toEqual(low)
+  expect(closed(values, high, high)).toEqual(high)
+  expect(selected(values, low, low + 1)).toEqual(low)
+  expect(through(values, high - 1, high)).toEqual(high)
+  expect(selected(values, high, low)).toEqual(0)
+  expect(closed(values, low, high)).toEqual(4294967296)
+  expect(selected(values, -4294967295, 0)).toEqual(-4294967296)
+  expect(through(values, 4294967295, 4294967297)).toEqual(8589934593)
+  expect(except([high, high, low, 1, -1, 2, 0, 0], high)).toEqual(low + 2)
+end
+
+test "an overflowing prefix fails before later cancellations and errors" do
+  const values = [low, -1, high, 2, 3, 4, 5, 6]
+
+  expect(result(values)).toEqual("BLAST_OVERFLOW@11")
+  expect { closed([high, 1, -1, 2, 3, 4, 5, 6], low, high) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { untilNegative([high, 1, -1]) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { untilNegative([high, -1, 1]) }.toThrow(code: "invalid.reading")
+  expect(through(values, low, 6)).toEqual(19)
+
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  32.times do
+    expect { selected(values, low, high) }.toThrow(code: "BLAST_OVERFLOW")
+    expect { all([high, 1, -1, 2, 3, 4, 5, 6]) }.toThrow(code: "BLAST_OVERFLOW")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+const series = (0..<3075).map { |i| i - 1024 }
+
+print(selected(series, 1, 1025))
+print(through(series, -5, 6))
+print(result([low, -1, high, 2, 3, 4, 5, 6]))
