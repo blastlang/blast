@@ -1,0 +1,175 @@
+import "../ir/program" { Instruction, Routine }
+
+// A word comparison must use one loaded element and one loop invariant.
+// Normalize the element to the left without negating either operand.
+func comparison(s: Instruction[]): Instruction?
+  const op = s[10].op
+
+  if op !== "eq" && op !== "ne" && op !== "slt" && op !== "sle" &&
+    op !== "sgt" && op !== "sge"
+    return nil
+  end
+
+  const args = s[10].args
+  const item = s[9].result
+
+  if args.length !== 2 || (args[0] === item) === (args[1] === item)
+    return nil
+  end
+
+  const swap = args[1] === item
+
+  const reverse = match op
+    "slt" => "sgt"
+    "sgt" => "slt"
+    "sle" => "sge"
+    "sge" => "sle"
+    _ => op
+  end
+
+  return Instruction(
+    op: "countWords", args: [s[0].args[0], swap ? args[0] : args[1]],
+    result: s[25].result, target: swap ? reverse : op
+  )
+end
+
+// Check all edges, including the initial jump over the loop and the
+// bypass around the increment. No operation in this body can throw.
+func countLoop?(s: Instruction[])
+  const ops = [
+    "call", "store", "jump", "label", "load", "ult", "branch", "label",
+    "call", "load", s[10].op, "branch", "label", "load", "add", "store",
+    "jump", "label", "add", "store", "jump", "label", "store", "jump", "label", "load"
+  ]
+
+  for op, i of ops
+    if s[i].op !== op
+      return false
+    end
+  end
+
+  if s[0].target !== "bl_len" || s[8].target !== "bl_slot" ||
+    s[0].args.length !== 1 || s[1].args.length !== 2 || s[22].args.length !== 2
+    return false
+  end
+
+  const index = s[1].args[0]
+  const total = s[22].args[0]
+  const at = s[4].result
+
+  if index === total || s[1].args[1] !== "0" || s[22].args[1] !== "0" ||
+    s[2].target !== s[21].target || s[23].target !== s[3].target ||
+    s[4].args !== [index] || s[5].args !== [at, s[0].result] ||
+    s[6].args !== [s[5].result] || s[6].target !== s[7].target || s[6].otherwise !== s[24].target
+    return false
+  end
+
+  if s[8].args !== [s[0].args[0], at] || s[9].args !== [s[8].result] ||
+    s[11].args !== [s[10].result] || s[11].target !== s[12].target || s[11].otherwise !== s[17].target ||
+    s[13].args !== [total] || s[14].args !== [s[13].result, "1"] ||
+    s[15].args !== [total, s[14].result] || s[16].target !== s[17].target
+    return false
+  end
+
+  return s[18].args === [at, "1"] && s[19].args === [index, s[18].result] &&
+    s[20].target === s[3].target && s[25].args === [total]
+end
+
+// An incoming edge or use of a private word would make replacing the
+// region unsafe. Only the final count may escape.
+func isolated?(fn: Routine, start: int, result: Instruction)
+  const index = fn.steps[start + 1].args[0]
+  const total = fn.steps[start + 22].args[0]
+
+  if !fn.slots.any? { |slot| slot.name === index && slot.words === 1 } ||
+    !fn.slots.any? { |slot| slot.name === total && slot.words === 1 }
+    return false
+  end
+
+  let labels: bool[by text] = []
+  let hidden: bool[by text] = []
+
+  mut hidden.setAt(index, true)
+  mut hidden.setAt(total, true)
+
+  for i of start..<(start + 25)
+    const step = fn.steps[i]
+
+    if step.op === "label"
+      mut labels.setAt(step.target, true)
+    else if !step.result.empty?
+      mut hidden.setAt(step.result, true)
+    end
+  end
+
+  if hidden.has?(result.args[0]) || hidden.has?(result.args[1])
+    return false
+  end
+
+  for step, i of fn.steps
+    if i < start || i >= start + 26
+      if labels.has?(step.target) || labels.has?(step.otherwise)
+        return false
+      end
+
+      for name of step.args
+        if hidden.has?(name)
+          return false
+        end
+      end
+    end
+  end
+
+  return true
+end
+
+export func countComparisons(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 26
+    return fn
+  end
+
+  let out: Instruction[] = []
+  let removed: bool[by text] = []
+  let first = 0
+  let i = 0
+
+  while i + 26 <= fn.steps.length
+    if fn.steps[i].op === "call" && fn.steps[i].target === "bl_len" &&
+      fn.steps[i + 8].target === "bl_slot"
+      const s = fn.steps[i..<(i + 26)]
+
+      if countLoop?(s)
+        if const replacement = comparison(s)
+          if isolated?(fn, i, replacement)
+            for j of first..<i
+              mut out.push(fn.steps[j])
+            end
+
+            mut out.push(replacement)
+            mut removed.setAt(s[1].args[0], true)
+            mut removed.setAt(s[22].args[0], true)
+
+            i += 26
+            first = i
+
+            continue
+          end
+        end
+      end
+    end
+
+    i += 1
+  end
+
+  if first === 0
+    return fn
+  end
+
+  for j of first..<fn.steps.length
+    mut out.push(fn.steps[j])
+  end
+
+  const slots = fn.slots.select { |slot| !removed.has?(slot.name) }
+
+  return fn.with(steps: out, slots)
+end

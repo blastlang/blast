@@ -476,6 +476,132 @@ func vectorMove(mut m: Machine, dst: int, src: int)
   end
 end
 
+// SSE2 compares 32-bit words. Two halves are equal only when both
+// comparison masks are set. For signed order, a - b has the right sign
+// for equal signs. Opposite signs take the sign of a, even on overflow.
+func countPair(mut m: Machine, op: text)
+  bytesOf(mut m, [0xf3, 0x0f, 0x6f, 0x58, 32])
+
+  if m.listing
+    line(mut m, "movdqu 32(%rax), %xmm3")
+  end
+
+  if op === "eq"
+    vectorPair(mut m, "pcmpeqd", 0x76, 3, 0)
+    bytesOf(mut m, [0x66, 0x0f, 0x70, 0xe3, 0xb1])
+
+    if m.listing
+      line(mut m, "pshufd $177, %xmm3, %xmm4")
+    end
+
+    vectorPair(mut m, "pand", 0xdb, 3, 4)
+    vectorPair(mut m, "psubq", 0xfb, 1, 3)
+
+    return
+  end
+
+  const left = op === "slt" ? 3 : 0
+  const right = op === "slt" ? 0 : 3
+
+  vectorMove(mut m, 4, left)
+  vectorPair(mut m, "psubq", 0xfb, 4, right)
+  vectorMove(mut m, 5, 4)
+  vectorPair(mut m, "pxor", 0xef, 5, left)
+  vectorPair(mut m, "pxor", 0xef, 3, 0)
+  vectorPair(mut m, "pand", 0xdb, 5, 3)
+  vectorPair(mut m, "pxor", 0xef, 5, 4)
+  bytesOf(mut m, [0x66, 0x0f, 0x73, 0xd5, 63])
+
+  if m.listing
+    line(mut m, "psrlq $63, %xmm5")
+  end
+
+  vectorPair(mut m, "paddq", 0xd4, 1, 5)
+end
+
+func countWords(mut m: Machine, step: Instruction)
+  const loop = "__count" + step.result
+  const tail = "__tail" + step.result
+  const even = "__even" + step.result
+  const done = "__done" + step.result
+
+  const op = match step.target
+    "ne" => "eq"
+    "sge" => "slt"
+    "sle" => "sgt"
+    _ => step.target
+  end
+
+  loadInto(mut m, step.args[0], 0)
+  loadInto(mut m, step.args[1], 2)
+  memory(mut m, 0x8b, 1, 0, -1, 8)
+  vectorPair(mut m, "pxor", 0xef, 1, 1)
+  bytesOf(mut m, [0x48, 0x83, 0xf9, 2])
+
+  if m.listing
+    line(mut m, "cmpq $2, %rcx")
+  end
+
+  condition(mut m, 2, tail)
+  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x6e, 0xc2])
+
+  if m.listing
+    line(mut m, "movq %rdx, %xmm0")
+  end
+
+  vectorPair(mut m, "punpcklqdq", 0x6c, 0, 0)
+  mark(mut m, loop)
+  countPair(mut m, op)
+  bytesOf(mut m, [0x48, 0x83, 0xc0, 16, 0x48, 0x83, 0xe9, 2, 0x48, 0x83, 0xf9, 2])
+
+  if m.listing
+    line(mut m, "addq $16, %rax")
+    line(mut m, "subq $2, %rcx")
+    line(mut m, "cmpq $2, %rcx")
+  end
+
+  condition(mut m, 3, loop)
+  mark(mut m, tail)
+  bytesOf(mut m, [0x66, 0x0f, 0x70, 0xe1, 0x4e])
+
+  if m.listing
+    line(mut m, "pshufd $78, %xmm1, %xmm4")
+  end
+
+  vectorPair(mut m, "paddq", 0xd4, 1, 4)
+  pair(mut m, 0x85, "testq", 1, 1)
+  condition(mut m, 4, even)
+
+  const code = comparison(op)
+
+  bytesOf(mut m, [0x48, 0x39, 0x50, 32, 0x0f, 0x90 + code, 0xc2, 0x0f, 0xb6, 0xd2])
+
+  if m.listing
+    line(mut m, "cmpq %rdx, 32(%rax)")
+    line(mut m, `set${ccName(code)} %dl`)
+    line(mut m, "movzbl %dl, %edx")
+  end
+
+  jump(mut m, done)
+  mark(mut m, even)
+  literal(mut m, 2, 0)
+  mark(mut m, done)
+  bytesOf(mut m, [0x66, 0x48, 0x0f, 0x7e, 0xc8])
+
+  if m.listing
+    line(mut m, "movq %xmm1, %rax")
+  end
+
+  pair(mut m, 0x01, "addq", 0, 2)
+
+  if op !== step.target
+    loadInto(mut m, step.args[0], 1)
+    memory(mut m, 0x8b, 1, 1, -1, 8)
+    pair(mut m, 0x29, "subq", 1, 0)
+    move(mut m, 0, 1)
+  end
+end
+
 func splatByte(mut m: Machine, dst: int, value: int)
   if value === 0
     vectorPair(mut m, "pxor", 0xef, dst, dst)
@@ -1639,6 +1765,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     multiply(mut m, step)
   else if op === "highBits64"
     highBits64(mut m, args[0])
+  else if op === "countWords"
+    countWords(mut m, step)
   else if op === "window16"
     scanWindow(mut m, step)
   else if op === "countBelowI8x64"

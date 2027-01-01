@@ -457,6 +457,127 @@ func splatByte(mut m: Machine, dst: int, value: int)
   end
 end
 
+// Mask lanes hold either zero or -1. Four independent partial counts
+// cover eight words per iteration without reading past the list.
+func countComparison(mut m: Machine, op: text, lane: int, sum: int)
+  const swap = op === "slt" || op === "sle"
+  const left = swap ? 5 : lane
+  const right = swap ? lane : 5
+  const equal = op === "eq" || op === "ne"
+  const strict = op === "slt" || op === "sgt"
+  const base = equal ? 0x6ee08c00 : strict ? 0x4ee03400 : 0x4ee03c00
+
+  emit(mut m, base + right * 65536 + left * 32 + lane)
+
+  if m.listing
+    const name = equal ? "cmeq" : strict ? "cmgt" : "cmge"
+
+    line(mut m, `${name} v${lane}.2d, v${left}.2d, v${right}.2d`)
+  end
+
+  if op === "ne"
+    emit(mut m, 0x6e205800 + lane * 33)
+
+    if m.listing
+      line(mut m, `mvn v${lane}.16b, v${lane}.16b`)
+    end
+  end
+
+  emit(mut m, 0x6ee08400 + lane * 65536 + sum * 33)
+
+  if m.listing
+    line(mut m, `sub v${sum}.2d, v${sum}.2d, v${lane}.2d`)
+  end
+end
+
+func countWords(mut m: Machine, step: Instruction, dst: int)
+  const loop = "__count" + step.result
+  const tail = "__tail" + step.result
+  const last = "__last" + step.result
+  const done = "__done" + step.result
+  const code = comparison(step.target)
+
+  loadInto(mut m, step.args[0], 0)
+  loadInto(mut m, step.args[1], 2)
+  memory(mut m, true, 1, 0, 8)
+  literal(mut m, 16, 0)
+  emit(mut m, 0xf100203f)
+
+  if m.listing
+    line(mut m, "cmp x1, #8")
+  end
+
+  condition(mut m, 3, tail)
+  emit(mut m, 0x4e080c45)
+
+  if m.listing
+    line(mut m, "dup v5.2d, x2")
+  end
+
+  for sum of 16..19
+    splatByte(mut m, sum, 0)
+  end
+
+  mark(mut m, loop)
+  emit(mut m, 0xad410400)
+  emit(mut m, 0xad421003)
+
+  if m.listing
+    line(mut m, "ldp q0, q1, [x0, #32]")
+    line(mut m, "ldp q3, q4, [x0, #64]")
+  end
+
+  for lane, i of [0, 1, 3, 4]
+    countComparison(mut m, step.target, lane, 16 + i)
+  end
+
+  plus(mut m, 0, 0, 64, false)
+  plus(mut m, 1, 1, 8, true)
+  emit(mut m, 0xf100203f)
+
+  if m.listing
+    line(mut m, "cmp x1, #8")
+  end
+
+  condition(mut m, 2, loop)
+  emit(mut m, 0x4ef18610)
+  emit(mut m, 0x4ef38652)
+  emit(mut m, 0x4ef28610)
+  emit(mut m, 0x5ef1ba10)
+  emit(mut m, 0x9e660210)
+
+  if m.listing
+    line(mut m, "add v16.2d, v16.2d, v17.2d")
+    line(mut m, "add v18.2d, v18.2d, v19.2d")
+    line(mut m, "add v16.2d, v16.2d, v18.2d")
+    line(mut m, "addp d16, v16.2d")
+    line(mut m, "fmov x16, d16")
+  end
+
+  mark(mut m, tail)
+  testZero(mut m, 1, true, done)
+  mark(mut m, last)
+  memory(mut m, true, 17, 0, 32)
+  emit(mut m, 0xeb02023f)
+  emit(mut m, 0x9a900610 + bitXor(code, 1) * 4096)
+
+  if m.listing
+    line(mut m, "cmp x17, x2")
+    line(mut m, `cinc x16, x16, ${ccName(code)}`)
+  end
+
+  plus(mut m, 0, 0, 8, false)
+  emit(mut m, 0xf1000421)
+
+  if m.listing
+    line(mut m, "subs x1, x1, #1")
+  end
+
+  condition(mut m, 1, last)
+  mark(mut m, done)
+  move(mut m, dst, 16)
+end
+
 func scanWindow(mut m: Machine, step: Instruction, dst: int)
   const plan = m.windows[step.target]
   const loop = "__bytes" + step.result
@@ -1781,6 +1902,8 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     const src = read(mut m, args[0], 0)
 
     highBits64(mut m, src, dst)
+  else if op === "countWords"
+    countWords(mut m, step, dst)
   else if op === "window16"
     scanWindow(mut m, step, dst)
   else if op === "countBelowI8x64"

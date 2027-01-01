@@ -24,7 +24,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/counts.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
               examples/classifier.blast examples/classify.blast tests/oracles/classifier.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
@@ -342,6 +342,15 @@ reject_series 's/"name":"ordered"/"name":"ties"/' 'Unexpected quantile operation
 reject_series 's/"allocations":[0-9]*/"allocations":52/1' 'Unexpected quantile storage'
 reject_series 's/"bufferCopies":[0-9]*/"bufferCopies":1/5' 'Unexpected quantile storage'
 reject_series 's/"resultBytes":0/"resultBytes":1/6' 'Unexpected quantile storage'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
+
+native bench counts --json > "$work/series"
+native build tests/oracles/counts.blast -o "$work/verify-counts" > /dev/null
+verify="$work/verify-counts"
+"$verify" < "$work/series"
+reject_series 's/"rows":131072/"rows":7/' 'Unexpected count workload'
+reject_series 's/"name":"equal"/"name":"remainder"/' 'Unexpected count operation'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/2' 'allocated, copied or retained'
 reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 
 native bench choices --json > "$work/series"

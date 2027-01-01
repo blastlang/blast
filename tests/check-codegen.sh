@@ -78,6 +78,31 @@ cc -x assembler -c "$work/registers.s" -o "$work/registers.o"
 cc "$work/registers.o" $blast_link -o "$work/assembled-registers"
 "$work/assembled-registers" | cmp - "$work/registers"
 
+./blast test --mutate --json compiler/src/codegen/counts_tests.blast > "$work/counts.json"
+for name in 'countLoop?' 'isolated?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/counts.json"
+  done
+done
+
+example=tests/compiler/counts.blast
+./blast test "$example"
+./blast "$example" > "$work/counts"
+printf '%s\n' '[6,10,7,11,4,13]' '[0,2,15,17,2,15]' '[14,17,0,3,3,14]' \
+  '[13,14,3,4,1,16]' 13 1191 | cmp - "$work/counts"
+./blast build --emit asm "$example" -o "$work/counts.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Fq 'cmgt v0.2d, v5.2d, v0.2d' "$work/counts.s"
+    grep -Fq 'cmeq v0.2d, v0.2d, v5.2d' "$work/counts.s" ;;
+  x86_64)
+    grep -Fq 'psrlq $63, %xmm5' "$work/counts.s"
+    grep -Fq 'pcmpeqd %xmm0, %xmm3' "$work/counts.s" ;;
+esac
+cc -x assembler -c "$work/counts.s" -o "$work/counts.o"
+cc "$work/counts.o" $blast_link -o "$work/assembled-counts"
+"$work/assembled-counts" | cmp - "$work/counts"
+
 ./blast test tests/compiler/choices.blast
 ./blast tests/compiler/choices.blast > "$work/observed"
 printf '%s\n' '[0,1,-200,100]' '[false,true]' '[1.5,0.5]' | cmp - "$work/observed"

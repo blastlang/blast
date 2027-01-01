@@ -156,6 +156,24 @@ The table compares the previous compiler and the [selection pass](../compiler/sr
 
 These results cover a choice between two constants. If either arm requires a calculation, read, write or call, the compiler preserves its control flow. Check the [generated instruction tests](../tests/check-codegen.sh) alongside timings.
 
+## Counting integers
+
+Run `./blast bench counts --json | ./blast tests/oracles/counts.blast` to time the [three queries](../bench/counts.blast). Each reads 131,072 signed 64-bit values. Setup and result checking are outside the timer.
+
+- The signed comparison counts negative entries. The list permutes the integers from −65,536 through 65,535. Two input indices produce outputs whose difference modulo 131,072 is their difference times an odd number. This keeps all entries distinct and gives exactly 65,536 matches.
+- Equality counts ones in a repeating cycle from 0 through 126. There are 1,032 full cycles plus eight elements, so 1,033 entries match.
+- The control counts multiples of three in the first list. Its remainder calculation keeps the scalar loop. There are 21,845 matches on either side of zero, plus zero itself.
+
+The comparison used an Apple M4 Max on macOS 27.2.1 Arm64. Both builds used native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Other builds and emulators were active. Each of 36 pairs alternated the starting build. After four warmups, each process took 51 measurements per query. Each cell shows **mean / slowest in microseconds** over 1,836 samples per build.
+
+| Query | Scalar compiler | With [packed comparisons](../compiler/src/codegen/counts.blast) | Pairs with lower mean |
+|---|---:|---:|---:|
+| Signed | 87.52 / 317.38 | 11.20 / 79.50 | 36 of 36 |
+| Equal | 79.89 / 1,390.08 | 12.20 / 1,811.33 | 36 of 36 |
+| Remainder | 143.39 / 1,164.75 | 145.81 / 1,808.04 | 24 of 36 |
+
+All results matched. Every measured query ran without managed allocations, copies or retained bytes. The equality mean fell while its slowest observation rose. Long observations also affected the control. All samples are included. These timings cover this Arm64 host only.
+
 ## Sample quantiles
 
 Run `./blast bench quantiles --json | ./blast tests/oracles/quantiles.blast`. The [driver](../bench/quantiles.blast) uses the 65,536 integers from 0 through 65,535 as floats. An odd stride permutes them for the single query and the distribution build. The ordered input keeps them increasing. A separate sample repeats 0, 1, 2 and 3. The benchmark checks the 87.5th percentile against 57,343.125, the median of the repeated values against 1.5 and the fraction at or below the percentile against 0.875.

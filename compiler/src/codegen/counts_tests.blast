@@ -1,0 +1,134 @@
+import "../ir/program" { Instruction, Slot, Routine, routine }
+import "./counts" { countComparisons }
+
+func step(op: text, args: text[], result: text = "", target: text = ""): Instruction
+  return Instruction(op, args, result, target)
+end
+
+func query(): Routine
+  let fn = routine("count", ["xs", "limit"])
+
+  fn.slots = [Slot(name: "i", words: 1), Slot(name: "total", words: 1)]
+
+  fn.steps = [
+    step("call", ["xs"], "length", "bl_len"),
+    step("store", ["i", "0"]),
+    step("jump", [], target: "begin"),
+    step("label", [], target: "query"),
+    step("load", ["i"], "current"),
+    step("ult", ["current", "length"], "more"),
+    Instruction(op: "branch", args: ["more"], target: "inspect", otherwise: "done"),
+    step("label", [], target: "inspect"),
+    step("call", ["xs", "current"], "address", "bl_slot"),
+    step("load", ["address"], "item"),
+    step("slt", ["item", "limit"], "match"),
+    Instruction(op: "branch", args: ["match"], target: "matched", otherwise: "advance"),
+    step("label", [], target: "matched"),
+    step("load", ["total"], "previous"),
+    step("add", ["previous", "1"], "next"),
+    step("store", ["total", "next"]),
+    step("jump", [], target: "advance"),
+    step("label", [], target: "advance"),
+    step("add", ["current", "1"], "after"),
+    step("store", ["i", "after"]),
+    step("jump", [], target: "query"),
+    step("label", [], target: "begin"),
+    step("store", ["total", "0"]),
+    step("jump", [], target: "query"),
+    step("label", [], target: "done"),
+    step("load", ["total"], "answer"),
+    step("return", ["answer"])
+  ]
+
+  return fn
+end
+
+func change(source: Routine, i: int, replacement: Instruction): Routine
+  let fn = source
+
+  mut fn.steps.setAt(i, replacement)
+
+  return fn
+end
+
+test "only a complete comparison count becomes a single instruction" do
+  const original = query()
+  const ops = ["eq", "ne", "slt", "sgt", "sle", "sge"]
+  const reversed = ["eq", "ne", "sgt", "slt", "sge", "sle"]
+
+  for op, i of ops
+    const normal = step("countWords", ["xs", "limit"], "answer", op)
+    const flipped = step("countWords", ["xs", "limit"], "answer", reversed[i])
+    const compare = step(op, ["item", "limit"], "match")
+    const swapped = step(op, ["limit", "item"], "match")
+    const forward = countComparisons(change(original, 10, compare))
+    const backward = countComparisons(change(original, 10, swapped))
+
+    expect(forward.steps).toEqual([normal, original.steps[26]])
+    expect(backward.steps).toEqual([flipped, original.steps[26]])
+    expect(forward.slots.empty?).toEqual(true)
+  end
+
+  expect(original.steps.length).toEqual(27)
+end
+
+test "a different calculation or path retains the original loop" do
+  const source = query()
+
+  for step, i of source.steps
+    if i < 26
+      const changed = change(source, i, step.with(op: "unexpected"))
+
+      expect(countComparisons(changed)).toEqual(changed)
+    end
+  end
+
+  for i of [2, 6, 11, 16, 20, 23]
+    const changed = change(source, i, source.steps[i].with(target: "elsewhere"))
+
+    expect(countComparisons(changed)).toEqual(changed)
+  end
+
+  for i of [6, 11]
+    const changed = change(source, i, source.steps[i].with(otherwise: "elsewhere"))
+
+    expect(countComparisons(changed)).toEqual(changed)
+  end
+
+  for i of [0, 1, 4, 5, 6, 8, 9, 10, 11, 13, 14, 15, 18, 19, 22, 25]
+    const changed = change(source, i, source.steps[i].with(args: ["other", "2"]))
+
+    expect(countComparisons(changed)).toEqual(changed)
+  end
+end
+
+test "operands must stay invariant and no private state can escape" do
+  const source = query()
+
+  for limit of ["item", "current", "length", "total", "i", "address"]
+    const compare = step("eq", ["item", limit], "match")
+    const changed = change(source, 10, compare)
+
+    expect(countComparisons(changed)).toEqual(changed)
+  end
+
+  for extra of [
+    step("load", ["total"], "alias"),
+    step("store", ["i", "8"]),
+    step("jump", [], target: "matched"),
+    step("return", ["item"]),
+    step("return", ["after"])
+  ]
+    const changed = change(source, 26, extra)
+
+    expect(countComparisons(changed)).toEqual(changed)
+  end
+
+  const debug = source.with(source: "count.blast")
+  const bounded = source.with(bounded: true)
+  const missing = source.with(slots: [])
+
+  expect(countComparisons(debug)).toEqual(debug)
+  expect(countComparisons(bounded)).toEqual(bounded)
+  expect(countComparisons(missing)).toEqual(missing)
+end
