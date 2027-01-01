@@ -1,0 +1,190 @@
+import "std:text" { sliceBytes }
+
+import "../check/references" { Reference }
+import "../syntax/cursor" { Cursor, identifier }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { scan }
+import "./compile" { inspect }
+import "./documents" { Document, byteOffset, projectFor, tokenSpan }
+import "./navigation" { Navigation }
+import "./review" { Review }
+
+type Selection
+  at: Token
+  declaration: Token
+  sites: Reference[by int]
+end
+
+// The checker can record a binding again when a closure captures it.
+// Prefer the entry that remembers a field or a shorthand JSON key.
+func uses(index: Navigation, offset: int, name: text): Reference[by int]
+  let sites: Reference[by int] = []
+
+  for item of index.references
+    const target = item.target
+
+    if target.nil? || target.file !== index.entry || target.offset !== offset ||
+      target.raw !== name || item.at.file !== index.entry || item.at.raw !== name
+      continue
+    end
+
+    const prior = sites.get(item.at.offset)
+
+    if prior.nil? || item.shorthand || (item.binding && !prior.shorthand)
+      mut sites.setAt(item.at.offset, item)
+    end
+  end
+
+  return sites
+end
+
+func selection(doc: Document, review: Review, position: JSON): Selection?
+  const index = review.index
+
+  if index.nil? || !review.diagnostics.empty?
+    return nil
+  end
+
+  const offset = byteOffset(doc.source, position)
+
+  // In a pattern like {cost}, the same token names the field and
+  // declares a local. Only the latter belongs to this rename.
+  let item = index.references.find { |ref|
+    ref.binding && ref.at.offset <= offset && offset < ref.at.offset + ref.at.raw.byteLength
+  }
+
+  if item.nil?
+    item = index.find(doc, position)
+  end
+
+  if item.nil?
+    return nil
+  end
+
+  const target = item.target
+
+  if target.nil? || target.file !== index.entry || target.raw === "_"
+    return nil
+  end
+
+  const sites = uses(index, target.offset, target.raw)
+
+  if !sites.has?(item.at.offset) || !(sites.get(target.offset)?.binding ?? false)
+    return nil
+  end
+
+  return Selection(at: item.at, declaration: target, sites)
+end
+
+export func prepare(doc: Document, review: Review, position: JSON): JSON
+  if const item = selection(doc, review, position)
+    return {range: tokenSpan(item.at), placeholder: item.at.raw}
+  end
+
+  return null
+end
+
+func validateName(name: text)
+  try
+    const cursor = Cursor(tokens: scan(name, "rename.blast"), pos: 0)
+
+    if name !== "_" && identifier(cursor) === name
+      return
+    end
+  catch
+    // Report one actionable message for malformed and reserved names.
+  end
+
+  throw Error("Choose one valid Blast name.", code: "editor.rename")
+end
+
+// Recheck a single candidate buffer. Successful compilation alone
+// would allow the new local to capture a use of an existing constant.
+func verify(
+  doc: Document,
+  open: Document[by text],
+  declaration: int,
+  name: text,
+  expected: int[]
+)
+  let dependencies: text[] = []
+
+  try
+    if const index = inspect(projectFor(doc, open), mut dependencies, true)
+      const current = uses(index, declaration, name)
+
+      if current.get(declaration)?.binding === true && current.keys().sort === expected
+        return
+      end
+    end
+  catch
+    // A collision or changed parse invalidates the entire edit.
+  end
+
+  throw Error(
+    "This name conflicts with another binding or changes how the file is read.",
+    code: "editor.rename"
+  )
+end
+
+export func rename(
+  doc: Document,
+  open: Document[by text],
+  review: Review,
+  params: JSON,
+  versioned: bool
+): JSON
+  const item = selection(doc, review, params.position) ??
+    throw Error("Select a local binding in a checked document.", code: "editor.rename")
+
+  const name = params.newName.text()
+
+  if name === item.declaration.raw
+    return null
+  end
+
+  validateName(name)
+
+  let parts: text[] = []
+  let offsets: int[] = []
+  let edits: JSON[] = []
+  let start = 0
+  let shift = 0
+  let declaration = -1
+
+  for offset of item.sites.keys().sort
+    const ref = item.sites[offset]
+    const at = ref.at
+    const prefix = ref.shorthand ? at.raw + ": " : ""
+    const newText = prefix + name
+    const location = offset + shift + prefix.byteLength
+
+    if offset === item.declaration.offset
+      declaration = location
+    end
+
+    mut offsets.push(location)
+    mut edits.push({range: tokenSpan(at), newText})
+    mut parts.push(sliceBytes(doc.source, start, offset))
+    mut parts.push(newText)
+
+    shift += newText.byteLength - at.raw.byteLength
+    start = offset + at.raw.byteLength
+  end
+
+  mut parts.push(sliceBytes(doc.source, start, doc.source.byteLength))
+
+  const candidate = doc.with(source: parts.join(""))
+
+  verify(candidate, open, declaration, name, offsets)
+
+  if versioned
+    const textDocument: JSON = {uri: doc.uri, version: doc.version}
+
+    return {documentChanges: [{textDocument, edits}]}
+  end
+
+  const changes = [doc.uri: edits]
+
+  return {changes}
+end

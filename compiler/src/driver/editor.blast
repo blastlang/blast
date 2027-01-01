@@ -8,6 +8,7 @@ import "./documents" { Document, document }
 import "./navigation" { navigate }
 import "./occurrences" { occurrences }
 import "./protocol" { Stream, answer, reject, send }
+import "./rename" { prepare, rename }
 import "./review" { Review, actions, formatting, review }
 
 func publish(doc: Document, diagnostics: JSON[])
@@ -104,6 +105,9 @@ type Editor
     const edits = caps.get("workspace")?.get("workspaceEdit")
     const help = caps.get("textDocument")?.get("signatureHelp")?.get("signatureInformation")
     const parameters = help?.get("parameterInformation")
+    const renaming = caps.get("textDocument")?.get("rename")
+    const prepares = renaming?.get("prepareSupport")?.bool() ?? false
+    const provider = prepares ? JSON({prepareProvider: true}) : JSON(true)
     const serverInfo: JSON = {name: "Blast"}
     const sync: JSON = {openClose: true, change: 2, save: true}
 
@@ -116,6 +120,7 @@ type Editor
       hoverProvider: true,
       definitionProvider: true,
       referencesProvider: true,
+      renameProvider: provider,
       documentHighlightProvider: true,
       documentFormattingProvider: true,
       codeActionProvider: true
@@ -161,6 +166,18 @@ type Editor
       const local = method === "textDocument/documentHighlight"
 
       answer(id, occurrences(doc, this.open, this.results, params, local))
+    else if method === "textDocument/prepareRename"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      answer(id, prepare(doc, this.results[doc.uri], params.position))
+    else if method === "textDocument/rename"
+      const doc = this.open[params.textDocument.uri.text()]
+
+      try
+        answer(id, rename(doc, this.open, this.results[doc.uri], params, this.versioned))
+      catch error when error.code === "editor.rename"
+        reject(id, -32803, error.message)
+      end
     else if method === "textDocument/codeAction"
       const doc = this.open[params.textDocument.uri.text()]
       const result = this.results[doc.uri]

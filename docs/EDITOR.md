@@ -21,6 +21,26 @@ Open the files you want to search. Select a function, type, field, parameter or 
 
 Find References covers checked open buffers, including unsaved edits. The editor can include the declaration even if the defining file is closed. Open any other callers you want included. Names without a source declaration and code the compiler could not resolve have no locations.
 
+## Rename a local
+
+Select a local name in a checked file and run Rename. The editor can preview the range before you choose a name. Blast checks the proposed buffer again and compares the locations that refer to the new binding. A change that captures another name or leaves a use behind is rejected.
+
+For example, rename `amount` to `price` inside this function.
+
+```blast
+func report(cost: int)
+  const amount = cost + 1
+
+  printJSON({amount, total: amount + 9})
+end
+
+report(5)
+```
+
+The declaration becomes `const price = cost + 1`. The output line becomes `printJSON({amount: price, total: price + 9})`, keeping the key `amount`. Record construction and destructuring use the same rule. In `const {amount} = sale`, renaming the local yields `const {amount: price} = sale`.
+
+Local variables, loop bindings and block parameters can be renamed within one document. Function parameters can be used as labels in other files, so the command leaves them alone. It also excludes exported and imported names, record fields and incomplete documents. The editor applies the [checked edit](../compiler/src/driver/rename.blast) and decides when to save it.
+
 ## Inside a call
 
 Try this in a new file.
@@ -81,6 +101,6 @@ indent = { tab-width = 2, unit = "  " }
 - If the remaining code fails to check, navigation clears until the next edit. The server never falls back to positions from an older buffer. Completion can still work at a trailing dot if the compiler can resolve the receiver.
 - The client can send full text or incremental edits. Positions count UTF-16 code units. A character like 🚀 occupies two units. The server ignores out-of-date edits.
 - The [transport](../compiler/src/driver/protocol.blast) uses [JSON-RPC](https://www.jsonrpc.org/specification) with [Language Server Protocol framing](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/). `Content-Length` counts UTF-8 bytes. The input limits are 8 KiB for the header and 16 MiB for the body.
-- Rename, debugging and background filesystem watching are outside this server's current capabilities. Save a dependent file or reopen it to pick up external edits.
+- Debugging and background filesystem watching are outside this server's current capabilities. Save a dependent file or reopen it to pick up external edits.
 
 Run `/bin/sh tests/check-editor.sh` to exercise a complete session without installing an editor.

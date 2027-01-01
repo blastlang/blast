@@ -505,6 +505,152 @@ func checkProject(rows: JSON[], main: text, people: text)
   finished(rows[48])
 end
 
+func nameAt(id: int, uri: text, line: int, character: int, newName: text)
+  request(id, "textDocument/rename", {
+    textDocument: {uri}, position: point(line, character), newName
+  })
+end
+
+func prepareAt(id: int, uri: text, line: int, character: int)
+  request(id, "textDocument/prepareRename", {
+    textDocument: {uri}, position: point(line, character)
+  })
+end
+
+func renameSession(uri: text, versioned: bool)
+  if versioned
+    const workspace: JSON = {workspaceEdit: {documentChanges: true}}
+    const textDocument: JSON = {rename: {prepareSupport: true}}
+
+    request(1, "initialize", {capabilities: {workspace, textDocument}})
+    notify("initialized", {})
+  else
+    start(false)
+  end
+
+  const source = "const fee = 9\n\nfunc show(cost: int)\n  const amount = cost + 1\n\n" +
+    "  printJSON({amount, total: amount + fee})\n  print(`🪐 ${amount} is ${amount}`)\nend\n\nshow(5)\n"
+
+  open(uri, source)
+  prepareAt(2, uri, 3, 9)
+  nameAt(3, uri, 5, 14, "price")
+  nameAt(4, uri, 3, 10, "fee")
+  nameAt(5, uri, 6, 14, "cost")
+  prepareAt(6, uri, 2, 12)
+  nameAt(7, uri, 2, 12, "other")
+  nameAt(8, uri, 3, 9, "end")
+  nameAt(9, uri, 3, 9, "two names")
+  nameAt(10, uri, 3, 9, "value\nprint(1)")
+  nameAt(11, uri, 3, 9, "_")
+  nameAt(12, uri, 3, 9, "amount")
+  locate(13, uri, 6, 15)
+
+  const pattern = `type Sale
+  amount: int
+end
+
+func show(sale: Sale)
+  const {amount} = sale
+  const item = Sale(amount)
+
+  printJSON({amount, item})
+  print(item.amount)
+end
+
+show(Sale(amount: 17))`
+
+  change(uri, 3, [{text: pattern}])
+  change(uri, 2, [{text: source}])
+  prepareAt(14, uri, 5, 11)
+  nameAt(15, uri, 6, 21, "charge")
+  prepareAt(16, uri, 9, 15)
+  nameAt(17, uri, 9, 15, "price")
+
+  const block = `func twice(n: int): int[]
+  const price = n
+
+  return [n].map { |item| price + item }
+end`
+
+  change(uri, 4, [{text: block}])
+  nameAt(18, uri, 1, 9, "cost")
+  nameAt(19, uri, 3, 21, "offset")
+  change(uri, 5, [{text: "func f()\n  const price = 1\n  print(price)\n"}])
+  prepareAt(20, uri, 1, 9)
+  nameAt(21, uri, 1, 9, "cost")
+  done()
+end
+
+func editAt(line: int, first: int, last: int, newText: text): JSON
+  return {range: span(line, first, last), newText}
+end
+
+func checkChanges(
+  response: JSON, uri: text, version: int, versioned: bool, edits: JSON[]
+)
+  if versioned
+    const textDocument: JSON = {uri, version}
+
+    require(response === JSON({documentChanges: [{textDocument, edits}]}), "Wrong versioned edit.")
+  else
+    const changes = [uri: edits]
+
+    require(response === JSON({changes}), "Wrong unversioned edit.")
+  end
+end
+
+func checkRename(rows: JSON[], uri: text, versioned: bool)
+  initialized(rows[0])
+
+  const provider = rows[0].result.capabilities.renameProvider
+
+  if versioned
+    require(provider.prepareProvider.bool(), "No rename preview.")
+  else
+    require(provider.bool(), "Expected a Boolean rename capability.")
+  end
+
+  const selected: JSON = {range: span(3, 8, 14), placeholder: "amount"}
+
+  require(response(rows, 2) === selected, "Wrong local name.")
+
+  checkChanges(response(rows, 3), uri, 1, versioned, [
+    editAt(3, 8, 14, "price"),
+    editAt(5, 13, 19, "amount: price"),
+    editAt(5, 28, 34, "price"),
+    editAt(6, 14, 20, "price"),
+    editAt(6, 27, 33, "price")
+  ])
+
+  // The replacement fee would still compile but change 6 + 9 to 6 + 6.
+  for id of [4, 5, 7, 8, 9, 10, 11, 17, 21]
+    const hit = rows.find { |row| row.get("id") === JSON(id) } ?? throw "Missing error"
+
+    errorCode(hit, JSON(id), -32803)
+  end
+
+  for id of [6, 12, 16, 20]
+    require(response(rows, id).null?, "Unexpected rename target.")
+  end
+
+  definition(response(rows, 13), uri, span(3, 8, 14))
+  require(response(rows, 14).range === span(5, 9, 15), "Pattern selected the field.")
+
+  checkChanges(response(rows, 15), uri, 3, versioned, [
+    editAt(5, 9, 15, "amount: charge"),
+    editAt(6, 20, 26, "amount: charge"),
+    editAt(8, 13, 19, "amount: charge")
+  ])
+
+  checkChanges(response(rows, 18), uri, 4, versioned, [
+    editAt(1, 8, 13, "cost"), editAt(3, 26, 31, "cost")
+  ])
+
+  checkChanges(response(rows, 19), uri, 4, versioned, [
+    editAt(3, 20, 24, "offset"), editAt(3, 34, 38, "offset")
+  ])
+end
+
 func references(id: int, uri: text, line: int, character: int, include: bool = true)
   request(id, "textDocument/references", {
     textDocument: {uri}, position: point(line, character), context: {includeDeclaration: include}
@@ -2027,6 +2173,15 @@ else if args[1] === "completion"
     completions()
   else
     checkCompletions(replies())
+  end
+else if args[1] === "rename" || args[1] === "simple-rename"
+  const uri = "untitled:rename"
+  const versioned = args[1] === "rename"
+
+  if args[0] === "send"
+    renameSession(uri, versioned)
+  else
+    checkRename(replies(), uri, versioned)
   end
 else if args[1] === "project" ||
   args[1] === "uses" ||
