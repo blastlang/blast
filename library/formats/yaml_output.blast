@@ -1,0 +1,135 @@
+import "std:text" { byteAt, sliceBytes }
+
+import "./files/config" { configText }
+
+// Keep identifier keys readable. Also quote spellings that older YAML
+// readers might implicitly turn into Booleans.
+func plainKey?(key: text)
+  if key.empty?
+    return false
+  end
+
+  for i of 0..<key.byteLength
+    const c = byteAt(key, i)
+
+    if c === 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      continue
+    end
+
+    if i === 0 || (c !== 45 && (c < 48 || c > 57))
+      return false
+    end
+  end
+
+  return match key.lowerASCII()
+    "true", "false", "null", "yes", "no", "on", "off", "y", "n" => false
+    _ => true
+  end
+end
+
+func mappingKey(key: text): text
+  const spelling = plainKey?(key) ? key : configText(key)
+
+  if spelling.length > 1024
+    throw "A YAML key cannot exceed 1024 characters after quoting."
+  end
+
+  return spelling
+end
+
+// An explicit decimal point and exponent sign also keep scientific
+// notation numeric in readers using an older implicit type resolver.
+func number(value: text): text
+  const at = value.indexOf("e") ?? value.indexOf("E") ?? -1
+
+  if at < 0
+    return value
+  end
+
+  const base = sliceBytes(value, 0, at)
+  const exponent = sliceBytes(value, at + 1, value.byteLength)
+  const dot = base.contains?(".") ? "" : ".0"
+  const sign = exponent.startsWith?("-") || exponent.startsWith?("+") ? "" : "+"
+
+  return base + dot + "e" + sign + exponent
+end
+
+// Sequence entries can start on the dash line. After a mapping key a
+// nonempty collection needs a new line, while a scalar needs a space.
+func emit(mut out: text, value: JSON, depth: int, afterKey: bool)
+  if depth > 96
+    throw "YAML nesting exceeds 96 levels."
+  end
+
+  if value.object?
+    const fields = value.fields()
+
+    if !fields.empty?
+      const indent = "  ".repeat(depth)
+
+      if afterKey
+        out += "\n"
+      end
+
+      let first = true
+
+      for child, key of fields
+        if !first || afterKey
+          out += indent
+        end
+
+        out += mappingKey(key)
+        out += ":"
+        first = false
+
+        emit(mut out, child, depth + 1, true)
+      end
+
+      return
+    end
+  else if value.array?
+    const items = value.values()
+
+    if !items.empty?
+      const indent = "  ".repeat(depth)
+
+      if afterKey
+        out += "\n"
+      end
+
+      for item, i of items
+        if i > 0 || afterKey
+          out += indent
+        end
+
+        out += "- "
+
+        emit(mut out, item, depth + 1, false)
+      end
+
+      return
+    end
+  end
+
+  if afterKey
+    out += " "
+  end
+
+  if value.text?
+    out += configText(value.text())
+  else if value.number?
+    out += number(toJSON(value))
+  else
+    out += toJSON(value)
+  end
+
+  out += "\n"
+end
+
+export func encodeYAML(value: JSON): text
+  let contents = ""
+
+  emit(mut contents, value, 0, false)
+
+  return contents
+end

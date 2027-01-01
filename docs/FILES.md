@@ -61,6 +61,7 @@ This prints `Tea, green`. Blast quotes the comma and keeps both leading zeroes i
 |---|---|---|
 | `.json` | A value satisfying `JSONData` | One compact JSON value followed by a newline |
 | `.jsonl`, `.ndjson` | A list | One complete JSON value per line |
+| `.yaml`, `.yml` | A value satisfying `JSONData` | One YAML document with quoted strings |
 | `.csv`, `.tsv` | A list of records | A header in the first record’s field order, then the same fields from each record |
 | `.csv`, `.tsv` | A list of equal-width rows | Cells in order, with no automatic header |
 | `.txt`, `.md`, `.log` | Text | Exact UTF-8 contents, including any final newline |
@@ -70,6 +71,28 @@ Use `writeJSON(path, value)` or `writeJSONLines(path, rows)` to choose the forma
 For CSV and TSV, each row needs at least one cell. Record fields must have nonempty names and every row must supply the same fields. Cells can hold text, numbers and Booleans. They read back as text. Choose an explicit representation for missing or nested data before writing. A spreadsheet may interpret text such as `=1+2` as a formula when opening these files.
 
 The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
+
+### YAML output
+
+Use `toYAML` for text, `writeYAML` for a path without an extension and `writeData` to pick the format from the path.
+
+```blast
+import "std:files" { readYAML, toYAML, writeData }
+
+writeData("menu.yml", {items: [{name: "Tea", code: "0012"}]})
+
+const menu = readYAML("menu.yml")
+
+print(toYAML(menu).trim())
+```
+
+```yaml
+items:
+  - name: "Tea"
+    code: "0012"
+```
+
+Each string value is quoted, so `"0012"` and `"true"` stay text. The writer preserves field order, indents by two spaces and ends the document with a newline. It allows up to 96 levels of nesting and 1,024 Unicode characters per key including any quotes and escapes. Reading then writing a document preserves its data. Comments and original formatting are lost.
 
 ## Read a typed value
 

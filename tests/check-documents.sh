@@ -10,11 +10,12 @@ trap 'exit 1' INT TERM HUP
 
 ./blast graph tests/compiler/documents.blast > "$work/readers"
 ./blast graph tests/compiler/writers.blast > "$work/writers"
-if grep -q '^std:files ' "$work/readers"; then
+if grep -q '^std:files[/ ]' "$work/readers"; then
   printf '%s\n' 'A reader-only import pulled in the file writers.' >&2
   exit 1
 fi
-grep -Fxq 'std:files -> std:fs' "$work/writers"
+grep -Fxq 'std:files -> std:fs, std:files/yaml' "$work/writers"
+grep -Fxq 'std:files/yaml -> std:text, std:files/config' "$work/writers"
 
 ./blast test tests/compiler/compression.blast
 ./blast test tests/compiler/compressed-json.blast

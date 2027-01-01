@@ -1,0 +1,42 @@
+import "std:math" { quotient }
+import "std:text" { byteAt, scalarAtByte, sliceBytes }
+
+func unicodeEscape(scalar: int): text
+  const digits = "0123456789abcdef"
+  const high = quotient(scalar, 256)
+  const low = scalar % 256
+
+  return "\\u" + digits[quotient(high, 16)] + digits[high % 16] + digits[quotient(low, 16)] + digits[low % 16]
+end
+
+// JSON already quotes the delimiters, backslashes and ASCII controls.
+// Also escape DEL, C1 controls, line separators and invisible markers.
+// Keep each ordinary run of UTF-8 bytes together.
+export func configText(value: text): text
+  const raw = toJSON(value)
+
+  let start = 0
+  let out = ""
+
+  for i of 0..<raw.byteLength
+    const byte = byteAt(raw, i)
+
+    if byte !== 0x7f && byte !== 0xc2 && byte !== 0xe2 && byte !== 0xef
+      continue
+    end
+
+    const c = scalarAtByte(raw, i)
+
+    if c <= 0x9f || c === 0x2028 || c === 0x2029 || c === 0xfeff || c === 0xfffe || c === 0xffff
+      out += sliceBytes(raw, start, i)
+      out += unicodeEscape(c)
+      start = i + (c < 128 ? 1 : (c < 2048 ? 2 : 3))
+    end
+  end
+
+  if start === 0
+    return raw
+  end
+
+  return out + sliceBytes(raw, start, raw.byteLength)
+end

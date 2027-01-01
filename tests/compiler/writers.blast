@@ -1,6 +1,6 @@
 import "std:files" {
-  readCSV, readJSON, readJSONLines, readRecords, readText, readTSV,
-  writeData, writeJSON as save, writeJSONLines
+  readCSV, readJSON, readJSONLines, readRecords, readText, readTSV, readYAML,
+  toYAML, writeData, writeJSON as save, writeJSONLines, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
 import "std:json" { parseJSON }
@@ -54,6 +54,75 @@ test "one physical line per JSON value even for indented input and embedded line
   expect(readText("simple.jsonl")).toEqual("{\"ok\":true}\n{\"ok\":false}\n")
   expect(readText("empty.jsonl")).toEqual("")
   expect(readJSONLines("empty.jsonl").length).toEqual(0)
+end
+
+test "YAML preserves record order, text labels and optional values" do
+  const rows = [
+    Reading(name: "0012", count: 0, active: false),
+    Reading(name: "true", count: 3, active: true, price: 1.25)
+  ]
+
+  const expected = "- name: \"0012\"\n  count: 0\n  active: false\n  price: null\n" +
+    "- name: \"true\"\n  count: 3\n  active: true\n  price: 1.25\n"
+
+  expect(toYAML(rows)).toEqual(expected)
+  expect(toYAML("")).toEqual("\"\"\n")
+  expect(toYAML([])).toEqual("[]\n")
+  expect(toYAML({})).toEqual("{}\n")
+  expect(toYAML(parseJSON("[1e6,1.4E-18]"))).toEqual("- 1.0e+6\n- 1.4e-18\n")
+
+  writeData("readings.YmL", rows)
+  writeYAML("no-extension", rows)
+
+  expect(readText("readings.YmL")).toEqual(expected)
+  expect(readYAML<Reading[]>("no-extension")).toEqual(rows)
+  expect(readYAML<Reading[]>("readings.YmL")).toEqual(rows)
+end
+
+test "YAML quotes reserved keys and keeps controls on one physical line" do
+  const special = "\u0000\u000a\u007f\u0085\u2028\u2029\ufeff\ufffe\uffff🎲"
+  const nested = parseJSON(`{"":{},"#":["#","false","none: # here"],"on":null,"true":true,"<<":[[],[1,2]]}`)
+  const data: JSON = {special, nested}
+
+  expect(toYAML(special)).toEqual(
+    "\"\\u0000\\u000a\\u007f\\u0085\\u2028\\u2029\\ufeff\\ufffe\\uffff🎲\"\n"
+  )
+
+  expect(toYAML(nested)).toEqual(
+    "\"\": {}\n\"#\":\n  - \"#\"\n  - \"false\"\n  - \"none: # here\"\n" +
+    "\"on\": null\n\"true\": true\n\"<<\":\n  - []\n  - - 1\n    - 2\n"
+  )
+
+  writeData("special.YAML", data)
+
+  expect(toJSON(readYAML("special.YAML"))).toEqual(toJSON(data))
+end
+
+test "YAML stops before publishing a key or document beyond its limit" do
+  const longest = "a".repeat(1024)
+  const quoted = "🎲".repeat(1022)
+
+  writeYAML("keys.yaml", [longest: 1, quoted: 2])
+
+  expect(readYAML("keys.yaml").get(longest)?.int()).toEqual(1)
+  expect(readYAML("keys.yaml").get(quoted)?.int()).toEqual(2)
+
+  for key of [longest + "z", quoted + "a"]
+    expect(rejected("oversize.yml", [key: 1])).toEqual(
+      "A YAML key cannot exceed 1024 characters after quoting."
+    )
+  end
+
+  let nested = JSON(42)
+
+  for i of 0..<96
+    nested = JSON([nested])
+  end
+
+  writeData("deep.yaml", nested)
+
+  expect(toJSON(readYAML("deep.yaml"))).toEqual(toJSON(nested))
+  expect(rejected("excess.yaml", [nested])).toEqual("YAML nesting exceeds 96 levels.")
 end
 
 test "record headers follow the first row and later keys may arrive out of order" do
@@ -149,7 +218,7 @@ test "malformed documents fail with a row or cell location before creating any f
   expect(rejected("bad.txt", [])).toEqual("A text file needs a text value.")
 
   for name of ["without", "bad.pdf", "bad.docx", "bad.xlsx", "bad.json.bak"]
-    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, CSV, TSV or a plain text extension for writeData.")
+    expect(rejected(name, [])).toEqual("Use JSON, JSON Lines, YAML, CSV, TSV or a plain text extension for writeData.")
   end
 end
 
