@@ -1,4 +1,5 @@
 import "std:io" { fail }
+import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes }
 
 func cellByte(source: text, pos: int): int
@@ -108,6 +109,73 @@ export func checkWidth(names: text[], row: text[], position: int)
   if row.length !== names.length
     delimitedError(position, "The row width does not match the header.")
   end
+end
+
+export func column(fields: text[], order: int[], name: text): int
+  let low = 0
+  let high = order.length
+
+  while low < high
+    const mid = low + quotient(high - low, 2)
+    const i = order[mid]
+
+    if name === fields[i]
+      return i
+    end
+
+    if name > fields[i]
+      low = mid + 1
+    else
+      high = mid
+    end
+  end
+
+  return -1
+end
+
+// Structural errors anywhere in a whole file take precedence over
+// field errors. Keep a bad header pending until all row widths pass.
+export func columnRows(
+  source: text, separator: int, fields: text[], order: int[]
+): text?[][]
+  let rows: text?[][] = []
+
+  if source.empty?
+    return rows
+  end
+
+  let pos = 0
+
+  const names = readRow(source, separator, mut pos)
+
+  checkHeader(names, pos)
+
+  const layout = names.map { |name| column(fields, order, name) }
+  const unknown = layout.indexOf(-1)
+  const absent: text? = nil
+  const hasRows = pos < source.byteLength
+
+  while pos < source.byteLength
+    const cells = readRow(source, separator, mut pos)
+
+    checkWidth(names, cells, pos)
+
+    if unknown === nil
+      let values = fields.map { |_| absent }
+
+      for dest, i of layout
+        mut values.setAt(dest, cells[i])
+      end
+
+      mut rows.push(values)
+    end
+  end
+
+  if hasRows && unknown !== nil
+    throw `Unexpected field ${toJSON(names[unknown])} at $[0].`
+  end
+
+  return rows
 end
 
 export func record(names: text[], row: text[], position: int): JSON

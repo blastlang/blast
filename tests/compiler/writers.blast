@@ -5,8 +5,9 @@ import "std:files" {
   toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
+import "std:io" { writeText }
 import "std:json" { parseJSON }
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 import "std:streams" { records }
 
 type Reading
@@ -204,6 +205,87 @@ func rejectedPayment(file: text): text?
   catch error
     return error.message
   end
+end
+
+test "whole files check every row width before reporting a bad field" do
+  const width = "Invalid delimited text at byte 38. The row width does not match the header."
+
+  writeText("shape.csv", "posted,cleared\n1900-02-29,\n2020-01-01\n")
+
+  expect(rejectedPayment("shape.csv")).toEqual(width)
+
+  const input = records<Payment>("shape.csv")
+
+  try
+    input.next()
+
+    throw "Accepted February 29 in 1900"
+  catch error
+    expect(error.message).toEqual("Delimited row 2. Expected Date at $.posted. Use YYYY-MM-DD.")
+  end
+
+  writeText("shape.tsv", "posted\tinvalid\n1900-02-29\t\n2020-01-01\n")
+  writeText("unknown.tsv", "posted\tinvalid\n1900-02-29\t\n")
+  writeText("empty.tsv", "posted\tinvalid\n")
+  writeText("missing.tsv", "cleared\n2000-02-29\n")
+
+  expect(rejectedPayment("shape.tsv")).toEqual(width)
+  expect(rejectedPayment("unknown.tsv")).toEqual("Unexpected field \"invalid\" at $[0].")
+  expect(readRecords<Payment[]>("empty.tsv").empty?).toEqual(true)
+  expect(rejectedPayment("missing.tsv")).toEqual("Missing field at $[0].posted.")
+end
+
+type Ticket
+  number: text
+  label: text? = "pending"
+  level: int? = 7
+  raw: JSON
+end
+
+test "a missing column selects its default and a blank cell supplies its own value" do
+  writeText("partial.csv", "raw,number\r\nnull,007\r\n")
+  writeText("full.csv", "raw,level,number,label\r\n007,,008,\r\ntrue,0,009,\"a\"\"b\"\r\n")
+
+  const partial: Ticket[] = readRecords("partial.csv")
+  const full = readRecords<Ticket[]>("full.csv")
+
+  expect(partial).toEqual([Ticket(number: "007", label: "pending", level: 7, raw: JSON("null"))])
+  expect(full[0]).toEqual(Ticket(number: "008", label: "", level: nil, raw: JSON("007")))
+  expect(full[1]).toEqual(Ticket(number: "009", label: "a\"b", level: 0, raw: JSON("true")))
+  expect(readRecords("full.csv")[0].level.text()).toEqual("")
+end
+
+test "reordered dates fit the whole file allocation budget without copying buffers" do
+  let source = "cleared,posted\n"
+
+  512.times do
+    source += ",2000-02-29\n2026-01-01,2025-12-31\n"
+  end
+
+  writeText("dated.csv", source)
+
+  const before = heapAllocs()
+  const copied = bufferCopies()
+  const rows = readRecords<Payment[]>("dated.csv")
+  const allocations = heapAllocs() - before
+  const copies = bufferCopies() - copied
+
+  let posted = 0
+  let cleared = 0
+
+  for row of rows
+    posted += row.posted.day
+
+    if const day = row.cleared
+      cleared += day.year
+    end
+  end
+
+  expect(rows.length).toEqual(1024)
+  expect(posted).toEqual(30720)
+  expect(cleared).toEqual(1037312)
+  expect(allocations > 0 && allocations <= 15360).toEqual(true)
+  expect(copies).toEqual(0)
 end
 
 test "invalid dates release earlier rows and identify the field without printing its data" do

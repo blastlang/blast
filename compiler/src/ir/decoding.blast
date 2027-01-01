@@ -1,12 +1,16 @@
 import "../check/collections" { element, keyType }
+import "../check/declarations" { collect }
 import "../check/instances" { requireData }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
-import "../check/symbols" { Decl, Variant, indexOf, managed }
+import "../check/symbols" { Decl, Variant, indexDeclarations, indexOf, managed }
+import "../project/modules" { Source }
 import "../project/standard" { largeInteger }
+import "../syntax/cursor" { Cursor }
 import "../syntax/diagnostics" { Token, complain }
+import "../syntax/lexer" { scan }
 import "./builder" {
-  State, Value, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
+  Options, State, Value, state, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
   store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
   appendReserved, watchSlot, libraryTarget, target as callTarget
 }
@@ -123,8 +127,14 @@ func schemaNames(mut s: State, names: text[]): text
   return schema(mut s, "refs", words)
 end
 
+func fieldOrder(mut s: State, names: text[]): text
+  const indices = (0..<names.length).sortBy { |i| names[i] }
+
+  return schema(mut s, "words", indices.map { |i| text(i) })
+end
+
 func columnValue(
-  mut s: State, at: Token, kind: text, input: text, path: text, field: text
+  mut s: State, at: Token, kind: text, input: text, path: text, position: text, field: text
 )
   const item = payload(kind)
 
@@ -143,7 +153,7 @@ func columnValue(
 
     const quoted = s.result
 
-    read(mut s, at, kind, quoted.code, path, "-1", field, true)
+    read(mut s, at, kind, quoted.code, path, position, field, true)
     drop(mut s, quoted)
 
     return
@@ -161,7 +171,7 @@ func columnValue(
   end
 
   stringConstant(mut s, field)
-  invoke(mut s, callee, ["frame", "from", input, path, "-1", s.reg])
+  invoke(mut s, callee, ["frame", "from", input, path, position, s.reg])
   take(mut s, item, s.reg)
 
   if optional(kind)
@@ -179,27 +189,22 @@ func fields(
   path: text,
   position: text,
   cells: bool = false,
-  streamed: bool = false
+  columns: bool = false
 )
   const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
   const offset = member < 0 ? 0 : 1
-  const positions = (0..<shape.names.length).sortBy { |i| shape.names[i] }
-  const names = schemaNames(mut s, shape.names)
-  const order = schema(mut s, "words", positions.map { |i| text(i) })
 
-  if streamed
-    const types = ["text[]", "text[]", "int", "text[]", "int[]"]
-    const index = libraryTarget(s, at, "std:streams::columns", types, "text?[]", "stream")
-    const args = ["frame", "from", "header", input, "width", names, order]
+  let data = value("text?[]", input)
 
-    invoke(mut s, callTarget(s, index), args)
-  else
+  if !columns
+    const names = schemaNames(mut s, shape.names)
+    const order = fieldOrder(mut s, shape.names)
+
     invoke(mut s, "bl_record_slots", ["frame", "from", input, path, position, names, order])
+    take(mut s, "JSON?[]", s.reg)
+
+    data = s.result
   end
-
-  take(mut s, streamed ? "text?[]" : "JSON?[]", s.reg)
-
-  const data = s.result
 
   for i in shape.names
     const name = shape.names[i]
@@ -232,7 +237,7 @@ func fields(
 
     mark(mut s, "present" + tag)
 
-    if streamed
+    if columns
       if optional(kind) && parsedCells.contains?(payload(kind))
         invoke(mut s, "bl_len", [field])
         branchTo(mut s, s.reg, "filled" + tag, "blank" + tag)
@@ -242,7 +247,7 @@ func fields(
         mark(mut s, "filled" + tag)
       end
 
-      columnValue(mut s, at, kind, field, path, "." + name)
+      columnValue(mut s, at, kind, field, path, position, "." + name)
     else
       read(mut s, at, kind, field, path, position, "." + name, cells)
     end
@@ -259,7 +264,7 @@ func fields(
   drop(mut s, data)
 end
 
-func recordBody(mut s: State, at: Token, index: int, cells: bool, streamed: bool)
+func recordBody(mut s: State, at: Token, index: int, cells: bool, columns: bool)
   const decl = s.decls[index]
 
   if !decl.privateFields.empty?
@@ -271,13 +276,7 @@ func recordBody(mut s: State, at: Token, index: int, cells: bool, streamed: bool
 
   const record = s.result
 
-  if streamed
-    stringConstant(mut s, "$")
-    fields(mut s, at, decl, -1, record.code, "input", s.reg, "-1", true, true)
-  else
-    fields(mut s, at, decl, -1, record.code, "input", "path", "position", cells)
-  end
-
+  fields(mut s, at, decl, -1, record.code, "input", "path", "position", cells, columns)
   returnResult(mut s, record)
 end
 
@@ -383,7 +382,7 @@ func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   exitCode(mut s, s.reg)
 end
 
-func collectionBody(mut s: State, at: Token, kind: text, cells: bool)
+func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: bool)
   const item = element(kind)
   const key = keyType(kind)
   const table = key !== ""
@@ -456,7 +455,21 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool)
   end
 
   invoke(mut s, "bl_get", [values, i])
-  read(mut s, at, item, s.reg, path.code, table ? "-1" : i, cells: cells)
+
+  if columns
+    const row = s.reg
+    const reader = decoder(mut s, at, item, false, true, true)
+
+    invoke(mut s, reader, ["frame", "from", row, path.code, i])
+    take(mut s, item, s.reg)
+
+    // The input is the private list returned by bl_column_rows. Drop this
+    // row now. Only the unread suffix needs to survive a later failure.
+    effect(mut s, "bl_put", [values, i, "0"])
+    effect(mut s, "bl_drop", [row])
+  else
+    read(mut s, at, item, s.reg, path.code, table ? "-1" : i, cells: cells)
+  end
 
   if table
     setEntry(mut s, at, output, name, s.result, true)
@@ -485,11 +498,11 @@ end
 // Emit one routine per concrete type. Each has its own unwind roots so
 // an invalid nested field releases the completed prefix at every level.
 func decoder(
-  mut s: State, at: Token, kind: text, rows: bool, cells: bool, streamed: bool = false
+  mut s: State, at: Token, kind: text, rows: bool, cells: bool, columns: bool = false
 ): text
   // A program can read the same type from JSON and delimited text.
   // Keep their scalar conversion rules separate in either call order.
-  const prefix = streamed ? "#stream:" : rows ? "#rows:" : cells ? "#cells:" : ""
+  const prefix = columns ? "#columns:" : rows ? "#rows:" : cells ? "#cells:" : ""
   const key = prefix + kind
   const prior = indexOf(s.decoders, key)
 
@@ -504,10 +517,7 @@ func decoder(
 
   mut s.decoders.push(key)
 
-  const params = streamed ? ["parent", "from", "header", "input", "width"] :
-    ["parent", "from", "input", "path", "position"]
-
-  s.body = routine(name, params)
+  s.body = routine(name, ["parent", "from", "input", "path", "position"])
   s.roots = []
   s.taskWords = 0
 
@@ -519,7 +529,7 @@ func decoder(
     optionalBody(mut s, at, kind, cells)
   else if element(kind) !== ""
     if rows || !keyType(kind).empty?
-      collectionBody(mut s, at, kind, cells)
+      collectionBody(mut s, at, kind, cells, columns)
     else
       arrayBody(mut s, at, kind, cells)
     end
@@ -530,7 +540,7 @@ func decoder(
     const index = s.lookup(kind)
 
     if index >= 0 && s.decls[index].role === "type"
-      recordBody(mut s, at, index, cells, streamed)
+      recordBody(mut s, at, index, cells, columns)
     else if index >= 0 && s.decls[index].role === "enum"
       enumBody(mut s, at, index)
     else
@@ -559,10 +569,15 @@ export func streamRecord(mut s: State, at: Token, kind: text, inputs: text[])
   const index = s.lookup(kind)
 
   if kind !== largeInteger && index >= 0 && s.decls[index].role === "type"
-    const name = decoder(mut s, at, kind, false, true, true)
+    const fields = s.decls[index].names
+    const names = schemaNames(mut s, fields)
+    const order = fieldOrder(mut s, fields)
+    const types = ["text[]", "text[]", "int", "text[]", "int[]"]
+    const helper = libraryTarget(s, at, "std:streams::columns", types, "text?[]", "stream")
 
-    invoke(mut s, name, inputs)
-    take(mut s, kind, s.reg)
+    invoke(mut s, callTarget(s, helper), inputs + [names, order])
+    take(mut s, "text?[]", s.reg)
+    decode(mut s, at, kind, s.result, true, true)
 
     return
   end
@@ -578,7 +593,65 @@ export func streamRecord(mut s: State, at: Token, kind: text, inputs: text[])
   end
 end
 
-export func decode(mut s: State, at: Token, kind: text, input: Value, cells: bool = false)
+export func columnList?(s: State, kind: text)
+  const item = element(kind)
+  const index = s.lookup(item)
+
+  return keyType(kind).empty? && !item.contains?("~") && item !== largeInteger &&
+    item !== calendarDate && index >= 0 && s.decls[index].role === "type"
+end
+
+test "only a flat list of declared rows accepts the whole file column layout" do
+  const file = "rows.blast"
+  const code = "type Row\n  name: text\nend\nenum Flag\n  yes\n  no\nend\n"
+  const tokens = scan(code, file)
+
+  let src = Source(
+    file, owner: 0, text: code, cursor: Cursor(tokens, pos: 0), bindings: [], annotations: []
+  )
+
+  let decls: Decl[] = []
+  let symbols = indexDeclarations(decls)
+
+  collect(mut src, mut decls, mut symbols, true, false)
+
+  const row = decls[0].key
+  const flag = decls[1].key
+  const options = Options(core: false, testing: false, challenge: false, source: file, minimum: 0)
+
+  mut decls.push(decls[0].with(key: largeInteger))
+  mut decls.push(decls[0].with(key: calendarDate))
+
+  const s = state(src, decls, "", options)
+
+  expect(columnList?(s, row + "[]")).toEqual(true)
+
+  for kind of [
+    row, row + "[by text]", row + "[][]", row + "?[]", row + "[]?", flag + "[]",
+    "text[]", "JSON[]", largeInteger + "[]", calendarDate + "[]"
+  ]
+    expect(columnList?(s, kind)).toEqual(false)
+  end
+
+  expect(acceptsIndex?(s, row)).toEqual(true)
+  expect(acceptsIndex?(s, flag + "?")).toEqual(true)
+  expect(acceptsIndex?(s, flag)).toEqual(false)
+  expect(acceptsIndex?(s, row + "[]")).toEqual(false)
+end
+
+export func columnRows(mut s: State, at: Token, kind: text, inputs: text[])
+  const fields = s.decls[s.lookup(element(kind))].names
+  const names = schemaNames(mut s, fields)
+  const order = fieldOrder(mut s, fields)
+
+  invoke(mut s, "bl_column_rows", inputs + [names, order])
+  take(mut s, "text?[][]", s.reg)
+  decode(mut s, at, kind, s.result, true, true)
+end
+
+export func decode(
+  mut s: State, at: Token, kind: text, input: Value, cells: bool = false, columns: bool = false
+)
   if kind.contains?("~")
     requireData(s.decls, kind, at)
     drop(mut s, input)
@@ -588,7 +661,8 @@ export func decode(mut s: State, at: Token, kind: text, input: Value, cells: boo
     return
   end
 
-  const name = decoder(mut s, at, kind, input.kind === "JSON[]", cells)
+  const rows = input.kind === "JSON[]" || input.kind === "text?[][]"
+  const name = decoder(mut s, at, kind, rows, cells, columns)
 
   site(mut s, at)
   stringConstant(mut s, "$")

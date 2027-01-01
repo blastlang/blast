@@ -402,7 +402,7 @@ grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
 grep -Fq 'The big integer library does not match this compiler.' "$work/error"
 cp library/bigint.blast "$work/faults/library/"
 
-sed 's/^func readCell(input: JSON/func readCell(mut input: JSON/' library/calendar.blast > "$work/faults/library/calendar.blast"
+sed '/^func readColumn(/s/field: text)/field: text, extra: int = 0)/' library/calendar.blast > "$work/faults/library/calendar.blast"
 printf '%s\n' 'import "std:calendar" { Date }' 'import "std:files" { readRecords }' \
   'type Row' '  recorded: Date' 'end' 'const rows: Row[] = readRecords("dates.csv")' > "$work/dates.blast"
 result=0

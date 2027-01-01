@@ -115,9 +115,13 @@ The [validator](../library/formats/json.blast) checks the complete document and 
 
 A row owns its value fragments until all the fields have been read. An empty slot means the key was omitted. The fragment `null` is a value, so it never selects a default. The decoder checks unknown names first, reads fields in declaration order and formats scalar error paths only on failure. The [reader tests](../tests/compiler/decoding.blast) exercise all 120 permutations of five overlapping names and read separate rows in parallel.
 
-### Typed CSV and TSV streams
+### Typed CSV and TSV rows
 
 The [stream reader](../library/streams.blast) checks header uniqueness once and row width on each read. For a declared record, it matches the header to the field names before converting any cells. A reordered column uses the compiler's sorted field positions. An omitted column leaves an empty slot for a default, an optional field or a missing-field diagnostic.
+
+When `readRecords` returns a list of records, the [whole-file reader](../library/formats/delimited.blast) maps header positions to fields once. It checks the entire file for malformed rows before reporting an unknown field or converting a value. The [writer and reader tests](../tests/compiler/writers.blast) cover a file with an invalid date and a later short row. Reading the file as a list reports the short row. A stream reports the invalid date as soon as it reaches it.
+
+The list decoder releases each row of aligned cells after constructing its record. The file still needs space for every row during validation. Use `records<T>` for bounded reads.
 
 The [decoder](../compiler/src/ir/decoding.blast) keeps the source row alive through the last field. Text fields retain their original contents. Numbers, dates and Booleans parse the cell directly. JSON and enum fields still follow the quoted string rules. A dynamic JSON row keeps header order. The [stream tests](../tests/check-streams.sh) cover mixed field types, malformed input, recovery and allocation counts.
 

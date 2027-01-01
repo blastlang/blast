@@ -3,10 +3,9 @@ import "std:internal" {
   streamRecord
 }
 import "std:json" { parseJSON }
-import "std:math" { quotient }
 import "std:text" { sliceBytes }
 
-import "./streams/delimited" { readRow, checkHeader, checkWidth }
+import "./streams/delimited" { readRow, checkHeader, checkWidth, column }
 
 type Line
   number: int
@@ -154,28 +153,6 @@ export func tsvRows(path: text): Rows
   return Rows(input: reader(path), separator: 9)
 end
 
-func column(fields: text[], order: int[], name: text): int
-  let low = 0
-  let high = order.length
-
-  while low < high
-    const mid = low + quotient(high - low, 2)
-    const i = order[mid]
-
-    if name === fields[i]
-      return i
-    end
-
-    if name > fields[i]
-      low = mid + 1
-    else
-      high = mid
-    end
-  end
-
-  throw `Unexpected field ${toJSON(name)} at $.`
-end
-
 // The header is already unique. Match it to the record before converting
 // any values so an unexpected column still wins over a bad cell.
 func columns(
@@ -191,6 +168,10 @@ func columns(
   for name, i of names
     if next >= fields.length || name !== fields[next]
       next = column(fields, order, name)
+
+      if next < 0
+        throw `Unexpected field ${toJSON(name)} at $.`
+      end
     end
 
     mut values.setAt(next, row[i])
