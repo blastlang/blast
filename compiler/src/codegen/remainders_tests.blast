@@ -1,0 +1,119 @@
+import "../ir/program" { Instruction, Routine, Slot, routine }
+import "./remainders" { foldRemainders }
+
+func step(op: text, args: text[], result: text = "", target: text = ""): Instruction
+  return Instruction(op, args, result, target)
+end
+
+export func recurrence(): Routine
+  let fn = routine("advance", ["seed", "count"])
+
+  fn.slots = [Slot(name: "i", words: 1), Slot(name: "state", words: 1)]
+
+  fn.steps = [
+    step("store", ["state", "seed"]),
+    step("store", ["i", "0"]),
+    step("jump", [], target: "body"),
+    step("label", [], target: "body"),
+    step("load", ["i"], "position"),
+    step("load", ["state"], "x"),
+    step("checkedMul", ["x", "7"], "p", "overflow").with(line: 99),
+    step("remainder", ["p", "15"], "reduced"),
+    step("store", ["state", "reduced"]),
+    step("jump", [], target: "step"),
+    step("label", [], target: "step"),
+    step("add", ["position", "1"], "next"),
+    step("store", ["i", "next"]),
+    step("slt", ["next", "count"], "more"),
+    Instruction(op: "branch", args: ["more"], target: "body", otherwise: "done"),
+    step("label", [], target: "done"),
+    step("load", ["state"], "result"),
+    step("return", ["result"])
+  ]
+
+  return fn
+end
+
+func replace(input: Routine, index: int, change: Instruction): Routine
+  let modified = input
+
+  modified.steps[index] = change
+
+  return modified
+end
+
+test "only later products can use an unsigned magnitude" do
+  const input = recurrence()
+  const result = foldRemainders(input)
+
+  expect(result.steps[0..<14]).toEqual(input.steps[0..<14])
+  expect(result.steps[14].otherwise).toEqual("done")
+  expect(result.steps[14].target === "body").toEqual(false)
+  expect(result.steps.count { |s| s.op === "remainder" }).toEqual(1)
+  expect(result.steps.count { |s| s.op === "checkedMul" }).toEqual(1)
+  expect(result.steps.count { |s| s.op === "mul" }).toEqual(1)
+  expect(result.steps.count { |s| s.op === "and" && s.args[1] === "15" }).toEqual(1)
+  expect(result.steps.count { |s| s.op === "shiftRight" && s.args[1] === "4" }).toEqual(1)
+  expect(result.steps.last).toEqual(input.steps[17])
+end
+
+test "the multiplier must preserve sign and the range proof" do
+  const input = recurrence()
+
+  for n of ["8", "-2", "0", "1", "count", "2147483648"]
+    const changed = replace(input, 6, input.steps[6].with(args: ["x", n]))
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  for d of ["0", "1", "7", "14", "16", "count", "4294967295"]
+    const changed = replace(input, 7, input.steps[7].with(args: ["p", d]))
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  const flipped = replace(input, 6, input.steps[6].with(args: ["7", "x"]))
+  const negative = replace(input, 7, input.steps[7].with(args: ["p", "-15"]))
+
+  expect(foldRemainders(flipped).steps.count { |s| s.op === "mul" }).toEqual(1)
+  expect(foldRemainders(negative).steps.count { |s| s.op === "mul" }).toEqual(1)
+end
+
+test "alternate entries and observable intermediate values keep the original recurrence" do
+  const input = recurrence()
+
+  for i of 3..15
+    const changed = replace(input, i, input.steps[i].with(op: "unknown"))
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  for i of [4, 5, 6, 7, 8, 11, 12, 13, 14]
+    const changed = replace(input, i, input.steps[i].with(args: []))
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  for i of [2, 6, 9, 14]
+    const target = input.steps[i].target === "step" ? "body" : "step"
+    const changed = replace(input, i, input.steps[i].with(target))
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  for op of [
+    step("jump", [], target: "body"), step("jump", [], target: "step"),
+    step("call", ["state"], target: "alias"), step("call", ["i"], target: "change"),
+    step("return", ["p"]), step("return", ["reduced"]), step("return", ["more"])
+  ]
+    const changed = replace(input, 17, op)
+
+    expect(foldRemainders(changed)).toEqual(changed)
+  end
+
+  const debug = input.with(source: "app.blast")
+  const bare = input.with(bounded: true)
+
+  expect(foldRemainders(debug)).toEqual(debug)
+  expect(foldRemainders(bare)).toEqual(bare)
+end

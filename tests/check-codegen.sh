@@ -52,8 +52,10 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-for value in true false; do
-  grep -Fq '"name":"productLoop?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
+for name in 'productLoop?' 'remainderLoop?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
+  done
 done
 ./blast test --mutate --json compiler/src/ir/platform_tests.blast > "$work/platform.json"
 for name in 'rawEntry?' 'checkedEntry?' 'borrowsFrame?' 'platformMath?'; do
@@ -204,6 +206,15 @@ grep -q 'call field_1_blast_f' "$work/fields"
 ./blast test tests/compiler/products.blast
 ./blast test tests/compiler/byte-arithmetic.blast
 ./blast test tests/compiler/loop-constants.blast
+example=tests/compiler/repeated-products.blast
+./blast test "$example"
+./blast "$example" > "$work/repeated"
+printf '%s\n' 2097151999 BLAST_OVERFLOW@5 -5 -12 8 -3 '[3,2,6,4,5,1,3]' | cmp - "$work/repeated"
+./blast build --emit asm "$example" -o "$work/repeated.s" > /dev/null
+test "$(grep -Ec 'blast_f[0-9]+___fold[0-9]+Repeat:$' "$work/repeated.s")" -eq 5
+cc -x assembler -c "$work/repeated.s" -o "$work/repeated.o"
+cc "$work/repeated.o" $blast_link -o "$work/assembled-repeated"
+"$work/assembled-repeated" | cmp - "$work/repeated"
 ./blast tests/compiler/borrowed-items.blast > "$work/observed"
 printf '%s\n' 10 11 | cmp - "$work/observed"
 ./blast emit tests/compiler/borrowed-items.blast > "$work/borrowed"

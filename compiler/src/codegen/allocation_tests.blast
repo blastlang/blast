@@ -18,6 +18,8 @@ import "./inlining_tests" { twoProducts }
 import "./invariants_tests" { loop as literalLoop }
 import "./loop_views" { loopViews }
 import "./products_tests" { reduction }
+import "./remainders" { foldRemainders }
+import "./remainders_tests" { recurrence }
 import "./select" { selectInstructions }
 import "./strides" { checkedStrides }
 import "./strides_tests" { dotLoop }
@@ -28,6 +30,26 @@ end
 
 func read(cell: text, result: text): Instruction
   return Instruction(op: "load", args: [cell], result)
+end
+
+test "the sign of the first product stays live through the remaining iterations" do
+  const fn = foldRemainders(recurrence())
+  const sign = fn.steps.find { |s| s.op === "slt" && s.args === ["reduced", "0"] }
+
+  if const negative = sign
+    for arm of [true, false]
+      const frame = allocate(fn, arm)
+      const live = frame.locations[negative.result]
+
+      for step of fn.steps
+        if step.op === "mul" || step.op === "and" || step.op === "shiftRight"
+          expect(frame.locations[step.result] === live).toEqual(false)
+        end
+      end
+    end
+  else
+    expect(sign.present?).toEqual(true)
+  end
 end
 
 test "a list header belongs to the initial entry and every subscript keeps its own check" do

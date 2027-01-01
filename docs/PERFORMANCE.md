@@ -167,6 +167,30 @@ Each comparison used `./blast bench kernels --compare` in order A B B A, then B 
 
 Each cell covers 360 recorded samples over 24 processes. Each build passed 1,728 result checks per run. The mean fell by 7.36% in the first run and 2.99% in the repeat. The largest delay occurred in B on the first run. Variation between runs exceeded the average gain.
 
+### Repeated products
+
+The [generator](../bench/kernels.blast) does one million signed updates per sample. A computes a checked product and remainder at every step. B preserves the first checked product and [folds later products](ARCHITECTURE.md#checked-native-loops) using their high and low parts. Both use the same inputs and keep the indexed read optimization.
+
+Each run used `./blast bench kernels --compare` in order A B B A, then B A A B. The six process orders and seeds matched in each pair. Each cell shows **mean / slowest** in microseconds over 360 timed samples per task, implementation and run. Peak RSS is mean / largest in bytes over 24 processes. All 1,728 checks per language and build passed in each run. Guest tests and builds shared the host.
+
+The host was an Apple M4 Max on macOS 27.2.1 arm64. The clock reported 42 ns resolution and all processes observed a 41 ns minimum step. Native Blast used managed accounting off. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Rust 1.100.1 used `--edition=2021 -C opt-level=3 -C overflow-checks=yes`. Blood 0.0.26 used `build --offline --release --opt 3`.
+
+| Generate | Blast A | Blast B | Rust alongside B | Blood alongside B |
+| --- | ---: | ---: | ---: | ---: |
+| First | 3,325.69 / 4,320.04 | 1,369.09 / 2,401.46 | 3,242.22 / 4,295.08 | 3,244.56 / 4,347.67 |
+| Repeat | 3,197.50 / 4,366.33 | 1,340.34 / 2,317.58 | 3,168.85 / 4,285.67 | 3,150.96 / 4,125.25 |
+
+The generator mean fell by 58.83% and 58.08% respectively. B had the lower mean in all 48 paired comparisons against A. The table below includes the other workloads from the repeat.
+
+| Repeat | Blast A | Blast B | Rust alongside B | Blood alongside B |
+| --- | ---: | ---: | ---: | ---: |
+| Scan | 36.83 / 54.17 | 39.05 / 223.63 | 95.96 / 391.13 | 94.10 / 217.71 |
+| Follow | 4,067.78 / 6,613.58 | 3,968.64 / 10,376.21 | 4,142.42 / 8,933.63 | 4,130.18 / 15,388.88 |
+| Update | 115.00 / 206.42 | 113.59 / 331.33 | 128.69 / 483.92 | 120.86 / 247.58 |
+| Peak RSS | 8,323,072 / 8,323,072 | 8,332,629 / 8,339,456 | 8,400,896 / 8,404,992 | 8,421,376 / 8,421,376 |
+
+Only the generator uses the new arithmetic. The other means varied between builds, and B had larger delays than A in all three of those tasks. The scan mean rose by 6.04% while its median moved from 35.71 to 36.06 µs. Small differences on these workloads need more machines and quieter conditions.
+
 ## Conditional values
 
 Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.

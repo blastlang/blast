@@ -1,0 +1,180 @@
+import "std:bits" { trailingZeros }
+import "std:math" { quotient }
+
+import "../ir/program" { Instruction, Routine }
+import "../ir/verify" { immediate }
+import "./division" { smallDivisor }
+import "./predicates" { enters? }
+import "./select" { factors }
+
+// Match state = state * c % d in a counted loop. Neither cell may
+// escape, and no intermediate result can be read on an exit path.
+func remainderLoop?(fn: Routine, head: int)
+  const ops = [
+    "label", "load", "load", "checkedMul", "remainder", "store", "jump",
+    "label", "add", "store", "slt", "branch", "label"
+  ]
+
+  const s = fn.steps[head..<(head + ops.length)]
+
+  for op, i of ops
+    if s[i].op !== op
+      return false
+    end
+  end
+
+  for i of [1, 2, 3, 4, 8, 10]
+    if s[i].args.length !== (i < 3 ? 1 : 2) || s[i].result.empty?
+      return false
+    end
+  end
+
+  const index = s[1].args[0]
+  const state = s[2].args[0]
+  const product = factors(s[3].args)
+  const stop = s[10].args[1]
+  const divisor = smallDivisor(s[4].args[1])
+
+  if index === state || !fn.slots.any? { |slot| slot.name === index && slot.words === 1 } ||
+    !fn.slots.any? { |slot| slot.name === state && slot.words === 1 } ||
+    (!immediate(stop) && !fn.parameters.contains?(stop)) ||
+    !immediate(product[1]) || int(product[1]) < 2 || int(product[1]) > quotient(divisor, 2) ||
+    !(divisor + 1).powerOfTwo?
+    return false
+  end
+
+  const body = s[0].target
+  const next = s[7].target
+
+  if !enters?(fn.steps[head - 1], body) || s[3].target.empty? ||
+    product[0] !== s[2].result || s[4].args[0] !== s[3].result || !s[4].target.empty? ||
+    s[5].args !== [state, s[4].result] || s[6].target !== next ||
+    s[8].args !== [s[1].result, "1"] || s[9].args !== [index, s[8].result] ||
+    s[10].args[0] !== s[8].result || s[11].args !== [s[10].result] ||
+    s[11].target !== body || s[11].otherwise !== s[12].target ||
+    s[3].target === body || s[3].target === next
+    return false
+  end
+
+  const hidden = [s[1].result, s[2].result, s[3].result, s[4].result, s[8].result, s[10].result]
+
+  for step, i of fn.steps
+    if i < head || i > head + 11
+      if step.target === next || step.otherwise === next ||
+        (i !== head - 1 && (step.target === body || step.otherwise === body))
+        return false
+      end
+
+      for arg, pos of step.args
+        if arg === index || arg === state
+          if pos !== 0 || (step.op !== "load" && step.op !== "store")
+            return false
+          end
+        else if hidden.contains?(arg)
+          return false
+        end
+      end
+    end
+  end
+
+  return true
+end
+
+func value(op: text, result: text, args: text[]): Instruction
+  return Instruction(op, result, args)
+end
+
+func label(target: text): Instruction
+  return Instruction(op: "label", target, args: [])
+end
+
+// For d = 2^k - 1, a product p has the same remainder as the sum of
+// its high and low parts at bit k. Start below d. A magnitude below
+// 2d times a factor at most d/2 is below d², so the high part is
+// below d and the low part at most d. Every step stays below 2d.
+// One final subtraction suffices. d < 2^31 keeps all products signed.
+func expand(mut out: Instruction[], s: Instruction[], id: text)
+  const index = s[1].args[0]
+  const state = s[2].args[0]
+  const factor = factors(s[3].args)[1]
+  const divisor = smallDivisor(s[4].args[1])
+  const shift = text(trailingZeros(divisor + 1))
+  const mask = text(divisor)
+  const initial = s[4].result
+  const setup = id + "Setup"
+  const repeat = id + "Repeat"
+  const finish = id + "Finish"
+
+  // Leave the first multiplication and remainder intact. This keeps
+  // the original signed overflow edge and handles a single iteration.
+  for i of 0..<11
+    mut out.push(s[i])
+  end
+
+  mut out.push(s[11].with(target: setup))
+  mut out.push(label(setup))
+  mut out.push(value("slt", id + "Negative", [initial, "0"]))
+  mut out.push(value("sub", id + "Negated", ["0", initial]))
+  mut out.push(value("select", id + "Start", [id + "Negative", id + "Negated", initial]))
+  mut out.push(value("store", "", [state, id + "Start"]))
+  mut out.push(Instruction(op: "jump", args: [], target: repeat))
+  mut out.push(label(repeat))
+  mut out.push(value("load", id + "Index", [index]))
+  mut out.push(value("load", id + "Word", [state]))
+  mut out.push(value("mul", id + "Product", [id + "Word", factor]))
+  mut out.push(value("and", id + "Low", [id + "Product", mask]))
+  mut out.push(value("shiftRight", id + "High", [id + "Product", shift]))
+  mut out.push(value("add", id + "Fold", [id + "Low", id + "High"]))
+  mut out.push(value("store", "", [state, id + "Fold"]))
+  mut out.push(value("add", id + "Next", [id + "Index", "1"]))
+  mut out.push(value("store", "", [index, id + "Next"]))
+  mut out.push(value("slt", id + "More", [id + "Next", s[10].args[1]]))
+  mut out.push(Instruction(op: "branch", args: [id + "More"], target: repeat, otherwise: finish))
+  mut out.push(label(finish))
+  mut out.push(value("load", id + "Last", [state]))
+  mut out.push(value("sub", id + "Less", [id + "Last", mask]))
+  mut out.push(value("slt", id + "Small", [id + "Less", "0"]))
+  mut out.push(value("select", id + "Absolute", [id + "Small", id + "Last", id + "Less"]))
+  mut out.push(value("sub", id + "Minus", ["0", id + "Absolute"]))
+  mut out.push(value("select", id + "Result", [id + "Negative", id + "Minus", id + "Absolute"]))
+  mut out.push(value("store", "", [state, id + "Result"]))
+  mut out.push(Instruction(op: "jump", args: [], target: s[12].target))
+end
+
+export func foldRemainders(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty?
+    return fn
+  end
+
+  let first = 0
+  let head = 1
+  let out: Instruction[] = []
+
+  while head + 12 < fn.steps.length
+    if fn.steps[head + 4].op === "remainder" && fn.steps[head + 3].op === "checkedMul" &&
+      remainderLoop?(fn, head)
+      for i of first..<head
+        mut out.push(fn.steps[i])
+      end
+
+      expand(mut out, fn.steps[head..<(head + 13)], "__fold" + text(head))
+
+      first = head + 12
+      head = first + 1
+
+      continue
+    end
+
+    head += 1
+  end
+
+  if first === 0
+    return fn
+  end
+
+  for i of first..<fn.steps.length
+    mut out.push(fn.steps[i])
+  end
+
+  return fn.with(steps: out)
+end
