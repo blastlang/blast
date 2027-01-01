@@ -1,4 +1,5 @@
 import "std:database" { database, openDatabase, migrate, readSnapshot }
+import "std:perf" { heapAllocs, bufferCopies }
 
 type Ledger
   cash: int
@@ -56,11 +57,29 @@ func refusedTransfer(path: text, row: Ledger): Ledger
   throw Error(`Refused at revision ${committed.revision}.`, code: "database.conflict")
 end
 
+func inspectStorage(path: text)
+  const before = heapAllocs()
+  const copied = bufferCopies()
+
+  if const snapshot = readSnapshot<Ledger[]>(path)
+    const allocations = heapAllocs() - before
+    const copies = bufferCopies() - copied
+
+    print(allocations)
+    print(copies)
+    printJSON(snapshot)
+  else
+    throw "Expected a snapshot."
+  end
+end
+
 const mode = args[0]
 const path = args[1]
 
 if mode === "inspect"
   printJSON(readSnapshot<Ledger>(path))
+else if mode === "storage"
+  inspectStorage(path)
 else if mode === "later"
   printJSON(readSnapshot<Account>(path, 2))
 else if mode === "invalid"

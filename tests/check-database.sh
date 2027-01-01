@@ -116,6 +116,44 @@ upgraded='{"schema":2,"revision":2,"data":{"available":499,"saved":1,"currency":
 check null inspect ledger
 reject 'Start database schemas at 1.' invalid ledger
 test ! -e ledger
+
+# Decoding may compact whitespace and unescape keys. Publishing must
+# compare against the original bytes, including their final CRLF.
+printf ' { "data": {"reserve":0,"cash":500}, "revision":0, "sch\\u0065ma":1 }\r\n' > spaced
+cp spaced original
+check "$initial" inspect spaced
+cmp spaced original
+check "$once" transfer spaced
+printf '%s\n' "$once" | cmp - spaced
+check "$upgraded" migrate spaced
+printf '%s\n' "$upgraded" | cmp - spaced
+
+# Invalid schema wins over a payload that would fail to decode as a
+# ledger. An already upgraded file still has to match the new type.
+printf '%s\n' '{"data":false,"revision":-1,"schema":3}' > wrong
+cp wrong original
+reject 'Expected database schema 1. Found 3.' inspect wrong
+reject 'Expected database schema 1. Found 3.' migrate wrong
+cmp wrong original
+
+# Escaped keys make a repeated validation pass visible in both counters.
+# Compare every decoded row independently before checking the budgets.
+awk 'BEGIN {
+  printf "{\"schema\":1,\"revision\":7,\"data\":["
+  for (i=0; i<1024; i++)
+    printf "%s{\"cash\":%d,\"reserve\":%d}", (i ? "," : ""), i, 1023-i
+  print "]}"
+}' > expected
+sed 's/"cash"/"ca\\u0073h"/g' expected > batch
+"$program" storage batch > actual 2> error || { cat error >&2; exit 1; }
+test ! -s error
+sed '1,2d' actual | cmp - expected
+awk '
+  NR == 1 { ok = /^[0-9]+$/ && $1 > 0 && $1 <= 8192 }
+  NR == 2 { ok = ok && /^[0-9]+$/ && $1 <= 1536 }
+  END { exit !(ok && NR == 3) }
+' actual || { head -2 actual >&2; exit 1; }
+
 check "$initial" create ledger
 check "$initial" inspect ledger
 reject 'Stopped after debit to 499.' interrupt ledger

@@ -16,8 +16,8 @@ func current(path: text): text
   throw "The database is missing."
 end
 
-func version(source: text): int
-  const schema = parseJSON(source).get("schema")?.int() ?? 0
+func version(document: JSON): int
+  const schema = document.get("schema")?.int() ?? 0
 
   if schema < 1
     throw "Invalid database schema."
@@ -26,20 +26,26 @@ func version(source: text): int
   return schema
 end
 
-func decode<T: JSONData>(source: text, schema: int): Snapshot<T>
-  const actual = version(source)
-
+func checked<T: JSONData>(document: JSON, actual: int, schema: int): Snapshot<T>
   if actual !== schema
     throw `Expected database schema ${schema}. Found ${actual}.`
   end
 
-  const row = parseJSON<Snapshot<T>>(source)
+  const row = document.decode<Snapshot<T>>()
 
   if row.revision < 0
     throw "Invalid database revision."
   end
 
   return row
+end
+
+// Check the schema before decoding its payload. Keep the original bytes
+// at the call site for the comparison when publishing a replacement.
+func decode<T: JSONData>(source: text, schema: int): Snapshot<T>
+  const document = parseJSON(source)
+
+  return checked<T>(document, version(document), schema)
 end
 
 func publish<T: JSONData>(path: text, expected: text?, row: Snapshot<T>): bool
@@ -167,9 +173,11 @@ export func migrate<Old: JSONData, New: JSONData>(
 
   const source = current(path)
   const target = from + 1
+  const document = parseJSON(source)
+  const actual = version(document)
 
-  if version(source) !== target
-    const before = decode<Old>(source, from)
+  if actual !== target
+    const before = checked<Old>(document, actual, from)
 
     const after = Snapshot<New>(
       schema: target,
