@@ -15,6 +15,12 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 
 Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/project/builtins.blast).
 
+## Find references
+
+Open the files you want to search. Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor can highlight the occurrences in the current file.
+
+Find References covers checked open buffers, including unsaved edits. The editor can include the declaration even if the defining file is closed. Open any other callers you want included. Names without a source declaration and code the compiler could not resolve have no locations.
+
 ## Inside a call
 
 Try this in a new file.

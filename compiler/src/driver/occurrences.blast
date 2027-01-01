@@ -1,0 +1,101 @@
+import "std:process" { envOr }
+
+import "../project/manifest" { child }
+import "../project/standard" { standardFile }
+import "../syntax/diagnostics" { Token }
+import "./documents" { Document, tokenSpan }
+import "./navigation" { Navigation }
+import "./review" { Review }
+
+// Source offsets are local to one file. Two untitled buffers have
+// the same synthetic project path, so keep their editor URIs distinct.
+func identity(doc: Document, index: Navigation, file: text): text
+  if file === index.entry
+    return doc.path.empty? ? doc.uri : doc.path
+  end
+
+  const library = standardFile(file)
+
+  if !library.empty?
+    return child(envOr("BLAST_LIBRARY", ""), library)
+  end
+
+  return child(index.root, file)
+end
+
+// A token can appear more than once in a checked generic body.
+// Keep its source position once, regardless of specialization order.
+func matches(
+  doc: Document,
+  index: Navigation,
+  target: Token,
+  file: text,
+  declarations: bool
+): Token[]
+  let sites: Token[by int] = []
+
+  for ref of index.references
+    const site = ref.target
+
+    if site.nil? || site.offset !== target.offset || site.raw !== target.raw ||
+      ref.at.file !== index.entry || identity(doc, index, site.file) !== file
+      continue
+    end
+
+    if declarations || ref.at.file !== site.file || ref.at.offset !== site.offset
+      mut sites.setAt(ref.at.offset, ref.at)
+    end
+  end
+
+  return sites.keys().sort.map { |offset| sites[offset] }
+end
+
+export func occurrences(
+  doc: Document,
+  open: Document[by text],
+  results: Review[by text],
+  params: JSON,
+  local: bool
+): JSON
+  const index = results[doc.uri].index
+
+  if index.nil?
+    return null
+  end
+
+  const target = index.find(doc, params.position)?.target
+
+  if target.nil?
+    return null
+  end
+
+  const file = identity(doc, index, target.file)
+
+  let locations: JSON[] = []
+
+  if local
+    for at of matches(doc, index, target, file, true)
+      mut locations.push({range: tokenSpan(at)})
+    end
+
+    return JSON(locations)
+  end
+
+  if params.context.includeDeclaration.bool()
+    const uri = index.uri(doc, target, open)
+
+    mut locations.push({uri, range: tokenSpan(target)})
+  end
+
+  for uri of open.keys().sort
+    if const view = results[uri].index
+      const other = open[uri]
+
+      for at of matches(other, view, target, file, false)
+        mut locations.push({uri, range: tokenSpan(at)})
+      end
+    end
+  end
+
+  return JSON(locations)
+end

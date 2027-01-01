@@ -354,6 +354,7 @@ func initialized(row: JSON)
   require(caps.documentFormattingProvider.bool() && caps.codeActionProvider.bool(), "No edits.")
   require(caps.definitionProvider.bool() && caps.hoverProvider.bool(), "No navigation.")
   require(caps.documentSymbolProvider.bool(), "No outline.")
+  require(caps.referencesProvider.bool() && caps.documentHighlightProvider.bool(), "No references.")
 end
 
 func errorCode(row: JSON, id: JSON, code: int)
@@ -502,6 +503,145 @@ func checkProject(rows: JSON[], main: text, people: text)
   require(result(rows[46], 39).contents.value.text() === "slot: int", "Wrong block position.")
   diagnostics(rows[47], main, 4, 0)
   finished(rows[48])
+end
+
+func references(id: int, uri: text, line: int, character: int, include: bool = true)
+  request(id, "textDocument/references", {
+    textDocument: {uri}, position: point(line, character), context: {includeDeclaration: include}
+  })
+end
+
+func highlight(id: int, uri: text, line: int, character: int)
+  request(id, "textDocument/documentHighlight", {
+    textDocument: {uri}, position: point(line, character)
+  })
+end
+
+func uses(main: text, people: text, second: text)
+  const source = `import "./people" { User, greet as hello }
+
+const user = User(name: "🌎")
+print(hello(user))
+print(user.name)`
+
+  const helper = `export type User
+  name: text
+end
+
+export func greet(who: User): text
+  return who.name
+end`
+
+  start(false)
+  open(main, source)
+  references(2, main, 3, 7)
+  open(people, helper)
+  open(second, source)
+  references(3, people, 4, 12)
+  references(4, main, 0, 27, false)
+  references(5, main, 0, 37)
+  references(6, main, 4, 12)
+  references(7, people, 4, 18)
+  references(8, main, 0, 20)
+  references(9, main, 2, 8)
+  highlight(10, main, 3, 9)
+  change(people, 2, [{text: "\n" + helper}])
+  references(11, main, 3, 7)
+  close(second)
+  references(12, people, 5, 13)
+  close(people)
+  references(13, main, 3, 7)
+  close(main)
+
+  const local = "untitled:local"
+
+  const sample = "func first(cost: int): int\n  const net = cost + 1\n" +
+    "  print(`🌏 ${net} ${net}`)\n  return net + cost\nend\n\n" +
+    "func second(cost: int): int\n  const net = cost\n  return net\nend\n\n" +
+    "const total = first(cost: 40)\nprint(total)\n"
+
+  open(local, sample)
+  open("untitled:other", sample)
+  references(14, local, 2, 14)
+  highlight(15, local, 1, 9)
+  references(16, local, 0, 12, false)
+  references(17, local, 9, 0)
+  highlight(18, local, 9, 0)
+  change(local, 2, [{text: "const net = missing\n"}])
+  references(19, local, 0, 7)
+  done()
+end
+
+func location(uri: text, line: int, start: int, stop: int): JSON
+  return {uri, range: span(line, start, stop)}
+end
+
+func response(rows: JSON[], id: int): JSON
+  const hits = rows.select { |row| row.get("id") === JSON(id) }
+
+  require(hits.length === 1, `Expected exactly one response to ${id}.`)
+
+  return result(hits[0], id)
+end
+
+func checkUses(rows: JSON[], main: text, people: text, second: text)
+  initialized(rows[0])
+
+  const def = location(people, 4, 12, 17)
+  const shifted = location(people, 5, 12, 17)
+  const named = location(main, 0, 26, 31)
+  const alias = location(main, 0, 35, 40)
+  const call = location(main, 3, 6, 11)
+  const imported = location(second, 0, 26, 31)
+  const bound = location(second, 0, 35, 40)
+  const used = location(second, 3, 6, 11)
+  const one = JSON([def, named, alias, call])
+  const all = JSON([def, named, alias, call, imported, bound, used])
+  const onlyUses = JSON([named, alias, call, imported, bound, used])
+
+  require(response(rows, 2) === one, "Missing a closed declaration.")
+  require(response(rows, 3) === all, "Missing an importer's uses.")
+  require(response(rows, 4) === onlyUses, "Unexpected declaration.")
+  require(response(rows, 5) === all, "Alias resolved to a different declaration.")
+
+  const fields: JSON[] = [
+    location(people, 1, 2, 6),
+    location(main, 2, 18, 22), location(main, 4, 11, 15),
+    location(people, 5, 13, 17),
+    location(second, 2, 18, 22), location(second, 4, 11, 15)
+  ]
+
+  require(response(rows, 6) === JSON(fields), "Lost a field label or access.")
+  require(response(rows, 7).length === 2, "Wrong parameter references.")
+  require(response(rows, 8).length === 6, "Wrong type references.")
+  require(response(rows, 9).length === 3, "Merged locals in different files.")
+
+  const range = response(rows, 10)
+
+  require(range.length === 3 && range[0].range === named.range &&
+    range[1].range === alias.range && range[2].range === call.range, "Wrong highlights.")
+
+  require(response(rows, 11)[0] === shifted, "Did not refresh an unsaved dependency.")
+  require(response(rows, 12) === JSON([shifted, named, alias, call]), "Closed uses remain.")
+  require(response(rows, 13) === one, "The saved declaration did not return.")
+
+  const uri = "untitled:local"
+
+  const matches: JSON[] = [
+    location(uri, 1, 8, 11), location(uri, 2, 14, 17),
+    location(uri, 2, 21, 24), location(uri, 3, 9, 12)
+  ]
+
+  require(response(rows, 14) === JSON(matches), "Mixed owners or miscounted UTF-16.")
+
+  require(response(rows, 15).values().map { |hit| hit.range } === matches.map { |hit| hit.range },
+    "Inconsistent highlights.")
+
+  require(response(rows, 16)[2] === location(uri, 11, 20, 24), "Missing a named argument.")
+
+  for id of [17, 18, 19]
+    require(response(rows, id).null?, "Reported an unresolved or stale symbol.")
+  end
 end
 
 func newFiles(main: text, helper: text)
@@ -1889,6 +2029,7 @@ else if args[1] === "completion"
     checkCompletions(replies())
   end
 else if args[1] === "project" ||
+  args[1] === "uses" ||
   args[1] === "files" ||
   args[1] === "imports" ||
   args[1] === "constants" ||
@@ -1899,7 +2040,15 @@ else if args[1] === "project" ||
   const main = root + "/app.blast"
   const people = root + "/people.blast"
 
-  if args[1] === "calls"
+  if args[1] === "uses"
+    const other = root + "/second.blast"
+
+    if args[0] === "send"
+      uses(main, people, other)
+    else
+      checkUses(replies(), main, people, other)
+    end
+  else if args[1] === "calls"
     if args[0] === "send"
       calls(main, people)
     else
