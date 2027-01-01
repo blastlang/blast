@@ -1,0 +1,51 @@
+import "./classifier" { Classifier, Sample, train }
+
+import "std:files" { readJSON, writeJSON }
+import "std:io" { fail }
+import "std:streams" { jsonLines }
+
+type Input
+  features: float[]
+end
+
+func readSamples(path: text): Sample[]
+  const input = jsonLines<Sample>(path)
+
+  let rows: Sample[] = []
+
+  while const row = input.nextWithin(8192)
+    if rows.length === 4096
+      throw "Use at most 4096 training samples."
+    end
+
+    mut rows.push(row)
+  end
+
+  return rows
+end
+
+if args.length === 3 && args[0] === "train"
+  const samples = readSamples(args[1])
+  const fit = train(samples)
+
+  writeJSON(args[2], fit.model)
+
+  printJSON({
+    samples: samples.length,
+    labels: fit.model.labels,
+    initialLoss: fit.initialLoss,
+    finalLoss: fit.finalLoss
+  })
+else if args.length === 3 && args[0] === "predict"
+  const classifier = readJSON<Classifier>(args[1]).prepare()
+
+  jsonLines<Input>(args[2]).eachBatch(64) do |batch|
+    const rows = batch.map { |row| row.features }
+
+    for prediction of classifier.predict(rows)
+      printJSON(prediction)
+    end
+  end
+else
+  fail("Use train samples.jsonl model.json or predict model.json inputs.jsonl.")
+end

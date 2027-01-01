@@ -1,0 +1,214 @@
+import "std:perf" { liveObjects, managedBytes }
+import "std:statistics" { mean }
+import "std:tensor" {
+  Activation, Network, Tensor, argmax, crossEntropy, crossEntropyGradient,
+  dense, matmul, network, softmax, sum, tensor
+}
+
+export type Sample
+  features: float[]
+  label: text
+end
+
+export type Prediction
+  label: text
+  probability: float
+end
+
+func validFeatures?(values: float[], width: int)
+  return values.length === width && values.all? { |n| n >= -1f && n <= 1f }
+end
+
+func inputs(rows: float[][], width: int): Tensor<float>
+  for values, index of rows
+    if !validFeatures?(values, width)
+      throw `Expected ${width} features from -1 to 1 in row ${index + 1}.`
+    end
+  end
+
+  return tensor([rows.length, width], rows.flatMap { |row| row })
+end
+
+export type Predictor
+  private features: int
+  private labels: text[]
+  private model: Network
+
+  func predict(rows: float[][]): Prediction[]
+    if rows.empty?
+      return []
+    end
+
+    const budget = 2_097_152
+    const plan = this.model.plan(rows.length)
+
+    if !plan.fits?(budget)
+      throw "Prediction batch exceeds the 2 MiB tensor budget."
+    end
+
+    const values = inputs(rows, this.features)
+    const scores = this.model.predict(values, limit: budget)
+    const choices = argmax(scores).values()
+    const probabilities = softmax(scores).values()
+    const names = this.labels
+
+    return choices.map do |choice, row|
+      const probability = probabilities[row * names.length + choice]
+
+      return Prediction(label: names[choice], probability)
+    end
+  end
+end
+
+export type Classifier
+  version: int
+  features: int
+  labels: text[]
+  weights: float[]
+  bias: float[]
+
+  func prepare(): Predictor
+    const count = this.labels.length
+
+    if this.version !== 1 || this.features < 1 || this.features > 128
+      throw "Unknown classifier version or feature count."
+    end
+
+    if count < 2 || count > 64 || this.labels.unique.length !== count ||
+      this.labels.any? { |name| name.empty? }
+      throw "Expected 2 to 64 distinct nonempty labels."
+    end
+
+    const weights = tensor([count, this.features], this.weights)
+    const bias = tensor([count], this.bias)
+    const model = network([dense(weights, bias, Activation.linear)])
+
+    return Predictor(features: this.features, labels: this.labels, model)
+  end
+end
+
+export type Fit
+  model: Classifier
+  initialLoss: float
+  finalLoss: float
+end
+
+export func train(rows: Sample[], steps: int = 80): Fit
+  if rows.empty? || rows.length > 4096 || steps < 1
+    throw "Use 1 to 4096 samples and at least one training step."
+  end
+
+  const width = rows[0].features.length
+  const labels = rows.map { |row| row.label }.unique
+  const count = labels.length
+
+  if width < 1 || width > 128
+    throw "Expected 1 to 128 features per sample."
+  end
+
+  if count < 2 || count > 64 || labels.any? { |name| name.empty? }
+    throw "Expected 2 to 64 nonempty classes."
+  end
+
+  let indices: int[by text] = []
+
+  for name, index of labels
+    mut indices.setAt(name, index)
+  end
+
+  const x = inputs(rows.map { |row| row.features }, width)
+  const y = tensor([rows.length], rows.map { |row| indices[row.label] })
+  const columns = x.transpose()
+  const step = 1f / float((width + 1) * rows.length)
+
+  let weights = tensor([width, count], (0..<(width * count)).map { |i| 0f })
+  let bias = tensor([count], (0..<count).map { |i| 0f })
+  let scores = matmul(x, weights) + bias
+
+  const initialLoss = mean(crossEntropy(scores, y).values())
+
+  steps.times do
+    const gradient = crossEntropyGradient(scores, y)
+
+    weights -= step * matmul(columns, gradient)
+    bias -= step * sum(gradient, axis: 0)
+    scores = matmul(x, weights) + bias
+  end
+
+  const finalLoss = mean(crossEntropy(scores, y).values())
+
+  const model = Classifier(
+    version: 1, features: width, labels, weights: weights.transpose().values(), bias: bias.values()
+  )
+
+  return Fit(model, initialLoss, finalLoss)
+end
+
+test "reject the wrong width and values outside the training interval" do
+  expect(validFeatures?([-1f, 1f], 2)).toEqual(true)
+  expect(validFeatures?([0f], 2)).toEqual(false)
+  expect(validFeatures?([1.0001f], 1)).toEqual(false)
+  expect(validFeatures?([-1.0001f], 1)).toEqual(false)
+end
+
+test "one update learns weights and a bias from unbalanced classes" do
+  const rows: Sample[] = [
+    {features: [1f], label: "east"},
+    {features: [-1f], label: "west"},
+    {features: [0f], label: "east"}
+  ]
+
+  const fit = train(rows, steps: 1)
+
+  expect(fit.model.labels).toEqual(["east", "west"])
+  expect(fit.model.weights).toEqual([1f / 6f, -1f / 6f])
+  expect(fit.model.bias).toEqual([1f / 12f, -1f / 12f])
+  expect(fit.finalLoss < fit.initialLoss).toEqual(true)
+end
+
+test "predict new inputs with the saved order of the classes" do
+  const rows: Sample[] = [
+    {features: [1f, 0f], label: "right"},
+    {features: [-1f, 0f], label: "left"},
+    {features: [0f, 1f], label: "up"}
+  ]
+
+  const fit = train(rows)
+  const predictor = fit.model.prepare()
+  const guesses = predictor.predict([[-0.8f, 0.1f], [0.5f, 0.1f], [0.1f, 0.75f]])
+
+  expect(fit.initialLoss > 1.09f && fit.initialLoss < 1.1f).toEqual(true)
+  expect(fit.finalLoss < 0.1f).toEqual(true)
+  expect(guesses.map { |guess| guess.label }).toEqual(["left", "right", "up"])
+  expect(guesses.all? { |guess| guess.probability > 0.5f && guess.probability <= 1f }).toEqual(true)
+  expect(predictor.predict([]).length).toEqual(0)
+end
+
+test "repeated updates and bad input release the batch" do
+  const rows: Sample[] = [
+    {features: [-1f, 0f], label: "left"},
+    {features: [1f, 0f], label: "right"}
+  ]
+
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  6.times do
+    const model = train(rows, steps: 10).model
+    const predictor = model.prepare()
+    const guesses = predictor.predict([[0.5f, 0f]])
+
+    expect(guesses[0].label).toEqual("right")
+
+    try
+      predictor.predict([[0f]])
+
+      throw "Expected rejection"
+    catch error
+      expect(error.message).toEqual("Expected 2 features from -1 to 1 in row 1.")
+    end
+  end
+
+  expect(liveObjects() - owners).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end

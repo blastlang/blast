@@ -1,0 +1,83 @@
+import "std:files" { readJSON, readJSONLines }
+import "std:io" { fail }
+import "std:math" { abs, exp, log, quotient }
+
+type Report
+  samples: int
+  labels: text[]
+  initialLoss: float
+  finalLoss: float
+end
+
+type Saved
+  version: int
+  features: int
+  labels: text[]
+  weights: float[]
+  bias: float[]
+end
+
+type Guess
+  label: text
+  probability: float
+end
+
+func verify(actual: float, expected: float)
+  if abs(actual - expected) > 1e-11f
+    fail(`Expected ${expected}, got ${actual}.`)
+  end
+end
+
+// Each channel has two pure samples, one full strength and one half.
+// Symmetry keeps the correct weight twice the magnitude of each other
+// weight. Only their difference changes. No matrix operations are needed.
+let gap = 0f
+
+80.times do
+  const full = 1f / (exp(gap) + 2f)
+  const half = 0.5f / (exp(0.5f * gap) + 2f)
+
+  gap += (full + half) / 8f
+end
+
+const labels = ["red", "green", "blue"]
+const report = readJSON<Report>(args[0])
+const saved = readJSON<Saved>(args[1])
+const guesses = readJSONLines<Guess[]>(args[2])
+
+if report.samples !== 6 || report.labels !== labels || saved.labels !== labels ||
+  saved.version !== 1 || saved.features !== 3 || saved.weights.length !== 9 ||
+  saved.bias.length !== 3 || guesses.length !== 195
+  fail("Unexpected classifier data.")
+end
+
+verify(report.initialLoss, log(3f))
+verify(report.finalLoss, (log(1f + 2f * exp(-gap)) + log(1f + 2f * exp(-gap / 2f))) / 2f)
+
+for bias of saved.bias
+  verify(bias, 0f)
+end
+
+for value, i of saved.weights
+  const diagonal = i % 3 === quotient(i, 3)
+
+  verify(value, (diagonal ? 2f : -1f) * gap / 3f)
+end
+
+// Each denominator uses the difference between the largest channel
+// and each of its competitors on a held-out color.
+const expected = ["red", "blue", "green"]
+
+const probabilities = [
+  1f / (1f + exp(-0.55f * gap) + exp(-0.60f * gap)),
+  1f / (1f + 2f * exp(-0.40f * gap)),
+  1f / (1f + exp(-0.50f * gap) + exp(-0.55f * gap))
+]
+
+for guess, row of guesses
+  if guess.label !== expected[row % 3]
+    fail(`Wrong prediction on row ${row + 1}.`)
+  end
+
+  verify(guess.probability, probabilities[row % 3])
+end

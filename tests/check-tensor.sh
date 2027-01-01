@@ -50,3 +50,59 @@ result=0
 test "$result" = 1 && test ! -s "$work/out" || exit 1
 grep -Fq 'Use seven bars per digit, each 0 or 1.' "$work/error"
 printf '%s\n' 'Tensor shapes, inference scores and managed storage checks passed.'
+
+./blast test --mutate --json examples/classifier.blast > "$work/classifier-tests"
+for value in true false; do
+  grep -Fq '"name":"validFeatures?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/classifier-tests"
+done
+
+cat > "$work/training.jsonl" <<'DATA'
+{"features":[1,0,0],"label":"red"}
+{"features":[0,1,0],"label":"green"}
+{"features":[0,0,1],"label":"blue"}
+{"features":[0.5,0,0],"label":"red"}
+{"features":[0,0.5,0],"label":"green"}
+{"features":[0,0,0.5],"label":"blue"}
+DATA
+cat > "$work/held.jsonl" <<'DATA'
+{"features":[0.7,0.15,0.1]}
+{"features":[0.1,0.1,0.5]}
+{"features":[0.15,0.65,0.1]}
+DATA
+
+# Three full batches and a tail, with a different label order in each batch.
+awk '{ line[NR] = $0 } END { for (i = 0; i < 195; i++) print line[i % 3 + 1] }' \
+  "$work/held.jsonl" > "$work/probes.jsonl"
+./blast build examples/classify.blast -o "$work/learn" > /dev/null
+./blast build --emit c examples/classify.blast -o "$work/learn.c" > /dev/null
+cc -std=c11 -O2 -fno-strict-aliasing "$work/learn.c" $blast_link -o "$work/learn-portable"
+./blast build tests/oracles/classifier.blast -o "$work/verify" > /dev/null
+for learner in learn learn-portable; do
+  model="$work/$learner.json"
+  "$work/$learner" train "$work/training.jsonl" "$model" > "$work/report"
+  for reader in learn learn-portable; do
+    "$work/$reader" predict "$model" "$work/probes.jsonl" > "$work/guesses"
+    "$work/verify" "$work/report" "$model" "$work/guesses"
+  done
+done
+
+rejected() {
+  message=$1
+  shift
+  result=0
+  "$@" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/out" || exit 1
+  grep -Fq "BLAST_FAILURE · $message" "$work/error"
+}
+
+sed '1s/"red"/"blue"/' "$work/guesses" > "$work/wrong"
+rejected 'Wrong prediction on row 1.' "$work/verify" "$work/report" "$model" "$work/wrong"
+cp "$model" "$work/saved"
+rejected 'The destination already exists.' "$work/learn" train "$work/training.jsonl" "$model"
+cmp "$model" "$work/saved"
+sed 's/"red","green"/"red","red"/' "$model" > "$work/duplicate"
+rejected 'Expected 2 to 64 distinct nonempty labels.' "$work/learn" predict "$work/duplicate" "$work/held.jsonl"
+sed '2s/0,1,0/0,1/' "$work/training.jsonl" > "$work/short.jsonl"
+rejected 'Expected 3 features from -1 to 1 in row 2.' "$work/learn" train "$work/short.jsonl" "$work/absent"
+test ! -e "$work/absent"
+printf '%s\n' 'Class weights, biases, loss and 195 held-out predictions per build pair passed.'

@@ -114,7 +114,7 @@ for sanitizer in address thread; do
     tests/compiler/lazy.blast tests/compiler/calendar.blast tests/compiler/tensor.blast tests/compiler/tensor-arithmetic.blast \
     tests/compiler/tensor-reductions.blast tests/compiler/tensor-probabilities.blast \
     library/time_tests.blast library/delays_tests.blast tests/compiler/ticks.blast \
-    examples/history.blast bench/replay.blast; do
+    examples/history.blast examples/classifier.blast bench/replay.blast; do
     library=core
     case "$program" in
       tests/compiler/number-parameters.blast|tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;

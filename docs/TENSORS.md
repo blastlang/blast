@@ -112,6 +112,37 @@ The predictions are `[0,0]`. The probabilities are `[1,0,0.5,0.5]` in row order.
 
 Equal scores split probability evenly. A very small probability can round to zero while its log remains finite. A requested logarithm or loss outside the finite float range raises `BLAST_OVERFLOW`. The [tests](../tests/compiler/tensor-probabilities.blast) compare derivatives against changes in the total loss.
 
+## Train a classifier from a file
+
+Use the [classifier](../examples/classifier.blast) to learn a name for a color from three channel intensities. The [command](../examples/classify.blast) trains a model, writes the learned parameters to a new JSON file and loads it in a separate process for prediction.
+
+```sh
+work="$(mktemp -d)"
+cat > "$work/colors.jsonl" <<'DATA'
+{"features":[1,0,0],"label":"red"}
+{"features":[0,1,0],"label":"green"}
+{"features":[0,0,1],"label":"blue"}
+{"features":[0.5,0,0],"label":"red"}
+{"features":[0,0.5,0],"label":"green"}
+{"features":[0,0,0.5],"label":"blue"}
+DATA
+cat > "$work/queries.jsonl" <<'DATA'
+{"features":[0.7,0.15,0.1]}
+{"features":[0.1,0.1,0.5]}
+{"features":[0.15,0.65,0.1]}
+DATA
+./blast examples/classify.blast train "$work/colors.jsonl" "$work/model.json"
+./blast examples/classify.blast predict "$work/model.json" "$work/queries.jsonl"
+```
+
+Training starts with equal probabilities for all three labels. The average loss on the six rows falls from about 1.099 to 0.272 in 80 updates. For the three new colors, the model predicts red, blue and green with probabilities near 0.702, 0.596 and 0.673. These samples demonstrate the calculation. Use a separate representative dataset to evaluate a real application.
+
+Each training row has a nonempty text label and a list of 1 to 128 features between −1 and 1. All rows need the same feature count. The command accepts up to 4,096 rows of 8,192 bytes each and 2 to 64 distinct labels. Training keeps the batch in memory. Prediction reads groups of 64 and prints one JSON record per input, so earlier batches can already be on stdout if a later one fails.
+
+The model is a linear classifier. Each step multiplies the transposed inputs by the score gradients for the weights and sums the gradients across rows for the biases. The model saves the weights in the order expected by [a dense layer](#make-a-prediction). A version number, the feature count and the labels in first-seen order travel with the parameters. Existing files stay untouched.
+
+The [independent check](../tests/oracles/classifier.blast) uses the symmetry of this dataset to compute the expected weights from a single difference. The [test script](../tests/check-tensor.sh) exchanges saved models between native and portable builds and checks 195 predictions, including a partial batch.
+
 ## Read digits with a small network
 
 Run the [seven-bar display reader](../examples/digits.blast).
