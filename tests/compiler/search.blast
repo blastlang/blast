@@ -217,6 +217,71 @@ test "range offsets stay checked even when the full length would overflow" do
   expect { whole.lastIndexOf(0) }.toThrow(code: "BLAST_OVERFLOW")
 end
 
+func lastKey<T, K: Key>(table: T[by K], matches: (T, K) => bool): K?
+  return table.findLastKey(matches)
+end
+
+test "reverse predicates stop at the first hit and keep original positions" do
+  const empty: int[] = []
+  const rows = [-1, 2, 3, 2, 4]
+  const missing: int[]? = nil
+  const flags: bool?[] = [nil, false, false, true, nil]
+
+  expect(empty.findLast(ready?)).toEqual(nil)
+  expect(missing?.findLastIndex(ready?)).toEqual(nil)
+  expect(rows.findLast(ready?)).toEqual(2)
+  expect(rows.findLastIndex(ready?)).toEqual(3)
+  expect(rows.findLast { |n, i| i < 3 && n > 0 }).toEqual(3)
+  expect([9, 9, 9, 9].findLastIndex(second?)).toEqual(1)
+  expect(flags.findLastIndex { |flag| flag.nil? }).toEqual(4)
+  expect(flags.findLast { |flag| !flag.nil? }).toEqual(true)
+  expect(flags.findLastIndex { |flag, i| flag.nil? && i < 4 }).toEqual(0)
+  expect([0, 3, 4].findLastIndex(ready?)).toEqual(nil)
+  expect(["a", "bc", "de", "f"].findLast { |s| s.length > 1 }).toEqual("de")
+end
+
+test "a table searches from the last insertion, including keys with zero or empty values" do
+  const empty: text[by text] = []
+  const jobs = ["late": -1, "x": 2, "": 2, "y": 4]
+  const orders = [Order(id: 5, items: ["tea"]), Order(id: 9, items: ["tea", "cake"])]
+
+  expect(empty.findLastKey { |name| name.empty? }).toEqual(nil)
+  expect(jobs.findLast(ready?)).toEqual(2)
+  expect(jobs.findLastKey(ready?)).toEqual("")
+  expect(jobs.findLastKey { |n, key| key !== "" && n === 2 }).toEqual("x")
+  expect(lastKey([1: 7, -4: 7, 0: 7], { |n: int, key: int| n === 7 && key < 1 })).toEqual(0)
+  expect(orders.findLast { |order| order.items.contains?("tea") }?.id).toEqual(9)
+
+  let edited = jobs
+
+  mut edited.remove("x")
+  mut edited.setAt("x", 2)
+
+  expect(edited.findLastKey(ready?)).toEqual("x")
+  expect(jobs.findLastKey(ready?)).toEqual("")
+end
+
+test "a reverse range checks each endpoint and only computes offsets on demand" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+  const whole = low..high
+  const half = low..<high
+
+  expect((8..10).findLastIndex(second?)).toEqual(1)
+  expect((8..<9).findLastIndex(second?)).toEqual(nil)
+  expect((9..8).findLast { |n| true }).toEqual(nil)
+  expect((low..<low).findLast { |n| true }).toEqual(nil)
+  expect((low..low).findLast { |n| false }).toEqual(nil)
+  expect((low..low + 1).findLastIndex { |n| n === low }).toEqual(0)
+  expect((high..high).findLast { |n| true }).toEqual(high)
+  expect((high - 2..high).findLastIndex { |n, i| n < high && i > 0 }).toEqual(1)
+  expect(whole.findLast { |n| n < high }).toEqual(high - 1)
+  expect(half.findLast { |n| true }).toEqual(high - 1)
+  expect((low..-1).findLastIndex { |n| true }).toEqual(high)
+  expect { whole.findLastIndex { |n| true } }.toThrow(code: "BLAST_OVERFLOW")
+  expect { whole.findLast { |n, i| i > 0 } }.toThrow(code: "BLAST_OVERFLOW")
+end
+
 test "a miss walks existing values without allocating, copying or counting the range" do
   const items = (0..<100000).map { |i| i }
   const before = heapAllocs()
@@ -224,6 +289,8 @@ test "a miss walks existing values without allocating, copying or counting the r
   const index = items.findIndex { |n| n < 0 }
   const same = items.indexOf(-1)
   const reverse = items.lastIndexOf(-1)
+  const previous = items.findLast { |n| n < 0 }
+  const offset = (0..<100000).findLastIndex { |n| n > 99999 }
   const walked = (0..<100000).findIndex { |n| n > 99999 }
   const used = heapAllocs() - before
   const detached = bufferCopies() - copies
@@ -231,6 +298,8 @@ test "a miss walks existing values without allocating, copying or counting the r
   expect(index).toEqual(nil)
   expect(same).toEqual(nil)
   expect(reverse).toEqual(nil)
+  expect(previous).toEqual(nil)
+  expect(offset).toEqual(nil)
   expect(walked).toEqual(nil)
   expect(used).toEqual(0)
   expect(detached).toEqual(0)
@@ -252,12 +321,30 @@ func interrupted(i: int): text
   end
 end
 
+func reverseOwner(i: int): text?
+  const id = "row " + text(i)
+
+  return ["first": -1, id: 2].findLastKey(ready?)
+end
+
+func reverseFailure(i: int): text
+  const id = "row " + text(i)
+
+  try
+    return [id: -1, "next": 0].findLastKey(ready?) ?? "miss"
+  catch error
+    return error.message
+  end
+end
+
 test "results outlive temporary tables and throwing predicates release their inputs" do
   const before = liveObjects()
 
   100.times do |i|
     expect(owner(i)).toEqual("row " + text(i))
     expect(interrupted(i)).toEqual("read past the match")
+    expect(reverseOwner(i)).toEqual("row " + text(i))
+    expect(reverseFailure(i)).toEqual("read past the match")
   end
 
   expect(liveObjects()).toEqual(before)

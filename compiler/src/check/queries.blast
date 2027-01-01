@@ -8,6 +8,20 @@ export func selectionQuery?(name: text)
   return name === "select" || name === "reject"
 end
 
+// A reverse search changes traversal order. Its callback and result keep
+// the same types and the same positions as the corresponding forward query.
+export func forwardQuery(name: text): text
+  if name === "findLast"
+    return "find"
+  else if name === "findLastIndex"
+    return "findIndex"
+  else if name === "findLastKey"
+    return "findKey"
+  end
+
+  return name
+end
+
 export func queryName(name: text): bool
   return name === "map" || name === "mapValues" || selectionQuery?(name) || name === "partition" ||
     name === "find" || name === "count" ||
@@ -16,7 +30,8 @@ export func queryName(name: text): bool
     name === "any?" || name === "all?" || name === "none?" || name === "one?" || name === "sum" ||
     name === "min" || name === "max" || name === "minBy" || name === "maxBy" ||
     name === "sort" || name === "sortBy" || name === "reduce" || name === "scan" ||
-    name === "unique" || name === "uniqueBy" || name === "tally" || name === "tallyBy"
+    name === "unique" || name === "uniqueBy" || name === "tally" || name === "tallyBy" ||
+    forwardQuery(name) !== name
 end
 
 // Cursor queries read one value at a time. Sorting needs the original
@@ -27,7 +42,7 @@ export func cursorQuery?(name: text)
   end
 
   return queryName(name) && name !== "sort" && name !== "sortBy" &&
-    name !== "mapValues" && name !== "findKey"
+    name !== "mapValues" && name !== "findKey" && forwardQuery(name) === name
 end
 
 export func queryExample(name: text): text
@@ -75,6 +90,12 @@ func familiar(name: text): text
     return "findIndex"
   else if name === "find_key"
     return "findKey"
+  else if name === "find_last"
+    return "findLast"
+  else if name === "find_last_index"
+    return "findLastIndex"
+  else if name === "find_last_key"
+    return "findLastKey"
   end
 
   return ""
@@ -186,6 +207,22 @@ export func checkQuery(c: Cursor, table: bool): bool
     )
   else if at.raw === "findIndex" && table
     propose(at, "types", "BLAST_QUERY", "Use findKey to return the matching table key.", "findKey")
+  else if at.raw === "findLastKey" && !table
+    propose(
+      at,
+      "types",
+      "BLAST_QUERY",
+      "Use findLastIndex for the last matching position.",
+      "findLastIndex"
+    )
+  else if at.raw === "findLastIndex" && table
+    propose(
+      at,
+      "types",
+      "BLAST_QUERY",
+      "Use findLastKey for the last matching table key.",
+      "findLastKey"
+    )
   else if at.raw === "keyOf" && !table
     propose(
       at,
@@ -293,7 +330,7 @@ export func checkQuery(c: Cursor, table: bool): bool
   if next === "{"
     misspelled(at, "BLAST_QUERY", "Unknown collection query " + at.raw + ".", [
       "map", "mapValues", "select", "reject", "partition", "find", "findMap", "findIndex", "findKey", "count",
-      "groupBy", "indexBy", "flatMap", "filterMap",
+      "findLast", "findLastIndex", "findLastKey", "groupBy", "indexBy", "flatMap", "filterMap",
       "any?", "all?", "none?", "one?", "sum", "minBy", "maxBy", "sortBy", "uniqueBy", "tallyBy", "reduce", "scan"
     ])
   end
@@ -336,6 +373,9 @@ test "only collection queries take precedence over ordinary methods" do
   expect(queryName("findMap")).toEqual(true)
   expect(queryName("findIndex")).toEqual(true)
   expect(queryName("findKey")).toEqual(true)
+  expect(queryName("findLast")).toEqual(true)
+  expect(queryName("findLastIndex")).toEqual(true)
+  expect(queryName("findLastKey")).toEqual(true)
   expect(queryName("indexOf")).toEqual(false)
   expect(queryName("keyOf")).toEqual(false)
   expect(queryName("filter")).toEqual(false)

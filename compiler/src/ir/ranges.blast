@@ -121,8 +121,20 @@ end
 
 // Check for an empty range once. Later iterations branch straight to
 // the body after advancing. A closed final endpoint is never incremented.
-export func rangeHead(mut s: State, mut walk: Walk, tag: text, body: text, exit: text)
-  upperBound(mut s, walk, walk.first, tag, body, exit)
+export func rangeHead(
+  mut s: State, mut walk: Walk, tag: text, body: text, exit: text, backwards: bool = false
+)
+  upperBound(mut s, walk, walk.first, tag, backwards ? "lastItem" + tag : body, exit)
+
+  if backwards
+    mark(mut s, "lastItem" + tag)
+
+    const last = lastValue(mut s, walk)
+
+    store(mut s, walk.item, last)
+    jump(mut s, body)
+  end
+
   mark(mut s, body)
   op(mut s, "load", [walk.item])
 
@@ -312,7 +324,22 @@ export func rangeItem(mut s: State, at: Token, walk: Walk, index: text, required
   end
 end
 
-export func rangeStep(mut s: State, walk: Walk, tag: text, body: text, exit: text)
+export func rangeStep(
+  mut s: State, walk: Walk, tag: text, body: text, exit: text, backwards: bool = false
+)
+  if backwards
+    // A nonempty range always includes its first value. Stop before
+    // subtracting so the smallest signed integer is a valid endpoint.
+    op(mut s, "eq", [walk.current, walk.first])
+    branchTo(mut s, s.reg, exit, "rangePrev" + tag)
+    mark(mut s, "rangePrev" + tag)
+    op(mut s, "sub", [walk.current, "1"])
+    store(mut s, walk.item, s.reg)
+    jump(mut s, body)
+
+    return
+  end
+
   // Reaching stop implies that the closed endpoint has just been visited.
   // All other iterations are strictly below stop, so the increment fits.
   if walk.inclusive !== "0"

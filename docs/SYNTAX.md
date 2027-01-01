@@ -1630,6 +1630,8 @@ log.info("order.paid", order, total, name: secret(customer))
 | `items.first`, `items.last` | Optional first or last value for a list, range or text. |
 | `items.take(n)`, `items.drop(n)` | Keep or skip the first `n` items. The count can exceed the number of available items. |
 | `items.find { \|x\| test(x) }` | First match, or `nil`. |
+| `items.findLast { \|x\| test(x) }` | Last matching value in a list, range or table, or `nil`. |
+| `items.findLastIndex { \|x\| test(x) }`, `table.findLastKey { \|x\| test(x) }` | Original position or key of the last match, or `nil`. |
 | `items.indexOf(value)`, `items.findIndex { \|x\| test(x) }` | [First matching position](#finding-a-position-or-key) in a list or range, or `nil`. |
 | `items.lastIndexOf(value)`, `table.lastKeyOf(value)` | Last matching position or key in the original order, or `nil`. |
 | `table.keyOf(value)`, `table.findKey { \|x\| test(x) }` | First matching key in table order, or `nil`. |
@@ -1850,6 +1852,19 @@ printJSON(["morning": 3, "noon": 0, "evening": 3].lastKeyOf(3))
 This prints `blast`, `2` and `"evening"`. A list or table checks entries from the end and stops on the first hit. A range has no repeated values, so both searches use the same checked subtraction. A forward-only cursor supports `indexOf`.
 
 Text counts overlapping matches. `"🌍ababa".lastIndexOf("aba")` returns `3`. An empty needle matches at the end, so `"🌍".lastIndexOf("")` returns `1`. Both methods are also available as functions in `std:text`.
+
+Use `findLast` with a condition to read the latest qualifying value. Ask for its position with `findLastIndex` or its key with `findLastKey`.
+
+```blast
+const readings = [12, 18, 14, 0]
+const jobs = ["parse": 0, "build": 0, "publish": 2]
+
+printJSON(readings.findLast { |n| n > 0 })
+printJSON(readings.findLastIndex { |n, i| i < 2 && n > 0 })
+printJSON(jobs.findLastKey { |pending| pending === 0 })
+```
+
+This prints `14`, `1` and `"build"`. Each query starts at the end and stops at the first match. Positions still count from zero at the start. A table uses reverse insertion order. A range can start at the last value even when its length would overflow. Requesting an offset that exceeds `int` raises `BLAST_OVERFLOW`. A cursor only moves forward, so it supports `find` and `findIndex`.
 
 ### Taking and dropping items
 

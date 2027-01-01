@@ -4,7 +4,7 @@ import "../check/numbers" { exact }
 import "../check/optional" { maybe, optional, payload }
 import "../check/constraints" { numberParameter, opaque, validKey }
 import "../check/parameters" { ordered, requireKey, requireOrdered }
-import "../check/queries" { selectionQuery? }
+import "../check/queries" { forwardQuery, selectionQuery? }
 import "../check/symbols" { managed }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
@@ -50,8 +50,10 @@ export func queryState(
   name: text, tag: text, source: Value, at: Token, method: int, shape: text
 ): Query
   const input = shape === "Range" ? "int" : element(shape)
+  const operation = forwardQuery(name)
+  const backwards = operation !== name || at.raw === "lastIndexOf" || at.raw === "lastKeyOf"
 
-  return Query(name, tag, source, at, input, method, walk: Walk())
+  return Query(name: operation, tag, source, at, input, method, walk: Walk(), backwards)
 end
 
 // Each block sees the item and optionally its table key or list index.
@@ -179,7 +181,7 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
       advancePosition(mut s, q.at, q.index)
     end
   else if range
-    rangeHead(mut s, mut q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)
+    rangeHead(mut s, mut q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag, q.backwards)
 
     q.item = q.walk.item
 
@@ -943,10 +945,10 @@ export func closeQuery(mut s: State, q: Query)
 
   restore(mut s, q.depth)
 
-  if q.method >= 0 || q.backwards
+  if q.source.kind === "Range"
+    rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag, q.backwards)
+  else if q.method >= 0 || q.backwards
     jump(mut s, "query" + q.tag)
-  else if q.source.kind === "Range"
-    rangeStep(mut s, q.walk, q.tag, "inspect" + q.tag, "doneQuery" + q.tag)
   else
     op(mut s, "add", [q.current, "1"])
     store(mut s, q.index, s.reg)

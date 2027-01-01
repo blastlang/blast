@@ -69,6 +69,8 @@ The leading dots continue the expression across lines. `groupBy` creates a list 
 | `items.includes(value)` | `items.contains?(value)` |
 | `items.indexOf(value)` | `items.indexOf(value)` |
 | `items.findIndex(x => x.id === id)` | `items.findIndex { \|x\| x.id === id }` |
+| `items.findLast(x => x.id === id)` | `items.findLast { \|x\| x.id === id }` |
+| `items.findLastIndex(x => x.id === id)` | `items.findLastIndex { \|x\| x.id === id }` |
 | `items.find(x => x.id === id)?.name ?? "Unknown"` | `items.find { \|x\| x.id === id }?.name ?? "Unknown"` |
 | `const ids: string[] = []` | `const ids: text[] = []` |
 | `import Foo from "./bar"` | `import "./bar" Foo` |
