@@ -202,7 +202,7 @@ import "./blocks" {
   queryPosition
 }
 import "./cases" { bindFields, selectCase }
-import "./fields" { bindRecord, fieldIndex, readFields, recordFields, selectRecord }
+import "./fields" { bindRecord, fieldIndex, readFields, recordCase, recordFields, selectRecord }
 import "./control" { destination, transfer }
 
 func predicate(op: text): text
@@ -3926,7 +3926,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     end
 
     if !symbol.editable && !optional(s.result.kind) &&
-      (peek(s.src.cursor) === "." || s.bindingInput === s.src.cursor.pos - 1)
+      (peek(s.src.cursor) === "." || s.bindingInput === s.src.cursor.pos - 1 || s.matching)
       s.result.origin = Subject(binding: i)
     end
 
@@ -5857,7 +5857,8 @@ func member(mut s: State, hint: text, chained: bool)
       s.result.place = base.place + "." + text(slot)
     else if const root = base.origin
       if !base.owned &&
-        (chained || optional(s.result.kind) || peek(s.src.cursor) === "." || s.bindingInput >= 0)
+        (chained || optional(s.result.kind) || peek(s.src.cursor) === "." ||
+          s.bindingInput >= 0 || s.matching)
         const tested = root.child(slot)
 
         if optional(s.result.kind) && s.known.contains?(tested) && !needsOptional?(s, hint)
@@ -6399,6 +6400,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
   let labels: text[] = []
   let discriminator = subject.code
+  let record = false
 
   if index >= 0
     const decl = s.decls[index]
@@ -6413,10 +6415,16 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
     discriminator = s.reg
   else if base !== "int" && base !== "text" && base !== "bool" && !base.endsWith?("[]")
-    complain(
-      start,
-      "BLAST_MATCH Match an enum, list, int, text, bool or an optional form of these types."
-    )
+    const entry = s.lookup(base)
+
+    if entry < 0 || s.decls[entry].role !== "type"
+      complain(
+        start,
+        "BLAST_MATCH Match a record, enum, list, int, text, bool or an optional form of these types."
+      )
+    end
+
+    record = true
   end
 
   let covered = Coverage()
@@ -6448,6 +6456,10 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
     if index >= 0
       const continuation = enumCase(mut s, subject, index, discriminator, labels, mut covered, body)
+
+      next = continuation
+    else if record && peek(s.src.cursor) === "{"
+      const continuation = recordCase(mut s, subject, mut covered, body)
 
       next = continuation
     else
@@ -6594,7 +6606,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   const seen = covered.words
 
   if index < 0
-    checkCoverage(start, subject.kind, covered)
+    checkCoverage(start, record ? typeName(subject.kind) : subject.kind, covered)
   else if seen.length !== labels.length || seen.values().contains?(false)
     const missing = labels.select { |label| !(seen.get(label) ?? false) }
     const guard = missing.any? { |label| seen.has?(label) }

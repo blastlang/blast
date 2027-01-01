@@ -1366,6 +1366,40 @@ Use `_` alone to cover the remaining values, including an unhandled `nil`. A tex
 
 Keep spelling out each case of an enum. Adding a case then points to every decision that needs review.
 
+### Matching records
+
+Use braces to select [record fields](#check-a-record-before-binding-fields). A name after a colon renames the field. A literal or an integer range tests it. A bare name binds that field, so `{ body }` is short for `{ body: body }`.
+
+```blast
+type Reply
+  code: int?
+  body: text
+  cached: bool
+end
+
+func show(reply: Reply?): text
+  return match reply
+    { code: 200..<300, cached: true, body } if !body.blank? => "cache " + body
+    { code: 200..<300, body } => text(reply.code) + " " + body
+    { code: nil } => "waiting"
+    { body: message } => message
+    nil => "offline"
+  end
+end
+
+const reply = Reply(code: 201, body: "ready", cached: true)
+
+print(show(reply))
+print(show(reply.with(cached: false)))
+print(show(reply.with(code: nil)))
+print(show(reply.with(code: 504, body: "timeout")))
+print(show(nil))
+```
+
+This prints `cache ready`, `201 ready`, `waiting`, `timeout` and `offline`. The first arm checks two fields before testing the bound text. If the guard fails, the second arm can still use the same reply.
+
+Each record pattern needs its own arm. A pattern with only names, like `{ body: message }`, handles every present record. An optional record also needs an arm for `nil`. You can use `_` to cover everything left, including `nil`. Blast rejects an [unreachable pattern](../tests/ui/record-match/covered.blast) and asks for a fallback when all arms have tests or guards. See [more record matches](../tests/compiler/record-match.blast) for actions, closures and records created in the match itself.
+
 ### Matching lists
 
 Use [list patterns](#bind-list-items) to choose a result by length and by value. Write the values you expect and name the items you need.

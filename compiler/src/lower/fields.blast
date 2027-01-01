@@ -1,7 +1,7 @@
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
-import "../check/patterns" { Pattern, itemPattern, literalItem? }
-import "../check/presence" { Presence, combined, proofOf }
+import "../check/patterns" { Coverage, Pattern, coverFields, itemPattern, literalItem? }
+import "../check/presence" { Presence, combined, given, proofOf }
 import "../check/references" { member as propertyUse }
 import "../check/symbols" { Decl, indexOf, tagged }
 import "../ir/builder" {
@@ -241,6 +241,49 @@ export func bindRecord(
   drop(mut s, input)
 
   return proof
+end
+
+// A record arm borrows from the single match subject. A field test or
+// a guard can still fail, leaving that subject live for the next arm.
+export func recordCase(
+  mut s: State, subject: Value, mut covered: Coverage, body: text
+): text
+  const fields = recordFields(mut s, conditional: true)
+
+  if covered.complete
+    complain(fields.at, "BLAST_MATCH Every value is already handled.")
+  end
+
+  if peek(s.src.cursor) === ","
+    complain(fields.at, "BLAST_MATCH Put each record pattern in its own arm.")
+  end
+
+  const guarded = peek(s.src.cursor) === "if"
+  const next = "caseNext" + text(s.serial)
+
+  s.serial += 1
+
+  if optional(subject.kind) && !covered.missing
+    branchTo(mut s, subject.code, body, next)
+  else
+    jump(mut s, body)
+  end
+
+  mark(mut s, body)
+
+  const input = subject.with(kind: payload(subject.kind), owned: false)
+  const proof = bindRecord(mut s, fields, input, false, stable: true, miss: next)
+
+  s.known = given(s.known, proof, true)
+
+  coverFields(mut covered, fields.at, "record", fields.conditions, guarded)
+
+  if !guarded && fields.conditions.empty?
+    covered.records = true
+    covered.complete = covered.missing || !optional(subject.kind)
+  end
+
+  return next
 end
 
 export func selectRecord(

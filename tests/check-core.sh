@@ -520,6 +520,10 @@ for name in History.undo History.redo restore; do
   done
 done
 ./blast test tests/compiler/conditional.blast
+./blast test --mutate --json tests/compiler/record-match.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"usable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/record-values.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"ok?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
@@ -686,7 +690,7 @@ for name in 'affordable?' 'positive?'; do
   done
 done
 ./blast test --mutate --json compiler/src/check/patterns.blast > "$work/report"
-for name in apart coversValues 'coversList?' 'coversFields?' 'coversLiteral?' 'literalItem?' exact numericKind optional listSubject; do
+for name in apart coversValues 'coversList?' 'coversFields?' 'coversLiteral?' 'literalItem?' exact numericKind optional collectionSubject; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

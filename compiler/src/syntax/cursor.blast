@@ -463,7 +463,8 @@ export func startsIf(tokens: Token[], at: int, matching: bool): bool
 
   return !matching || previous.raw === "return" || previous.raw === "if" ||
     (previous.kind !== "name" && previous.kind !== "number" &&
-      previous.kind !== "string" && previous.raw !== ")" && previous.raw !== "]")
+      previous.kind !== "string" && previous.raw !== ")" &&
+      previous.raw !== "]" && previous.raw !== "}")
 end
 
 test "conditional values open a block and match guards stay in the arm" do
@@ -473,6 +474,8 @@ test "conditional values open a block and match guards stay in the arm" do
   expect(startsIf(scan("ok if ready", "test"), 1, true)).toEqual(false)
   expect(startsIf(scan("ok(x)\nif ready", "test"), 4, true)).toEqual(false)
   expect(startsIf(scan("[first] if ready", "test"), 3, true)).toEqual(false)
+  expect(startsIf(scan("{ name } if ready", "test"), 3, true)).toEqual(false)
+  expect(startsIf(scan("{ name }\nif ready", "test"), 3, false)).toEqual(true)
   expect(startsIf(scan("[first]\nif ready", "test"), 3, false)).toEqual(true)
   expect(startsIf(scan("1 if ready", "test"), 1, true)).toEqual(false)
   expect(startsIf(scan("\"ok\" if ready", "test"), 1, true)).toEqual(false)
@@ -484,14 +487,21 @@ end
 
 // Look for the first arm. Inside another match, a local read such as
 // match [0] can precede the outer wildcard or nil arm.
-func listSubject(tokens: Token[], start: int, matching: bool): bool
+func collectionSubject(tokens: Token[], start: int, matching: bool): bool
+  const open = tokens[start].raw
+  const close = open === "[" ? "]" : "}"
+
+  if open === "{" && (tokens[start + 1].raw === "|" || tokens[start + 1].raw === "||")
+    return false
+  end
+
   let depth = 0
   let subject = true
 
   for i of start..<(tokens.length - 1)
-    if tokens[i].raw === "["
+    if tokens[i].raw === open
       depth += 1
-    else if tokens[i].raw === "]"
+    else if tokens[i].raw === close
       depth -= 1
 
       if depth === 0
@@ -505,7 +515,7 @@ func listSubject(tokens: Token[], start: int, matching: bool): bool
           return !matching && (tokens[i + 2].raw === "=>" || tokens[i + 2].raw === "if")
         end
 
-        if next.raw !== "[" || next.line === tokens[i].line
+        if next.raw !== open || next.line === tokens[i].line
           return false
         end
 
@@ -537,8 +547,8 @@ export func startsMatch(tokens: Token[], at: int, matching: bool = false): bool
     return false
   end
 
-  if next.raw === "[" && next.offset > head.offset + 5
-    return listSubject(tokens, at + 1, matching)
+  if (next.raw === "[" || next.raw === "{") && next.offset > head.offset + 5
+    return collectionSubject(tokens, at + 1, matching)
   end
 
   if next.raw === "-" || next.raw === "+"
@@ -561,6 +571,15 @@ test "a list subject introduces arms while indexing a local preserves its meanin
   expect(startsMatch(scan("match[0]\n_ => 2", "test"), 0)).toEqual(false)
   expect(startsMatch(scan("match [0]\n[1].each", "test"), 0)).toEqual(false)
   expect(startsMatch(scan("match [0]", "test"), 0)).toEqual(false)
+end
+
+test "a record literal can be a subject without taking over calls to match" do
+  expect(startsMatch(scan("match { x: 1 }\n{ x } => x", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match { x: { n: 1 } }\n{ x } if ready => x", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match { x }\n_ => 0", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match { |x| x }\n_ => 0", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match { || 1 }\n{ x } => x", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match { x }", "test"), 0)).toEqual(false)
 end
 
 test "a signed pattern starts an arm while ordinary arithmetic continues" do

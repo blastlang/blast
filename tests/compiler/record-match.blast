@@ -1,0 +1,179 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+type Reply
+  code: int?
+  body: text
+  cached: bool
+end
+
+func show(reply: Reply?): text
+  return match reply
+    { code: 200..<300, cached: true, body } if !body.blank? => "cache " + body
+    { code: 200..<300, body } => text(reply.code) + " " + body
+    { code: nil } => "waiting"
+    { body: message } => message
+    nil => "offline"
+  end
+end
+
+func usable?(input: Reply?)
+  return match input
+    nil => false
+    { code: nil } => false
+    { code: 200..<300, body } if !body.blank? => true
+    _ => input.cached
+  end
+end
+
+test "a record arm tests named fields before its guard, including nil and zero" do
+  const saved = Reply(code: 200, body: "ok", cached: true)
+  const fresh = saved.with(cached: false)
+
+  expect(show(saved)).toEqual("cache ok")
+  expect(show(saved.with(body: ""))).toEqual("200 ")
+  expect(show(fresh.with(code: 299))).toEqual("299 ok")
+  expect(show(fresh.with(code: 300))).toEqual("ok")
+  expect(show(fresh.with(code: 0))).toEqual("ok")
+  expect(show(fresh.with(code: nil))).toEqual("waiting")
+  expect(show(nil)).toEqual("offline")
+  expect(usable?(fresh)).toEqual(true)
+  expect(usable?(fresh.with(body: " "))).toEqual(false)
+  expect(usable?(saved.with(code: nil))).toEqual(false)
+  expect(usable?(nil)).toEqual(false)
+end
+
+type Row<T>
+  name: text
+  score: int?
+  data: T
+end
+
+func item<T>(row: Row<T>): T
+  return match row
+    { name: "", data: fallback } => fallback
+    { data } => data
+  end
+end
+
+func deferred(input: Row<text[]>): () => text
+  return match input
+    { name, data: values, score: -4..0 } => { name + values.join("-") }
+    _ => { "skip" }
+  end
+end
+
+func replace(mut row: Row<text[]>)
+  match row
+    { score: 0, data: words, name } => row = Row(name: words.join(), data: [name])
+    { data } => row.name = data.join("-")
+  end
+end
+
+test "a bound value survives replacing the original record or returning a closure" do
+  let source = Row(name: "saved", data: ["a", "b"], score: 0)
+
+  const later = deferred(source)
+  const words = item(source)
+
+  replace(mut source)
+
+  expect(later()).toEqual("saveda-b")
+  expect(words).toEqual(["a", "b"])
+  expect(source.name).toEqual("ab")
+  expect(source.data).toEqual(["saved"])
+
+  replace(mut source)
+
+  expect(source.name).toEqual("saved")
+  expect(deferred(source)()).toEqual("skip")
+  expect(item(Row(name: "", data: 123))).toEqual(123)
+end
+
+func choose(items: text[]): text
+  for name of items
+    match Row(name, data: [name], score: name.length)
+      { name: "skip" } => continue
+      { name: "stop" } => break
+      { name: "bad", data } => throw data[0]
+      { data, score } if score.present? && score > 0 => return data[0]
+      _ => continue
+    end
+  end
+
+  return "empty"
+end
+
+func parse(word: text): int
+  return match { word, parts: [word] }
+    { word: "0" } => 0
+    { parts } if int(parts[0]) > 0 => 1
+    { word: input } => int(input)
+  end
+end
+
+test "a temporary stays live across failed guards and is released on each exit" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    expect(choose(["skip", "", text(i)])).toEqual(text(i))
+    expect(choose(["stop", text(i)])).toEqual("empty")
+    expect(parse("0")).toEqual(0)
+    expect(parse("3")).toEqual(1)
+    expect(parse("-3")).toEqual(-3)
+
+    try
+      choose(["bad", text(i)])
+
+      throw "missed throw"
+    catch error
+      expect(error.message).toEqual("bad")
+    end
+
+    try
+      parse("bad")
+
+      throw "missed guard"
+    catch error
+      expect(error.code).toEqual("BLAST_INPUT")
+    end
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func weight(row: Row<int[]>): int
+  return match row
+    { name: "ready", score: 0..10, data } => row.score + data.length
+    _ => 0
+  end
+end
+
+test "a successful arm can borrow selected fields without copying their buffers" do
+  const values = (0..<512).map { |i| i }
+  const row = Row(name: "ready", score: 7, data: values)
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let total = 0
+
+  128.times do
+    total += weight(row)
+  end
+
+  const allocated = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  expect(total).toEqual(66_432)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+const reply = Reply(code: 201, body: "ready", cached: true)
+
+print(show(reply))
+print(show(reply.with(cached: false)))
+print(show(reply.with(code: nil)))
+print(show(reply.with(code: 504, body: "timeout")))
+print(show(nil))

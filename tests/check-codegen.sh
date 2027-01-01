@@ -178,6 +178,14 @@ cc -x assembler -c "$work/list-patterns.s" -o "$work/list-patterns.o"
 cc "$work/list-patterns.o" $blast_link -o "$work/assembled-patterns"
 "$work/assembled-patterns" | cmp - "$work/list-patterns"
 
+example=tests/compiler/record-match.blast
+./blast "$example" > "$work/record-match"
+printf '%s\n' 'cache ready' '201 ready' waiting timeout offline | cmp - "$work/record-match"
+./blast build --emit asm "$example" -o "$work/record-match.s" > /dev/null
+cc -x assembler -c "$work/record-match.s" -o "$work/record-match.o"
+cc "$work/record-match.o" $blast_link -o "$work/assembled-record-match"
+"$work/assembled-record-match" | cmp - "$work/record-match"
+
 example=tests/compiler/record-values.blast
 ./blast "$example" > "$work/record-values"
 printf '%s\n' 'cache hello' '201 created' waiting offline true | cmp - "$work/record-values"
