@@ -370,7 +370,15 @@ reject BLAST_AWAIT "$one const x=parallel.settled(f(1));"
 grep -qF '"text":"await parallel","verified":"types"' "$work/error"
 reject BLAST_AWAIT "$one parallel.settled(f(1));"
 reject BLAST_AWAIT "$one const x=await parallel.settled([1]) { |i| await f(i) };"
-reject BLAST_AWAIT "$one const x=await parallel([1]) { |i| missing(i) };"
+reject BLAST_NAME "$one const x=await parallel([1]) { |i| missing(i) };"
+reject BLAST_ASYNC 'const x=await parallel([1]) { |i| nil };'
+reject BLAST_ASYNC 'const x=await parallel.settled([1]) { |i| nil };'
+reject BLAST_TYPE 'const x:text[]=await parallel([1]) { |i| i };'
+reject BLAST_AWAIT 'func cost(i:int):int return i+1; end const x=await cost(2);'
+reject BLAST_AWAIT 'func cost(i:int):int return i+1; end const x=await parallel(cost(2));'
+reject BLAST_AWAIT "$one const x=await parallel([1]) { |i| text(f(i)) };"
+reject BLAST_AWAIT "$one const x=await parallel([1]) { |i| i + f(i) };"
+reject BLAST_AWAIT "$one const x=await parallel([1]) { |i| [i].map { |n| f(n) } };"
 reject BLAST_ASYNC "$one const x=await parallel.settled();"
 reject BLAST_ASYNC "$one const x=await parallel.settled(1) { |i| f(i) };"
 reject BLAST_ASYNC "$one const [x]=await parallel([1]) { |i| f(i) };"

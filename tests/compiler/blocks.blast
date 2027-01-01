@@ -37,6 +37,10 @@ async func double(n: int): int
   return n * 2
 end
 
+func reorder?(stock: int, minimum: int): bool
+  return stock < minimum
+end
+
 test "the first return fixes the type and every call has its own locals" do
   const total = do |n: int|
     let sum = 0
@@ -246,6 +250,62 @@ test "finally releases an earlier result even when it replaces the return or thr
     catch error
       expect(error.message).toEqual("override")
     end
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "parallel expressions bind the item, its position and captured values" do
+  const fee = 3
+  const amounts = await parallel([7, 2, 4], limit: 2) { |n, i| n * 5 + i - fee }
+  const labels = await parallel(["a": 8, "bb": 5]) { |n, key| key + text(n) }
+  const scores = await parallel(1..3) { |n| transform(n, adjust(fee)) }
+  const prices = await parallel([Entry(value: 7), Entry(value: 3)]) { |e| e.times(adjust(fee)) }
+  const totals = await parallel(2..4) { |n| double(n) + fee }
+  const restock = await parallel([2, 3, 4]) { |n| reorder?(n, fee) }
+
+  expect(amounts).toEqual([32, 8, 19])
+  expect(labels).toEqual(["a8", "bb5"])
+  expect(scores).toEqual([4, 5, 6])
+  expect(prices).toEqual([17, 9])
+  expect(totals).toEqual([7, 9, 11])
+  expect(restock).toEqual([true, false, false])
+end
+
+test "parallel expressions use the declared item type for empty and optional results" do
+  const lists: int[][] = await parallel(1..2) { |_| [] }
+  const absent: text?[] = await parallel(1..2) { |_| nil }
+  const jobs: Outcome<int?>[] = await parallel.settled(1..2) { |_| nil }
+  const items: int?[] = await parallel(0..2) { |n| n }
+
+  expect(lists).toEqual([[], []])
+  expect(absent).toEqual([nil, nil])
+  expect(jobs.length).toEqual(2)
+  expect(jobs[0].success?).toEqual(true)
+  expect(jobs[1].value()).toEqual(nil)
+  expect(items).toEqual([0, 1, 2])
+end
+
+test "worker expressions keep borrowed results and attach failures to their input" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  16.times do
+    let source = ["é", "💥", "零"]
+
+    const names = await parallel(0..2) { |i| source[2 - i] }
+    const parts = await parallel(names.lazy) { |name| [name, name] }
+    const jobs = await parallel.settled(["17", "oops", "0"]) { |word| int(word) }
+
+    source[1] = "new"
+
+    expect(names).toEqual(["零", "💥", "é"])
+    expect(parts[1]).toEqual(["💥", "💥"])
+    expect(jobs[0].value()).toEqual(17)
+    expect(jobs[1].error()?.code).toEqual("BLAST_INPUT")
+    expect(jobs[1].error()?.task).toEqual(1)
+    expect(jobs[2].value()).toEqual(0)
   end
 
   expect(liveObjects() - before).toEqual(0)

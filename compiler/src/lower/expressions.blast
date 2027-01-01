@@ -2557,10 +2557,14 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   if decl.asynchronous
-    missingAwait(s, t)
+    if s.awaitDepth !== s.depth
+      missingAwait(s, t)
+    end
+
+    s.awaitDepth = -1
   end
 
-  if !decl.simpleReturn
+  if decl.asynchronous || !decl.simpleReturn
     s.effects += 1
   end
 
@@ -3171,13 +3175,13 @@ func awaitEach(mut s: State, at: Token, settled: bool, hint: text)
   openGroup(mut s, mut worker, mut group, inputs.names.length === 2)
   bindItems(mut worker, inputs, group.item, group.key)
 
+  let expected = element(payload(hint))
+
+  if settled
+    expected = baseName(expected) === "std:async::Outcome" ? typeInputs(expected)[0] : ""
+  end
+
   if multiline
-    let expected = element(payload(hint))
-
-    if settled
-      expected = baseName(expected) === "std:async::Outcome" ? typeInputs(expected)[0] : ""
-    end
-
     statementBlock(mut worker, opening, expected)
     closeGroup(mut s, mut worker, group)
 
@@ -3190,8 +3194,17 @@ func awaitEach(mut s: State, at: Token, settled: bool, hint: text)
     propose(child, "types", "BLAST_AWAIT", "Pass the async call directly. The group awaits it.", "")
   end
 
-  awaitOperation(mut worker, child, "")
+  // Only the outer call may use the group's await. Its arguments and
+  // nested blocks still have to handle their own async work.
+  worker.awaitDepth = worker.depth + 1
+
+  expression(mut worker, 1, expected)
   need(mut worker.src.cursor, "}")
+
+  if worker.result.kind === "nil"
+    complain(child, "BLAST_ASYNC Give the group an optional item type before returning nil.")
+  end
+
   closeGroup(mut s, mut worker, group)
 end
 

@@ -2519,12 +2519,8 @@ This prints `30`, `BLAST_INPUT` and `BLAST_ZERO`. A success passes its value to 
 Use `await parallel.settled(...)` to receive a [typed outcome](../library/README.md#async-results) for every task, including each catchable failure. Use a block for a list, table or range whose length is known at runtime.
 
 ```blast
-async func parse(input: text): int
-  return int(input)
-end
-
 const inputs = ["17", "oops", "0"]
-const jobs = await parallel.settled(inputs, limit: 2) { |word| parse(word) }
+const jobs = await parallel.settled(inputs, limit: 2) { |word| int(word) }
 const values = jobs.select { |job| job.success? }.map { |job| job.value() }
 
 printJSON(values)
@@ -2532,7 +2528,9 @@ printJSON(values)
 
 This prints `[17,0]`. The failure at `jobs[1]` has code `BLAST_INPUT`. To keep a fallback for each failure, use `jobs.map { |job| job.valueOr(-1) }`. To handle both cases explicitly, see [the quantity example](../examples/settled.blast).
 
-Use `await parallel(inputs, limit: 2) { |word| parse(word) }` when the whole operation needs to succeed. A block takes a value and optionally its list index, range position or table key. The brace form calls one async function or method directly. Use `do` for a sequence of statements on each worker. Inside it, write `await` for each async call and `return` for the item's result.
+Use `await parallel(inputs, limit: 2) { |word| int(word) }` when the whole operation needs to succeed. The block receives a value and optionally its list index, range position or table key. Each worker evaluates one expression. For example, `await parallel([8, 5, 7]) { |n, i| n * 2 + i }` returns `[16, 11, 16]`.
+
+A direct async call such as `await parallel(parcels) { |parcel| parcel.read() }` uses the group's `await`. Nested calls still need their own `await`. For several steps on each worker, use `do`, write `await` for each async call and `return` for the item's result.
 
 ```blast
 const inputs = ["12", "oops", "0", "-1"]
