@@ -34,7 +34,7 @@ set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   tests/check-kernels.sh \
   tests/check-bounded.sh tests/check-telemetry.sh tests/check-sanitizers.sh \
   tests/check-parallel.sh tests/check-async.sh tests/check-cache.sh tests/check-files.sh tests/check-streams.sh tests/check-terminal.sh tests/check-process.sh tests/check-documents.sh \
-  tests/check-workspace.sh tests/check-vendor.sh tests/oracles/migration/*.txt tests/check-bootstrap.sh tests/check-store.sh tests/check-database.sh tests/check-lazy.sh \
+  tests/check-workspace.sh tests/check-vendor.sh tests/oracles/workspace.blast tests/oracles/migration/*.txt tests/check-bootstrap.sh tests/check-store.sh tests/check-database.sh tests/check-lazy.sh \
   tests/check-http.sh tests/check-tls.sh tests/check-board.sh tests/check-players.sh tests/check-trial.sh tests/local-server.sh tests/check-editor.sh tests/oracles/editor.blast tests/oracles/host.blast \
   tests/async-results.sh tests/path-inputs.sh tests/thread-start.sh tests/oracles/laps.blast tests/oracles/folding.blast tests/oracles/wrapping.blast tests/oracles/series.blast tests/oracles/text.blast tests/oracles/replay.blast tests/oracles/ordering.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/counts.blast tests/oracles/sums.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/frames.blast tests/oracles/rounding.txt tests/oracles/bounded.txt
 

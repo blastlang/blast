@@ -80,6 +80,19 @@ check_pending() {
 check_pending player-cli main 19 5
 check_pending player-api main 20 12
 check_pending time-trial season 63 22
+result=0
+./blast check --workspace --frozen "$folder/workspace" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+cat <<'ERRORS' | cmp - "$work/error"
+player-api · apps/player-api/src/main.blast:20:12 · BLAST_MATCH · The match on Award must also handle pending.
+player-cli · apps/player-cli/src/main.blast:19:5 · BLAST_MATCH · The match on Award must also handle pending.
+time-trial · apps/time-trial/src/season.blast:63:22 · BLAST_MATCH · The match on Award must also handle pending.
+3 of 7 packages failed.
+ERRORS
+result=0
+./blast check --frozen --workspace --json "$folder/workspace" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+./blast tests/oracles/workspace.blast pending < "$work/error"
 for member in players race-cli; do
   ./blast check --frozen --package "$member" "$folder/workspace" > /dev/null
 done

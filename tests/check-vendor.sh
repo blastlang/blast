@@ -74,6 +74,7 @@ BLAST
 printf 'Review this file too.\n' > "$ws/vendor/rounding/NOTICE"
 
 reject BLAST_LOCK check "$ws"
+reject BLAST_LOCK check --workspace "$ws"
 reject BLAST_LOCK lock --frozen "$ws"
 test ! -e "$ws/dependencies.lock"
 ./blast lock "$ws"
@@ -83,6 +84,8 @@ cp "$ws/vendor/rounding/src/helper.blast" "$work/before-format"
 cmp "$work/before-format" "$ws/vendor/rounding/src/helper.blast"
 ./blast fmt --check "$ws"
 ./blast check --frozen "$ws"
+./blast check --workspace --frozen "$ws" > "$work/members"
+printf '%s\n' 'Checked 1 package.' | cmp - "$work/members"
 grep -Fxq 'format = 2' "$work/baseline"
 test "$(grep -c '^contents = ' "$work/baseline")" = 2
 if grep -Fq "$work" "$work/baseline"; then exit 1; fi
@@ -136,6 +139,7 @@ cmp "$work/first.o" "$work/second.o"
 printf '\000changed\n' >> "$copy/vendor/rounding/NOTICE"
 reject BLAST_LOCK run "$copy"
 reject BLAST_LOCK check --frozen "$copy"
+reject BLAST_LOCK check --workspace "$copy"
 cmp "$work/baseline" "$copy/dependencies.lock"
 ./blast lock "$copy"
 if cmp -s "$work/baseline" "$copy/dependencies.lock"; then exit 1; fi

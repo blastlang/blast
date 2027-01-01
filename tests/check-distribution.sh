@@ -25,7 +25,7 @@ cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast \
               bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/counts.blast tests/oracles/sums.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
-              examples/classifier.blast examples/classify.blast tests/oracles/classifier.blast \
+              examples/classifier.blast examples/classify.blast tests/oracles/classifier.blast tests/oracles/workspace.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
 done

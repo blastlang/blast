@@ -337,17 +337,19 @@ export func standalone(input: text): Project
   return Project(root: parent(file), entry: file, manifests: packages, owner: -1, hash: "")
 end
 
-export func projectAt(input: text, requested: text, locking: bool): Project
-  return locate(input, requested, locking, nil)
+export func projectAt(input: text, requested: text, locking: bool, whole: bool = false): Project
+  return locate(input, requested, locking, nil, whole)
 end
 
 export func bufferedProject(entry: text, buffers: text[by text]): Project
   return locate(entry, "", false, buffers)
 end
 
-func locate(input: text, requested: text, locking: bool, buffers: text[by text]?): Project
+func locate(
+  input: text, requested: text, locking: bool, buffers: text[by text]?, whole: bool = false
+): Project
   if input === "-"
-    if requested !== "" || locking
+    if requested !== "" || locking || whole
       problem(input, "BLAST_MANIFEST", "Use a project path for workspace options.")
     end
 
@@ -363,6 +365,10 @@ func locate(input: text, requested: text, locking: bool, buffers: text[by text]?
   const file = missing ? input : canonicalPath(input)
   const dir = pathKind(file) === "directory"
   const explicit = !dir && !endsWith(file, "/dependencies.toml")
+
+  if explicit && whole
+    problem(input, "BLAST_MANIFEST", "Use --workspace with a directory or dependencies.toml.")
+  end
 
   let folder = dir ? file : parent(file)
   let infos: Manifest[] = []
@@ -447,7 +453,7 @@ func locate(input: text, requested: text, locking: bool, buffers: text[by text]?
   end
 
   const chosen = requested !== "" ? requested : nearest.hasPackage ? nearest.name : root.preferred
-  const selected = chosen === "" && (localCount === 1 || locking) ? defaultName : chosen
+  const selected = chosen === "" && (localCount === 1 || locking || whole) ? defaultName : chosen
   const owner = member(packages, selected)
 
   if owner < 0

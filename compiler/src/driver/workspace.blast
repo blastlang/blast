@@ -1,0 +1,132 @@
+import "std:io" { warn }
+import "std:json" { parseJSON }
+import "std:process" { exit }
+
+import "../ir/builder" { Options }
+import "../project/manifest" { problem }
+import "../project/modules" { ImportStack, readSources }
+import "../project/workspace" { Project, lock, ownerOf, projectAt }
+import "./compile" { checkSources }
+
+func explain(report: JSON): text
+  const issue = report.diagnostics[0]
+  const start = issue.range.start
+  const place = report.file.text() + ":" + text(start.line.int()) + ":" + text(start.column.int())
+
+  return place + " · " + issue.code.text() + " · " + issue.message.text()
+end
+
+type Results
+  pending: ImportStack
+  packages: JSON[] = []
+  hints: text[] = []
+  failed: int = 0
+end
+
+func member(mut results: Results, project: Project, options: Options, json: bool)
+  const name = project.manifests[project.owner].name
+
+  try
+    if ownerOf(project, project.entry) !== project.owner
+      problem(project.entry, "BLAST_BOUNDARY", "Entry outside the selected package.")
+    end
+
+    const files = readSources(project, mut results.pending)
+    const checked = checkSources(files, options, json)
+
+    let diagnostics: JSON[] = []
+
+    for hint of checked.advice
+      if json
+        mut diagnostics.push(parseJSON(hint))
+      else
+        mut results.hints.push(name + " · " + hint)
+      end
+    end
+
+    mut results.packages.push({
+      name,
+      ok: true,
+      stage: "check",
+      file: checked.file,
+      source: checked.source,
+      diagnostics
+    })
+  catch error when error.code === "compiler.diagnostic"
+    const report: JSON = parseJSON(error.message)
+
+    if !json
+      warn(name + " · " + explain(report))
+    end
+
+    results.failed += 1
+
+    mut results.packages.push({
+      name,
+      ok: false,
+      stage: report.stage,
+      file: report.file,
+      diagnostics: report.diagnostics
+    })
+  end
+end
+
+func checkAll(input: text, minimum: int, frozen: bool, json: bool)
+  const project = projectAt(input, "", false, whole: true)
+
+  if frozen
+    lock(project, true)
+  end
+
+  const options = Options(core: false, testing: false, challenge: false, source: "", minimum)
+
+  let results = Results(pending: ImportStack(reuse: true))
+
+  // Resolution has already ordered the manifests by name. Vendored
+  // sources still participate in checks of the local packages using them.
+  for item, owner of project.manifests
+    if item.pin.present?
+      continue
+    end
+
+    member(mut results, project.with(owner, entry: item.entry), options, json)
+  end
+
+  const packages = results.packages
+  const failed = results.failed
+  const ok = failed === 0
+  const total = text(packages.length) + (packages.length === 1 ? " package" : " packages")
+
+  if json
+    const output = toJSON({schema: 1, ok, stage: "check", packages})
+
+    if ok
+      print(output)
+    else
+      warn(output)
+    end
+  else if ok
+    print("Checked " + total + ".")
+
+    for hint of results.hints
+      print(hint)
+    end
+  else
+    warn(text(failed) + " of " + total + " failed.")
+  end
+
+  if !ok
+    exit(1)
+  end
+end
+
+// Resolution and lock errors affect the entire workspace. Only an
+// individual entry's diagnostic allows the next check to proceed.
+export func checkWorkspace(input: text, minimum: int, frozen: bool, json: bool)
+  try
+    checkAll(input, minimum, frozen, json)
+  catch error when error.code === "compiler.diagnostic"
+    warn(json ? error.message : explain(parseJSON(error.message)))
+    exit(1)
+  end
+end

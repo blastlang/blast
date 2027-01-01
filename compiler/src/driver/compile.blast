@@ -167,6 +167,26 @@ export func functionAt(project: Project, offset: int): Call?
   return probe(project, -1, offset)?.call
 end
 
+export type Checked
+  file: text
+  source: text
+  advice: text[]
+end
+
+// Check the complete program, including both IR verification passes,
+// without emitting files or executing user code.
+export func checkSources(modules: Source[], options: Options, json: bool): Checked
+  let files = modules
+  let config = options.with(suggest: true, json)
+
+  const decls = declarations(mut files, mut config)
+  const result = generate(files, decls, config)
+
+  simplify(result.unit)
+
+  return Checked(file: files[files.length - 1].file, source: config.source, advice: result.advice)
+end
+
 export func compile(
   options: Options,
   project: Project,
@@ -181,6 +201,18 @@ export func compile(
 )
   let config = options
   let files = sources(project, providers)
+
+  if action === "check" && !json && output.format === "check" && destination.empty?
+    const checked = checkSources(files, options, false)
+
+    print(checkedPath + " · Syntax and types checked.")
+
+    for hint of checked.advice
+      print(hint)
+    end
+
+    return
+  end
 
   // The launcher has already checked the application object, compiler,
   // link settings and executable. Resolve the runtime again before deciding
@@ -239,18 +271,6 @@ export func compile(
 
   const needs = requirements(required)
   const unit = simplify(result.unit, needs.entries, flags: needs.flags)
-
-  // A plain check has no product and only one reader. Preserve both IR
-  // verification passes above before reporting success.
-  if config.suggest && !json && output.format === "check" && destination.empty?
-    print(checkedPath + " · Syntax and types checked.")
-
-    for hint of result.advice
-      print(hint)
-    end
-
-    return
-  end
 
   if destination !== ""
     writeText(destination, config.source)

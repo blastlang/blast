@@ -271,6 +271,8 @@ end
 export type ImportStack
   files: text[] = []
   site: Token? = nil
+  reuse: bool = false
+  scanned: Token[][by text] = []
 
   func origin(file: text): Token?
     if this.files.length > 1 && this.files.last === file && !file.startsWith?("std:")
@@ -279,6 +281,26 @@ export type ImportStack
 
     return nil
   end
+end
+
+// Share immutable tokens inside one workspace check. Each entry still
+// resolves its own imports and builds fresh bindings, declarations and IR.
+func tokensFor(
+  mut pending: ImportStack, project: Project, physical: text, file: text, standard: bool
+): Token[]
+  if pending.reuse
+    if const tokens = pending.scanned.get(physical) when tokens[0].file === file
+      return tokens
+    end
+  end
+
+  const tokens = scan(contents(project, physical, file, standard), file)
+
+  if pending.reuse
+    mut pending.scanned.setAt(physical, tokens)
+  end
+
+  return tokens
 end
 
 func load(mut modules: Source[], mut pending: ImportStack, project: Project, path: text)
@@ -324,9 +346,9 @@ func load(mut modules: Source[], mut pending: ImportStack, project: Project, pat
     physical = root + "/" + library
   end
 
-  const text = contents(project, physical, file, standard)
+  const tokens = tokensFor(mut pending, project, physical, file, standard)
 
-  let c = Cursor(tokens: scan(text, file), pos: 0)
+  let c = Cursor(tokens, pos: 0)
   let bindings: Binding[] = []
 
   while peek(c) === "import"
@@ -414,7 +436,7 @@ func load(mut modules: Source[], mut pending: ImportStack, project: Project, pat
     file: file,
     owner: standard ? -1 : ownerOf(project, path),
     standard,
-    text: text,
+    text: tokens[0].source,
     cursor: c,
     bindings: bindings,
     annotations: [],
@@ -433,6 +455,11 @@ export func readSources(
 ): Source[]
   let modules: Source[] = []
 
+  // A previous entry may have stopped in a dependency. Leave that path
+  // available to the caller until the next read starts.
+  pending.files = []
+  pending.site = nil
+
   load(mut modules, mut pending, project, project.entry)
 
   // Optional runtime roots share the same dependency graph as core.
@@ -448,6 +475,33 @@ export func sources(project: Project, providers: text[] = []): Source[]
   let pending = ImportStack()
 
   return readSources(project, mut pending, providers)
+end
+
+test "a workspace check reuses the original tokens only for that file and that run" do
+  const file = "/one/main.blast"
+  const other = "/two/main.blast"
+
+  const original = Project(
+    root: "/one", entry: file, manifests: [], owner: -1, hash: "", buffers: [file: "print(41)"]
+  )
+
+  const edit = original.with(buffers: [file: "print(42)"])
+  const separate = original.with(root: "/two", entry: other, buffers: [other: ""])
+
+  let pending = ImportStack(reuse: true)
+  let fresh = ImportStack(reuse: true)
+
+  const first = tokensFor(mut pending, original, file, "main.blast", false)
+  const second = tokensFor(mut pending, edit, file, "main.blast", false)
+  const empty = tokensFor(mut pending, separate, other, "main.blast", false)
+  const next = tokensFor(mut fresh, edit, file, "main.blast", false)
+
+  expect(first[0].source).toEqual("print(41)")
+  expect(second[2].raw).toEqual("41")
+  expect(empty[0].source).toEqual("")
+  expect(empty[0].kind).toEqual("eof")
+  expect(next[0].source).toEqual("print(42)")
+  expect(next[2].raw).toEqual("42")
 end
 
 test "unfinished imports identify only the source currently being read" do

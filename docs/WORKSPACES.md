@@ -33,6 +33,22 @@ The [app](../examples/workspace/apps/race-cli/src/main.blast) imports `Lap` and 
 - `./blast lock PATH` records the resolved local members, entry paths, manifest digests and edges in `dependencies.lock`. `--frozen` rejects missing or stale resolutions and leaves the lock untouched. Editing a local source file changes the program identity without changing the lock. The resolver works offline.
 - `verify` checks the selected graph, runs its reachable tests and builds an optimized executable in a temporary directory. At least one test is required. Use `build` with `-o` to keep a binary. Use `--json` for structured results.
 
+## Check a change across the workspace
+
+The example runs `race-cli` by default. A change to `Award` can break the player applications and the time trial while leaving that command green. Check the callers together after editing a shared type.
+
+```sh
+./blast check --workspace --frozen examples/workspace
+./blast check --workspace --frozen --json examples/workspace
+./blast help workspace
+```
+
+The first command prints `Checked 7 packages.` on the unchanged example. Adding a case to `Award` without updating its consumers can produce [three separate match errors](../tests/check-editor.sh). Each line names the package and the source location of its first error. In the time trial the missing branch is in [season.blast](../examples/workspace/apps/time-trial/src/season.blast).
+
+Use a project directory or its `dependencies.toml`. The checker resolves the project once, then checks the entry and imports of every local package in name order. It works without a default member. Pinned dependencies remain subject to their lock and are checked through their callers. No program or test runs. For one package, use `--package NAME`. For a bounded entry, use `--profile bounded`.
+
+With `--json`, success writes a single report to standard output. Failure writes it to standard error and returns status 1. The [report](../tests/oracles/workspace.blast) has a `packages` list. Each item includes `name`, `ok`, `stage`, `file` and `diagnostics`. A successful item also carries its `source` digest. A shared source error appears for every entry that reaches it. A project or lock error stops the check before the list is built. For a verified edit to one package, run `./blast check --json --package player-api examples/workspace`.
+
 ## Share a scoring rule
 
 The [players package](../examples/workspace/packages/players/src/lib.blast) turns the [single-file player example](../examples/player.blast) into a preview that two applications can use. It has no imports. The caller supplies the current score. A preview leaves the original player unchanged and saves nothing.

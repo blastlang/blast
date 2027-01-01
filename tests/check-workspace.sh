@@ -44,6 +44,85 @@ cmp examples/workspace/dependencies.lock "$old/workspace/dependencies.lock"
 
 ws="$work/relocated workspace"
 cp -R examples/workspace "$ws"
+
+# Each local entry has its own import path, including after an early
+# failure while reading the same dependency from several applications.
+./blast build tests/oracles/workspace.blast -o "$work/check-report" > /dev/null
+./blast help workspace | grep -Fq 'blast check --workspace'
+./blast check --workspace --frozen --json "$ws" > "$work/clean"
+"$work/check-report" clean < "$work/clean"
+. ./bootstrap/platform.sh
+digest=$(blast_digest < "$ws/packages/players/src/lib.blast")
+grep -Fq '"file":"packages/players/src/lib.blast","source":"'"$digest"'"' "$work/clean"
+./blast check --workspace --json "$ws/packages/players" > "$work/inside"
+cmp "$work/clean" "$work/inside"
+./blast check --workspace --frozen "$ws/dependencies.toml" > "$work/out"
+printf '%s\n' 'Checked 7 packages.' | cmp - "$work/out"
+
+award=packages/players/src/lib.blast
+printf '%s\n' 'const broken = "open' > "$ws/$award"
+result=0
+./blast check --workspace --frozen --json "$ws" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+"$work/check-report" broken < "$work/error"
+cp "examples/workspace/$award" "$ws/$award"
+./blast check --workspace --json --frozen "$ws" > "$work/restored"
+cmp "$work/clean" "$work/restored"
+diff -r examples/workspace "$ws"
+
+# A directory with no preferred entry is still a complete workspace.
+sed '/^default = /d' examples/workspace/dependencies.toml > "$ws/dependencies.toml"
+reject BLAST_MANIFEST check "$ws"
+reject BLAST_LOCK check --workspace --frozen "$ws"
+cmp examples/workspace/dependencies.lock "$ws/dependencies.lock"
+./blast check --workspace --json "$ws" > "$work/all"
+"$work/check-report" clean < "$work/all"
+cmp "$work/clean" "$work/all"
+cp examples/workspace/dependencies.toml "$ws/dependencies.toml"
+reject BLAST_MANIFEST check --workspace "$ws/$award"
+reject BLAST_MANIFEST check --workspace -
+invalid_scope() {
+  message=$1
+  shift
+  result=0
+  ./blast "$@" "$ws" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 2 && test ! -s "$work/out" || exit 1
+  printf '%s\n' "$message" | cmp - "$work/error"
+}
+invalid_scope 'Choose --workspace or --package NAME.' check --workspace --package players
+invalid_scope 'Check a bounded entry with --profile bounded.' check --profile bounded --workspace
+invalid_scope 'Use --workspace with check.' run --workspace
+
+# Hints belong to the entry that earned them. Running the program would
+# also put an unrelated message on the report stream.
+mkdir -p "$work/shop/src"
+printf '%s\n' '[package]' 'name = "shop"' > "$work/shop/dependencies.toml"
+cat > "$work/shop/src/main.blast" <<'BLAST'
+func total(rate: int, cost: int): int
+  return cost + rate * 3
+end
+
+func meets(x: int, y: int): bool
+  return x + y * 3 >= 42
+end
+
+print("The program ran.")
+BLAST
+./blast check --workspace --json "$work/shop" > "$work/report"
+grep -Fq '"name":"shop","ok":true' "$work/report"
+grep -Fq '"code":"BLAST_REUSE","severity":"hint","inside":"meets","call":"total(y, x)"' "$work/report"
+test ! -e "$work/shop/dependencies.lock"
+./blast check --workspace "$work/shop" > "$work/out"
+printf '%s\n' 'Checked 1 package.' \
+  'shop · The calculation in meets also appears in total. Consider total(y, x) if they should change together.' | cmp - "$work/out"
+
+./blast test --mutate=entry --json compiler/src/project/modules.blast > "$work/imports"
+for rule in settledGroup sortingQuery partitionQuery sequenceQuery unicodeCall; do
+  for value in true false; do
+    grep -Fq '"name":"'"$rule"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/imports"
+  done
+done
+
 ./blast graph --frozen --json "$ws" > "$work/graph"
 grep -qF '"entry":"apps/race-cli/src/main.blast"' "$work/graph"
 grep -qF '"as":"isFast"' "$work/graph"

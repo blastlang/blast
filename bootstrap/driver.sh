@@ -14,7 +14,7 @@ Blast · native development toolchain
   blast help [topic]   Try blast help '?' or blast help 'missing value'
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
-  blast check [--profile bounded] [path]
+  blast check [--workspace | --profile bounded] [path]
   blast build [--debug] [--emit exe|obj|asm|ir|c] [path] -o new-output
   blast build --profile bounded [--target host|aarch64-none-elf|x86_64-none-elf] [--emit obj|asm|ir|c] path -o new-output
   blast test [--mutate|--mutate=entry] [path]
@@ -59,6 +59,7 @@ Blast · native development toolchain
   blast bootstrap [--check-seed] [-o new-compiler]
 
 Use --json, --frozen or --package NAME before the input. Use - for stdin.
+Use check --workspace to check every local package in one project.
 Check, graph, test or verify a bundled source module by name, such as std:bigint.
 USAGE
 }
@@ -87,6 +88,7 @@ if [ "${BLAST_NO_CACHE:-0}" = 1 ]; then reuse=no; fi
 json=no
 mutate=no
 frozen=no
+workspace=no
 member=
 emit=
 debug=no
@@ -129,6 +131,9 @@ while [ "$#" -gt 0 ]; do
       if [ "$mutate" != no ] && [ "$mutate" != "$1" ]; then tool_error 'Choose one mutation scope.'; fi
       mutate=$1
       shift ;;
+    --workspace)
+      if [ "$action" != check ]; then tool_error 'Use --workspace with check.'; fi
+      workspace=yes; shift ;;
     --frozen) frozen=yes; shift ;;
     --json) json=yes; BLAST_DIAGNOSTICS=json; shift ;;
     --) shift; break ;;
@@ -171,6 +176,11 @@ case "$action" in
 esac
 case "$action" in
   check)
+    if [ "$workspace" = yes ]; then
+      if [ -n "$member" ]; then tool_error 'Choose --workspace or --package NAME.'; fi
+      if [ "$profile" != hosted ]; then tool_error 'Check a bounded entry with --profile bounded.'; fi
+      BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS=workspace exec "$compiler" --driver workspace "$minimum" "" "$input" "" "$frozen" "$json"
+    fi
     if [ "$profile" = hosted ] && [ "$json" = no ]; then
       BLAST_LIBRARY="$base/library" exec "$compiler" --driver check "$minimum" "" "$input" "$member" "$frozen" no check "$blast_host"
     fi ;;

@@ -1,0 +1,103 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+type Package
+  name: text
+  ok: bool
+  stage: text
+  file: text
+  source: text?
+  diagnostics: JSON[]
+end
+
+type Report
+  schema: int
+  ok: bool
+  stage: text
+  packages: Package[]
+end
+
+func require(condition: bool, message: text)
+  if !condition
+    fail(message)
+  end
+end
+
+func checkIssue(item: Package, code: text, line: int, column: int)
+  require(!item.ok && item.source === nil, item.name + " must fail.")
+  require(item.diagnostics.length === 1, item.name + " needs one diagnostic.")
+
+  const issue = item.diagnostics[0]
+  const start = issue.range.start
+
+  require(issue.code.text() === code, item.name + " reported a different error.")
+
+  require(
+    start.line.int() === line && start.column.int() === column,
+    item.name + " lost the source location."
+  )
+
+  if code === "BLAST_MATCH"
+    require(item.stage === "types", "Expected a type error.")
+
+    require(
+      issue.message.text() === "The match on Award must also handle pending.",
+      "Expected the new case."
+    )
+  else
+    require(item.stage === "syntax", "Expected a syntax error.")
+  end
+end
+
+const mode = args[0]
+const report: Report = parseJSON(readStdin())
+const names = ["player-api", "player-cli", "players", "race-cli", "racing", "time-trial", "trial"]
+
+const entries = [
+  "apps/player-api/src/main.blast",
+  "apps/player-cli/src/main.blast",
+  "packages/players/src/lib.blast",
+  "apps/race-cli/src/main.blast",
+  "packages/racing/src/lib.blast",
+  "apps/time-trial/src/main.blast",
+  "packages/trial/src/lib.blast"
+]
+
+require(["clean", "pending", "broken"].contains?(mode), "Unknown workspace exercise.")
+require(report.schema === 1 && report.stage === "check", "Expected a check report.")
+require(report.ok === (mode === "clean"), "Wrong overall status.")
+require(report.packages.length === 7, "Check every local package.")
+
+for item, i of report.packages
+  require(item.name === names[i], "Expected packages in name order.")
+
+  const timeTrial = item.name === "time-trial"
+  const consumer = timeTrial || item.name === "player-api" || item.name === "player-cli"
+
+  if mode === "broken" && (consumer || item.name === "players")
+    require(item.file === entries[2], "Keep the path to the broken dependency.")
+    checkIssue(item, "BLAST_LEX", 1, 16)
+  else if mode === "pending" && consumer
+    const file = timeTrial ? "apps/time-trial/src/season.blast" : entries[i]
+
+    require(item.file === file, "Keep the path to the incomplete match.")
+
+    if timeTrial
+      checkIssue(item, "BLAST_MATCH", 63, 22)
+    else if item.name === "player-cli"
+      checkIssue(item, "BLAST_MATCH", 19, 5)
+    else
+      checkIssue(item, "BLAST_MATCH", 20, 12)
+    end
+  else
+    require(
+      item.ok && item.stage === "check" && item.file === entries[i],
+      "Expected a successful entry."
+    )
+
+    require(
+      item.source?.length === 64 && item.diagnostics.empty?,
+      item.name + " needs a checked source."
+    )
+  end
+end
