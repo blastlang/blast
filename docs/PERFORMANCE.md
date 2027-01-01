@@ -685,7 +685,22 @@ The native writers load the captured environment and call the stored entry direc
 
 ### List growth and range maps
 
-Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.
+Run `./blast bench storage --json | ./blast tests/oracles/storage.blast`. The [workload](../bench/storage.blast) grows an empty integer list to 150,000 entries, appends one borrowed string to a shared list of 150,000 strings and maps `0..<150000` to the next integer or to zero. Each operation returns a checked scalar. The [checker](../tests/oracles/storage.blast) recalculates the timing statistics and checks allocation, copying and cleanup.
+
+#### Initializing a list with zeros
+
+The compiler checks the whole block before deciding whether it can clear a buffer in one operation. The [zero map tests](../tests/compiler/zero-maps.blast) cover `0`, `0f` and `false`. A block that emits instructions still runs for each item. A cursor still advances even when its items are ignored. When the entire range can be cleared at once, the result length uses the same overflow check as `range.length`.
+
+On an Apple M4 Max running Darwin 27.2.0 Arm64, both default native builds used the system linker and `BLAST_MEMORY_AUDIT=1` while other verification ran. Clock resolution was 42 ns. Twelve pairs alternated order, with four warmups and 51 timed observations per process. Each column covers 612 timed samples per row. The baseline checker allowed two allocations for zeros. The revised checker requires one. Neither build copied a buffer in either map.
+
+| 150,000 integers | Loop mean | Loop slowest | Revised mean | Revised slowest | Allocations before / after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `(0..<n).map { \|i\| 0 }` | 256,453 ns | 1,504,542 ns | 6,823 ns | 126,250 ns | 2 / 1 |
+| `(0..<n).map { \|i\| i + 1 }` | 290,898 ns | 2,709,959 ns | 264,912 ns | 1,405,458 ns | 2 / 2 |
+
+The second row runs the ordinary map in both builds. Other measurements varied too. Detaching the shared list averaged 402,181 ns before and 395,471 ns after, with slowest times of 1,740,000 and 3,698,709 ns. Growth averaged 276,775 and 263,776 ns, with slowest times of 732,125 and 563,000 ns.
+
+#### Earlier growth measurements
 
 On an Apple M4 Max running macOS 27.2.1 Arm64, each build used native Blast with memory auditing and Apple Clang 21.0.0 `-std=c11 -O2 -fno-strict-aliasing` for the runtime. The clock resolution was 42 ns. Eight pairs alternated the order of the builds. Each process recorded four warmups followed by 51 samples, for 408 measurements per operation and build.
 

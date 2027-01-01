@@ -12,7 +12,7 @@ import "./builder" {
 import "./cursors" { advancePosition, bindItem, nextItem, openCursor }
 import "./optional" { present, unwrap }
 import "./ordering" { compareWords }
-import "./ranges" { Walk, prepareRange, rangeHead, rangePosition, rangeStep }
+import "./ranges" { Walk, rangeBounds, startRange, rangeHead, rangePosition, rangeStep }
 import "./tables" { column, replaceValues }
 
 export type Query
@@ -36,6 +36,9 @@ export type Query
   current: text = ""
   scope: int = 0
   depth: int = 0
+  loopStart: int = -1
+  loopSlots: int = 0
+  bodyStart: int = 0
 end
 
 export func queryState(
@@ -71,7 +74,7 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
 
     cursor = address
   else if range
-    prepareRange(mut s, mut q.walk, base)
+    rangeBounds(mut s, mut q.walk, base)
   else
     invoke(mut s, "bl_len", [items])
 
@@ -79,6 +82,15 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   end
 
   q.depth = s.locals.length
+
+  if q.name === "map" && q.method < 0
+    q.loopStart = s.body.steps.length
+    q.loopSlots = s.body.slots.length
+  end
+
+  if range
+    startRange(mut s, mut q.walk)
+  end
 
   slot(mut s)
 
@@ -191,6 +203,7 @@ export func openQuery(mut s: State, mut q: Query, position: bool)
   op(mut s, "load", [q.item])
 
   s.result = value(kind, s.reg)
+  q.bodyStart = s.body.steps.length
 end
 
 func appendSelected(mut s: State, q: Query, item: text)
@@ -636,6 +649,69 @@ func emitMappedItem(mut s: State, q: Query, item: Value)
   end
 end
 
+// Only erase a loop when the entire checked block produced no instructions.
+// A cursor must still advance even when the block ignores every item.
+func zeroMap?(q: Query, item: Value, steps: int)
+  return q.loopStart >= 0 && q.bodyStart === steps && item.code === "0" &&
+    (item.kind === "int" || item.kind === "float" || item.kind === "bool")
+end
+
+test "a zero map needs an eligible loop and an instruction-free scalar result" do
+  const at = Token(kind: "name", raw: "map", leading: "", file: "map.blast", line: 1, column: 3)
+  const zero = value("int", "0")
+
+  let q = queryState("map", "1", value("Range", "r1"), at, -1, "Range")
+
+  expect(zeroMap?(q, zero, 0)).toEqual(false)
+
+  q.loopStart = 0
+  q.bodyStart = 8
+
+  expect(zeroMap?(q, zero, 8)).toEqual(true)
+  expect(zeroMap?(q, value("float", "0"), 8)).toEqual(true)
+  expect(zeroMap?(q, value("bool", "0"), 8)).toEqual(true)
+  expect(zeroMap?(q, value("int?", "0"), 8)).toEqual(false)
+  expect(zeroMap?(q, value("int", "1"), 8)).toEqual(false)
+  expect(zeroMap?(q, zero, 9)).toEqual(false)
+end
+
+test "only cursor reductions own a managed winner" do
+  const at = Token(kind: "name", raw: "min", leading: "", file: "min.blast", line: 1, column: 3)
+  const list = value("text[]", "r1")
+  const cursor = value("Rows", "r1")
+
+  expect(ownsBest?(queryState("min", "1", list, at, -1, "text[]"))).toEqual(false)
+  expect(ownsBest?(queryState("min", "1", cursor, at, 0, "text[]"))).toEqual(true)
+  expect(ownsBest?(queryState("min", "1", cursor, at, 1, "int[]"))).toEqual(false)
+end
+
+func zeroMap(mut s: State, q: Query, kind: text)
+  restore(mut s, q.depth)
+
+  while s.body.steps.length > q.loopStart
+    mut s.body.steps.dropLast()
+  end
+
+  while s.body.slots.length > q.loopSlots
+    mut s.body.slots.dropLast()
+  end
+
+  let size = q.size
+
+  if q.source.kind === "Range"
+    const walk = q.walk
+
+    invoke(mut s, "rt_rangeCount", ["frame", s.location, walk.first, walk.stop, walk.inclusive])
+
+    size = s.reg
+  else
+    drop(mut s, q.source)
+  end
+
+  invoke(mut s, "bl_zero_words", ["frame", s.location, size])
+  take(mut s, kind, s.reg)
+end
+
 export func closeQuery(mut s: State, q: Query)
   const item = s.result
 
@@ -711,6 +787,12 @@ export func closeQuery(mut s: State, q: Query)
     const keys = keyType(q.source.kind)
 
     kind = q.name === "mapValues" ? tableType(item.kind, keys) : item.kind + "[]"
+
+    if zeroMap?(q, item, s.body.steps.length)
+      zeroMap(mut s, q, kind)
+
+      return
+    end
 
     emitMappedItem(mut s, q, item)
   else

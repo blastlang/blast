@@ -1,0 +1,111 @@
+import "std:perf" { heapAllocs, managedBytes }
+import "std:sequence" { Step }
+
+func zeros(n: int): int[]
+  return (0..<n).map { |i| 0 }
+end
+
+func flags(names: text[]): bool[]
+  return names.map { |name| false }
+end
+
+func samples(span: Range): float[]
+  return span.map { |value, index| 0f }
+end
+
+test "a scalar zero map allocates the whole result once" do
+  const before = heapAllocs()
+  const many = zeros(150000)
+  const after = heapAllocs()
+
+  expect(after - before).toEqual(1)
+  expect(many.length).toEqual(150000)
+  expect(many.all? { |item| item === 0 }).toEqual(true)
+  expect(zeros(0).empty?).toEqual(true)
+  expect(zeros(-1).empty?).toEqual(true)
+  expect(flags(["hi", "bye"])).toEqual([false, false])
+  expect(["a", "b"].map { |name| false }).toEqual([false, false])
+end
+
+test "inclusive endpoints and stored ranges keep the right size" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(samples(2..1).empty?).toEqual(true)
+  expect(samples(low..low)).toEqual([0f])
+  expect(samples(high..<high).empty?).toEqual(true)
+  expect(samples(high - 1..high)).toEqual([0f, 0f])
+  expect(samples(-2..<1)).toEqual([0f, 0f, 0f])
+end
+
+func bound(n: int): int
+  print(n)
+
+  return n
+end
+
+test "editing a copy leaves the first result intact" do
+  const start = managedBytes()
+
+  for i of 0..<3
+    const source = (2..4).map { |item| 0 }
+
+    let copy = source
+
+    copy[i] = 7
+
+    expect(source).toEqual([0, 0, 0])
+    expect(copy[i]).toEqual(7)
+  end
+
+  expect(managedBytes()).toEqual(start)
+end
+
+type Broken
+  mut func next(): Step<int>?
+    throw Error("Cannot read", code: "stream.error")
+  end
+end
+
+func checkItem(n: int)
+  if n === 3
+    throw Error("Expected two items", code: "items.limit")
+  end
+end
+
+func checked(span: Range): int[]
+  return span.map do |n|
+    checkItem(n)
+
+    return 0
+  end
+end
+
+test "ignoring an input preserves cursor steps, exceptions and nonzero values" do
+  const huge = -1..9223372036854775807
+
+  expect { Broken().map { |n| 0 } }.toThrow(code: "stream.error")
+  expect { checked(huge) }.toThrow(code: "items.limit")
+  expect(checked(1..2)).toEqual([0, 0])
+  expect((3..5).map { |i| 1 }).toEqual([1, 1, 1])
+  expect((3..5).map { |i| i - 3 }).toEqual([0, 1, 2])
+  expect(["red", "blue"].map { |name| true }).toEqual([true, true])
+end
+
+printJSON(zeros(2))
+printJSON(samples(3..4))
+printJSON(flags(["Blast"]))
+printJSON((bound(2)..bound(4)).map { |item| 0 })
+
+if args.first === "--overflow"
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  for span of [low..high, low..<high]
+    try
+      print(samples(span).length)
+    catch error
+      print(error.code)
+    end
+  end
+end

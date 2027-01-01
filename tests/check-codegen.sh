@@ -185,6 +185,24 @@ if grep -Eq 'call bl_(function|invoke)\(' "$work/queries"; then
   exit 1
 fi
 test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
+./blast test compiler/src/ir/queries.blast
+./blast test tests/compiler/zero-maps.blast
+./blast build --emit ir tests/compiler/zero-maps.blast -o "$work/zero-maps" >/dev/null
+test "$(grep -c 'call bl_zero_words(' "$work/zero-maps")" = 4
+if grep -Eq 'call bl_map_(reserve|range)\(' "$work/zero-maps"; then
+  printf '%s\n' 'A pure zero map still emits a loop.' >&2
+  exit 1
+fi
+# Check for a length calculation before exercising unrepresentable spans.
+test "$(grep -c 'call rt_rangeCount(' "$work/zero-maps")" = 3
+test "$(./blast tests/compiler/zero-maps.blast --overflow)" = '[0,0]
+[0,0]
+[false]
+2
+4
+[0,0,0]
+BLAST_OVERFLOW
+BLAST_OVERFLOW'
 ./blast test bench/optionals.blast
 ./blast test bench/records.blast
 ./blast test compiler/src/ir/simplify.blast
