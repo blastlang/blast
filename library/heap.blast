@@ -8,10 +8,10 @@ import "std:internal" {
 }
 
 import "./cursors" { streamLayout, bl_close_cursor }
+import "./flags" { auditFlag, workerFlag, bl_runtime_flags }
 import "./slots" { bl_data }
 import "./output" { bl_send }
 
-const auditFlag = 1
 const allocations = 2
 const copies = 3
 const live = 4
@@ -52,7 +52,9 @@ export func bl_no_memory(): int
 end
 
 export func bl_finish(): int
-  stopWorkers()
+  if bitAnd(bl_runtime_flags(), workerFlag) !== 0
+    stopWorkers()
+  end
 
   if bl_unreleased() !== 0
     bl_send(2, literalValue("BLAST_MEMORY live objects\n"), 0)
@@ -107,7 +109,7 @@ export func bl_new(layout: int, length: int): int
 
   const state = runtimeState()
 
-  if bitAnd(readWord(state, 0), auditFlag) !== 0
+  if bitAnd(bl_runtime_flags(), auditFlag) !== 0
     fetchAddWord(wordAddress(state, live), 1)
     bl_account_growth(state, size)
   end
@@ -125,7 +127,7 @@ export func bl_new_copy(layout: int, capacity: int): int
   const copy = bl_new(layout, capacity)
   const state = runtimeState()
 
-  if bitAnd(readWord(state, 0), auditFlag) !== 0
+  if bitAnd(bl_runtime_flags(), auditFlag) !== 0
     fetchAddWord(wordAddress(state, copies), 1)
   end
 
@@ -144,7 +146,7 @@ export func bl_grow(value: int, capacity: int): int
 
   const state = runtimeState()
 
-  if bitAnd(readWord(state, 0), auditFlag) !== 0
+  if bitAnd(bl_runtime_flags(), auditFlag) !== 0
     bl_account_growth(state, growth)
   end
 
@@ -176,7 +178,7 @@ export func bl_fit_list(value: int): int
 
   const state = runtimeState()
 
-  if bitAnd(readWord(state, 0), auditFlag) !== 0
+  if bitAnd(bl_runtime_flags(), auditFlag) !== 0
     bl_account_growth(state, wordDifference(bytes, bl_byte_count(layout, capacity)))
   end
 
@@ -194,7 +196,7 @@ export func bl_dispose(value: int): int
 
   const state = runtimeState()
 
-  if bitAnd(readWord(state, 0), auditFlag) !== 0
+  if bitAnd(bl_runtime_flags(), auditFlag) !== 0
     const size = wordSum(33, bl_byte_count(layout, readWord(value, 2)))
 
     fetchAddWord(wordAddress(state, heldBytes), wordDifference(0, size))

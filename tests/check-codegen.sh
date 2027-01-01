@@ -16,13 +16,20 @@ for name in 'forwarded?' 'handler?'; do
   done
 done
 ./blast build --emit asm examples/hello.blast -o "$work/hello.s" >/dev/null
-for symbol in bl_start bl_print bl_error bl_describe_error bl_finish; do
+for symbol in bl_start bl_print bl_error bl_describe_error bl_finish bl_account_growth; do
   grep -Eq "^_?${symbol}:" "$work/hello.s"
 done
-if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together|bl_process_capture):|posix_spawn' "$work/hello.s"; then
+if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together|bl_stop_workers|bl_process_capture):|posix_spawn|pthread_' "$work/hello.s"; then
   printf '%s\n' 'Unused math, file, process or worker code in the greeting.' >&2
   exit 1
 fi
+
+BLAST_MEMORY_AUDIT=0 ./blast build --emit asm examples/hello.blast -o "$work/plain.s" >/dev/null
+for file in "$work/hello.s" "$work/plain.s"; do
+  if grep -Eq '^_?(bl_runtime_flags|bl_begin_tests):' "$file"; then exit 1; fi
+done
+if grep -Eq '^_?bl_account_growth:' "$work/plain.s"; then exit 1; fi
+grep -Eq '^_?bl_unreleased:' "$work/plain.s"
 
 # A greeting checks its arguments and call depth. File, clock and table
 # diagnostics belong to programs that can actually raise those errors.
@@ -48,9 +55,11 @@ if grep -Eq '[[:space:]]_?(posix_spawnp|popen|system|execvp)([@[:space:]]|$)' "$
   exit 1
 fi
 ./blast build --emit asm examples/async.blast -o "$work/workers.s" >/dev/null
-for symbol in rt_readBytes bl_serve_worker bl_run_together; do
+for symbol in rt_readBytes bl_serve_worker bl_run_together bl_start_workers bl_stop_workers; do
   grep -Eq "^_?${symbol}:" "$work/workers.s"
 done
+grep -q pthread_getspecific "$work/workers.s"
+grep -q pthread_create "$work/workers.s"
 
 # The test program needs a different runtime from the script in this file.
 cat > "$work/two-entries.blast" <<'BLAST'

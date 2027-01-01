@@ -1,3 +1,4 @@
+import "std:bits" { bitAnd }
 import "std:collections" { stack }
 import "std:io" { fail }
 import "std:text" { startsWith }
@@ -270,7 +271,7 @@ func logical(step: Instruction): Instruction
   return Instruction(op, args, result: step.result, line: step.line)
 end
 
-func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
+func rewrite(fn: Routine, mut pool: Fractions, plans: Plans, flags: text): Routine
   const steps = directBranches(reachable(fn.steps), fn.slots)
   const promoted = promotable(fn, steps)
 
@@ -318,7 +319,7 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans): Routine
       step = Instruction(op: "jump", args: [], target: dest, line: step.line)
       folded = true
     else if step.op === "call" && !step.result.empty?
-      const known = knownCall(step, fn.name, mut pool)
+      const known = step.target === "bl_runtime_flags" ? flags : knownCall(step, fn.name, mut pool)
 
       if !known.empty?
         mut aliases.setAt(step.result, known)
@@ -413,7 +414,7 @@ end
 // Rewrite a reachable function before following its references so dead
 // branches and folded calls keep neither callees nor source sites alive.
 func referenced(
-  mut routines: Routine[], data: Data[], mut pool: Fractions, required: text[]?
+  mut routines: Routine[], data: Data[], mut pool: Fractions, required: text[]?, flags: text
 ): bool[by text]
   const plans = optionalReturns(mut routines, data)
 
@@ -460,7 +461,7 @@ func referenced(
     if functions.has(name)
       const index = functions[name]
 
-      let fn = rewrite(routines[index], mut pool, plans)
+      let fn = rewrite(routines[index], mut pool, plans, flags)
 
       // Removing a tagged root can free more locals for promotion.
       // Bound the extra work even for long chains of dependent values.
@@ -471,7 +472,7 @@ func referenced(
           break
         end
 
-        const promoted = rewrite(removeUnused(compacted), mut pool, plans)
+        const promoted = rewrite(removeUnused(compacted), mut pool, plans, flags)
 
         fn = promoted
       end
@@ -527,13 +528,21 @@ export func includeChildren(data: Data[], mut used: bool[by text])
   end
 end
 
-export func simplify(input: Unit, required: text[]? = nil): Unit
+export func simplify(input: Unit, required: text[]? = nil, flags: text = ""): Unit
   verify(input)
 
   let routines = projectFields(input)
   let pool = fractions(input)
 
-  const used = referenced(mut routines, input.data, mut pool, required)
+  const used = referenced(mut routines, input.data, mut pool, required, flags)
+
+  // The entry point and the reachable worker code must agree. Never
+  // emit local ownership operations for a runtime that can start a pool.
+  if flags !== "" && bitAnd(int(flags), 2) === 0 && (
+    used.has?("&bl_start_workers") || used.has?("&bl_start_worker") || used.has?("&bl_serve_worker")
+  )
+    fail("BLAST_RUNTIME Worker entry requires threaded ownership.")
+  end
 
   let out = emptyUnit()
 

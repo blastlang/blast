@@ -204,4 +204,21 @@ runtime remainder "--reuse=$stamp"
 test "$stamp" != "$(cat "$work/remainder.runtime")"
 LC_ALL=C grep -aFq BLAST_ZERO "$work/remainder.o"
 
+# The same entry points use distinct code with and without accounting.
+printf '%s\n' bl_start bl_finish bl_new @flags:0 > "$work/references"
+runtime plain-start --record
+stamp=$(cat "$work/plain-start.runtime")
+if LC_ALL=C grep -aFq bl_account_growth "$work/plain-start.o"; then exit 1; fi
+printf '%s\n' bl_start bl_finish bl_new @flags:1 > "$work/references"
+runtime audited-start "--reuse=$stamp"
+test "$stamp" != "$(cat "$work/audited-start.runtime")"
+LC_ALL=C grep -aFq bl_account_growth "$work/audited-start.o"
+
+printf '%s\n' bl_start bl_serve_worker @flags:0 > "$work/references"
+result=0
+runtime invalid-start > "$work/bad.out" 2> "$work/bad.err" || result=$?
+test "$result" = 1
+test ! -e "$work/invalid-start.o"
+grep -Fq 'BLAST_RUNTIME Worker entry requires threaded ownership.' "$work/bad.err"
+
 printf '%s\n' 'Native cache contracts passed.'

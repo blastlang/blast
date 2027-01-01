@@ -1,12 +1,11 @@
 import "std:bits" { bitAnd }
 import "std:internal" {
-  acquireWord, fetchAddWord, runtimeState, readWord, readOctet, writeWord,
+  acquireWord, fetchAddWord, readWord, readOctet, writeWord,
   nextWord, previousWord, wordSum, disposeBuffer
 }
 
+import "./flags" { bl_runtime_flags, workerFlag }
 import "./slots" { bl_data, bl_len }
-
-const workerFlag = 2
 
 // Nil has no header. Negative counts belong to immortal literals or
 // caller-owned storage. Neither participates in reference counting.
@@ -18,7 +17,7 @@ export func bl_keep(value: int): int
   const count = acquireWord(value)
 
   if count >= 0
-    if bitAnd(readWord(runtimeState(), 0), workerFlag) !== 0
+    if bitAnd(bl_runtime_flags(), workerFlag) !== 0
       fetchAddWord(value, 1)
     else
       writeWord(value, 0, nextWord(count))
@@ -31,7 +30,7 @@ end
 // A list owns every element. A record's bitmap selects the fields to
 // visit. Detachment retains all children and disposal releases them.
 export func bl_adjust_children(head: int, data: int, n: int, layout: int, change: int): int
-  const threaded = bitAnd(readWord(runtimeState(), 0), workerFlag) !== 0
+  const threaded = bitAnd(bl_runtime_flags(), workerFlag) !== 0
 
   let pending = head
   let next = 0
@@ -94,7 +93,7 @@ export func bl_drop(value: int): int
     return 0
   end
 
-  if bitAnd(readWord(runtimeState(), 0), workerFlag) !== 0
+  if bitAnd(bl_runtime_flags(), workerFlag) !== 0
     if fetchAddWord(value, -1) !== 1
       return 0
     end

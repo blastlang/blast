@@ -402,14 +402,33 @@ done
 
 # Inject one outstanding counter at a time after all workers have joined.
 # Either a leaked object or an incorrect byte balance must fail the audit.
+cat > "$work/pool.blast" <<'BLAST'
+async func double(n: int): int
+  return n * 2
+end
+
+const values = await parallel([1, 2, 3, 4]) { |n| double(n) }
+
+print(values[3])
+BLAST
 for index in 4 5; do
-  awk -v word="$index" '{print} /^  stopWorkers\(\)$/ {print "  writeWord(runtimeState(), " word ", 1)"}' \
-    library/heap.blast > "$work/faults/library/heap.blast"
-  BLASTC="$compiler" "$work/faults/blast" build "$work/count.blast" -o "$work/held-$index" >/dev/null
-  result=0
-  "$work/held-$index" > "$work/output" 2> "$work/error" || result=$?
-  test "$result" = 70 || { cat "$work/output" "$work/error" >&2; exit 1; }
-  printf '%s\n' 'BLAST_MEMORY live objects' | cmp - "$work/error"
+  awk -v word="$index" '
+    /^  if bl_unreleased\(\) !== 0$/ {
+      print "  writeWord(runtimeState(), " word ", 1)"
+      found++
+    }
+    {print}
+    END {if (found != 1) exit 1}
+  ' library/heap.blast > "$work/faults/library/heap.blast"
+  for mode in count pool; do
+    program="$work/held-$index-$mode"
+    BLASTC="$compiler" "$work/faults/blast" build "$work/$mode.blast" -o "$program" >/dev/null
+    result=0
+    BLAST_THREADS=4 "$program" > "$work/output" 2> "$work/error" || result=$?
+    test "$result" = 70 || { cat "$work/output" "$work/error" >&2; exit 1; }
+    if [ "$mode" = pool ]; then printf '%s\n' 8 | cmp - "$work/output"; fi
+    printf '%s\n' 'BLAST_MEMORY live objects' | cmp - "$work/error"
+  done
 done
 
 program="$work/finish"

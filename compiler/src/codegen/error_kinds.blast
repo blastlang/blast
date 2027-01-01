@@ -27,6 +27,7 @@ end
 export type Requirements
   entries: text[]?
   errors: ErrorKinds
+  flags: text = ""
 end
 
 export func requirements(names: text[]?): Requirements
@@ -37,12 +38,24 @@ export func requirements(names: text[]?): Requirements
   let entries: text[] = []
   let errors = ErrorKinds()
   let tagged = false
+  let flags = ""
+  let supplied = false
 
   for name of names
     if name.startsWith?("@error:")
       tagged = true
 
       mut errors.include(sliceBytes(name, 7, name.byteLength))
+    else if name.startsWith?("@flags:")
+      const word = sliceBytes(name, 7, name.byteLength)
+
+      flags = ""
+
+      if const n = int.parse(word) when !supplied && n >= 0 && n <= 15 && text(n) === word
+        flags = word
+      end
+
+      supplied = true
     else
       mut entries.push(name)
     end
@@ -52,7 +65,7 @@ export func requirements(names: text[]?): Requirements
     errors.all = true
   end
 
-  return Requirements(entries, errors)
+  return Requirements(entries, errors, flags: entries.contains?("bl_start") ? flags : "")
 end
 
 // Only these two runtime routines forward a kind we already saw.
@@ -124,6 +137,25 @@ export func selectErrors(fn: Routine, errors: ErrorKinds): Routine
   const result = kept.with(steps: directBranches(kept.steps, kept.slots))
 
   return compactRoots(result) ?? result
+end
+
+test "startup flags belong to one program with one known entry" do
+  expect(requirements(nil).flags).toEqual("")
+  expect(requirements(["bl_start"]).flags).toEqual("")
+  expect(requirements(["bl_error", "@flags:1"]).flags).toEqual("")
+  expect(requirements(["bl_start", "@flags:1", "@flags:0"]).flags).toEqual("")
+
+  for word of ["01", "-1", "16", "n", "", "9223372036854775808"]
+    expect(requirements(["bl_start", "@flags:" + word]).flags).toEqual("")
+  end
+
+  for n of 0..15
+    const needs = requirements(["bl_start", "@error:11", "@flags:" + text(n)])
+
+    expect(needs.entries ?? []).toEqual(["bl_start"])
+    expect(needs.flags).toEqual(text(n))
+    expect(needs.errors.codes.keys()).toEqual(["11"])
+  end
 end
 
 test "older or incomplete requirements keep all descriptions" do

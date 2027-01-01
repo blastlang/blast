@@ -46,6 +46,8 @@ For native programs the compiler records the unresolved runtime calls after inst
 
 The [diagnostic pass](../compiler/src/codegen/error_kinds.blast) collects the error codes used by those instructions before frame lowering merges failure paths. The runtime cache key includes the program's codes. The compiler adds the runtime's own checks and the depth check before it emits the error descriptions. A computed code, an indirect call to an error handler or an older requirements file keeps the full catalog. Custom messages and the unknown-code fallback remain available in every build.
 
+The hosted entry point supplies one [flags word](../library/flags.blast) for accounting, workers, tests and mutation runs. A program-specific runtime folds reads of this word before following calls. A sequential program can then use its own thread state directly. If worker startup remains reachable with sequential ownership, compilation stops. A standalone runtime or a request without one recognized flags word reads the settings at runtime.
+
 The [exact arithmetic pass](../compiler/src/ir/fractions.blast) stores equal literal fractions once per compilation unit. For example, `1 / (60000.hz / 1001)` becomes a shared pair of integers, `1001` and `60000`. The compiler folds a calculation only when it can prove each intermediate fits in a signed word and the result is representable. Other calculations use the runtime's wider intermediates and keep their original error locations. The [fraction tests](../tests/compiler/fractions.blast) cover heap use, shared constants and failures.
 
 Try changing just the operator. Both expressions parse. The second command should stop at the plus sign during type checking.
