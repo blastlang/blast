@@ -5,8 +5,16 @@ cd "$(dirname "$0")/.."
 dir=$(mktemp -d "${TMPDIR:-/tmp}/blast-conformance.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
 trap 'exit 1' INT TERM HUP
+
+check_executable() {
+  BLASTC="$dir/blastc" BLAST_MEMORY_AUDIT=0 BLAST_NO_CACHE=1 \
+    ./blast build --frozen compiler -o "$dir/rebuilt" > /dev/null
+  cmp "$dir/blastc" "$dir/rebuilt"
+}
+
 if [ "$#" = 0 ]; then
   ./blast bootstrap --check-seed -o "$dir/blastc"
+  check_executable
   BLASTC="$dir/blastc" /bin/sh tests/check-native.sh
   exit 0
 fi
@@ -24,6 +32,7 @@ if [ -e .git ] && command -v git >/dev/null 2>&1 &&
   revision=$(git rev-parse HEAD)
 fi
 ./blast bootstrap --check-seed --json -o "$dir/blastc" > "$dir/build"
+check_executable
 export BLASTC="$dir/blastc"
 /bin/sh tests/check-native.sh > "$dir/tests" 2>&1 || {
   tail -20 "$dir/tests" >&2

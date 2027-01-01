@@ -105,23 +105,29 @@ render() {
 }
 
 build_native() {
-  generate "$work/stage$1" "$work/core$1" obj "$blast_host"
-  cc "$work/stage$1.o" "$work/core$1.o" $blast_link -o "$work/stage$1"
+  # ELF records input names and the macOS signature records the output name.
+  # Use the same basenames as an ordinary build in every generation.
+  pass="$work/stage$1"
+  mkdir "$pass"
+  generate "$pass/input" "$pass/core" obj "$blast_host"
+  mv "$pass/core.o" "$pass/input-$library.o"
+  cc "$pass/input.o" "$pass/input-$library.o" $blast_link -o "$pass/product"
 }
 
 # An older seed may emit different instructions. Build the current
 # compiler once before checking three consecutive native generations.
 build_native current
-from="$work/stagecurrent"
+from="$work/stagecurrent/product"
 for stage in 1 2 3; do
   render "$work/$stage.s" "$blast_host"
   build_native "$stage"
   if [ "$stage" -gt 1 ]; then
     cmp "$work/1.s" "$work/$stage.s"
-    cmp "$work/core1.o" "$work/core$stage.o"
-    cmp "$work/stage1.o" "$work/stage$stage.o"
+    cmp "$work/stage1/input.o" "$pass/input.o"
+    cmp "$work/stage1/input-$library.o" "$pass/input-$library.o"
+    cmp "$work/stage1/product" "$pass/product"
   fi
-  from="$work/stage$stage"
+  from="$pass/product"
   # Rebuilding a compiler that repeats a bug would pass both comparisons.
   # Require observable behavior and a precise negative control as well.
   BLASTC="$from" ./blast self run tests/compiler/application.blast Nova 80 > "$work/actual"
@@ -164,8 +170,8 @@ if [ "$local_output" = yes ]; then
 fi
 if [ -n "$destination" ]; then blast_publish "$from" "$destination" 700; fi
 if [ "$json" = yes ]; then
-  printf '{"schema":1,"ok":true,"stage":"bootstrap","stages":3,"backend":"blast","target":"%s","generatedSha256":"%s","objectSha256":"%s","nativeObjectsMatch":true,"seedSha256":"%s"}\n' "$blast_host" "$generated" "$(blast_digest < "$work/stage3.o")" "$generated"
+  printf '{"schema":1,"ok":true,"stage":"bootstrap","stages":3,"backend":"blast","target":"%s","generatedSha256":"%s","objectSha256":"%s","nativeObjectsMatch":true,"seedSha256":"%s"}\n' "$blast_host" "$generated" "$(blast_digest < "$work/stage3/input.o")" "$generated"
 else
-  printf '%s\n' 'Three native compiler generations matched in seed source, compiler objects and core objects. All passed the program and rejection checks.'
+  printf '%s\n' 'Three native compiler generations matched in seed source, compiler objects, core objects and linked executables. All passed the program and rejection checks.'
   if [ -n "$destination" ]; then printf 'Built %s\n' "$destination"; fi
 fi

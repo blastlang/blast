@@ -163,6 +163,8 @@ grep -qF 'recorded digest' "$work/error"
 test ! -e "out/blastc-$blast_host-$(cat bootstrap/seed/sha256)"
 cp "$work/digest" bootstrap/seed/sha256
 native check --frozen compiler
+native build --frozen compiler -o "$work/rebuilt"
+cmp "$work/explicit" "$work/rebuilt"
 native examples/hello.blast > "$work/out"
 cmp "$work/out" "$work/want"
 native self-test

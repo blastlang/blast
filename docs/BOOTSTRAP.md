@@ -36,8 +36,10 @@ The [distribution builder](../bootstrap/dist.sh) copies an explicit set of compi
 
 1. Check the [seed digest](../bootstrap/seed/sha256) over the four assembly sources. Assemble the source for the current host and link it with the system libraries. The seed already contains the compiler and its runtime. Both the source and the seed must come from a trusted copy. The adjacent digest detects accidental changes. Authenticate the source separately.
 2. Use the seed compiler once to build the current [compiler package](../compiler/dependencies.toml). This allows changes to the compiler itself. The first seed must already understand the syntax and runtime calls that are used to implement the next version.
-3. Generate three more compilers from the same sources. Compare their generated seed source, compiler objects and core library objects byte for byte. Linked executable metadata can differ. Each generation must run an [application](../tests/compiler/application.blast) with known output and reject an invalid return type before emitting code.
+3. Generate three more compilers from the same sources. Compare their generated seed source, compiler objects, core library objects and linked executables byte for byte. The bootstrapper and the ordinary compiler build use the same object and executable names because linkers can record them in the binary. Each generation must run an [application](../tests/compiler/application.blast) with known output and reject an invalid return type before emitting code.
 4. With `--check-seed`, require the compiler to reproduce all four assembly sources byte for byte. A stale source is a failure even if it targets a different machine. The [native tests](../tests/check-native.sh) check independent expected outputs, rejected programs, faulty implementations, provider behavior and mutation results.
+
+The [host check](../tests/check-bootstrap.sh) also builds the frozen `compiler` package with the new compiler and compares that executable with the bootstrap result. This comparison uses the same host, linker, libraries and build settings, including `BLAST_MEMORY_AUDIT=0`.
 
 ### Inspect the seed
 
