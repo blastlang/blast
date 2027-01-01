@@ -4,6 +4,7 @@ import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes }
 
 import "./core" { bl_json }
+import "./decimal_input" { bl_parse_decimal }
 import "./decoding" {
   bl_value_text, bl_value_bool, bl_value_int, bl_value_decimal, bl_value_float, bl_child_path,
   bl_read_text, bl_read_bool, bl_read_int, bl_read_decimal, bl_read_float,
@@ -12,7 +13,7 @@ import "./decoding" {
   bl_decode_key, bl_decode_case, bl_decode_tag, bl_missing_field
 }
 import "./formats/json" { checkedJSON, jsonCodeUnit, jsonString }
-import "./formats/text" { dataByte, dataText, isDigit }
+import "./formats/text" { dataText }
 
 // Only the JSON reader and writer introduce this compact representation.
 // JSON and its elements own immutable, validated text in the runtime.
@@ -98,73 +99,13 @@ end
 export func rt_json_decimal(input: text): decimal
   jsonRequire(input, "number")
 
-  const negative = byteAt(input, 0) === 45
-
-  let i = negative ? 1 : 0
-  let digits = ""
-  let scale = 0
-  let fraction = false
-
-  while i < byteLength(input)
-    const c = byteAt(input, i)
-
-    if c === 46
-      fraction = true
-    else if isDigit(c)
-      digits += sliceBytes(input, i, i + 1)
-
-      if fraction
-        scale += 1
-      end
-    else
-      break
-    end
-
-    i += 1
+  if const value = bl_parse_decimal(input)
+    return value
   end
 
-  if i < byteLength(input)
-    i += 1
+  fail("This number is outside the decimal range. Read its digits with numberText().")
 
-    if dataByte(input, i) === 43
-      i += 1
-    end
-
-    scale -= int(sliceBytes(input, i, byteLength(input)))
-  end
-
-  let last = byteLength(digits)
-
-  while last > 0 && byteAt(digits, last - 1) === 48
-    last -= 1
-    scale -= 1
-  end
-
-  if last === 0
-    return 0.0
-  end
-
-  if scale < -18 || scale > 18
-    fail("This number is outside the decimal range. Read its digits with numberText().")
-  end
-
-  const sign = negative ? "-" : ""
-  const value = int(sign + sliceBytes(digits, 0, last))
-  const multiply = scale < 0
-
-  let factor = 1
-
-  while scale > 0
-    factor *= 10
-    scale -= 1
-  end
-
-  while scale < 0
-    factor *= 10
-    scale += 1
-  end
-
-  return multiply ? decimal(value) * factor : decimal(value) / factor
+  return 0.0
 end
 
 export func rt_json_text(input: text): text

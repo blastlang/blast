@@ -263,6 +263,7 @@ printJSON({ok: event.ok.bool(), total})
 - Use `.get("field")` or `.get(index)` for a `JSON?`. Missing entries return `nil`. The wrong container type still raises an error. `.has?("field")` checks membership without reading a value.
 - Use `.keys()`, `.values()` and `.length` for collections. `.values()` returns a list you can query. For large arrays, walk that list once to avoid scanning the JSON for every index.
 - Read a typed scalar with `.text()`, `.bool()`, `.int()`, `.decimal()` or `.float()`. A wrong kind or an out-of-range value fails. `.numberText()` keeps the original JSON digits and exponent.
+- Decimal reads reduce the fraction before checking the [numeric limits](../library/README.md#numbers). The value `4611686018427387903.5` fits because it equals `9223372036854775807 / 2`. A value that would need rounding, such as `1e-19`, raises an error.
 
 Ask `.object?`, `.array?`, `.text?`, `.number?`, `.bool?` or `.null?` to check a value. All six answer `false` for a missing lookup. A successful check on a `const` binding lets you read it directly. Use `.kind()` when you need the name itself, such as `"string"` for a text value.
 

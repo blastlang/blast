@@ -1,0 +1,168 @@
+import "std:math" { quotient }
+import "std:text" { byteAt }
+
+// Handle the whole and fractional parts independently. Each can fit even
+// when writing every digit as one integer would overflow before reduction.
+func exactParts(whole: int, fraction: int, places: int, negative: bool): decimal?
+  if fraction === 0
+    return decimal(negative ? whole : -whole)
+  end
+
+  let scale = 1
+
+  for i of 0..<places
+    scale *= 10
+  end
+
+  let a = scale
+  let b = fraction
+
+  while b !== 0
+    const rest = a % b
+
+    a = b
+    b = rest
+  end
+
+  const denominator = quotient(scale, a)
+  const tail = quotient(fraction, a)
+  const limit = negative ? -9223372036854775808 : -9223372036854775807
+
+  // The whole part stays negative so both signed endpoints are usable.
+  if whole < quotient(limit + tail, denominator)
+    return nil
+  end
+
+  const numerator = whole * denominator - tail
+
+  return (negative ? numerator : -numerator) / denominator
+end
+
+func coefficient(
+  input: text, negative: bool, first: int, last: int, point: int, exponent: int
+): decimal?
+  const width = point - first + (point < first ? 1 : 0) + exponent
+  const digits = last - first + 1 - (first < point && point < last ? 1 : 0)
+  const places = digits - width
+
+  if width > 19 || places > 18
+    return nil
+  end
+
+  let whole = 0
+  let fraction = 0
+  let i = 0
+
+  while i < digits || i < width
+    const at = first + i
+    const offset = first < point && at >= point ? at + 1 : at
+    const digit = i < digits ? byteAt(input, offset) - 48 : 0
+
+    if i < width
+      if whole < -922337203685477580 ||
+        (whole === -922337203685477580 && digit > (negative ? 8 : 7))
+        return nil
+      end
+
+      whole = whole * 10 - digit
+    else
+      fraction = fraction * 10 + digit
+    end
+
+    i += 1
+  end
+
+  return exactParts(whole, fraction, places, negative)
+end
+
+// Scan the full spelling even when the value is zero or an exponent
+// is too large. No digit string is copied or expanded.
+export func bl_parse_decimal(input: text): decimal?
+  const size = input.byteLength
+
+  if size === 0
+    return nil
+  end
+
+  const initial = byteAt(input, 0)
+  const negative = initial === 45
+  const start = negative || initial === 43 ? 1 : 0
+
+  let i = start
+  let point = -1
+  let first = -1
+  let last = -1
+
+  while i < size
+    const c = byteAt(input, i)
+
+    if c >= 48 && c <= 57
+      if c !== 48
+        if first < 0
+          first = i
+        end
+
+        last = i
+      end
+    else if c === 46 && point < 0 && i > start
+      point = i
+    else
+      break
+    end
+
+    i += 1
+  end
+
+  if i === start || point === i - 1
+    return nil
+  end
+
+  if point < 0
+    point = i
+  end
+
+  let exponent = 0
+
+  if i < size
+    const mark = byteAt(input, i)
+
+    i += 1
+
+    if (mark !== 69 && mark !== 101) || i === size
+      return nil
+    end
+
+    const sign = byteAt(input, i)
+
+    if sign === 45 || sign === 43
+      i += 1
+    end
+
+    if i === size
+      return nil
+    end
+
+    while i < size
+      const digit = byteAt(input, i) - 48
+
+      if digit < 0 || digit > 9
+        return nil
+      end
+
+      // Saturate beyond any possible coefficient length.
+      if exponent >= 200_000_000_000_000_000
+        exponent = 2_000_000_000_000_000_000
+      else
+        exponent = exponent * 10 + digit
+      end
+
+      i += 1
+    end
+
+    if sign === 45
+      exponent = -exponent
+    end
+  end
+
+  return first < 0 ? 0.0 : coefficient(input, negative, first, last, point, exponent)
+end
