@@ -144,6 +144,69 @@ else if mode === "batches"
   end
 
   printJSON(reader(path).batches(int(args[2])))
+else if mode === "lineLimit"
+  const open: (text) => Reader = reader
+  const input = open(path)
+  const lines = input.withLineLimit(int(args[2]))
+
+  printJSON(lines.lazy.take(0))
+  printJSON(lines.take(2))
+  printJSON(input.line())
+  printJSON(lines.lineWithin(8))
+
+  try
+    printJSON(lines.batches(2))
+  catch error
+    print(error.code)
+  end
+
+  print(input.closed?)
+else if mode === "invalidLimit"
+  const rows = jsonLines<int>(path)
+
+  try
+    const limited = rows.withLineLimit(int(args[2]))
+
+    print(limited.closed?)
+  catch error
+    print(error.code)
+  end
+
+  printJSON(rows.next())
+else if mode === "limitedRows"
+  const rows = jsonLines<int>(path).withLineLimit(int(args[2]))
+
+  printJSON(rows.find { |value| value === 12 })
+
+  try
+    printJSON(rows.lazy.take(1))
+  catch error
+    print(error.message)
+  end
+
+  try
+    rows.eachBatch(2) do |values|
+      printJSON(values)
+    end
+  catch error
+    print(error.code)
+  end
+
+  print(rows.closed?)
+else if mode === "limitedParallel"
+  const input = reader(path).withLineLimit(int(args[2]))
+
+  try
+    const values = await parallel(input) do |line|
+      return line.byteLength
+    end
+
+    printJSON(values)
+  catch error
+    print(error.code)
+  end
+
+  print(input.closed?)
 else if mode === "cancel"
   const input = reader(path)
   const job = cancellation()

@@ -41,6 +41,28 @@ reject BLAST_BATCH_SIZE batches empty 0
 check '0' chunks empty 1
 reject BLAST_CHUNK chunks empty 0
 reject BLAST_CHUNK lines empty -1
+printf '🚀\r\n\nlonger\rallowed\nabc\n12345' > limits
+check '[]
+["🚀",""]
+"longer"
+"allowed"
+BLAST_LINE_LIMIT
+true' lineLimit limits 4
+reject BLAST_LINE_LIMIT lineLimit limits 3
+check 'BLAST_LINE_LIMIT
+true' limitedParallel limits 4
+check '[4,0,6,7,3,5]
+false' limitedParallel limits 7
+printf '12\r\n!\n9\r20\n1\n123\n' > limited-rows
+check 'BLAST_CHUNK
+12' invalidLimit limited-rows 0
+check 'BLAST_CHUNK
+12' invalidLimit limited-rows -1
+check '12
+JSON Lines row 2. Invalid JSON at byte 0. Expected an object, array, string, number, Boolean or null.
+[9,20]
+BLAST_LINE_LIMIT
+true' limitedRows limited-rows 2
 reject BLAST_IO first missing
 awk 'BEGIN { for (i = 0; i < 150; i++) print i }' > cursor-lines
 check '{"message":"66","task":66}

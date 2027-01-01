@@ -139,7 +139,7 @@ DATA
 
 Training starts with equal probabilities for all three labels. The average loss on the six rows falls from about 1.099 to 0.272 in 80 updates. For the three new colors, the model predicts red, blue and green with probabilities near 0.702, 0.596 and 0.673. These samples demonstrate the calculation. Use a separate representative dataset to evaluate a real application.
 
-Each training row has a nonempty text label and a list of 1 to 128 features between −1 and 1. All rows need the same feature count. The command accepts up to 4,096 rows of 8,192 bytes each and 2 to 64 distinct labels. Training keeps the batch in memory. Prediction reads groups of 64 and prints one JSON record per input, so earlier batches can already be on stdout if a later one fails.
+Each training row has a nonempty text label and a list of 1 to 128 features between −1 and 1. All rows need the same feature count. Training accepts up to 4,096 rows and 2 to 64 distinct labels. It reads one extra row to detect overflow and keeps the training set in memory. Training and prediction both [limit each input line](FILES.md#read-a-stream) to 8,192 bytes. Prediction reads groups of 64 and prints one JSON record per input, so earlier batches can already be on stdout if a later one fails.
 
 The model is a linear classifier. Each step multiplies the transposed inputs by the score gradients for the weights and sums the gradients across rows for the biases. The model saves the weights in the order expected by [a dense layer](#make-a-prediction). A version number, the feature count and the labels in first-seen order travel with the parameters. Existing files stay untouched.
 

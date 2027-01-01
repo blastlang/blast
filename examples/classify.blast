@@ -9,16 +9,10 @@ type Input
 end
 
 func readSamples(path: text): Sample[]
-  const input = jsonLines<Sample>(path)
+  const rows = jsonLines<Sample>(path).withLineLimit(8192).take(4097)
 
-  let rows: Sample[] = []
-
-  while const row = input.nextWithin(8192)
-    if rows.length === 4096
-      throw "Use at most 4096 training samples."
-    end
-
-    mut rows.push(row)
+  if rows.length > 4096
+    throw "Use at most 4096 training samples."
   end
 
   return rows
@@ -39,7 +33,7 @@ if args.length === 3 && args[0] === "train"
 else if args.length === 3 && args[0] === "predict"
   const classifier = readJSON<Classifier>(args[1]).prepare()
 
-  jsonLines<Input>(args[2]).eachBatch(64) do |batch|
+  jsonLines<Input>(args[2]).withLineLimit(8192).eachBatch(64) do |batch|
     const rows = batch.map { |row| row.features }
 
     for prediction of classifier.predict(rows)

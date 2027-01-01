@@ -1,5 +1,5 @@
 import "std:internal" {
-  streamOpen, streamChunk, streamText, streamLine, streamClose, streamClosed
+  streamOpen, streamLimit, streamChunk, streamText, streamLine, streamClose, streamClosed
 }
 import "std:json" { parseJSON }
 import "std:text" { sliceBytes }
@@ -11,6 +11,11 @@ end
 
 export type Reader
   private cursor: FileCursor
+  private lineBytes: int = 1_048_576
+
+  func withLineLimit(limit: int): Reader
+    return Reader(cursor: this.cursor, lineBytes: streamLimit(limit))
+  end
 
   func chunk(limit: int): bytes?
     return streamChunk(this.cursor, limit)
@@ -21,7 +26,7 @@ export type Reader
   end
 
   func line(): text?
-    return this.lineWithin(1_048_576)
+    return this.lineWithin(this.lineBytes)
   end
 
   func next(): text?
@@ -44,6 +49,10 @@ end
 export type JSONLines<T: JSONData>
   private input: Reader
 
+  func withLineLimit(limit: int): JSONLines<T>
+    return JSONLines<T>(input: this.input.withLineLimit(limit))
+  end
+
   func nextWithin(limit: int): T?
     if const row = streamLine(this.input.cursor, limit)
       let source = row.value
@@ -63,7 +72,7 @@ export type JSONLines<T: JSONData>
   end
 
   func next(): T?
-    return this.nextWithin(1_048_576)
+    return this.nextWithin(this.input.lineBytes)
   end
 
   func closed?

@@ -105,5 +105,18 @@ sed 's/"red","green"/"red","red"/' "$model" > "$work/duplicate"
 rejected 'Expected 2 to 64 distinct nonempty labels.' "$work/learn" predict "$work/duplicate" "$work/held.jsonl"
 sed '2s/0,1,0/0,1/' "$work/training.jsonl" > "$work/short.jsonl"
 rejected 'Expected 3 features from -1 to 1 in row 2.' "$work/learn" train "$work/short.jsonl" "$work/absent"
+awk 'NR == 1 { for (i = 0; i < 4097; i++) print; print "!"; exit }' "$work/training.jsonl" > "$work/extra"
+rejected 'Use at most 4096 training samples.' "$work/learn" train "$work/extra" "$work/absent"
+awk 'NR == 1 { printf "%-8192s\r\n", $0; next } { print }' "$work/held.jsonl" > "$work/exact"
+awk 'NR == 1 { printf "%-8193s\n", $0; exit }' "$work/held.jsonl" > "$work/over"
+head -n 3 "$work/guesses" > "$work/first-three"
+for learner in learn learn-portable; do
+  "$work/$learner" predict "$model" "$work/exact" > "$work/accepted"
+  cmp "$work/accepted" "$work/first-three"
+  result=0
+  "$work/$learner" predict "$model" "$work/over" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/out"
+  grep -Fq BLAST_LINE_LIMIT "$work/error"
+done
 test ! -e "$work/absent"
 printf '%s\n' 'Class weights, biases, loss and 195 held-out predictions per build pair passed.'

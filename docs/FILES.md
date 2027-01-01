@@ -207,6 +207,22 @@ The loop prints `0`. The example script returns the whole record as `{"sensor":"
 
 Use `for line, i of reader(path)` for plain text. The first line has index zero. A blank line yields `""`. To continue reading later, keep the [cursor](SYNTAX.md#cursors) in a binding. After `break`, `input.next()` and a second loop both start at the next unread line. Each loop starts its own count at zero.
 
+Set a byte limit once when a loop, query or batch will read many rows. Here the [classifier](../examples/classify.blast) uses the same limit for each input and holds up to 64 records in a batch.
+
+```blast
+import "std:streams" { jsonLines }
+
+type Input
+  features: float[]
+end
+
+jsonLines<Input>(args[0]).withLineLimit(8192).eachBatch(64) do |batch|
+  printJSON(batch.map { |row| row.features })
+end
+```
+
+`input.withLineLimit(n)` returns a reader with its own default line size and the same file position. A nonpositive limit raises `BLAST_CHUNK` before reading. A single explicit `lineWithin(n)` or `nextWithin(n)` overrides the default for that read. The byte count excludes the line ending. It includes any UTF-8 byte order mark. A line that exceeds the limit raises `BLAST_LINE_LIMIT` and closes the shared cursor. Binary chunks keep their own size.
+
 | Read | Result |
 |---|---|
 | `reader(path).chunk(n)` | Up to `min(n, 65536)` bytes, or `nil` at the end. A chunk may end in the middle of a Unicode scalar. |
