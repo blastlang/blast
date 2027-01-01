@@ -1,8 +1,8 @@
 import "std:bits" { bitAnd, bitOr }
 import "std:internal" {
-  scratchWords, targetWord, writeWord, writeOctet, readOctet, wordSum, wordDifference,
+  scratchWords, targetWord, readWord, writeWord, writeOctet, readOctet, wordSum, wordDifference,
   wordQuotient, wordProduct, nextWord, previousWord, wordFlag, wordBelow, callerFailure,
-  descriptorFlags, makeSocket, socketOption, bindAddress, listenSocket, socketAddress,
+  descriptorFlags, makeSocket, socketOption, readSocketOption, connectAddress, bindAddress, listenSocket, socketAddress,
   acceptSocket, waitSocket, receiveSocket, sendSocket, closeDescriptor
 }
 
@@ -57,6 +57,55 @@ export func bl_socket_address(local: int, port: int): int
   writeOctet(local, 7, 1)
 
   return 0
+end
+
+export func bl_connect_socket(port: int): int
+  if wordBelow(65535, port) || port === 0
+    return -1
+  end
+
+  const fd = makeSocket(2, 1, 0)
+
+  if fd < 0
+    return -1
+  end
+
+  if bl_socket_client(fd) === 0
+    const local = scratchWords(2)
+
+    bl_socket_address(local, port)
+
+    if connectAddress(fd, local, 16) === 0
+      return fd
+    end
+
+    const code = bl_errno()
+
+    if code === targetWord(36, 115, 115) || code === interrupted
+      return fd
+    end
+  end
+
+  closeDescriptor(fd)
+
+  return -1
+end
+
+// Writability also signals a failed connect. Read SO_ERROR once, after poll.
+export func bl_socket_error(fd: int): int
+  const value = scratchWords(1)
+  const size = scratchWords(1)
+  const level = targetWord(65535, 1, 1)
+  const option = targetWord(4103, 4, 4)
+
+  writeWord(value, 0, 0)
+  writeWord(size, 0, 4)
+
+  if readSocketOption(fd, level, option, value, size) !== 0 || readWord(size, 0) !== 4
+    return -1
+  end
+
+  return readWord(value, 0)
 end
 
 export func bl_http_listen(port: int): int

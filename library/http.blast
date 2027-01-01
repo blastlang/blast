@@ -1,7 +1,7 @@
 import "std:async" { attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
-  httpListen, httpPort, httpAccept, httpHandshake, httpRead, httpWrite, httpClose
+  httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite, httpClose
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
@@ -9,7 +9,8 @@ import "std:text" { byteAt, findText, sliceBytes }
 import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
 
-import "./http/wire" { Message, readMessage, tokenByte? }
+import "./http/requests" { destination, requestText }
+import "./http/wire" { Message, readMessage, tokenByte?, checkLimit }
 
 export type Request
   method: text
@@ -127,6 +128,39 @@ end
 
 export func parseReply(data: bytes, head: bool = false, maxBytes: int = 8388608): Reply
   return reply(readMessage(data, { fromText("") }, head, maxBytes))
+end
+
+export func fetch(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 8388608
+): Reply
+  checkLimit(maxBytes)
+
+  const target = destination(url)
+  const data = requestText(target, method, headers, body, timeoutMs)
+  const until = monotonicNanos() + timeoutMs * 1_000_000
+  const peer = httpDial(target.port)
+
+  httpConnected(peer, until)
+  httpWrite(peer, data, until)
+
+  const receive = { || httpRead(peer, 8192, until) }
+
+  return reply(readMessage(fromText(""), receive, method === "HEAD", maxBytes))
+end
+
+export func postJSON<T: JSONData>(
+  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608
+): Reply
+  let fields = headers
+
+  if fields.has?("Content-Type")
+    throw Error("postJSON sets Content-Type for you.", code: "http.request")
+  end
+
+  mut fields.setAt("Content-Type", "application/json")
+
+  return fetch(url, "POST", fields, toJSON(value), timeoutMs, maxBytes)
 end
 
 export type Response

@@ -6,6 +6,9 @@ import "std:internal" {
 
 import "./sockets" {
   bl_accept_socket,
+  bl_connect_socket,
+  bl_socket_ready,
+  bl_socket_error,
   bl_http_listen,
   bl_http_port,
   bl_http_close,
@@ -36,14 +39,43 @@ export func bl_close_peer(value: int): int
   return 0
 end
 
-export func bl_http_accept(listener: int, identity: int): int
-  const fd = bl_accept_socket(listener)
+export func bl_make_peer(fd: int): int
   const peer = newBuffer(peerLayout, 32)
 
   bl_put(peer, descriptor, fd)
   bl_put(peer, session, 0)
   bl_put(peer, channel, 0)
   bl_put(peer, pending, 0)
+
+  return peer
+end
+
+export func bl_http_dial(port: int): int
+  const fd = bl_connect_socket(port)
+
+  if fd < 0
+    return callerFailure(40)
+  end
+
+  return bl_make_peer(fd)
+end
+
+// The caller owns the peer before waiting. A timeout unwinds that
+// reference, closing the descriptor just as a completed request would.
+export func bl_http_connected(peer: int, until: int): int
+  const fd = bl_get(peer, descriptor)
+
+  bl_socket_ready(fd, 4, until)
+
+  if bl_socket_error(fd) !== 0
+    return callerFailure(40)
+  end
+
+  return 0
+end
+
+export func bl_http_accept(listener: int, identity: int): int
+  const peer = bl_make_peer(bl_accept_socket(listener))
 
   if identity !== 0 && openSession(peer, identity) === 0
     releaseWord(peer)

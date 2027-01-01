@@ -1,5 +1,17 @@
 import "std:bytes" { fromText, pack, joinBytes }
-import "std:http" { parseReply, Request, Response, Server, html, plain, json, redirect, escapeHTML }
+import "std:http" {
+  fetch,
+  postJSON,
+  parseReply,
+  Request,
+  Response,
+  Server,
+  html,
+  plain,
+  json,
+  redirect,
+  escapeHTML
+}
 import "std:perf" { liveObjects, managedBytes }
 
 type Reading
@@ -313,4 +325,60 @@ test "framing errors, incomplete bodies and byte limits give different errors" d
   expect(rejected(start, 67108865)).toEqual("http.limit")
   expect(liveObjects()).toEqual(count)
   expect(managedBytes()).toEqual(size)
+end
+
+func requestIssue(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 1024
+): text
+  try
+    return text(fetch(url, method, headers, body, timeoutMs, maxBytes).status)
+  catch error
+    return error.code
+  end
+end
+
+test "a client checks the destination and limits before it opens a socket" do
+  const root = "http://127.0.0.1:12345"
+
+  for url of [
+    "", "/", "http://", "http://127.0.0.1:", "http://127.0.0.1:0",
+    "http://127.0.0.1:65536", "http://127.0.0.1:1a", "http://127.0.0.1:4:2",
+    "http://127.0.0.1.example/", "http://localhost/", "http://[::1]/",
+    "http://user@127.0.0.1/", root + "//next", root + "/a b", root + "#fragment",
+    root + "/☕", root + "/a\\b", root + "/a\nb"
+  ]
+    expect(requestIssue(url)).toEqual("http.request")
+  end
+
+  expect(requestIssue(root, "get")).toEqual("http.request")
+  expect(requestIssue(root, "HEAD", body: "body")).toEqual("http.request")
+  expect(requestIssue(root, timeoutMs: 0)).toEqual("http.request")
+  expect(requestIssue(root, timeoutMs: 60001)).toEqual("http.request")
+  expect(requestIssue(root, maxBytes: -1)).toEqual("http.limit")
+  expect(requestIssue(root, maxBytes: 67108865)).toEqual("http.limit")
+end
+
+test "generated request fields have one source of truth" do
+  const url = "http://127.0.0.1:12345/"
+
+  for name of [
+    "Host", "ORIGIN", "Transfer-Encoding", "trailer", "Content-Length", "connection",
+    "te", "upgrade", "Expect", "Proxy-Connection", "", "bad name", "a:b", "á"
+  ]
+    expect(requestIssue(url, headers: [name: "x"])).toEqual("http.request")
+  end
+
+  expect(requestIssue(url, headers: ["x-id": "1", "X-ID": "2"])).toEqual("http.request")
+  expect(requestIssue(url, headers: ["x": "a\r\nb"])).toEqual("http.request")
+
+  let issue = ""
+
+  try
+    postJSON(url, {id: 1}, headers: ["Content-Type": "text/plain"])
+  catch error
+    issue = error.code
+  end
+
+  expect(issue).toEqual("http.request")
 end

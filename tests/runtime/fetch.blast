@@ -1,0 +1,92 @@
+import "std:fs" { readTextIfPresent }
+import "std:http" { fetch, postJSON }
+import "std:perf" { liveObjects, managedBytes }
+import "std:url" { encodeComponent, encodeForm }
+
+type Reading
+  label: text
+  count: int
+end
+
+func outcome(url: text, timeoutMs: int = 5000, limit: int = 8192): text
+  try
+    return fetch(url, timeoutMs: timeoutMs, maxBytes: limit).text()
+  catch error
+    return error.code
+  end
+end
+
+func basic(url: text)
+  const greet = fetch(url + "?name=" + encodeComponent("Tea ☕"))
+  const head = fetch(url, method: "HEAD", maxBytes: 0)
+  const got = postJSON(url + "reading", {label: "tea ☕", count: 42})
+  const reading: Reading = got.requireOK().json()
+  const wrong = postJSON(url + "reading", {label: "tea", count: "four"})
+
+  const form = fetch(
+    url + "form", method: "POST",
+    headers: ["Content-Type": "application/x-www-form-urlencoded"],
+    body: encodeForm(["query": "Tea & coffee"])
+  )
+
+  const move = fetch(url + "next")
+  const missing = fetch(url + "missing")
+  const custom = fetch(url + "header", headers: ["X-Name": "Blast"])
+  const limited = outcome(url, limit: 8)
+  const exact = fetch(url, maxBytes: 9)
+
+  print(greet.text())
+  printJSON({head: head.header("Content-Length"), size: head.body.length, reading})
+  printJSON({wrong: wrong.status, form: form.json()})
+  printJSON({move: move.status, next: move.header("location"), missing: missing.status})
+  printJSON({custom: custom.text(), limited, exact: exact.text()})
+end
+
+async func batch(url: text)
+  const labels = await parallel(0..<128, limit: 4) do |n|
+    const data = fetch(url + "status?name=" + text(n)).json()
+
+    return data.name.text()
+  end
+
+  for value, i of labels
+    if value !== text(i)
+      throw "A parallel response went to the wrong caller."
+    end
+  end
+
+  print(labels.length)
+end
+
+func refused(url: text)
+  for i of 0..<128
+    if outcome(url) !== "BLAST_CONNECTION"
+      throw "Expected the stopped server to refuse the connection."
+    end
+  end
+
+  if readTextIfPresent("server.url") === nil
+    throw "The connection check lost its input."
+  end
+
+  print("closed")
+end
+
+const url = args[0]
+const count = liveObjects()
+const size = managedBytes()
+
+if args.length === 2
+  refused(url)
+else
+  basic(url)
+
+  await batch(url)
+
+  print(outcome(url + "slow", timeoutMs: 150))
+  print(outcome(url))
+end
+
+if liveObjects() !== count || managedBytes() !== size
+  throw "An HTTP operation retained a result."
+end

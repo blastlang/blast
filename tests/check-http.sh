@@ -12,15 +12,46 @@ if [ "$#" = 0 ]; then
   ./blast test --mutate library/http_wire_tests.blast
   ./blast test tests/compiler/http.blast
   ./blast build tests/runtime/http.blast -o "$work/server" >/dev/null
+  ./blast build tests/runtime/fetch.blast -o "$work/client" >/dev/null
+  ./blast build examples/welcome.blast -o "$work/welcome" >/dev/null
   program=$work/server
+  client=$work/client
 else
   program=$1
-fi
-if ! command -v curl >/dev/null 2>&1; then
-  printf '%s\n' 'Live loopback requests skipped because curl is unavailable.' >&2
-  exit 0
+  client=${2:-}
 fi
 cd "$work"
+if [ -x ./welcome ]; then
+  start_server ./welcome
+  ./welcome "$address" 'Tea & ☕' > actual
+  finish_server
+  test ! -s server.err || { cat server.err >&2; exit 1; }
+  printf '%s\n' 'Hello, Tea & ☕!' | cmp - actual
+fi
+if [ -n "$client" ]; then
+  start_server "$program" 140
+  (ulimit -n 64; "$client" "$address") > actual
+  finish_server
+  test ! -s server.err || { cat server.err >&2; exit 1; }
+  (ulimit -n 64; "$client" "$address" closed) >> actual
+  cat > expected <<'RESULT'
+Hi Tea ☕!
+{"head":"9","size":0,"reading":{"label":"tea ☕","count":42}}
+{"wrong":400,"form":{"query":"Tea & coffee"}}
+{"move":303,"next":"/view","missing":404}
+{"custom":"Blast","limited":"http.limit","exact":"Hi World!"}
+128
+BLAST_TIMEOUT
+Hi World!
+closed
+RESULT
+  cmp expected actual
+  printf '%s\n' 'Blast HTTP client checked typed bodies, statuses, timeouts and connection cleanup.'
+fi
+if ! command -v curl >/dev/null 2>&1; then
+  printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2
+  exit 0
+fi
 start_server "$program" 19
 request 200 '/?name=%E2%98%95'
 printf 'Hi ☕!' | cmp - reply

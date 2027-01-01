@@ -1,0 +1,161 @@
+import "std:text" { byteAt, findText, sliceBytes }
+
+import "./http/wire" { tokenByte? }
+
+export type Destination
+  host: text
+  port: int
+  path: text
+end
+
+func invalid(message: text): Error
+  return Error(message, code: "http.request")
+end
+
+func portNumber(digits: text): int
+  let n = 0
+
+  for c of digits.codePoints()
+    if c < 48 || c > 57
+      throw invalid("Expected an HTTP port from 1 to 65535.")
+    end
+
+    n = n * 10 + c - 48
+
+    if n > 65535
+      throw invalid("Expected an HTTP port from 1 to 65535.")
+    end
+  end
+
+  if n === 0
+    throw invalid("Expected an HTTP port from 1 to 65535.")
+  end
+
+  return n
+end
+
+export func destination(url: text): Destination
+  if url.byteLength > 8192 || !url.startsWith?("http://")
+    throw invalid("Expected an HTTP URL on 127.0.0.1.")
+  end
+
+  let stop = 7
+
+  while stop < url.byteLength
+    const c = byteAt(url, stop)
+
+    if c === 47 || c === 63
+      break
+    end
+
+    if c <= 32 || c > 126
+      throw invalid("Expected an HTTP host and optional port.")
+    end
+
+    stop += 1
+  end
+
+  const host = sliceBytes(url, 7, stop)
+  const colon = findText(host, ":", 0)
+  const name = colon < 0 ? host : sliceBytes(host, 0, colon)
+
+  if name !== "127.0.0.1"
+    throw invalid("Use 127.0.0.1 for plain HTTP.")
+  end
+
+  const port = colon < 0 ? 80 : portNumber(sliceBytes(host, colon + 1, host.byteLength))
+  const target = sliceBytes(url, stop, url.byteLength)
+  const path = target.empty? || target.startsWith?("?") ? "/" + target : target
+
+  if path.startsWith?("//")
+    throw invalid("Expected an HTTP path starting with one slash.")
+  end
+
+  for c of path.codePoints()
+    if c <= 32 || c > 126 || c === 35 || c === 92
+      throw invalid("Use a URL-encoded path and query without a fragment.")
+    end
+  end
+
+  return Destination(host, port, path)
+end
+
+func customFields(headers: text[by text]): text
+  let seen: bool[by text] = []
+  let result = ""
+
+  for name of headers.keys()
+    const value = headers[name]
+
+    if name.empty? || name.byteLength + value.byteLength > 8192
+      throw invalid("Expected a nonempty HTTP field name and a field of at most 8192 bytes.")
+    end
+
+    for c of name.codePoints()
+      if !tokenByte?(c)
+        throw invalid("Invalid HTTP field name.")
+      end
+    end
+
+    const key = name.lowerASCII()
+
+    if seen.has?(key) || [
+      "host", "origin", "connection", "content-length", "transfer-encoding",
+      "trailer", "te", "expect", "upgrade", "proxy-connection"
+    ].contains?(key)
+      throw invalid("Repeated or reserved HTTP field.")
+    end
+
+    mut seen.setAt(key, true)
+
+    for c of value.codePoints()
+      if (c < 32 && c !== 9) || c > 126
+        throw invalid("Invalid HTTP field value.")
+      end
+    end
+
+    result += name + ": " + value + "\r\n"
+
+    if result.byteLength > 16384
+      throw invalid("The HTTP request headers are too large.")
+    end
+  end
+
+  return result
+end
+
+export func requestText(
+  target: Destination, method: text, headers: text[by text], body: text, timeoutMs: int
+): text
+  if timeoutMs < 1 || timeoutMs > 60000
+    throw invalid("Choose a timeout from 1 to 60000 milliseconds.")
+  end
+
+  if !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains?(method)
+    throw invalid("Expected an HTTP method such as GET or POST.")
+  end
+
+  if headers.length > 96 || body.byteLength > 67108864
+    throw invalid("Supply at most 96 headers and 64 MiB of request data.")
+  end
+
+  const payload = method === "POST" || method === "PUT" || method === "PATCH"
+
+  if !payload && !body.empty?
+    throw invalid("Use POST, PUT or PATCH to send a request body.")
+  end
+
+  let start = `${method} ${target.path} HTTP/1.1\r\nHost: ${target.host}\r\nConnection: close\r\n`
+
+  if payload
+    start += `Origin: http://${target.host}\r\nContent-Length: ${body.byteLength}\r\n`
+  end
+
+  start += customFields(headers) + "\r\n"
+
+  if start.byteLength > 16384
+    throw invalid("The HTTP request headers are too large.")
+  end
+
+  return start + body
+end

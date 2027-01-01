@@ -155,8 +155,10 @@ instrument address tests/runtime/store.blast
 instrument address tests/runtime/database.blast
 /bin/sh tests/check-database.sh "$work/instrumented"
 
+instrument address tests/runtime/fetch.blast
+mv "$work/instrumented" "$work/http-client"
 instrument address tests/runtime/http.blast
-/bin/sh tests/check-http.sh "$work/instrumented"
+/bin/sh tests/check-http.sh "$work/instrumented" "$work/http-client"
 /bin/sh tests/check-tls.sh --if-available --sanitize
 
 instrument address examples/board

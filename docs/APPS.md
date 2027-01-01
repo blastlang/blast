@@ -122,6 +122,38 @@ The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https:/
 
 Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
 
+## Call a local service
+
+Run `./blast examples/welcome.blast` in one terminal. It serves one greeting. In a second terminal, pass its printed URL, including the final slash, to the [same program](../examples/welcome.blast).
+
+```sh
+./blast examples/welcome.blast http://127.0.0.1:54321/ "Tea & ☕"
+```
+
+Substitute the printed port for `54321`. The client calls `fetch(url)`, decodes a `Greeting` and prints `Hello, Tea & ☕!`. Use `encodeComponent` from `std:url` for individual query values.
+
+To send data, start the [player API](../examples/workspace/apps/player-api/src/main.blast) with `./blast run --frozen --package player-api examples/workspace` and pass its printed URL to this script.
+
+```blast
+import "std:http" { postJSON }
+
+type Player
+  name: text
+  score: int
+end
+
+const reply = postJSON(args[0] + "award", {name: "Nova", score: 100, points: 400})
+const player: Player = reply.requireOK().json()
+
+print(player.score)
+```
+
+The script prints `500`. `postJSON` sets the media type, encodes the body and checks [what you can send](../tests/ui/json/post-private.blast). Use `fetch(url, method: "HEAD")` for headers or pass `method: "POST"`, `headers:` and `body:` for a text request. The client sets the host, connection, origin and body length where needed. It returns redirects to you.
+
+The client accepts plain HTTP on `127.0.0.1`. Other local processes can listen there. Keep sensitive data out of plain HTTP. Each call uses one connection. `timeoutMs` defaults to 5000 and accepts 1 through 60000. The same deadline covers connection, sending and receiving. Use [parallel tasks](SYNTAX.md#collect-every-result) for concurrent calls.
+
+Invalid options raise `http.request` or `http.limit` before connecting. A failed connection raises `BLAST_CONNECTION` and an expired deadline raises `BLAST_TIMEOUT`. The [client checks](../tests/runtime/fetch.blast) cover failed requests, independent responses and typed bodies.
+
 ## Read an HTTP reply
 
 A `Reply` keeps the status, headers and body bytes together. Use `parseReply` for one complete HTTP/1.0 or HTTP/1.1 message.
