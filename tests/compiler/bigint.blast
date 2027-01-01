@@ -1,4 +1,5 @@
 import "std:bigint" { BigInt, bigInt, parseBigInt }
+import "std:json" { parseJSON }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 func number(input: text): BigInt
@@ -234,6 +235,76 @@ test "a failed operation releases both temporary operands" do
   256.times do |i|
     expect { (bigInt(i) + 1) % (bigInt(i) - i) }.toThrow(code: "bigint.zero")
     expect(text(bigInt(i) * 2 - i)).toEqual(text(i))
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+type Counts
+  current: BigInt
+  previous: BigInt?
+end
+
+func roundTrip<T: JSONData>(value: T): T
+  return parseJSON<T>(toJSON(value))
+end
+
+func issue<T: JSONData>(input: text): text
+  try
+    const value = parseJSON<T>(input)
+  catch error
+    return error.message
+  end
+
+  return "unexpected success"
+end
+
+test "JSON preserves digits in scalars, records, lists and tables" do
+  const digits = "-" + "1234567890".repeat(100)
+  const expected = number(digits)
+  const values = parseJSON<BigInt?[]>(`[0,null,${digits},-0]`)
+  const record = parseJSON<Counts>(`{"current":${digits}}`)
+
+  expect(toJSON(expected)).toEqual(digits)
+  expect(toJSON(values)).toEqual(`[0,null,${digits},0]`)
+  expect(record.current).toEqual(expected)
+  expect(record.previous).toEqual(nil)
+  expect(roundTrip(values)).toEqual(values)
+  expect(roundTrip(record)).toEqual(record)
+  expect(toJSON({items: record.current, left: bigInt(3)})).toEqual(`{"items":${digits},"left":3}`)
+
+  const table = parseJSON<BigInt[by text]>(`{"a":0,"b":9223372036854775808}`)
+
+  expect(toJSON(table)).toEqual(`{"a":0,"b":9223372036854775808}`)
+  expect(roundTrip(table)).toEqual(table)
+  expect(JSON(expected).decode<BigInt>()).toEqual(expected)
+  expect(parseJSON(`{"count":${digits}}`).count.decode<BigInt>()).toEqual(expected)
+end
+
+test "a big integer is an integer token with a precise failure path" do
+  for input of ["1.0", "1e3", "false", "null", "[]", "{}", `"42"`, `"sensitive"`]
+    expect(issue<BigInt>(input)).toEqual("Expected BigInt at $.")
+    expect(issue<BigInt[]>(`[0,${input}]`)).toEqual("Expected BigInt at $[1].")
+  end
+
+  expect(issue<Counts[]>(`[{"current":0},{"current":false}]`)).toEqual(
+    "Expected BigInt at $[1].current."
+  )
+
+  expect(issue<Counts>(`{"current":0,"previous":"4"}`)).toEqual("Expected BigInt at $.previous.")
+  expect(issue<BigInt[by text]>(`{"many":true}`)).toEqual(`Expected BigInt at $["many"].`)
+  expect(issue<int>("9223372036854775808")).toEqual("Expected int at $.")
+end
+
+test "typed reads release partially decoded large integers" do
+  const raw = "[1,2," + "9".repeat(300) + ",true]"
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do |i|
+    expect(issue<BigInt[]>(raw)).toEqual("Expected BigInt at $[3].")
+    expect(roundTrip(bigInt(i))).toEqual(bigInt(i))
   end
 
   expect(liveObjects()).toEqual(objects)

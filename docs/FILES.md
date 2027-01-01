@@ -196,9 +196,24 @@ printJSON(agenda.tasks.select { |task| !task.done })
 
 This prints `[{"title":"Write tests","done":false,"note":null}]`. The explicit spelling is `parseJSON<Agenda>(raw)`. An omitted field gets its declared default, or `nil` if optional. A supplied `null` needs an optional field or a dynamic `JSON` field. A missing required field, extra field or mismatched value fails the read. For example, a number in the second title gives `Expected text at $.tasks[1].title.` Catch this error with [try and catch](SYNTAX.md#async-calls-and-errors).
 
-The supported types are `text`, `bool`, `int`, `decimal`, `float`, `JSON`, optional values, lists, tables, records with public fields and enums. A plain case is a string. A case with data uses a single key with its field object as the value. Integer table keys must use canonical decimal spelling. In a generic reader or store, declare `T: JSONData` to require a type with both an encoder and a decoder.
+The supported types are `text`, `bool`, `int`, `BigInt`, `decimal`, `float`, `JSON`, optional values, lists, tables, records with public fields and enums. A plain case is a string. A case with data uses a single key with its field object as the value. Integer table keys must use canonical decimal spelling. In a generic reader or store, declare `T: JSONData` to require a type with both an encoder and a decoder.
 
 Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. CSV and TSV cells remain text, so a column holding digits needs a text field and an explicit conversion. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
+
+### Exact JSON counts
+
+Use [`BigInt`](../library/README.md#large-integers) when a whole number might exceed the signed 64-bit limit. A typed read accepts a JSON integer token with no decimal point or exponent.
+
+```blast
+import "std:bigint" { BigInt }
+import "std:json" { parseJSON }
+
+const total = parseJSON<BigInt>("9223372036854775808")
+
+printJSON({total, next: total + 1})
+```
+
+This prints `{"total":9223372036854775808,"next":9223372036854775809}`. Blast keeps all the digits in JSON files and JSON Lines. If another program reads numbers as binary floating point, send text with `printJSON({total: text(total)})` and read the string with `parseBigInt`.
 
 ### Validation and memory
 

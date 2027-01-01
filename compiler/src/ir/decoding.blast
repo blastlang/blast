@@ -3,11 +3,12 @@ import "../check/instances" { requireData }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
 import "../check/symbols" { Decl, Variant, indexOf, managed }
+import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
 import "./builder" {
   State, Value, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
   store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
-  appendReserved, watchSlot
+  appendReserved, watchSlot, largeTarget, target as callTarget
 }
 import "./enums" { caseAddress, newCase }
 import "./optional" { present }
@@ -42,6 +43,13 @@ func read(
 )
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
+  else if kind === largeInteger
+    const index = largeTarget(
+      s, at, "std:bigint::readInteger", ["JSON", "text", "int", "text"], largeInteger
+    )
+
+    stringConstant(mut s, field)
+    invoke(mut s, callTarget(s, index), ["frame", "from", input, path, position, s.reg])
   else if scalars.contains?(kind)
     stringConstant(mut s, field)
     invoke(mut s, "bl_value_" + kind, ["frame", "from", input, path, position, s.reg])
@@ -419,7 +427,7 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool): text
     else
       arrayBody(mut s, at, kind)
     end
-  else if scalars.contains?(kind) || kind === "JSON"
+  else if scalars.contains?(kind) || kind === "JSON" || kind === largeInteger
     read(mut s, at, kind, "input", "path", "position")
     returnResult(mut s, s.result)
   else
