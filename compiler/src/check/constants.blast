@@ -52,7 +52,7 @@ export func beforeDeclaration(c: Cursor, primary: text): int
       const previous = tokens[i - 1]
 
       if depth === 0 && at.line > previous.line &&
-        !["=", ":", "const"].contains?(previous.raw) && at.raw !== "=" && at.raw !== ":"
+        !["=", ":", "const", "..", "..<", "-"].contains?(previous.raw) && at.raw !== "=" && at.raw !== ":"
         break
       end
 
@@ -64,14 +64,13 @@ export func beforeDeclaration(c: Cursor, primary: text): int
         rhs = true
       else if rhs
         if at.raw === "-"
-          literal = literal &&
-            (previous.raw === "[" || previous.raw === "," || previous.raw === "=")
+          literal = literal && ["[", ",", "=", "..", "..<"].contains?(previous.raw)
         else if at.raw === "." && (previous.kind === "number" || previous.kind === "decimalLiteral")
           literal = literal && unitScale(tokens[i + 1].raw).present?
         else if at.raw === "nil" || at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
-            at.kind !== "string" && at.raw !== ",")
+            at.kind !== "string" && at.raw !== "," && at.raw !== ".." && at.raw !== "..<")
           literal = false
         end
       end
@@ -228,7 +227,37 @@ func value(
     return
   end
 
-  const item = atom(mut src, known)
+  let item = atom(mut src, known)
+
+  const op = token(src.cursor)
+
+  if op.raw === ".." || op.raw === "..<"
+    advance(mut src.cursor)
+
+    if ["", ";", "]", ","].contains?(peek(src.cursor))
+      complain(op, "BLAST_RANGE Supply an integer after " + op.raw + ".")
+    end
+
+    const stop = atom(mut src, known)
+
+    if item.kind !== "int" || stop.kind !== "int"
+      complain(op, "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
+    end
+
+    if peek(src.cursor) === ".." || peek(src.cursor) === "..<"
+      complain(token(src.cursor), "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
+    end
+
+    // The immutable interval stores its written endpoints, even at
+    // the signed limits. It never materializes the values in between.
+    const first = parts.length
+
+    mut parts.push(item)
+    mut parts.push(stop)
+    mut parts.push(Literal(kind: "bool", items: [], number: op.raw === ".." ? 1 : 0))
+
+    item = Literal(kind: "Range", items: [first, first + 1, first + 2])
+  end
 
   if hint !== "" && hint !== item.kind
     complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got " + label(item.kind) + ".")
@@ -244,10 +273,10 @@ export func initializer(mut src: Source, hint: text, known: Earlier[by text]): L
     scalar = element(scalar)
   end
 
-  if !exact(scalar) && !["", "text", "bool", "int", "float"].contains?(scalar)
+  if !exact(scalar) && !["", "text", "bool", "int", "float", "Range"].contains?(scalar)
     complain(
       token(src.cursor),
-      "BLAST_INITIALIZER Constants hold scalar literals and lists of them."
+      "BLAST_INITIALIZER Constants hold scalar literals, ranges and lists of them."
     )
   end
 

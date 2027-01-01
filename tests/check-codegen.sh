@@ -107,6 +107,21 @@ cc -x assembler -c "$work/indexed-loops.s" -o "$work/indexed-loops.o"
 cc "$work/indexed-loops.o" $blast_link -o "$work/assembled-indexed"
 "$work/assembled-indexed" | cmp - "$work/indexed-loops"
 
+example=tests/compiler/shared-ranges.blast
+./blast "$example" > "$work/shared-ranges"
+printf '%s\n' '{"start":9223372036854775806,"stop":9223372036854775807,"inclusive":true}' \
+  '[1,2,3,4,5,6,7]' '[-2]' '-3..<-3' | cmp - "$work/shared-ranges"
+./blast emit "$example" > "$work/shared-ranges.ir"
+grep -Eq '^words user_const_[0-9_]+ \[9223372036854775806, 9223372036854775807, 1\]$' "$work/shared-ranges.ir"
+if grep -Fq 'call rt_range(' "$work/shared-ranges.ir"; then
+  printf '%s\n' 'Reading a named range still constructs an interval at runtime.' >&2
+  exit 1
+fi
+./blast build --emit asm "$example" -o "$work/shared-ranges.s" > /dev/null
+cc -x assembler -c "$work/shared-ranges.s" -o "$work/shared-ranges.o"
+cc "$work/shared-ranges.o" $blast_link -o "$work/assembled-ranges"
+"$work/assembled-ranges" | cmp - "$work/shared-ranges"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

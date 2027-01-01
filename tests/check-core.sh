@@ -457,6 +457,7 @@ for program in "$work/lines" "$work/short"; do
 done
 
 ./blast test tests/compiler/constants.blast
+./blast test tests/compiler/shared-ranges.blast
 ./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
 for value in true false; do
   grep -Fq '"name":"testSource?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/builtins.json"

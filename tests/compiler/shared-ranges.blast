@@ -1,0 +1,76 @@
+import "std:perf" { heapAllocs, bufferCopies, liveObjects, managedBytes }
+
+import "./constants-data" { lowest, highest, full as signed, last as endPair, periods }
+
+const first = lowest..-9223372036854775807
+const allValues: Range = signed
+const empty = -3..<-3
+const spans = [periods, [first, endPair], [empty]]
+const fromStart = lowest..<highest
+const week = 1..7
+
+type Schedule
+  days: Range = week
+  backup: Range? = endPair
+end
+
+func dates(days: Range = week): int[]
+  return days.map { |n| n }
+end
+
+test func editCopy(): int
+  let copy = spans
+
+  const before = bufferCopies()
+
+  copy[0][0] = week
+
+  const used = bufferCopies() - before
+
+  expect(copy[0][0].last).toEqual(7)
+  expect(spans[0][0].last).toEqual(-2)
+
+  return used
+end
+
+test "stored ranges preserve both endpoints without allocating the elements" do
+  const before = heapAllocs()
+  const a = allValues
+  const b = spans[0][2]
+  const c = fromStart
+  const count = heapAllocs() - before
+
+  expect(count).toEqual(0)
+  expect(a.start).toEqual(lowest)
+  expect(a.stop).toEqual(highest)
+  expect(a.contains?(highest)).toEqual(true)
+  expect(b.inclusive?).toEqual(true)
+  expect(c.contains?(highest)).toEqual(false)
+  expect(c.last).toEqual(9223372036854775806)
+  expect(empty.empty?).toEqual(true)
+  expect { a.length }.toThrow(code: "BLAST_OVERFLOW")
+end
+
+test "a named range can supply a default or an imported list entry" do
+  expect(dates()).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(dates(Schedule().days)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(Schedule().backup?.last).toEqual(highest)
+  expect(dates(spans[0][0])).toEqual([-2])
+  expect(dates(spans[0][1])).toEqual([])
+  expect(dates(spans[0][2])).toEqual([9223372036854775806, highest])
+  expect(dates(first)).toEqual([lowest, -9223372036854775807])
+end
+
+test "editing a copy detaches only the lists along the changed path" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  expect(editCopy()).toEqual(2)
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+printJSON(endPair)
+printJSON(dates())
+printJSON(dates(spans[0][0]))
+print(text(empty))
