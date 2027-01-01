@@ -234,6 +234,37 @@ test "all key lengths survive lookup by value and an edit between shared rows" d
   end
 end
 
+test "short names and repeated halves keep distinct rows after growth and removal" do
+  const keys = (100..999).map { |i| "r" + text(i) }
+
+  let names = index(keys)
+  let pairs = index(keys.map { |key| key + key })
+  let numbers: int[by int] = []
+
+  for i of 100..999
+    mut numbers.setAt(i * 4_294_967_297, i)
+  end
+
+  const saved = names
+
+  mut names.remove("r501")
+  mut pairs.remove("r501r501")
+  mut numbers.remove(501 * 4_294_967_297)
+
+  for i of 100..999
+    const key = "r" + text(i)
+    const position = i === 501 ? -1 : i - 100
+
+    expect(saved[key]).toEqual(i - 100)
+    expect(names.getOr(key, -1)).toEqual(position)
+    expect(pairs.getOr(key + key, -1)).toEqual(position)
+    expect(numbers.getOr(i * 4_294_967_297, -1)).toEqual(i === 501 ? -1 : i)
+  end
+
+  expect(names.keys()[401]).toEqual("r502")
+  expect(names.has?("r000")).toEqual(false)
+end
+
 test "signed boundary keys keep their own rows across table growth" do
   const low = -9223372036854775808
   const high = 9223372036854775807

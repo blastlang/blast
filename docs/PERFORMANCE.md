@@ -219,6 +219,23 @@ On an Apple M4 Max running macOS 27.2.1 Arm64 the monotonic clock reported 42 ns
 
 The mean fell on every input. On the repeat, the slowest check of the hello program rose from 103.374 to 116.648 ms. Compare A and B within a run. These measurements include scheduling delays and do not predict latency on a quiet machine.
 
+### Checking the compiler itself
+
+Add `compiler` to time `./blast check --frozen compiler` on the same sources in both runs. With the paths set above, use this command.
+
+```sh
+"$work/launch" "$after/blast" "$after/blast" "$work/old" "$work/new" 5 compiler > "$work/check.jsonl"
+```
+
+On an Apple M4 Max running macOS 27.2.1 Arm64, the [short key change](#short-table-keys) sped up lookups of temporary names in the compiler. The benchmark used Blast native objects, the system linker, no cache, managed accounting off and a 42 ns monotonic clock. Both builds checked the same frozen compiler project and verified the intermediate representation before and after optimization. Other builds and guest tests were active on this host.
+
+Each pair gives mean / slowest time in seconds. Every build took four warmups. The first check used a development build for the new code. The repeat rebuilt both compilers from their seeds.
+
+| Checks per build | Original | New |
+|---|---:|---:|
+| 8 | 1.856 / 1.924 | 1.113 / 1.209 |
+| 20 | 1.830 / 2.228 | 1.097 / 1.433 |
+
 ## Conditional values
 
 Run `./blast bench choices --json` for the [choice benchmark](../bench/choices.blast). Each pass sums 131,072 weights. A value below 1,073,741,824 contributes 7. Every other value contributes 19.
@@ -419,6 +436,27 @@ The [workload](../bench/tables.blast) visits 32,768 keys in the order `(i * 9739
 For `uniqueInt` every value is distinct. For `uniqueText` and `uniqueBy`, taking the remainder modulo 8192 repeats each key four times. The first quarter of the input is the expected result. For `removeTail` the benchmark removes the last 16 keys from a shared table and checks every lookup in both the new and original versions. Timings end before validation.
 
 The [report checker](../tests/oracles/tables.blast) verifies the mean, median, p95 and maximum against 51 readings after four warmups per operation. The JSON report includes the raw nanoseconds and host clock resolution. Allocation and copy counts cover the 51 timed samples. Result bytes measure the increase in managed storage while one result is live. They exclude released temporary buffers and any shared input storage.
+
+### Short table keys
+
+The compiler creates names such as `r100`. The [table index](../library/tables.blast) reads the first and last four bytes of a short text key. For a four-byte key the two reads are identical. Combining the upper and lower halves at bit 32 cancelled the varying low bits. With 2,048 slots all 900 names from `r100` through `r999` started at the same slot. Folding at bit 29 spreads these names over the table. The lookup still compares complete keys and preserves insertion order.
+
+The last two workloads of `./blast bench tables` insert those 900 names and 900 doubled names such as `r100r100`. Each builds a fresh table. After timing, the benchmark checks every key, value and position. To compare older releases, build the same benchmark source with both runtime versions.
+
+We ran four processes per build on an Apple M4 Max running macOS 27.2.1 Arm64 with Blast native objects, the system linker, managed accounting on and a 42 ns monotonic clock. The order was A B B A B A A B. Each process discarded four warmups and kept 51 observations per workload. Each cell below gives mean / slowest time in microseconds over all 204 observations. The short tables each took 30 managed allocations and zero buffer copies on both builds.
+
+| Operation | Original | New |
+|---|---:|---:|
+| Insert 900 register names | 2,081.72 / 13,723.29 | 36.42 / 87.38 |
+| Insert 900 doubled names | 1,518.06 / 11,812.17 | 32.46 / 208.00 |
+| Insert 32,768 integers | 1,060.00 / 3,436.54 | 988.16 / 3,853.38 |
+| Insert 32,768 asset names | 1,556.52 / 7,480.96 | 1,461.98 / 4,415.92 |
+| Distinct integers | 908.76 / 7,754.33 | 901.70 / 5,964.17 |
+| Distinct text | 727.26 / 5,601.46 | 711.29 / 3,676.04 |
+| Distinct by key | 455.26 / 4,089.21 | 439.35 / 1,468.00 |
+| Remove last 16 rows | 21.01 / 135.21 | 19.61 / 116.63 |
+
+Other jobs were running. The small differences in the six controls include a higher maximum for integer insertion. The clearest improvement is for the two repeated patterns.
 
 ### Table measurements
 
