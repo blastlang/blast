@@ -524,6 +524,10 @@ done
 for value in true false; do
   grep -Fq '"name":"pair?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/list-patterns.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"ends?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/assignments.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"duplicate?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
@@ -660,7 +664,7 @@ for value in true false; do
   grep -Fq '"name":"affordable?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json compiler/src/check/patterns.blast > "$work/report"
-for name in apart coversValues exact numericKind optional; do
+for name in apart coversValues exact numericKind optional listSubject; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

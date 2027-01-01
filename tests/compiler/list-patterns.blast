@@ -1,0 +1,189 @@
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+func describe(items: text?[]?): text
+  return match items
+    nil => "absent"
+    [] => "empty"
+    [value] => value ?? "blank"
+    [start, ...middle, finish] if middle.empty? => (start ?? "-") + (finish ?? "-")
+    [start, ..._, finish] => (start ?? "-") + text(items.length) + (finish ?? "-")
+  end
+end
+
+test "an optional list, its length and each optional item are distinct" do
+  expect(describe(nil)).toEqual("absent")
+  expect(describe([])).toEqual("empty")
+  expect(describe([nil])).toEqual("blank")
+  expect(describe(["one"])).toEqual("one")
+  expect(describe([nil, "x"])).toEqual("-x")
+  expect(describe(["a", "b", "c", nil])).toEqual("a4-")
+end
+
+func indexed(code: int): int
+  const match = [42]
+
+  return match code
+    1 => match [0]
+    _ => 0
+  end
+end
+
+func ends?(items: int[])
+  return match items
+    [first, ..._, last] if first === last => true
+    _ => false
+  end
+end
+
+test "a literal can be the subject and a local named match still supports indexing" do
+  const size = match [2, 4, 8]
+    [value] => value
+    [...parts] => parts.length
+  end
+
+  expect(size).toEqual(3)
+  expect(indexed(1)).toEqual(42)
+  expect(indexed(2)).toEqual(0)
+  expect(ends?([1, 1])).toEqual(true)
+  expect(ends?([1])).toEqual(false)
+  expect(ends?([1, 2])).toEqual(false)
+end
+
+func trim<T>(items: T[]): T[]
+  return match items
+    [_, ...middle, _] => middle
+    [...all] => all
+  end
+end
+
+func deferRow(items: text[][]): () => text
+  return match items
+    [first, ...rest] => { first.join("") + rest.map { |row| row.join("") }.join("-") }
+    [] => { "empty" }
+  end
+end
+
+func replace(mut words: text[])
+  match words
+    [first, ...rest] => words = [rest.join(","), first]
+    [] => words = ["empty"]
+  end
+end
+
+test "a result, a closure or an edit can outlive its pattern" do
+  let words = ["red", "blue", "green"]
+
+  const saved = deferRow([["+"], words, ["!"]])
+
+  replace(mut words)
+
+  expect(words).toEqual(["blue,green", "red"])
+  expect(saved()).toEqual("+redbluegreen-!")
+  expect(trim(["a", "b", "c"])).toEqual(["b"])
+  expect(trim([5])).toEqual([5])
+  expect(trim([5, 7])).toEqual([])
+end
+
+func row(mut calls: int, values: text[]): text[]
+  calls += 1
+
+  return values
+end
+
+func selectRow(rows: text[][], mut calls: int): text[]
+  for values of rows
+    const source = row(mut calls, values)
+
+    match source.map { |item| item }
+      [name, ...parts] if name === "ignore" => continue
+      [name, ...parts] if name === "stop" => break
+      [name, ...parts] if name === "bad" => throw parts.join("/")
+      [name, ...parts] => return parts
+      [] => continue
+    end
+  end
+
+  return []
+end
+
+func parseNumber(values: text[]): text
+  return match values
+    [first, ...rest] if int(first) === rest.length => rest.join("-")
+    [first, ...rest] => first
+    [] => "-"
+  end
+end
+
+test "a failed guard, a thrown guard and early loop exits release captured slices" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  40.times do |i|
+    let calls = 0
+
+    const picked = selectRow([[], ["ignore", "x"], ["take", text(i)]], mut calls)
+
+    expect(picked).toEqual([text(i)])
+    expect(calls).toEqual(3)
+
+    const stopped = selectRow([["stop", "z"], ["take", "next"]], mut calls)
+
+    expect(stopped).toEqual([])
+    expect(calls).toEqual(4)
+    expect(parseNumber(["0", "a"])).toEqual("0")
+    expect(parseNumber(["2", "a", "b"])).toEqual("a-b")
+    expect(deferRow([[text(i)], ["!"]])()).toEqual(text(i) + "!")
+
+    try
+      selectRow([["bad", text(i), "x"]], mut calls)
+
+      throw "missed throw"
+    catch error
+      expect(error.message).toEqual(text(i) + "/x")
+    end
+
+    try
+      parseNumber(["bad", text(i)])
+
+      throw "missed parse"
+    catch error
+      expect(error.code).toEqual("BLAST_INPUT")
+    end
+
+    expect(calls).toEqual(5)
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+func edges(items: int[]): int
+  return match items
+    [a, ..._, b] => a + b
+    [x] => x
+    [] => 0
+  end
+end
+
+test "skipping the rest allocates and copies nothing" do
+  const items = (0..<1024).map { |i| i }
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let total = 0
+
+  512.times do
+    total += edges(items)
+  end
+
+  const allocated = heapAllocs() - before
+  const moved = bufferCopies() - copies
+
+  expect(total).toEqual(523_776)
+  expect(allocated).toEqual(0)
+  expect(moved).toEqual(0)
+end
+
+print([describe(nil), describe([]), describe(["a", nil, "z"])].join(" "))
+printJSON(trim([1, 2, 3, 4]))
+print(deferRow([["a"], ["b"], ["c"]])())

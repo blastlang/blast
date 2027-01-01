@@ -1,10 +1,60 @@
 import "std:math" { quotient }
 
-import "../syntax/cursor" { Cursor, advance, peek, token }
+import "../syntax/cursor" { Cursor, advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded, scan }
 import "./numbers" { literalRatio }
 import "./optional" { optional, payload }
+
+export type ListPattern
+  names: Token[]
+  rest: int = -1
+
+  func minimum(): int
+    return this.rest < 0 ? this.names.length : this.names.length - 1
+  end
+end
+
+export func listPattern(mut c: Cursor): ListPattern
+  need(mut c, "[")
+
+  let names: Token[] = []
+  let rest = -1
+
+  while peek(c) !== "]"
+    const at = token(c)
+
+    if at.raw === "..."
+      if rest >= 0
+        complain(at, "BLAST_MATCH Bind the remaining list items only once.")
+      end
+
+      rest = names.length
+
+      advance(mut c)
+
+      if token(c).kind !== "name"
+        complain(at, "BLAST_MATCH Give ... a name or use ..._ to ignore the remaining items.")
+      end
+    else if at.raw === ".."
+      complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
+    end
+
+    identifier(c)
+    mut names.push(token(c))
+    advance(mut c)
+
+    if peek(c) === ","
+      advance(mut c)
+    else if peek(c) !== "]"
+      complain(token(c), "BLAST_SYNTAX Expected a comma or ] after the binding name.")
+    end
+  end
+
+  advance(mut c)
+
+  return ListPattern(names, rest)
+end
 
 export type Pattern
   at: Token
@@ -12,6 +62,7 @@ export type Pattern
   word: text = ""
   first: int = 0
   last: int = 0
+  list: ListPattern?
 end
 
 type Span
@@ -63,6 +114,18 @@ func readPattern(mut c: Cursor, kind: text): Pattern
     advance(mut c)
 
     return Pattern(at, kind: at.raw)
+  end
+
+  if base.endsWith?("[]")
+    if at.raw !== "["
+      complain(at, "BLAST_MATCH Use a list pattern such as [head, ...tail] or _ to match a list.")
+    end
+
+    const list = listPattern(mut c)
+    const first = list.minimum()
+    const last = list.rest < 0 ? first : 9223372036854775807
+
+    return Pattern(at, kind: "list", first, last, list)
   end
 
   if base === "int"
@@ -138,6 +201,10 @@ func cover(mut spans: Span[], item: Pattern)
     const span = spans[i]
 
     if span.first <= item.first && span.last >= item.last
+      if item.kind === "list"
+        complain(item.at, "BLAST_MATCH These list lengths are already handled.")
+      end
+
       complain(item.at, "BLAST_MATCH These integers are already handled.")
     end
 
@@ -193,7 +260,9 @@ func coversValues(seen: Coverage, kind: text): bool
     return seen.words.has?("true") && seen.words.has?("false")
   end
 
-  return seen.spans.length === 1 && seen.spans[0].first === -9223372036854775808 &&
+  const minimum = payload(kind).endsWith?("[]") ? 0 : -9223372036854775808
+
+  return seen.spans.length === 1 && seen.spans[0].first === minimum &&
     seen.spans[0].last === 9223372036854775807
 end
 
@@ -205,7 +274,7 @@ func include(mut seen: Coverage, group: Pattern[])
       end
 
       seen.complete = true
-    else if item.kind === "int"
+    else if item.kind === "int" || item.kind === "list"
       cover(mut seen.spans, item)
     else if item.kind === "nil"
       if seen.missing
@@ -235,6 +304,10 @@ export func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
 
   while true
     const item = readPattern(mut c, kind)
+
+    if item.kind === "list" && (!group.empty? || peek(c) === ",")
+      complain(item.at, "BLAST_MATCH Put each list pattern in its own arm.")
+    end
 
     if item.kind === "nil" || (item.kind === "_" && !handledNil)
       present = false
@@ -285,7 +358,14 @@ export func checkCoverage(at: Token, kind: text, seen: Coverage)
       end
     end
   else if !coversValues(seen, kind)
-    mut missing.push("the remaining " + payload(kind) + " values")
+    if payload(kind).endsWith?("[]")
+      const first = seen.spans.first
+      const gap = first !== nil && first.first === 0 ? first.last + 1 : 0
+
+      mut missing.push("the remaining list lengths (first gap at " + text(gap) + ")")
+    else
+      mut missing.push("the remaining " + payload(kind) + " values")
+    end
   end
 
   if optional(kind) && !seen.missing
@@ -330,6 +410,39 @@ test "adjacent ranges merge without stepping past either machine limit" do
   expect(seen.spans.length).toEqual(1)
   expect(seen.spans[0].first).toEqual(low)
   expect(seen.spans[0].last).toEqual(high)
+end
+
+test "list lengths merge across exact cases and rest patterns, separately from nil" do
+  let seen = Coverage()
+
+  for input of ["[a, b, ..._]", "[]", "[first] if ready"]
+    let cursor = Cursor(tokens: scan(input, "rows"), pos: 0)
+
+    const choices = patterns(mut cursor, "text[]?", mut seen)
+
+    expect(choices.unconditional).toEqual(false)
+    expect(choices.present).toEqual(true)
+    expect(coversValues(seen, "text[]?")).toEqual(false)
+  end
+
+  expect(seen.spans.length).toEqual(2)
+
+  let gap = Cursor(tokens: scan("[one]", "rows"), pos: 0)
+
+  const single = patterns(mut gap, "text[]?", mut seen)
+
+  expect(single.unconditional).toEqual(false)
+  expect(coversValues(seen, "text[]?")).toEqual(true)
+  expect(seen.spans.length).toEqual(1)
+  expect(seen.spans[0].first).toEqual(0)
+  expect(coversValues(seen, "int")).toEqual(false)
+
+  let absent = Cursor(tokens: scan("nil", "rows"), pos: 0)
+
+  const final = patterns(mut absent, "text[]?", mut seen)
+
+  expect(final.unconditional).toEqual(true)
+  expect(final.present).toEqual(false)
 end
 
 test "guards check their own groups without consuming later choices" do

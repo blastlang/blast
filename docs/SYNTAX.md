@@ -1279,6 +1279,29 @@ Use `_` alone to cover the remaining values, including an unhandled `nil`. A tex
 
 Keep spelling out each case of an enum. Adding a case then points to every decision that needs review.
 
+### Matching lists
+
+Use [list patterns](#bind-list-items) to choose a result by length. Each arm can name the items it needs. A guard can read those names before the arm runs.
+
+```blast
+func route(parts: text[]?): text
+  return match parts
+    nil => "offline"
+    [] => "home"
+    [page] => page
+    [section, ...pages] if section === "docs" => pages.join(".")
+    [first, ..._, last] => first + "/" + last
+  end
+end
+
+print(route(["docs", "io", "files"]))
+print(route(["shop", "shoes", "blue"]))
+```
+
+This prints `io.files` and `shop/blue`. The first three arms handle a missing list, an empty list and a single item. The guard can fail, so the last arm covers every length from two up. Use `..._` to skip the middle without building another list.
+
+Blast reports the [first missing length](../tests/ui/list-patterns/gap.blast) and rejects an arm if earlier unguarded patterns already cover every length it could match. Give each pattern its own arm. The names are [local to that arm](../tests/compiler/list-patterns.blast) and read-only. Use `_` alone for a fallback.
+
 ### Cases with data
 
 A missing price and a missing product can mean different things. In [this lookup](../examples/lookup.blast), `found` carries the price, which can itself be `nil`. There is no price to read on `missing`.

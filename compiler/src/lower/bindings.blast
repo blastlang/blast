@@ -2,7 +2,8 @@ import "../check/collections" { element, keyType }
 import "../check/instances" { resolved, validateType }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { label }
-import "../check/presence" { Presence, proofOf }
+import "../check/patterns" { ListPattern }
+import "../check/presence" { Presence, proofOf, written }
 import "../check/symbols" { readType }
 import "../ir/builder" {
   State, Value, local, bind, branchTo, copyFields, drop, invoke, jump, keep, mark, op,
@@ -10,52 +11,6 @@ import "../ir/builder" {
 }
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
-
-export type ListPattern
-  names: Token[]
-  rest: int = -1
-end
-
-export func listPattern(mut s: State): ListPattern
-  need(mut s.src.cursor, "[")
-
-  let names: Token[] = []
-  let rest = -1
-
-  while peek(s.src.cursor) !== "]"
-    const at = token(s.src.cursor)
-
-    if at.raw === "..."
-      if rest >= 0
-        complain(at, "BLAST_MATCH Bind the remaining list items only once.")
-      end
-
-      rest = names.length
-
-      advance(mut s.src.cursor)
-
-      if token(s.src.cursor).kind !== "name"
-        complain(at, "BLAST_MATCH Give ... a name or use ..._ to ignore the remaining items.")
-      end
-    else if at.raw === ".."
-      complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
-    end
-
-    identifier(s.src.cursor)
-    mut names.push(token(s.src.cursor))
-    advance(mut s.src.cursor)
-
-    if peek(s.src.cursor) === ","
-      advance(mut s.src.cursor)
-    else if peek(s.src.cursor) !== "]"
-      complain(token(s.src.cursor), "BLAST_SYNTAX Expected a comma or ] after the binding name.")
-    end
-  end
-
-  advance(mut s.src.cursor)
-
-  return ListPattern(names, rest)
-end
 
 func listItem(at: Token, input: Value): text
   const kind = payload(input.kind)
@@ -74,12 +29,9 @@ func listSize(mut s: State, pattern: ListPattern, input: Value): text
   invoke(mut s, "bl_len", [input.code])
 
   const length = s.reg
+  const comparison = pattern.rest < 0 ? "eq" : "sge"
 
-  if pattern.rest < 0
-    op(mut s, "eq", [length, text(pattern.names.length)])
-  else
-    op(mut s, "sge", [length, text(pattern.names.length - 1)])
-  end
+  op(mut s, comparison, [length, text(pattern.minimum())])
 
   return length
 end
@@ -87,7 +39,8 @@ end
 // Each local keeps its own value before the source can be replaced.
 // A slice owns its result. Ignoring the middle needs no buffer at all.
 func bindItems(
-  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, editable: bool
+  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, editable: bool,
+  borrow: bool = false
 )
   const names = pattern.names
 
@@ -104,7 +57,7 @@ func bindItems(
     const rest = i === pattern.rest
     const kind = rest ? payload(input.kind) : item
 
-    bind(mut s, name, name.raw, kind, editable, true, address, binding: true)
+    bind(mut s, name, name.raw, kind, editable, !borrow || rest, address, binding: true)
 
     if rest
       op(mut s, "sub", [length, text(names.length - i - 1)])
@@ -119,13 +72,40 @@ func bindItems(
       end
 
       invoke(mut s, "bl_get", [input.code, position])
-      keep(mut s, value(item, s.reg))
+
+      if !borrow
+        keep(mut s, value(item, s.reg))
+      end
     end
 
     store(mut s, address, s.reg)
   end
 
   drop(mut s, input)
+end
+
+// A match keeps its subject until the chosen result has been retained.
+// Fixed items can borrow from it, but a captured slice has its own owner.
+export func listCase(mut s: State, subject: Value, pattern: ListPattern, body: text): text
+  const next = "caseNext" + text(s.serial)
+
+  s.serial += 1
+
+  if optional(subject.kind)
+    branchTo(mut s, subject.code, "read" + next, next)
+    mark(mut s, "read" + next)
+  end
+
+  const item = element(payload(subject.kind))
+  const length = listSize(mut s, pattern, subject)
+
+  branchTo(mut s, s.reg, body, next)
+  mark(mut s, body)
+  bindItems(mut s, pattern, subject.with(owned: false), item, length, false, borrow: true)
+
+  s.known = written(s.known, subject.origin, true)
+
+  return next
 end
 
 export func bindList(mut s: State, at: Token, pattern: ListPattern, editable: bool)

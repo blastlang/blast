@@ -11,7 +11,7 @@ trap 'exit 1' INT TERM HUP
   cat "$work/mutations" >&2
   exit 1
 }
-for name in before packageName keyByte contains lock closesType endsStatement startsMatch comment; do
+for name in before packageName keyByte contains lock closesType endsStatement startsMatch listSubject comment; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/mutations"
   done

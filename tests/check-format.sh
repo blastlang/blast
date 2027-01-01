@@ -12,7 +12,7 @@ mkdir "$work/src"
   exit 1
 }
 for name in oneEdit assignmentOperator blockOpening fieldName fileDeclaration startsInterface startsTestHelper catchFilter endsStatement startsMatch startsIf separateValue letter digit pair closesType punctuation question \
-            continuation continues opensBlock opensCallback assignment specialized textSpelling jsonArray signedArm integerArm; do
+            continuation continues opensBlock opensCallback assignment specialized textSpelling jsonArray signedArm integerArm listSubject; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/mutations"
   done

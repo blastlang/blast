@@ -421,7 +421,7 @@ export func startsIf(tokens: Token[], at: int, matching: bool): bool
 
   return !matching || previous.raw === "return" || previous.raw === "if" ||
     (previous.kind !== "name" && previous.kind !== "number" &&
-      previous.kind !== "string" && previous.raw !== ")")
+      previous.kind !== "string" && previous.raw !== ")" && previous.raw !== "]")
 end
 
 test "conditional values open a block and match guards stay in the arm" do
@@ -430,6 +430,8 @@ test "conditional values open a block and match guards stay in the arm" do
   expect(startsIf(scan("ok => if ready", "test"), 2, true)).toEqual(true)
   expect(startsIf(scan("ok if ready", "test"), 1, true)).toEqual(false)
   expect(startsIf(scan("ok(x)\nif ready", "test"), 4, true)).toEqual(false)
+  expect(startsIf(scan("[first] if ready", "test"), 3, true)).toEqual(false)
+  expect(startsIf(scan("[first]\nif ready", "test"), 3, false)).toEqual(true)
   expect(startsIf(scan("1 if ready", "test"), 1, true)).toEqual(false)
   expect(startsIf(scan("\"ok\" if ready", "test"), 1, true)).toEqual(false)
   expect(startsIf(scan("else if ready", "test"), 1, false)).toEqual(false)
@@ -438,9 +440,44 @@ test "conditional values open a block and match guards stay in the arm" do
   expect(startsIf(scan("if: true", "test"), 0, false)).toEqual(false)
 end
 
+// Look for the first arm. Inside another match, a local read such as
+// match [0] can precede the outer wildcard or nil arm.
+func listSubject(tokens: Token[], start: int, matching: bool): bool
+  let depth = 0
+  let subject = true
+
+  for i of start..<(tokens.length - 1)
+    if tokens[i].raw === "["
+      depth += 1
+    else if tokens[i].raw === "]"
+      depth -= 1
+
+      if depth === 0
+        const next = tokens[i + 1]
+
+        if !subject
+          return next.raw === "=>" || next.raw === "if" || next.raw === ","
+        end
+
+        if next.raw === "_" || next.raw === "nil"
+          return !matching && (tokens[i + 2].raw === "=>" || tokens[i + 2].raw === "if")
+        end
+
+        if next.raw !== "[" || next.line === tokens[i].line
+          return false
+        end
+
+        subject = false
+      end
+    end
+  end
+
+  return false
+end
+
 // Keep match available as a local, a method or an ordinary function.
 // A match expression starts with a subject on the same line.
-export func startsMatch(tokens: Token[], at: int): bool
+export func startsMatch(tokens: Token[], at: int, matching: bool = false): bool
   if tokens[at].raw !== "match"
     return false
   end
@@ -458,6 +495,10 @@ export func startsMatch(tokens: Token[], at: int): bool
     return false
   end
 
+  if next.raw === "[" && next.offset > head.offset + 5
+    return listSubject(tokens, at + 1, matching)
+  end
+
   if next.raw === "-" || next.raw === "+"
     const number = tokens[at + 2]
 
@@ -468,6 +509,16 @@ export func startsMatch(tokens: Token[], at: int): bool
   return next.kind === "name" || next.kind === "string" || next.kind === "number" ||
     next.kind === "decimalLiteral" || next.kind === "floatLiteral" ||
     (next.raw === "(" && next.offset > head.offset + 5)
+end
+
+test "a list subject introduces arms while indexing a local preserves its meaning" do
+  expect(startsMatch(scan("match [1, 2]\n[x, y] => y", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match [[1]]\n[row] if ready => row", "test"), 0, true)).toEqual(true)
+  expect(startsMatch(scan("match [1]\n_ => 2", "test"), 0)).toEqual(true)
+  expect(startsMatch(scan("match [0]\n_ => 2", "test"), 0, true)).toEqual(false)
+  expect(startsMatch(scan("match[0]\n_ => 2", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match [0]\n[1].each", "test"), 0)).toEqual(false)
+  expect(startsMatch(scan("match [0]", "test"), 0)).toEqual(false)
 end
 
 test "a signed pattern starts an arm while ordinary arithmetic continues" do

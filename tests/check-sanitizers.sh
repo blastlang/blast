@@ -112,7 +112,7 @@ for sanitizer in address thread; do
     tests/compiler/parallel-buffers.blast tests/compiler/type-defaults.blast \
     tests/compiler/interfaces.blast tests/compiler/method-types.blast tests/compiler/async-methods.blast \
     tests/compiler/concat.blast tests/compiler/number-parameters.blast \
-    tests/compiler/case-bindings.blast tests/compiler/list-bindings.blast \
+    tests/compiler/case-bindings.blast tests/compiler/list-bindings.blast tests/compiler/list-patterns.blast \
     tests/compiler/conditional-values.blast tests/compiler/branch-locals.blast \
     tests/compiler/fractions.blast tests/compiler/fraction-order.blast \
     tests/compiler/wide-numbers.blast tests/compiler/float-errors.blast tests/compiler/float-products.blast \

@@ -170,6 +170,14 @@ cc -x assembler -c "$work/list-bindings.s" -o "$work/list-bindings.o"
 cc "$work/list-bindings.o" $blast_link -o "$work/assembled-bindings"
 "$work/assembled-bindings" | cmp - "$work/list-bindings"
 
+example=tests/compiler/list-patterns.blast
+./blast "$example" > "$work/list-patterns"
+printf '%s\n' 'absent empty a3z' '[2,3]' 'ab-c' | cmp - "$work/list-patterns"
+./blast build --emit asm "$example" -o "$work/list-patterns.s" > /dev/null
+cc -x assembler -c "$work/list-patterns.s" -o "$work/list-patterns.o"
+cc "$work/list-patterns.o" $blast_link -o "$work/assembled-patterns"
+"$work/assembled-patterns" | cmp - "$work/list-patterns"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

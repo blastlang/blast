@@ -43,7 +43,7 @@ import "../check/parameters" {
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
-import "../check/patterns" { Coverage, patterns, checkCoverage }
+import "../check/patterns" { Coverage, listPattern, patterns, checkCoverage }
 import "../check/presence" {
   Presence,
   Subject,
@@ -106,6 +106,7 @@ import "../ir/builder" {
   bindingKind,
   bind,
   restore,
+  releaseTo,
   discardBindings,
   value,
   snapshot,
@@ -180,7 +181,7 @@ import "../syntax/cursor" {
 import "../syntax/diagnostics" { Token, complain, misspelled, propose, quoted }
 import "../syntax/json" { jsonArray }
 import "../syntax/lexer" { decoded }
-import "./bindings" { bindGroup, bindList, bindLocal, listPattern, localType, selectList }
+import "./bindings" { bindGroup, bindList, bindLocal, listCase, localType, selectList }
 import "./blocks" {
   bindClosure,
   bindItems,
@@ -3564,7 +3565,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     return
   end
 
-  if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
+  if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos, s.matching)
     matchExpression(mut s, hint, data, actions)
 
     return
@@ -6229,10 +6230,10 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     matchTag(mut s, decl, subject)
 
     discriminator = s.reg
-  else if base !== "int" && base !== "text" && base !== "bool"
+  else if base !== "int" && base !== "text" && base !== "bool" && !base.endsWith?("[]")
     complain(
       start,
-      "BLAST_MATCH Match an enum, int, text, bool or an optional form of these types."
+      "BLAST_MATCH Match an enum, list, int, text, bool or an optional form of these types."
     )
   end
 
@@ -6270,9 +6271,26 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
       next = continuation
     else
       const group = patterns(mut s.src.cursor, subject.kind, mut covered)
-      const continuation = literalCase(mut s, subject, group, body)
 
-      next = continuation
+      if const list = group.items[0].list
+        const continuation = listCase(mut s, subject, list, body)
+
+        next = continuation
+      else
+        const continuation = literalCase(mut s, subject, group, body)
+
+        next = continuation
+      end
+    end
+
+    let owns = false
+
+    for i of depth..<s.locals.length
+      if s.locals[i].release
+        owns = true
+
+        break
+      end
     end
 
     if peek(s.src.cursor) === "if"
@@ -6288,7 +6306,19 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
       const selected = "caseGuard" + text(s.serial)
 
-      branchTo(mut s, s.result.code, selected, next)
+      // Only a matched pattern has initialized these locals. A rejected
+      // guard releases them before trying the following arm.
+      if owns
+        const reject = "reject" + selected
+
+        branchTo(mut s, s.result.code, selected, reject)
+        mark(mut s, reject)
+        releaseTo(mut s, depth)
+        jump(mut s, next)
+      else
+        branchTo(mut s, s.result.code, selected, next)
+      end
+
       mark(mut s, selected)
 
       s.known = given(s.known, s.result.proof, true)
@@ -6312,7 +6342,7 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
       kind = "void"
 
       leave(mut s, at, arm: true)
-      restore(mut s, depth)
+      discardBindings(mut s, depth)
     else
       const context = caseHint(s, hint, kind)
 
@@ -6342,6 +6372,12 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
       if kind !== "" && action !== (kind === "void")
         complain(at, "BLAST_MATCH A match cannot mix actions and values.")
+      end
+
+      if owns && !action
+        const saved = snapshot(mut s, s.result)
+
+        s.result = saved
       end
 
       restore(mut s, depth)
@@ -6428,7 +6464,7 @@ export func binding(mut s: State, direct: bool = true)
   const at = token(s.src.cursor)
 
   if at.raw === "["
-    const pattern = listPattern(mut s)
+    const pattern = listPattern(mut s.src.cursor)
 
     need(mut s.src.cursor, "=")
 
@@ -6518,7 +6554,7 @@ export func guard(mut s: State, yes: text, no: text, direct: bool = true): Prese
       return selectCase(mut s, name, fields, t.raw, yes, no)
     else if peek(s.src.cursor) === "["
       const at = token(s.src.cursor)
-      const pattern = listPattern(mut s)
+      const pattern = listPattern(mut s.src.cursor)
 
       bindingValue(mut s, direct)
       headerEnd(mut s, false)
