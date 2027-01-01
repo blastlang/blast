@@ -1959,7 +1959,27 @@ end
 
 After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts with `[5, 2]`. Reading the list uses no heap allocation. The first write copies the outer list and the edited row. Other rows stay shared.
 
-Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calculations and calls inside functions.
+Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
+
+You can write a formula once and reuse the result across modules. Blast checks `+`, `-`, `*`, `/` and `%` on numbers and quantities at compile time. Parentheses work as they do inside a function. An earlier constant can also supply the number in `size.ms` or a bound in `0..<size`.
+
+```blast
+const KiB = 1_024
+const page = 4 * KiB
+const header = 16
+const payload = header..<page
+const sampleRate = 48.khz
+const blockTime = 480 / sampleRate
+
+func describe(interval: Duration = blockTime)
+  print(payload.length)
+  print(interval)
+end
+
+describe()
+```
+
+This prints `4080` and `0.01 s`. The compiler stores [the results](../tests/compiler/constant-math.blast) as ordinary constant data. Every operation must fit its type. For example, `1 / 3` needs rounding and fails with `BLAST_INEXACT`. The duration `1 / 3.hz` can store an exact third of a second. Use a function when you need to choose how to round a decimal.
 
 A range stores its endpoints and whether it includes the upper one. Reading it allocates no heap storage. Either endpoint can name an earlier integer constant, including one from another module.
 

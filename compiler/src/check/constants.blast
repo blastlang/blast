@@ -1,37 +1,102 @@
 import "../project/modules" { Binding, Source, qualify }
 import "../syntax/cursor" {
-  Cursor, advance, endsStatement, fileDeclaration, need, peek, startsInterface, startsTestHelper, token
+  Cursor, advance, endsStatement, fileDeclaration, need, peek, precedence,
+  separateValue, startsInterface, startsTestHelper, token
 }
 import "../syntax/diagnostics" { Token, complain }
-import "../syntax/lexer" { decoded }
+import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element }
-import "./numbers" { Fraction, exact, literalFloat, literalRatio, product, scale, unitScale }
+import "./constant_values" { Literal, calculate }
+import "./numbers" {
+  Fraction, exact, literalFloat, literalRatio, numericKind, product, scale, unitScale
+}
 import "./parameters" { label }
-
-// A flat, child-first sequence keeps literal trees finite. References can
-// only point to an earlier declaration, including a resolved import.
-export type Literal
-  kind: text
-  items: int[]
-  content: text = ""
-  number: int = 0
-  denominator: int = 1
-  reference: int = -1
-end
 
 export type Earlier
   index: int
   kind: text
+  number: int
+  denominator: int
+end
+
+// In the ambiguous group before a test, + can also concatenate data at
+// runtime. Only the first operand of a valid sum can determine this.
+// Follow simple aliases here without evaluating the initializer twice.
+func concatenates(src: Source, known: Earlier[by text], limit: int): bool
+  const tokens = src.cursor.tokens
+
+  let joined: bool[by text] = []
+  let name = ""
+  let first = false
+  let sequence = false
+
+  for i of src.cursor.pos..<limit
+    const at = tokens[i]
+
+    if at.raw === "const"
+      name = tokens[i + 1].raw
+    else if at.raw === "="
+      first = true
+    else if at.raw === "+" && sequence
+      return true
+    else if at.raw !== "(" && at.raw !== ")"
+      sequence = at.kind === "string" || at.raw === "]" || joined.has?(at.raw)
+
+      if at.kind === "name" && !sequence
+        if const prior = known.get(qualify(src, at.raw))
+          sequence = prior.kind === "text" || prior.kind.endsWith?("[]")
+        end
+      end
+
+      if first && (sequence || at.raw === "[")
+        mut joined.setAt(name, true)
+      end
+
+      first = false
+    end
+  end
+
+  return false
+end
+
+test "numeric sums before a test are constants and concatenation stays executable" do
+  const earlier = [
+    "main::title": Earlier(index: 0, kind: "text", number: 0, denominator: 1),
+    "main::step": Earlier(index: 1, kind: "int", number: 8, denominator: 1)
+  ]
+
+  const strings = [
+    `const s = "a" + "b"`, "const s = (title) + title",
+    "const a = [2]\nconst b = a\nconst s = b + a", "const xs = [1] + [2]"
+  ]
+
+  const numbers = [
+    "const s = 7 + 8", "const s = (step) + step",
+    "const a = [1 + 2, 3]", "const x = 3\nconst s = x + 4"
+  ]
+
+  for source of strings + numbers
+    const tokens = scan(source, "main")
+
+    const src = Source(
+      file: "main", owner: 0, text: source, cursor: Cursor(tokens, pos: 0),
+      bindings: [], annotations: []
+    )
+
+    expect(concatenates(src, earlier, tokens.length - 1)).toEqual(strings.contains?(source))
+  end
 end
 
 // A script can end its declarations with executable statements, including
 // ordinary local const bindings. Look ahead once per group. Only recognize
-// literal-shaped values before a test, which can also follow a script.
-export func beforeDeclaration(c: Cursor, primary: text): int
+// constant expressions before a test, which can also follow a script.
+export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text]): int
+  const c = src.cursor
   const tokens = c.tokens
 
   let i = c.pos
   let literal = true
+  let addition = false
   let limit = c.pos
 
   while tokens[i].raw === "const"
@@ -52,25 +117,33 @@ export func beforeDeclaration(c: Cursor, primary: text): int
       const previous = tokens[i - 1]
 
       if depth === 0 && at.line > previous.line &&
-        !["=", ":", "const", "..", "..<", "-"].contains?(previous.raw) && at.raw !== "=" && at.raw !== ":"
+        !["=", ":", "const"].contains?(previous.raw) && precedence(previous.raw) < 5 &&
+        at.raw !== "=" && at.raw !== ":" &&
+        (precedence(at.raw) < 5 || separateValue(tokens, i))
         break
       end
 
-      if at.raw === "["
+      if at.raw === "[" || at.raw === "("
+        if rhs
+          // A call or subscript belongs to the executable script.
+          literal = literal &&
+            (["[", "(", ",", "="].contains?(previous.raw) || precedence(previous.raw) >= 5)
+        end
+
         depth += 1
-      else if at.raw === "]"
+      else if at.raw === "]" || at.raw === ")"
         depth -= 1
       else if at.raw === "="
         rhs = true
       else if rhs
-        if at.raw === "-"
-          literal = literal && ["[", ",", "=", "..", "..<"].contains?(previous.raw)
-        else if at.raw === "." && (previous.kind === "number" || previous.kind === "decimalLiteral")
+        if at.raw === "+"
+          addition = true
+        else if at.raw === "."
           literal = literal && unitScale(tokens[i + 1].raw).present?
         else if at.raw === "nil" || at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
-            at.kind !== "string" && at.raw !== "," && at.raw !== ".." && at.raw !== "..<")
+            at.kind !== "string" && at.raw !== "," && precedence(at.raw) < 5)
           literal = false
         end
       end
@@ -90,7 +163,8 @@ export func beforeDeclaration(c: Cursor, primary: text): int
   const next = tokens[i].raw
 
   if fileDeclaration(next) || startsInterface(tokens, i) || startsTestHelper(tokens, i) ||
-    (literal && next === "test" && tokens[i + 1].kind === "string")
+    (literal && next === "test" && tokens[i + 1].kind === "string" &&
+      (!addition || !concatenates(src, known, i)))
     return i
   end
 
@@ -100,13 +174,16 @@ end
 func unsupported(at: Token)
   complain(
     at,
-    "BLAST_INITIALIZER Use a literal, a list or an earlier constant. Put executable code in a function."
+    "BLAST_INITIALIZER Use literals, earlier constants or arithmetic. Put calls in a function."
   )
 end
 
 export func measured(at: Token, negative: bool, suffix: Token): Literal
-  const ratio = literalRatio(at, negative)
-  const factor = scale(suffix)
+  return scaled(literalRatio(at, negative), suffix, "")
+end
+
+func scaled(ratio: Fraction, suffix: Token, receiver: text): Literal
+  const factor = scale(suffix, receiver)
 
   if const amount = product(ratio, Fraction(top: factor.top, bottom: factor.bottom))
     return Literal(kind: factor.kind, items: [], number: amount.top, denominator: amount.bottom)
@@ -117,13 +194,7 @@ export func measured(at: Token, negative: bool, suffix: Token): Literal
   return Literal(kind: "", items: [])
 end
 
-func atom(mut src: Source, known: Earlier[by text]): Literal
-  const negative = peek(src.cursor) === "-"
-
-  if negative
-    advance(mut src.cursor)
-  end
-
+func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
   const at = token(src.cursor)
 
   advance(mut src.cursor)
@@ -151,10 +222,6 @@ func atom(mut src: Source, known: Earlier[by text]): Literal
     return Literal(kind: "float", items: [], number: literalFloat(at, negative))
   end
 
-  if negative
-    unsupported(at)
-  end
-
   if at.kind === "string"
     return Literal(kind: "text", items: [], content: decoded(at))
   end
@@ -172,7 +239,10 @@ func atom(mut src: Source, known: Earlier[by text]): Literal
       mut src.annotations.push(Binding(module: src.file, name: at.raw, key, token: at))
     end
 
-    return Literal(kind: prior.kind, items: [], reference: prior.index)
+    return Literal(
+      kind: prior.kind, items: [], reference: prior.index,
+      number: prior.number, denominator: prior.denominator
+    )
   end
 
   unsupported(at)
@@ -180,90 +250,173 @@ func atom(mut src: Source, known: Earlier[by text]): Literal
   return Literal(kind: "", items: [])
 end
 
-func value(
-  mut src: Source, known: Earlier[by text], hint: text, mut parts: Literal[], depth: int
-)
+func list(
+  mut src: Source, known: Earlier[by text], mut parts: Literal[], hint: text, depth: int
+): Literal
+  const at = token(src.cursor)
+
+  if depth >= 64
+    complain(at, "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
+  end
+
+  if hint !== "" && !hint.endsWith?("[]")
+    complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
+  end
+
+  advance(mut src.cursor)
+
+  let kind = element(hint)
+  let items: int[] = []
+
+  while peek(src.cursor) !== "]"
+    const entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
+
+    mut parts.push(entry)
+
+    const index = parts.length - 1
+
+    kind = entry.kind
+
+    mut items.push(index)
+
+    if peek(src.cursor) !== ","
+      break
+    end
+
+    advance(mut src.cursor)
+  end
+
+  need(mut src.cursor, "]")
+
+  if kind === ""
+    complain(at, "BLAST_INITIALIZER Give an empty constant a list type such as int[].")
+  end
+
+  checkContainer(at, kind)
+
+  return Literal(kind: kind + "[]", items)
+end
+
+func interval(
+  src: Source, op: Token, item: Literal, stop: Literal, mut parts: Literal[]
+): Literal
+  if item.kind !== "int" || stop.kind !== "int"
+    complain(op, "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
+  end
+
+  if peek(src.cursor) === ".." || peek(src.cursor) === "..<"
+    complain(token(src.cursor), "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
+  end
+
+  // The immutable interval stores its written endpoints, even at
+  // the signed limits. It never materializes the values in between.
+  const first = parts.length
+
+  mut parts.push(item)
+  mut parts.push(stop)
+  mut parts.push(Literal(kind: "bool", items: [], number: op.raw === ".." ? 1 : 0))
+
+  return Literal(kind: "Range", items: [first, first + 1, first + 2])
+end
+
+func primary(
+  mut src: Source, known: Earlier[by text], mut parts: Literal[], hint: text, depth: int
+): Literal
   const at = token(src.cursor)
 
   if at.raw === "["
-    if depth >= 64
-      complain(at, "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
-    end
-
-    if hint !== "" && !hint.endsWith?("[]")
-      complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
-    end
-
-    advance(mut src.cursor)
-
-    let kind = element(hint)
-    let items: int[] = []
-
-    while peek(src.cursor) !== "]"
-      value(mut src, known, kind, mut parts, depth + 1)
-
-      const index = parts.length - 1
-
-      kind = parts[index].kind
-
-      mut items.push(index)
-
-      if peek(src.cursor) !== ","
-        break
-      end
-
-      advance(mut src.cursor)
-    end
-
-    need(mut src.cursor, "]")
-
-    if kind === ""
-      complain(at, "BLAST_INITIALIZER Give an empty constant a list type such as int[].")
-    end
-
-    checkContainer(at, kind)
-    mut parts.push(Literal(kind: kind + "[]", items))
-
-    return
+    return list(mut src, known, mut parts, hint, depth)
   end
 
-  let item = atom(mut src, known)
-
-  const op = token(src.cursor)
-
-  if op.raw === ".." || op.raw === "..<"
+  if at.raw === "("
     advance(mut src.cursor)
 
-    if ["", ";", "]", ","].contains?(peek(src.cursor))
+    // A suffix or operator after the group can change its type. Only
+    // an empty list needs its element type before the group is closed.
+    const context = hint.endsWith?("[]") ? hint : ""
+    const item = calculation(mut src, known, mut parts, context, depth + 1, 5)
+
+    need(mut src.cursor, ")")
+
+    return item
+  end
+
+  if at.raw !== "-" && at.raw !== "+"
+    return atom(mut src, known, false)
+  end
+
+  advance(mut src.cursor)
+
+  // Parse a negative literal as a single signed value so the negative
+  // endpoint is representable even though its magnitude is not.
+  const kind = token(src.cursor).kind
+
+  if at.raw === "-" && (kind === "number" || kind === "decimalLiteral" || kind === "floatLiteral")
+    return atom(mut src, known, true)
+  end
+
+  const item = calculation(mut src, known, mut parts, "", depth + 1, 8)
+
+  if !numericKind(item.kind)
+    complain(at, "BLAST_TYPE Constant arithmetic needs numbers or quantities.")
+  end
+
+  if at.raw === "+"
+    return item
+  end
+
+  return calculate(at, Literal(kind: item.kind, items: []), item)
+end
+
+func calculation(
+  mut src: Source, known: Earlier[by text], mut parts: Literal[], hint: text, depth: int, level: int
+): Literal
+  const at = token(src.cursor)
+
+  if depth > 64
+    complain(at, "BLAST_LAYOUT Constant expression nesting exceeds 64 levels.")
+  end
+
+  let item = primary(mut src, known, mut parts, hint, depth)
+
+  if peek(src.cursor) === "." && (item.kind === "int" || item.kind === "decimal")
+    advance(mut src.cursor)
+
+    const ratio = Fraction(top: item.number, bottom: item.denominator)
+
+    item = scaled(ratio, token(src.cursor), item.kind)
+
+    advance(mut src.cursor)
+  end
+
+  while precedence(peek(src.cursor)) >= level
+    if depth === 0 && separateValue(src.cursor.tokens, src.cursor.pos)
+      break
+    end
+
+    const op = token(src.cursor)
+    const bounds = op.raw === ".." || op.raw === "..<"
+
+    advance(mut src.cursor)
+
+    if bounds && ["", ";", "]", ",", ")"].contains?(peek(src.cursor))
       complain(op, "BLAST_RANGE Supply an integer after " + op.raw + ".")
     end
 
-    const stop = atom(mut src, known)
+    const right = calculation(mut src, known, mut parts, "", depth + 1, precedence(op.raw) + 1)
 
-    if item.kind !== "int" || stop.kind !== "int"
-      complain(op, "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
+    if bounds
+      item = interval(src, op, item, right, mut parts)
+    else
+      item = calculate(op, item, right)
     end
-
-    if peek(src.cursor) === ".." || peek(src.cursor) === "..<"
-      complain(token(src.cursor), "BLAST_RANGE Use two integer bounds such as 1..5 or 0..<size.")
-    end
-
-    // The immutable interval stores its written endpoints, even at
-    // the signed limits. It never materializes the values in between.
-    const first = parts.length
-
-    mut parts.push(item)
-    mut parts.push(stop)
-    mut parts.push(Literal(kind: "bool", items: [], number: op.raw === ".." ? 1 : 0))
-
-    item = Literal(kind: "Range", items: [first, first + 1, first + 2])
   end
 
   if hint !== "" && hint !== item.kind
     complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got " + label(item.kind) + ".")
   end
 
-  mut parts.push(item)
+  return item
 end
 
 export func initializer(mut src: Source, hint: text, known: Earlier[by text]): Literal[]
@@ -284,7 +437,9 @@ export func initializer(mut src: Source, hint: text, known: Earlier[by text]): L
 
   let parts: Literal[] = []
 
-  value(mut src, known, hint, mut parts, 0)
+  const item = calculation(mut src, known, mut parts, hint, 0, 5)
+
+  mut parts.push(item)
 
   if !endsStatement(src.cursor)
     unsupported(token(src.cursor))

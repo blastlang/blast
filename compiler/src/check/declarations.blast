@@ -528,9 +528,22 @@ end
 
 func remember(mut known: Earlier[by text], decl: Decl, id: int)
   const literals = decl.literals ?? []
-  const index = literals[literals.length - 1].reference
+  const item = literals[literals.length - 1]
 
-  mut known.setAt(decl.key, Earlier(index: index < 0 ? id : index, kind: decl.result))
+  mut known.setAt(decl.key, Earlier(
+    index: item.reference < 0 ? id : item.reference, kind: decl.result,
+    number: item.number, denominator: item.denominator
+  ))
+end
+
+func previousConstants(mut known: Earlier[by text], decls: Decl[])
+  if known.empty?
+    for i in decls
+      if decls[i].role === "const"
+        remember(mut known, decls[i], i)
+      end
+    end
+  end
 end
 
 func collectConstant(
@@ -551,13 +564,7 @@ func collectConstant(
     readType(mut src, mut hint)
   end
 
-  if known.empty?
-    for i in decls
-      if decls[i].role === "const"
-        remember(mut known, decls[i], i)
-      end
-    end
-  end
+  previousConstants(mut known, decls)
 
   const start = src.cursor.pos
   const literals = initializer(mut src, preview(decls, hint, at), known)
@@ -1000,7 +1007,9 @@ export func collect(
     const pos = src.cursor.pos
 
     if main && peek(src.cursor) === "const" && pos >= prefix
-      prefix = beforeDeclaration(src.cursor, chosen?.raw ?? "")
+      previousConstants(mut known, decls)
+
+      prefix = beforeDeclaration(src, chosen?.raw ?? "", known)
 
       if pos === prefix
         break

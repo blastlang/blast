@@ -129,6 +129,30 @@ reject BLAST_INITIALIZER run "$entry"
 printf '%s\n' 'const n = int("8")' 'print(n)' 'test "local" do' '  expect(int("8")).toEqual(8)' 'end' > "$entry"
 test "$(./blast "$entry")" = 8
 ./blast test "$entry"
+
+# A test can follow constant declarations or ordinary script bindings.
+# Keep both forms when grouping, calling a function or concatenating.
+cat > "$entry" <<'BLAST'
+const x = 2
+const y = 3
+const bytesPerPage = (x + y) *
+  1_024
+const span = (-x..<y + 1)
+const pairs = ([x + y, x * y])
+
+test "arithmetic before a test is visible to the test" do
+  expect(bytesPerPage).toEqual(5120)
+  expect(span.last).toEqual(3)
+  expect(pairs).toEqual([5, 6])
+end
+BLAST
+./blast test "$entry"
+for value in '"a" + "b"' '[1] + [2]' '(int("5") + 1)' '[1, 2][1]' '(words) + (words)' 'title + title'; do
+  printf '%s\n' 'const words = [2]' 'const title = "a"' "const output = $value" \
+    'test "script" do' '  expect(int("2")).toEqual(2)' 'end' > "$entry"
+  ./blast check "$entry"
+done
+
 printf '%s\n' 'export default n' 'const n = 42' > "$lib"
 ./blast check "$lib"
 printf '%s\n' 'import "./math" value' 'print(value)' > "$entry"

@@ -1,0 +1,116 @@
+import "std:bigint" { BigInt, bigInt }
+import "std:bits" { floatBits, floatFromBits }
+
+import "../syntax/diagnostics" { Token, complain }
+import "./numbers" { numericKind, resultType }
+
+// A flat, child-first sequence keeps literal trees finite. References can
+// only point to an earlier declaration, including a resolved import.
+export type Literal
+  kind: text
+  items: int[]
+  content: text = ""
+  number: int = 0
+  denominator: int = 1
+  reference: int = -1
+end
+
+func whole(op: text, a: int, b: int): int
+  return match op
+    "+" => a + b
+    "-" => a - b
+    "*" => a * b
+    _ => a % b
+  end
+end
+
+func floating(op: text, a: float, b: float): float
+  return match op
+    "+" => a + b
+    "-" => a - b
+    "*" => a * b
+    "/" => a / b
+    _ => a % b
+  end
+end
+
+// Match the runtime's wide intermediates. Only the reduced pair has to
+// fit, and only a plain decimal must terminate within 18 places.
+func reduce(at: Token, kind: text, n: BigInt, d: BigInt): Literal
+  let a = n.abs()
+  let b = d.abs()
+
+  while !b.zero?
+    const remainder = a % b
+
+    a = b
+    b = remainder
+  end
+
+  const denominator = d.abs().divide(a).quotient.toInt()
+
+  if kind === "decimal" && (denominator === nil || 1_000_000_000_000_000_000 % denominator !== 0)
+    complain(
+      at,
+      "BLAST_INEXACT This constant needs rounding. Choose an exact value or round in a function."
+    )
+  end
+
+  const numerator = (d.negative? ? -n : n).divide(a).quotient.toInt()
+
+  if numerator === nil || denominator === nil
+    complain(at, "BLAST_OVERFLOW The result is outside the exact range.")
+  end
+
+  return Literal(kind, items: [], number: numerator ?? 0, denominator: denominator ?? 1)
+end
+
+func fraction(at: Token, left: Literal, right: Literal): Literal
+  const kind = resultType(at, at.raw, left.kind, right.kind)
+
+  if (at.raw === "/" || at.raw === "%") && right.number === 0
+    complain(at, "BLAST_ZERO Division or remainder by zero has no result.")
+  end
+
+  const a = bigInt(left.number)
+  const b = bigInt(left.denominator)
+  const c = bigInt(right.number)
+  const d = bigInt(right.denominator)
+
+  return match at.raw
+    "*" => reduce(at, kind, a * c, b * d)
+    "/" => reduce(at, kind, a * d, b * c)
+    "+" => reduce(at, kind, a * d + b * c, b * d)
+    "-" => reduce(at, kind, a * d - b * c, b * d)
+    _ => reduce(at, kind, (a * d) % (b * c), b * d)
+  end
+end
+
+export func calculate(at: Token, left: Literal, right: Literal): Literal
+  if !numericKind(left.kind) || !numericKind(right.kind)
+    complain(at, "BLAST_TYPE Constant arithmetic needs numbers or quantities.")
+  end
+
+  try
+    if left.kind === "int" && right.kind === "int" && at.raw !== "/"
+      return Literal(kind: "int", items: [], number: whole(at.raw, left.number, right.number))
+    end
+
+    if left.kind === "float" || right.kind === "float"
+      if left.kind !== right.kind
+        complain(
+          at,
+          "BLAST_FLOAT Use two floats. Convert the other number explicitly with float(value)."
+        )
+      end
+
+      const result = floating(at.raw, floatFromBits(left.number), floatFromBits(right.number))
+
+      return Literal(kind: "float", items: [], number: floatBits(result))
+    end
+  catch error when error.code === "BLAST_OVERFLOW" || error.code === "BLAST_ZERO"
+    complain(at, error.code + " " + error.message)
+  end
+
+  return fraction(at, left, right)
+end

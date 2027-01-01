@@ -122,6 +122,21 @@ cc -x assembler -c "$work/shared-ranges.s" -o "$work/shared-ranges.o"
 cc "$work/shared-ranges.o" $blast_link -o "$work/assembled-ranges"
 "$work/assembled-ranges" | cmp - "$work/shared-ranges"
 
+example=tests/compiler/constant-math.blast
+./blast "$example" > "$work/constant-math"
+printf '%s\n' 8191 '-2..<3' 5.75 '1/60 s' '300 m²' '[-5,0.125,1.5]' | cmp - "$work/constant-math"
+./blast emit "$example" > "$work/constant-math.ir"
+grep -Eq '^words user_const_[0-9_]+ \[1, 60\]$' "$work/constant-math.ir"
+grep -Eq '^words user_const_[0-9_]+ \[300, 1\]$' "$work/constant-math.ir"
+if grep -Eq 'call bl_(exact|add|mul|rem|sub|float_op|measure|fraction)\(' "$work/constant-math.ir"; then
+  printf '%s\n' 'Reading a numeric constant still calculates its value at runtime.' >&2
+  exit 1
+fi
+./blast build --emit asm "$example" -o "$work/constant-math.s" > /dev/null
+cc -x assembler -c "$work/constant-math.s" -o "$work/constant-math.o"
+cc "$work/constant-math.o" $blast_link -o "$work/assembled-constant-math"
+"$work/assembled-constant-math" | cmp - "$work/constant-math"
+
 ./blast test --mutate --json compiler/src/codegen/for_sums_tests.blast > "$work/counts.json"
 for name in 'reductionLoop?' 'isolated?' 'startsAtZero?' 'sumLoop?'; do
   for value in true false; do

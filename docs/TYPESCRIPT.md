@@ -79,7 +79,7 @@ Both [position searches](SYNTAX.md#finding-a-position-or-key) return `int?`. A m
 
 The quoted path comes first. If `bar.blast` declares `export default type Widget`, the importer chooses a local name like `Foo` and constructs `Foo(...)`. Unexported declarations stay private. The [module rules](SYNTAX.md#modules-and-comments) keep default and named exports independent.
 
-The [module constant](SYNTAX.md#module-constants) `levels` is read-only. Blast infers `int[]` and keeps the length as part of the value. Use `let copy = levels` to edit a copy.
+The [module constant](SYNTAX.md#module-constants) `levels` is read-only. Blast infers `int[]` and keeps the length as part of the value. Use `let copy = levels` to edit a copy. In `export const page = 4 * 1_024`, Blast checks the arithmetic at compile time. A module can also calculate a duration like `1 / 60.hz`. Put function calls in a function or the executable part of a script.
 
 Import `parseJSON` from `"std:json"`. A [typed read](FILES.md#read-a-typed-value) checks each field at runtime and identifies the path to invalid input. Pass a function to a query by name, as in `values.map(twice)`. A [closure](SYNTAX.md#functions-as-values) can also keep a snapshot of values from its enclosing scope.
 

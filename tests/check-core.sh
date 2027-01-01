@@ -458,6 +458,7 @@ done
 
 ./blast test tests/compiler/constants.blast
 ./blast test tests/compiler/shared-ranges.blast
+./blast test tests/compiler/constant-math.blast
 ./blast test --mutate --json compiler/src/project/builtins_tests.blast > "$work/builtins.json"
 for value in true false; do
   grep -Fq '"name":"testSource?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/builtins.json"
@@ -475,7 +476,7 @@ test "$result" = 1
 grep -Fq '"text":"limit","verified":"types"' "$work/error"
 ./blast test tests/compiler/stacks.blast
 ./blast test --mutate --json compiler/src/check/analysis_tests.blast > "$work/analysis.json"
-for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
+for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery sequenceQuery 'sequenceProperty?' 'positionInput?' template eligible enclosed covers redundant concatenates 'concatenate?' ordered arithmeticKind callable 'Decl.callable?' 'matches?' 'cursorMethod?' 'implicitLoop?' emptyCall requested tagged nativeType managed simpleReturn reserved; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/analysis.json"
   done
