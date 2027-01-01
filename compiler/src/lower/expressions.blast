@@ -1775,9 +1775,25 @@ func readInteger(mut s: State, at: Token, input: Value, strict: bool)
   end
 end
 
+func readDecimal(mut s: State, at: Token, input: Value, strict: bool)
+  site(mut s, at)
+  invoke(mut s, "bl_parse_decimal", ["frame", s.location, input.code])
+  drop(mut s, input)
+
+  if strict
+    requireNonzero(mut s, s.reg, "61")
+  end
+
+  take(mut s, strict ? "decimal" : "decimal?", s.reg)
+end
+
 func parsedNumber(mut s: State, at: Token, input: Value)
   if at.raw === "int"
     readInteger(mut s, at, input, strict: false)
+
+    return
+  else if at.raw === "decimal"
+    readDecimal(mut s, at, input, strict: false)
 
     return
   end
@@ -1794,17 +1810,29 @@ func parseNumber(mut s: State, at: Token)
   const method = kind + ".parse"
 
   if s.options.bounded
-    const label = kind === "int" ? "Integer" : "Float"
+    const label = kind === "int" ? "Integer" : kind === "decimal" ? "Decimal" : "Float"
 
     complain(at, "BLAST_BOUNDED " + label + " parsing needs the hosted runtime.")
   end
 
   if token(s.src.cursor).offset + 1 === s.src.memberOffset
-    throw toJSON({members: [Member(
-      name: "parse",
-      detail: method + "(text): " + result,
-      method: true
-    )]})
+    let members = [Member(name: "parse", detail: method + "(text): " + result, method: true)]
+
+    if kind === "decimal"
+      mut members.push(Member(
+        name: "divide",
+        detail: "decimal.divide(a, b, places: int, rounding: text): decimal",
+        method: true
+      ))
+    end
+
+    throw toJSON({members})
+  end
+
+  if kind === "decimal" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "divide"
+    rounded(mut s, at)
+
+    return
   end
 
   need(mut s.src.cursor, ".")
@@ -1812,7 +1840,9 @@ func parseNumber(mut s: State, at: Token)
   const member = token(s.src.cursor)
 
   if member.raw !== "parse"
-    misspelled(member, "BLAST_NAME", "Unknown " + kind + " method " + member.raw + ".", ["parse"])
+    const choices = kind === "decimal" ? ["divide", "parse"] : ["parse"]
+
+    misspelled(member, "BLAST_NAME", "Unknown " + kind + " method " + member.raw + ".", choices)
   end
 
   advance(mut s.src.cursor)
@@ -1944,8 +1974,13 @@ func call(mut s: State, t: Token, hint: text)
     end
 
     if name === "decimal"
-      requireType(t, s.result.kind, "int")
-      fraction(mut s, s.result)
+      if s.result.kind === "text"
+        readDecimal(mut s, t, s.result, strict: true)
+      else if s.result.kind === "int"
+        fraction(mut s, s.result)
+      else
+        complain(t, "BLAST_TYPE Convert an int or text with decimal(value).")
+      end
 
       return
     end
@@ -3335,7 +3370,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   )
     scalar(mut s, t)
   else if t.raw === "decimal" && peek(s.src.cursor) === "." && local(s, t.raw) < 0
-    rounded(mut s, t)
+    parseNumber(mut s, t)
   else if namedCall(s, t)
     if direct
       s.mutableDepth = s.depth

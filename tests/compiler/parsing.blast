@@ -40,3 +40,44 @@ test "optional parses release temporary inputs and results" do
   expect(liveObjects()).toEqual(objects)
   expect(managedBytes()).toEqual(held)
 end
+
+test "decimal reads preserve exact values without a binary floating point step" do
+  const parse: (text) => decimal? = decimal.parse
+  const values = ["+001.20", "", "0", "1e-1", "too much", "1e-19", "-.5", "-0.5"]
+
+  expect(values.filterMap(decimal.parse)).toEqual([1.2, 0.0, 0.1, -0.5])
+  expect(values.filterMap(parse).sum).toEqual(0.8)
+  expect(parse("1e-18")).toEqual(0.000000000000000001)
+  expect(parse("9223372036854775807")).toEqual(9223372036854775807.0)
+  expect(parse("-9223372036854775808")).toEqual(-9223372036854775808.0)
+  expect(parse("4611686018427387903.5")).toEqual(4611686018427387903.5)
+  expect(decimal("0.1") + decimal("0.2")).toEqual(0.3)
+  expect(decimal("+1e-4")).toEqual(0.0001)
+  expect(decimal("4.6116860184273879035E+18")).toEqual(4611686018427387903.5)
+  expect(decimal("-9223372036854775808.00")).toEqual(-9223372036854775808.0)
+  expect(decimal.parse("9007199254740993.25")).toEqual(9007199254740993.25)
+  expect(decimal.parse("000.000e-999")).toEqual(0.0)
+  expect(decimal.parse("0." + "0".repeat(500) + "1e501")).toEqual(1.0)
+  expect(decimal(3)).toEqual(3.0)
+  expect(decimal.divide(1, 3, places: 2, rounding: "halfEven")).toEqual(0.33)
+end
+
+test "an exact decimal reader never rounds malformed or unrepresentable input" do
+  const invalid = [
+    "", "+", "-", ".5", "1.", ".", "1..0", "2e", "-1E+", "1e-+1",
+    " 1", "1\n", "1 2", "1_000", "0x10", "€1", "NaN", "1f", "١٢", "1\u0000",
+    "1e19", "1e-19", "9223372036854775808", "-9223372036854775809", "4611686018427387904.5",
+    "0e" + "1".repeat(512) + "x", "-1e-" + "9".repeat(512)
+  ]
+
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  for input of invalid
+    expect(decimal.parse(input)).toEqual(nil)
+    expect { decimal(input) }.toThrow(code: "BLAST_INPUT")
+  end
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+end

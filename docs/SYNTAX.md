@@ -570,6 +570,17 @@ printJSON(temperatures)
 
 This prints `[12.5,0,0.5]`. When every value must be valid, `float(input)` raises `BLAST_FLOAT` on the first [invalid number](../tests/compiler/parsing.blast).
 
+For money or an exact rate, read the original digits with `decimal`. Use `decimal.parse` to handle a missing or out-of-range value explicitly.
+
+```blast
+const price = decimal("12.30")
+const rate = decimal.parse("0.05") ?? 0.0
+
+print(price + price * rate)
+```
+
+This prints `12.915`. Both readers accept an optional sign, digits, an optional fraction and an optional signed exponent. Include digits on both sides of a decimal point. Spaces, separators and currency symbols are invalid. A value that needs rounding returns `nil` from `decimal.parse` and raises `BLAST_INPUT` from `decimal`.
+
 ### Numeric predicates
 
 `zero?`, `negative?` and `positive?` work on integers, decimals, floats and quantities. You can ask about a duration without spelling out a unit for zero.
