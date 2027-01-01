@@ -78,7 +78,7 @@ lldb --no-lldbinit -b -o 'breakpoint set -f total.blast -l 9' \
 
 Look for `parseAmount` at line 2, `total` at line 9 and the script at line 15. Continuing reports `BLAST_INPUT` and the program exits with status 1. To stop on a runtime error before Blast handles it, set a breakpoint on `bl_error`.
 
-Blast's [native writer](../compiler/src/codegen/dwarf.blast) emits [DWARF 4](https://dwarfstd.org/doc/DWARF4.pdf) function names, line tables and locations for scalar arguments and locals. Linux keeps them in the executable. On macOS, keep the sibling `.dSYM` bundle with the executable. Both names must be fresh. Debug symbols contain absolute source paths. Keep debug artifacts private and rebuild after editing the source.
+Blast's [native writer](../compiler/src/codegen/dwarf.blast) emits [DWARF 4](https://dwarfstd.org/doc/DWARF4.pdf) function names, line tables and locations for arguments and locals. Linux keeps them in the executable. On macOS, keep the sibling `.dSYM` bundle with the executable. Both names must be fresh. Debug symbols contain absolute source paths. Keep debug artifacts private and rebuild after editing the source.
 
 Use `frame variable` in LLDB or `info args` in GDB to inspect `int`, `float` and `bool` arguments. The value of a `mut` argument follows updates in the function. Try the [dispatch example](../examples/dispatch.blast).
 
@@ -93,7 +93,21 @@ Look for `available = 3` and `requested = 5`. LLDB can label the 64-bit integer 
 
 The same LLDB command shows local `int`, `float` and `bool` bindings with their own stack storage. Use `info locals` in GDB. A local becomes visible after its first assignment. Its scope ends when control leaves the block. The [scope example](../tests/runtime/debug-scopes.blast) uses the same name in separate branches and steps through error recovery. When you stop at `bl_error`, use `up` to see the caller. The [failed lookup](../tests/runtime/debug-failure.blast) shows why the stop matters. With input `9` only `anchor` is initialized. With `2` you can also inspect `chosen` and `saved`.
 
-The compiler still optimizes the program. Statements without machine code can share a stop or disappear. Generated helpers may use internal names. Captures, borrowed elements, managed values, standard runtime internals and freestanding debug builds remain outside this support.
+You can also inspect `text`, `bytes`, `int[]` and `float[]` arguments and local owners. For example, build the [buffer example](../tests/runtime/debug-buffers.blast) and stop after the first append.
+
+```sh
+work="$(mktemp -d)"
+./blast build --debug tests/runtime/debug-buffers.blast -o "$work/buffers"
+lldb --no-lldbinit -b -o 'breakpoint set -f debug-buffers.blast -l 15' \
+  -o run -o 'frame variable name.byteLength ids.length saved.length ids.data[2]' \
+  -o 'frame variable --format unsigned raw.data[2]' -o continue "$work/buffers"
+```
+
+The name uses ten UTF-8 bytes. The updated list has three elements and the saved copy still has two. The last ID is `3`. The final byte in `raw` is `255`. In GDB, use `p ids.data[2]` and `p/u raw.data[2]`.
+
+The debugger presents `data` as a pointer into the current buffer. Stay within `byteLength` for text and `length` for the other buffers. Text previews can end at a zero byte. Read individual bytes to see what follows it. The `data` field is available only in the debugger.
+
+The compiler still optimizes the program. Statements without machine code can share a stop or disappear. Generated helpers may use internal names. Captures, borrowed elements, other managed values, standard runtime internals and freestanding debug builds remain outside this support.
 
 The [debug checks](../tests/check-debug.sh) compare ordinary and debug behavior. Use `/bin/sh tests/check-debug.sh --gdb` to check argument and local values on Linux. Run `/bin/sh tests/check-debug.sh --lldb` on a host where LLDB can launch programs to step through an imported function. A separate test runtime turns its own final error exit into an abort to verify the native crash stack. This test disables core dumps.
 

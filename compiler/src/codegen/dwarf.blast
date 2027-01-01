@@ -3,7 +3,7 @@
 import "std:bits" { bitAnd }
 import "std:math" { quotient }
 
-import "../ir/program" { DebugBinding }
+import "../ir/program" { DebugBinding, debugElement }
 import "./encoding" { appendBytes, chars, half, patchWord, wide, word }
 import "./image" { Image, Reference, Sequence }
 import "./scopes" { Location, Span }
@@ -89,8 +89,13 @@ func abbreviations(): DebugSection
     0x03, 8, 0x3a, 0x0f, 0x3b, 0x0f, 0x49, 0x13, 0x02, 0x17, 0, 0
   ])
 
+  // Typed pointer, structure and a member at a fixed byte offset.
+  appendBytes(mut data, [7, 0x0f, 0, 0x49, 0x13, 0x0b, 0x0b, 0, 0])
+  appendBytes(mut data, [8, 0x13, 1, 0x03, 8, 0x0b, 0x0b, 0, 0])
+  appendBytes(mut data, [9, 0x0d, 0, 0x03, 8, 0x49, 0x13, 0x38, 0x0b, 0, 0])
+
   // Disjoint lexical block with DW_AT_ranges.
-  appendBytes(mut data, [7, 0x0b, 1, 0x55, 0x17, 0, 0, 0])
+  appendBytes(mut data, [10, 0x0b, 1, 0x55, 0x17, 0, 0, 0])
 
   return DebugSection(name: "debug_abbrev", data, refs: [])
 end
@@ -145,7 +150,55 @@ func program(mut lines: DebugSection, fn: Sequence, file: int, darwin: bool)
   appendBytes(mut lines.data, [0, 1, 1])
 end
 
-func scalarTypes(mut info: DebugSection, functions: Sequence[]): int[by text]
+func scalar(mut info: DebugSection, mut types: int[by text], kind: text)
+  if types.has?(kind)
+    return
+  end
+
+  const encoding = match kind
+    "int" => 5
+    "float" => 4
+    "char" => 6
+    "byte" => 8
+    _ => 2
+  end
+
+  mut types.setAt(kind, info.data.length)
+  mut info.data.push(3)
+  terminated(mut info.data, kind)
+
+  // All targets are little endian. The first byte holds a canonical bool.
+  mut info.data.push(encoding)
+  mut info.data.push(kind === "int" || kind === "float" ? 8 : 1)
+end
+
+func member(mut info: DebugSection, name: text, kind: int, offset: int)
+  mut info.data.push(9)
+  terminated(mut info.data, name)
+  word(mut info.data, kind)
+  mut info.data.push(offset)
+end
+
+func bufferType(mut info: DebugSection, mut types: int[by text], kind: text, item: text)
+  scalar(mut info, mut types, "int")
+  scalar(mut info, mut types, item)
+
+  const pointer = info.data.length
+
+  mut info.data.push(7)
+  word(mut info.data, types[item])
+  mut info.data.push(8)
+
+  mut types.setAt(kind, info.data.length)
+  mut info.data.push(8)
+  terminated(mut info.data, kind)
+  mut info.data.push(16)
+  member(mut info, kind === "text" ? "byteLength" : "length", types["int"], 0)
+  member(mut info, "data", pointer, 8)
+  mut info.data.push(0)
+end
+
+func valueTypes(mut info: DebugSection, functions: Sequence[]): int[by text]
   let types: int[by text] = []
 
   for fn of functions
@@ -153,14 +206,13 @@ func scalarTypes(mut info: DebugSection, functions: Sequence[]): int[by text]
       const kind = location.binding.kind
 
       if !types.has?(kind)
-        mut types.setAt(kind, info.data.length)
-        mut info.data.push(3)
-        terminated(mut info.data, kind)
+        const item = debugElement(kind)
 
-        // Every supported target is little endian. A Boolean occupies a
-        // word but its canonical 0 or 1 lives entirely in the first byte.
-        mut info.data.push(kind === "int" ? 5 : kind === "float" ? 4 : 2)
-        mut info.data.push(kind === "bool" ? 1 : 8)
+        if item === ""
+          scalar(mut info, mut types, kind)
+        else
+          bufferType(mut info, mut types, kind, item)
+        end
       end
     end
   end
@@ -196,7 +248,17 @@ func describe(mut loc: DebugSection, value: Location, base: int, arm: bool)
     mut expression.push(0x06)
   end
 
-  intervals(mut loc, value.ranges, base, expression)
+  if debugElement(value.binding.kind) !== ""
+    const address = expression
+
+    // A debugger can assemble a view without copying any application data.
+    // The length is the second header word. The data starts after four words.
+    appendBytes(mut expression, [0x06, 0x23, 8, 0x93, 8])
+    appendBytes(mut expression, address)
+    appendBytes(mut expression, [0x06, 0x23, 32, 0x9f, 0x93, 8])
+  end
+
+  intervals(mut loc, value.live, base, expression)
 end
 
 export func dwarf(image: Image): DebugSection[]
@@ -244,7 +306,7 @@ export func dwarf(image: Image): DebugSection[]
   address(mut info, first, image.target.darwin)
   word(mut info.data, last.start + last.size - first.start)
 
-  const types = scalarTypes(mut info, functions)
+  const types = valueTypes(mut info, functions)
 
   for fn of functions
     const file = files[fn.source]
@@ -274,7 +336,7 @@ export func dwarf(image: Image): DebugSection[]
           address(mut info, fn, image.target.darwin, span.first)
           word(mut info.data, span.stop - span.first)
         else
-          mut info.data.push(7)
+          mut info.data.push(10)
           sectionOffset(mut info, ranges.name, image.target.darwin, ranges.data.length)
           intervals(mut ranges, value.ranges, fn.start - first.start)
         end
@@ -335,7 +397,7 @@ end
 test "locations separate the two frame pointers and follow mutable arguments" do
   const binding = DebugBinding(name: "amount", kind: "int", line: 2, indirect: true)
   const scope = Span(first: 16, stop: 72)
-  const at = Location(binding, displacement: -65, scope, ranges: [scope])
+  const at = Location(binding, displacement: -65, scope, ranges: [scope], live: [scope])
 
   let loc = DebugSection(name: "debug_loc", data: [], refs: [])
 
@@ -353,4 +415,22 @@ test "locations separate the two frame pointers and follow mutable arguments" do
 
   expect(loc.data.length).toEqual(36)
   expect(loc.data[16..<20]).toEqual([2, 0, 0x76, 0x78])
+end
+
+test "buffer pieces describe a length word and an inline pointer value" do
+  const binding = DebugBinding(name: "ids", kind: "int[]", line: 3, indirect: true)
+  const scope = Span(first: 10, stop: 40)
+  const at = Location(binding, displacement: -8, scope, ranges: [scope], live: [scope])
+
+  let loc = DebugSection(name: "debug_loc", data: [], refs: [])
+
+  describe(mut loc, at, 0, false)
+
+  expect(loc.data[16..<35]).toEqual([
+    17, 0,
+    0x76, 0x78, 0x06, 0x06, 0x23, 8, 0x93, 8,
+    0x76, 0x78, 0x06, 0x06, 0x23, 32, 0x9f, 0x93, 8
+  ])
+
+  expect(loc.data[35..<51].sum).toEqual(0)
 end

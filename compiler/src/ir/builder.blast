@@ -12,7 +12,17 @@ import "../check/symbols" { Decl, DeclarationIndex, enumIndex, findDecl, managed
 import "../project/modules" { Source, qualify }
 import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain }
-import "./program" { Data, DebugBinding, Instruction, Routine, Slot, Unit, emptyUnit, routine }
+import "./program" {
+  Data,
+  DebugBinding,
+  Instruction,
+  Routine,
+  Slot,
+  Unit,
+  debugElement,
+  emptyUnit,
+  routine
+}
 
 export type Value
   kind: text
@@ -357,8 +367,12 @@ end
 // A source local can refer to an element, a capture or a real stack word.
 // Only expose a stack word when this binding owns its entire lifetime.
 func describeLocal(mut s: State, t: Token, kind: text, address: text)
-  if (kind !== "int" && kind !== "float" && kind !== "bool") ||
-    t.raw === "_" || s.body.slots.empty?
+  if t.raw === "_" || s.body.slots.empty?
+    return
+  end
+
+  if kind !== "int" && kind !== "float" && kind !== "bool" &&
+    (!s.locals[s.locals.length - 1].release || debugElement(kind) === "")
     return
   end
 
@@ -498,6 +512,13 @@ export func releaseTo(mut s: State, depth: int)
 
     if s.locals[i].release
       forget(mut s, s.locals[i].slot)
+
+      // A return or break releases this owner's value on just one path.
+      // Its stack word can still hold a stale pointer while other owners drop.
+      if s.locals[i].visible
+        mut s.body.steps.push(Instruction(op: "retireLocal", args: [s.locals[i].slot]))
+      end
+
       releaseAt(mut s, s.locals[i].slot)
     end
   end

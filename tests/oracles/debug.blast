@@ -86,8 +86,59 @@ func verify(checks: Stop[], session: text)
   print(`Verified ${step} stops across branches, loops and error recovery.`)
 end
 
+func readFields(fields: text[], gdb: bool)
+  for field of fields
+    const octet = field.startsWith?("blob.data") || field.startsWith?("raw.data") ||
+      field.startsWith?("name.data") || field.startsWith?("label.data")
+
+    if gdb
+      print((octet ? "p/u " : "p ") + field)
+    else
+      print((octet ? "frame variable --format unsigned " : "frame variable ") + field)
+    end
+  end
+
+  print("continue")
+end
+
+func buffers(gdb: bool)
+  for line of [4, 15, 18, 20]
+    if gdb
+      print("break debug-buffers.blast:" + text(line))
+    else
+      print("breakpoint set -f debug-buffers.blast -l " + text(line))
+    end
+  end
+
+  print("run")
+
+  readFields([
+    "name.byteLength", "blob.length", "blob.data[2]", "ids.data[1]", "factors.data[1]"
+  ], gdb)
+
+  readFields([
+    "ids.length", "ids.data[2]", "saved.length", "saved.data[1]",
+    "label.byteLength", "raw.data[2]", "samples.data[1]"
+  ], gdb)
+
+  readFields([
+    "name.byteLength", "blob.length", "factors.length",
+    "name.data[4]", "name.data[5]", "name.data[6]"
+  ], gdb)
+
+  readFields([
+    "label.byteLength", "label.data[6]", "saved.length", "raw.length", "samples.length"
+  ], gdb)
+
+  readFields([
+    "label.byteLength", "label.data[0]", "ids.length", "ids.data[3]", "saved.length"
+  ], gdb)
+end
+
 if args.empty?
   verify(stops(), readStdin())
+else if args.length === 2 && args[1] === "buffers"
+  buffers(args[0] === "--gdb")
 else
   commands(stops(), args[0] === "--gdb")
 end

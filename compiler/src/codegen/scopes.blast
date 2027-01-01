@@ -16,17 +16,38 @@ export type Location
   displacement: int
   scope: Span
   ranges: Span[]
+  live: Span[]
 end
 
 type Blocks
   starts: int[by text] = []
   ends: int[by text] = []
   failures: Failure[] = []
+  retired: int[by text] = []
+  gaps: Span[][by text] = []
+end
+
+// A release on one exit path has no bearing on the next block in the
+// instruction stream. Lexical boundaries still limit the whole location.
+func closeGaps(mut m: Blocks, stop: int)
+  if m.retired.empty?
+    return
+  end
+
+  for first, name of m.retired
+    if !m.gaps.has?(name)
+      mut m.gaps.setAt(name, [])
+    end
+
+    mut m.gaps[name].push(Span(first, stop))
+  end
+
+  m.retired = []
 end
 
 // Instruction selection appends a separate error block for each check.
 // Its scope belongs to the failing operation, wherever it was emitted.
-func blocks(fn: Routine, offsets: int[]): Blocks
+func blocks(fn: Routine, offsets: int[], stop: int): Blocks
   let m = Blocks()
   let checks: int[by text] = []
 
@@ -34,6 +55,8 @@ func blocks(fn: Routine, offsets: int[]): Blocks
     const pc = offsets[i]
 
     if step.op === "label"
+      closeGaps(mut m, pc)
+
       if step.target.startsWith?("__failure")
         const at = checks.getOr(step.target, -1)
 
@@ -47,6 +70,8 @@ func blocks(fn: Routine, offsets: int[]): Blocks
       end
     else if step.op === "endLocal"
       mut m.ends.setAt(step.args[0], pc)
+    else if step.op === "retireLocal"
+      mut m.retired.setAt(step.args[0], pc)
     else
       if step.target.startsWith?("__failure")
         mut checks.setAt(step.target, pc)
@@ -57,6 +82,8 @@ func blocks(fn: Routine, offsets: int[]): Blocks
       end
     end
   end
+
+  closeGaps(mut m, stop)
 
   return m
 end
@@ -75,14 +102,35 @@ func includeSpan(mut ranges: Span[], first: int, stop: int)
   end
 end
 
-func visible(scope: Span, failures: Failure[], stop: int): Span[]
-  let ranges = [scope]
+func visible(scope: Span, gaps: Span[], failures: Failure[], stop: int): Span[]
+  let ranges: Span[] = []
+  let first = scope.first
+
+  for gap of gaps
+    if gap.first >= scope.stop
+      break
+    end
+
+    includeSpan(mut ranges, first, gap.first)
+
+    first = gap.stop
+  end
+
+  includeSpan(mut ranges, first, scope.stop)
+
+  const body = ranges.length
 
   for failure, i of failures
     if failure.at >= scope.first && failure.at < scope.stop
-      const endAt = i + 1 < failures.length ? failures[i + 1].first : stop
+      for j of 0..<body
+        if failure.at >= ranges[j].first && failure.at < ranges[j].stop
+          const endAt = i + 1 < failures.length ? failures[i + 1].first : stop
 
-      includeSpan(mut ranges, failure.first, endAt)
+          includeSpan(mut ranges, failure.first, endAt)
+
+          break
+        end
+      end
     end
   end
 
@@ -97,7 +145,7 @@ export func locations(fn: Routine, frame: Frame, offsets: int[], first: int, sto
     return values
   end
 
-  const scopes = blocks(fn, offsets)
+  const scopes = blocks(fn, offsets, stop)
   const body = scopes.failures.empty? ? stop : scopes.failures[0].first
 
   // Both native prologues set the frame pointer before reserving storage.
@@ -113,7 +161,7 @@ export func locations(fn: Routine, frame: Frame, offsets: int[], first: int, sto
       if !binding.local
         const scope = Span(first, stop)
 
-        mut values.push(Location(binding, displacement, scope, ranges: [scope]))
+        mut values.push(Location(binding, displacement, scope, ranges: [scope], live: [scope]))
 
         continue
       end
@@ -123,9 +171,17 @@ export func locations(fn: Routine, frame: Frame, offsets: int[], first: int, sto
 
       if begin >= first && begin < endAt
         const scope = Span(first: begin, stop: endAt)
-        const ranges = visible(scope, scopes.failures, stop)
+        const ranges = visible(scope, [], scopes.failures, stop)
 
-        mut values.push(Location(binding, displacement, scope, ranges))
+        // A child can outlive its parent's storage during cleanup.
+        // Preserve lexical nesting and omit the relinquished owner's
+        // location only from its own list of live addresses.
+        const live = scopes.gaps.has?(slot.name) ?
+          visible(scope, scopes.gaps[slot.name], scopes.failures, stop) : ranges
+
+        if !live.empty?
+          mut values.push(Location(binding, displacement, scope, ranges, live))
+        end
       end
     end
   end
@@ -144,7 +200,26 @@ test "each failure belongs to the bindings at the original operation" do
     Failure(at: 39, first: 80)
   ]
 
-  expect(visible(scope, failures, 95)).toEqual([
+  expect(visible(scope, [], failures, 95)).toEqual([
     scope, Span(first: 50, stop: 70), Span(first: 80, stop: 95)
   ])
+end
+
+test "an early return hides a released buffer on that path alone" do
+  const scope = Span(first: 10, stop: 60)
+  const gaps = [Span(first: 17, stop: 25), Span(first: 50, stop: 65)]
+
+  const failures = [
+    Failure(at: 17, first: 70),
+    Failure(at: 25, first: 80),
+    Failure(at: 50, first: 90)
+  ]
+
+  expect(visible(scope, gaps, failures, 100)).toEqual([
+    Span(first: 10, stop: 17),
+    Span(first: 25, stop: 50),
+    Span(first: 80, stop: 90)
+  ])
+
+  expect(visible(scope, [scope], failures, 100).empty?).toEqual(true)
 end

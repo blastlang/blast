@@ -166,6 +166,21 @@ else
 fi
 grep -Fq 'DW_AT_ranges' "$work/failure.info"
 
+./blast build --debug tests/runtime/debug-buffers.blast -o "$work/buffers" > /dev/null
+"$work/buffers" > "$work/output"
+printf '%s\n' 17 15 '[7,-2,3,3]' | cmp - "$work/output"
+if [ "$os" = linux ]; then
+  readelf --debug-dump=info "$work/buffers" > "$work/buffers.info"
+  readelf --debug-dump=loc "$work/buffers" > "$work/buffers.loc"
+else
+  dwarfdump --verify "$work/buffers.dSYM" > "$work/verified"
+  dwarfdump --debug-info "$work/buffers.dSYM" > "$work/buffers.info"
+  dwarfdump --debug-loc "$work/buffers.dSYM" > "$work/buffers.loc"
+fi
+grep -Fq 'DW_TAG_member' "$work/buffers.info"
+grep -Fq 'DW_OP_piece' "$work/buffers.loc"
+grep -Fq 'DW_OP_stack_value' "$work/buffers.loc"
+
 printf '%s\n' 'Debug line tables, arguments, locals and normal success and failure paths passed.'
 if [ -z "${1:-}" ]; then exit 0; fi
 
@@ -247,6 +262,27 @@ for index in 9 2; do
   fi
 done
 printf '%s\n' 'Each error path showed just the locals initialized before the failed check.'
+
+# Inspect both sides of a copy-on-write update and the bytes beyond an
+# embedded zero. Only read elements known to exist at that stop.
+./blast tests/oracles/debug.blast "$1" buffers > "$work/stops"
+if [ "$1" = --gdb ]; then
+  gdb -nx -batch -iex 'set auto-load off' -iex 'set debuginfod enabled off' \
+    -x "$work/stops" "$work/buffers" > "$work/fields" 2>&1
+  grep -Fq 'exited normally' "$work/fields"
+  sed -n 's/^\$[1-9][0-9]* = //p' "$work/fields" > "$work/numbers"
+else
+  lldb --no-lldbinit -b -s "$work/stops" "$work/buffers" > "$work/fields" 2>&1
+  grep -Fq 'exited with status = 0 ' "$work/fields"
+  sed -nE 's/^\([^)]+\) [a-z]+\.[^ ]+ = //p' "$work/fields" > "$work/numbers"
+fi
+
+printf '%s\n' 10 3 255 -2 -4.5 \
+  3 3 2 -2 10 255 -4.5 \
+  7 0 0 116 119 111 \
+  7 111 3 0 0 \
+  4 100 4 3 3 | cmp - "$work/numbers"
+printf '%s\n' 'The debugger read all 28 lengths and elements across both calls.'
 if [ "$1" = --gdb ]; then exit 0; fi
 
 session() {
