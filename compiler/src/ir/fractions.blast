@@ -138,6 +138,15 @@ export type Fractions
       if immediate(args[0]) && immediate(args[1]) && int(args[1]) > 0
         return mut this.intern(owner, Fraction(top: int(args[0]), bottom: int(args[1])))
       end
+    else if name === "bl_measure"
+      if immediate(args[2]) && immediate(args[3]) && immediate(args[4]) && int(args[4]) > 0
+        const x = Fraction(top: int(args[2]), bottom: 1)
+        const unit = Fraction(top: int(args[3]), bottom: int(args[4]))
+
+        if const number = product(x, unit)
+          return mut this.intern(owner, number)
+        end
+      end
     else if name === "bl_exact"
       const x = this.values.get(args[3])
       const y = this.values.get(args[4])
@@ -225,6 +234,25 @@ test "folding reduces signs and leaves nondecimal or oversized computations to t
   expect(arithmetic("*", high, three, true)).toEqual(nil)
   expect(arithmetic("+", high, half, true)).toEqual(nil)
   expect(scalar("bl_compare", half, high)).toEqual("")
+end
+
+test "integer units cancel across the fraction and preserve possible runtime errors" do
+  let pool = Fractions()
+
+  const speed = Instruction(
+    op: "call", target: "bl_measure", args: ["frame", "site", "9223372036854775800", "5", "18"]
+  )
+
+  const large = mut pool.fold("scale", speed)
+  const outside = speed.with(args: ["frame", "site", "9223372036854775807", "5", "18"])
+  const dynamic = speed.with(args: ["frame", "site", "n", "1", "1000"])
+  const overflow = mut pool.fold("scale", outside)
+  const unknown = mut pool.fold("scale", dynamic)
+
+  expect(pool.values[large]).toEqual(Fraction(top: 2562047788015215500, bottom: 1))
+  expect(overflow).toEqual("")
+  expect(unknown).toEqual("")
+  expect(pool.data.length).toEqual(1)
 end
 
 test "separate routines share one constant without taking an existing name" do

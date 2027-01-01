@@ -44,6 +44,25 @@ test "successive local calculations reuse slots only after the last read" do
   expect(localNumbers(input.with(parameters: ["x", "y", "number_0"]))).toEqual(nil)
 end
 
+test "integer unit conversion needs a verified slot or an escaping owner" do
+  const args = ["0", "0", "x", "1", "1000"]
+  const measure = call("bl_measure", args, "a")
+  const read = call("bl_get", ["a", "0"], "value")
+  const input = block([measure, read, call("bl_drop", ["a"]), done("value")])
+
+  const output = input.with(
+    slots: [Slot(name: "number_0", words: 6)],
+    steps: [call("bl_measure_into", args + ["number_0"], "a"), read, done("value")]
+  )
+
+  const invalid = block([call("bl_measure_into", args + ["0"], "a"), read, done("value")])
+
+  expect(localNumbers(input)).toEqual(output)
+  expect(problem(output)).toEqual("")
+  expect(problem(invalid).contains?("six-word number slot")).toEqual(true)
+  expect(localNumbers(block([measure, done("a")]))).toEqual(nil)
+end
+
 test "cleanup on a later edge does not extend a number's last read" do
   const make = call("bl_fraction", ["x", "1"], "a")
   const read = call("bl_get", ["a", "0"], "value")

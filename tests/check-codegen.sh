@@ -315,7 +315,7 @@ for name in 'producer?' 'ownership?' 'localWriter?' 'readsNumber?'; do
 done
 ./blast test tests/compiler/temporary-numbers.blast
 ./blast tests/compiler/temporary-numbers.blast > "$work/observed"
-printf '%s\n' '5765949' '88' '0.00725 s' 'BLAST_ZERO' | cmp - "$work/observed"
+printf '%s\n' '5765949' '88' '0.00725 s' '5 m/s' 'BLAST_ZERO' | cmp - "$work/observed"
 ./blast emit tests/compiler/temporary-numbers.blast > "$work/numbers"
 grep -q 'call bl_round_into(' "$work/numbers"
 # The loop needs two reusable buffers. A duration returned from delay
@@ -324,9 +324,11 @@ awk '
   /^func blast_f0\(/ { inside=1 }
   /^end$/ { inside=0 }
   inside && /slot number_[0-9]+ 6$/ { slots++ }
-  inside && /call bl_(fraction|exact|neg)\(/ { exit 1 }
+  inside && /call bl_(fraction|measure|exact|neg)\(/ { exit 1 }
+  inside && /call bl_measure_into\(/ { scaled++ }
   !inside && /call bl_exact\(/ { owned++ }
-  END { if (slots!=2 || !owned) exit 1 }
+  !inside && /call bl_measure\(/ { escaped++ }
+  END { if (slots!=2 || !scaled || !owned || !escaped) exit 1 }
 ' "$work/numbers" || { cat "$work/numbers" >&2; exit 1; }
 ./blast test --mutate --json compiler/src/ir/direct_calls_tests.blast > "$work/roots.json"
 for name in 'immortal?' 'privateUse?'; do

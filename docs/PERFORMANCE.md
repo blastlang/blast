@@ -666,6 +666,21 @@ An Apple M4 Max running macOS 27.2.1 Arm64 ran pairs of native processes in alte
 
 The large duration exposed a regression in the first implementation. Eight pairs under the same protocol gave 408 observations per build. Its mean rose from 2,074,144 ns to 3,605,663 ns, with slowest times of 14,708,584 ns and 8,127,875 ns. A direct path for equal denominators brought the mean to 1,291,045 ns and the slowest time to 3,937,500 ns across ten pairs. The paired baseline averaged 2,314,386 ns with a slowest time of 34,110,166 ns. Both experiments still allocated once per input. Moving the last temporary to the stack removed all 20,000 allocations per measurement. Other loads on the machine varied, so compare within each pair of builds.
 
+#### Integer scaling
+
+An integer with a unit such as `i.ms` now goes straight to the reduced fraction. The compiler uses the same operation for an integer times a known decimal such as `i * 0.01`. Applying a base unit such as `s` to a decimal can share its storage. The [ownership tests](../tests/compiler/temporary-numbers.blast) check that a later assignment leaves the earlier value intact.
+
+On macOS 27.2.1 Arm64, an Apple M4 Max ran the four loops above in 36 pairs, alternating which build ran first. Both used the native defaults with `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. Each process discarded four warmups and recorded 51 samples with a 42 ns clock, giving 1,836 observations per build and loop. The host also ran other checks. Neither build allocated managed storage or copied buffers in the timed sections.
+
+| 20,000 inputs | Previous mean | Previous slowest | With scaling mean | With scaling slowest |
+|---|---:|---:|---:|---:|
+| Millisecond arithmetic | 2,375,169 ns | 2,858,000 ns | 2,233,666 ns | 5,280,958 ns |
+| Divide and round | 1,075,406 ns | 1,810,333 ns | 960,149 ns | 1,788,166 ns |
+| Restore a large duration | 860,249 ns | 1,119,708 ns | 516,997 ns | 617,334 ns |
+| Remainders | 1,076,437 ns | 2,107,375 ns | 965,781 ns | 1,865,667 ns |
+
+Every pair improved on the mean for all four loops. The slowest millisecond sample increased. An earlier version that handled only units made the rounding loop slower in 34 of 36 pairs. On the same host with the same settings, its mean rose from 1,080,738 ns to 1,104,026 ns and its slowest time changed from 2,094,292 ns to 2,073,417 ns.
+
 ### Floating-point input and output
 
 Run `./blast bench floats --json | ./blast tests/oracles/floats.blast`. The [benchmark](../bench/floats.blast) cycles through eight fixed-point spellings, eight spellings spanning the binary64 range and eight output values. The decimal inputs are cents from 0 through 8,190 and 8,191 consecutive integers ending at the maximum signed word, scaled by 10^-18. The first four loops sum the unsigned halves of every result word. The print loop checks every string. The [checker](../tests/oracles/floats.blast) expects one allocation for each printed result and none in the other loops. No loop should copy a buffer or retain managed storage.

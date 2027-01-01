@@ -112,6 +112,97 @@ test "a returned value, list entry, captured number and worker result survive la
   expect(durations[512]).toEqual(1024.125.ms)
 end
 
+func seconds(value: decimal): Duration
+  return value.s
+end
+
+func distance(value: decimal): Length
+  return (value + 0.5).m
+end
+
+func speed(count: int): Speed
+  return count.kmh
+end
+
+func change(mut price: decimal): decimal
+  price = 3.75
+
+  return price
+end
+
+func difference(first: Duration, second: decimal): Duration
+  return second.s - first
+end
+
+test "unscaled results retain the original decimal without a second allocation" do
+  let input = 11 / 4
+
+  const before = heapAllocs()
+  const time = seconds(input)
+  const allocations = heapAllocs() - before
+  const moved = distance(input)
+  const snapshot = difference(input.s, change(mut input))
+
+  expect(time).toEqual(2.75.s)
+  expect(allocations).toEqual(0)
+  expect(moved).toEqual(3.25.m)
+  expect(snapshot).toEqual(1.s)
+  expect(input).toEqual(3.75)
+end
+
+test "large speeds reduce before checking the signed limit" do
+  const before = liveObjects()
+
+  for n of [9_223_372_036_854_775_800, -9_223_372_036_854_775_800]
+    const result = speed(n)
+
+    expect(result).toEqual(n < 0 ? -2_562_047_788_015_215_500.mps : 2_562_047_788_015_215_500.mps)
+  end
+
+  for n of [9_223_372_036_854_775_807, -9_223_372_036_854_775_808]
+    try
+      speed(n)
+
+      throw "missing speed overflow"
+    catch error
+      expect(error.code).toEqual("BLAST_OVERFLOW")
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+func charge(items: int, discounted: bool): decimal
+  const factor = discounted ? -0.75 : 1.25
+
+  return items * factor
+end
+
+func refund(items: int): decimal
+  return -0.75 * items
+end
+
+func negate(items: int): decimal
+  return items * -1.0
+end
+
+test "integer prices preserve signs and distinguish fixed from changing factors" do
+  for items of [-8, 0, 8]
+    expect(refund(items)).toEqual(charge(items, true))
+    expect(charge(items, false)).toEqual(items < 0 ? -10.0 : (items > 0 ? 10.0 : 0.0))
+  end
+
+  expect(refund(-9_223_372_036_854_775_808)).toEqual(6_917_529_027_641_081_856.0)
+
+  try
+    negate(-9_223_372_036_854_775_808)
+
+    throw "missing decimal overflow"
+  catch error
+    expect(error.code).toEqual("BLAST_OVERFLOW")
+  end
+end
+
 func observed(run: () => int): text
   try
     return text(run())
@@ -147,4 +238,5 @@ end
 print(total(1200))
 print(price(175, 2))
 print(delay(7))
+print(speed(18))
 print(observed { || remainder(30, 0) })

@@ -96,10 +96,30 @@ export func fraction(mut s: State, x: Value)
   end
 end
 
+func scaleInteger(mut s: State, t: Token, code: text, top: int, bottom: int, kind: text)
+  site(mut s, t)
+  invoke(mut s, "bl_measure", ["frame", s.location, code, text(top), text(bottom)])
+  take(mut s, kind, s.reg)
+end
+
 export func quantity(mut s: State, t: Token, base: Value, unit: Scale)
+  if base.kind === "int" && unit.top !== unit.bottom
+    scaleInteger(mut s, t, base.code, unit.top, unit.bottom, unit.kind)
+
+    return
+  end
+
   fraction(mut s, base)
 
   const amount = s.result
+
+  // An unscaled quantity has exactly the same representation. Transfer
+  // its owner if there is one, but never expose the original write path.
+  if unit.top === unit.bottom
+    s.result = Value(kind: unit.kind, code: amount.code, owned: amount.owned)
+
+    return
+  end
 
   invoke(mut s, "bl_fraction", [text(unit.top), text(unit.bottom)])
 
@@ -206,6 +226,21 @@ export func numeric(
   end
 
   const kind = parameter ? left.kind : resultType(t, op, left.kind, right.kind)
+
+  // Multiplication by an integer cannot introduce a new denominator.
+  // Only a known decimal supplies a ratio here. Both operands have
+  // already been evaluated in source order.
+  if kind === "decimal" && op === "*" && (left.kind === "int" || right.kind === "int")
+    const amount = left.kind === "int" ? left : right
+    const factor = left.kind === "int" ? right : left
+
+    if factor.kind === "decimal" && factor.denominator > 0
+      scaleInteger(mut s, t, amount.code, factor.numerator, factor.denominator, kind)
+      drop(mut s, factor)
+
+      return
+    end
+  end
 
   if op === "/" && kind === "decimal"
     checkQuotient(t, left.numerator, left.denominator, right.numerator, right.denominator)
