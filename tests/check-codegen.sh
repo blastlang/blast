@@ -192,6 +192,25 @@ test "$(./blast tests/compiler/query-blocks.blast)" = 4406400
 # which also supplies the smaller cases repeated for every mutation.
 ./blast test compiler/src/ir/flow_tests.blast
 ./blast test compiler/src/ir/reader_tests.blast
+compiler=$(blast_require_compiler "$PWD")
+check_reader_library() {
+  source_file="tests/compiler/$1.blast"
+  destination="$work/readers-$1"
+  BLAST_LIBRARY="$PWD/library" "$compiler" --driver test info "$destination" "$source_file" "" no no obj "$blast_host"
+  actual=core
+  if [ -f "$destination.library" ]; then actual=$(cat "$destination.library"); fi
+  if [ "$actual" != "$2" ]; then
+    printf '%s expected %s, selected %s\n' "$source_file" "$2" "$actual" >&2
+    exit 1
+  fi
+}
+check_reader_library paths core
+check_reader_library decoding json
+check_reader_library writers structured
+check_reader_library documents files
+check_reader_library compression codecs
+check_reader_library compressed-json json_codecs
+check_reader_library compressed-tables structured_codecs
 ./blast test compiler/src/codegen/masks.blast
 ./blast test tests/compiler/masks.blast
 ./blast test --mutate --json compiler/src/ir/folding.blast > "$work/folding.json"

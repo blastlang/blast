@@ -1,4 +1,25 @@
-import "./builder" { readerSet }
+import "./builder" { readerSet, requiredReaders }
+import "./program" { Instruction, emptyUnit, routine }
+import "./simplify" { simplify }
+
+test "a live callback keeps its readers and an unused function contributes none" do
+  let main = routine("main", []).with(readers: 1)
+  let worker = routine("worker", []).with(readers: 4)
+  let unused = routine("unused", []).with(readers: 3)
+
+  main.steps = [Instruction(op: "return", args: ["&worker"])]
+  worker.steps = [Instruction(op: "return", args: ["0"])]
+  unused.steps = [Instruction(op: "return", args: ["0"])]
+
+  let unit = emptyUnit()
+
+  unit.routines = [main, unused, worker]
+
+  expect(requiredReaders(unit)).toEqual(3)
+  expect(requiredReaders(simplify(unit))).toEqual(5)
+  expect(requiredReaders(simplify(unit, ["worker"]))).toEqual(4)
+  expect(requiredReaders(simplify(unit, []))).toEqual(0)
+end
 
 test "a program retains every reader required by a separate function or task" do
   // Rows and columns are core, JSON, structured, documents, then
