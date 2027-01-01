@@ -4,6 +4,7 @@ import "./allocation" {
   variadicSystem?,
   allocate,
   carriesProduct?,
+  shiftedOperand?,
   fuses,
   literalBranch?,
   indexedWrite,
@@ -842,6 +843,55 @@ test "a logical bound covers all possible bits and never follows a mutable slot"
   expect(steps[6].op).toEqual("checkedAdd")
   expect(steps[8].op).toEqual("mul")
   expect(steps[10].op).toEqual("checkedMul")
+end
+
+test "a shifted register must feed one operand and have no remaining uses" do
+  const shift = Instruction(op: "shiftRight", args: ["a", "29"], result: "part")
+  const combine = Instruction(op: "xor", args: ["b", "part"], result: "v")
+  const finish = Instruction(op: "return", args: ["v"])
+
+  let fn = routine("combine", ["a", "b"])
+
+  for direction of ["shiftLeft", "shiftRight"]
+    for count of ["0", "1", "63"]
+      const first = shift.with(op: direction, args: ["a", count])
+
+      for op of ["and", "or", "xor", "add", "checkedAdd", "sub", "checkedSub"]
+        fn.steps = [first, combine.with(op), finish]
+
+        expect(shiftedOperand?(allocate(fn, true), fn.steps, 0)).toEqual(true)
+
+        fn.steps[1] = combine.with(op, args: ["part", "b"])
+
+        const reversible = op !== "sub" && op !== "checkedSub"
+
+        expect(shiftedOperand?(allocate(fn, true), fn.steps, 0)).toEqual(reversible)
+      end
+    end
+  end
+
+  for first of [
+    shift.with(target: "fail"), shift.with(op: "mul"), shift.with(args: ["a", "b"]),
+    shift.with(args: ["a", "-1"]), shift.with(args: ["a", "64"])
+  ]
+    fn.steps = [first, combine, finish]
+
+    expect(shiftedOperand?(allocate(fn, true), fn.steps, 0)).toEqual(false)
+  end
+
+  for next of [
+    combine.with(op: "mul"), combine.with(args: ["part", "part"]),
+    combine.with(args: ["part", "5"]), combine.with(args: ["a", "b"])
+  ]
+    fn.steps = [shift, next, finish]
+
+    expect(shiftedOperand?(allocate(fn, true), fn.steps, 0)).toEqual(false)
+  end
+
+  fn.steps = [shift, combine, finish.with(args: ["part"])]
+
+  expect(shiftedOperand?(allocate(fn, true), fn.steps, 0)).toEqual(false)
+  expect(shiftedOperand?(allocate(fn, true), fn.steps, 2)).toEqual(false)
 end
 
 test "only the next sum may consume a product still in a floating register" do

@@ -1,0 +1,80 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight }
+
+func channels(a: int, b: int): int[]
+  return [
+    bitXor(a, shiftRight(b, 29)),
+    bitOr(shiftLeft(b, 8), a),
+    bitAnd(a, shiftRight(b, 63)),
+    bitAnd(shiftLeft(a, 63), b),
+    bitOr(a, shiftRight(b, 0)),
+    bitXor(shiftLeft(a, 1), b)
+  ]
+end
+
+func plus(a: int, b: int): int
+  return shiftLeft(b, 1) + a
+end
+
+func minus(a: int, b: int): int
+  return a - shiftRight(b, 63)
+end
+
+func difference(a: int, b: int): int
+  return shiftLeft(b, 4) - a
+end
+
+func shared(a: int, b: int): int[]
+  const shifted = shiftRight(b, 8)
+
+  return [bitXor(a, shifted), shifted, bitAnd(shifted, 255)]
+end
+
+func variable(a: int, b: int, count: int): int
+  return bitOr(a, shiftLeft(b, count))
+end
+
+func outcome(calculate: () => int): text
+  try
+    return text(calculate())
+  catch error
+    return error.code
+  end
+end
+
+test "a shifted operand works on either side of a commutative operation" do
+  expect(channels(3, -1)).toEqual([34359738364, -253, 1, -9223372036854775808, -1, -7])
+  expect(channels(2, 3)).toEqual([2, 770, 0, 0, 3, 7])
+  expect(channels(0, 0)).toEqual([0, 0, 0, 0, 0, 0])
+  expect(shared(1, 1024)).toEqual([5, 4, 4])
+end
+
+test "a subtraction preserves order and checked arithmetic still reports overflow" do
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(plus(7, 3)).toEqual(13)
+  expect(plus(high - 2, 1)).toEqual(high)
+  expect(minus(low + 1, -1)).toEqual(low)
+  expect(minus(low, 1)).toEqual(low)
+  expect(difference(9, 2)).toEqual(23)
+  expect(outcome { || plus(high, 1) }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || minus(low, -1) }).toEqual("BLAST_OVERFLOW")
+  expect(outcome { || difference(1, 576460752303423488) }).toEqual("BLAST_OVERFLOW")
+end
+
+test "variable and invalid shift counts keep their own range checks" do
+  expect(variable(1, 3, 2)).toEqual(13)
+  expect(variable(1, 1, 63)).toEqual(-9223372036854775807)
+  expect(outcome { || variable(1, 1, -1) }).toEqual("BLAST_RANGE")
+  expect(outcome { || variable(1, 1, 64) }).toEqual("BLAST_RANGE")
+  expect(outcome { || bitXor(1, shiftRight(-1, 64)) }).toEqual("BLAST_RANGE")
+end
+
+printJSON(channels(3, -1))
+printJSON(shared(1, 1024))
+print(plus(7, 3))
+print(minus(7, -1))
+print(difference(9, 2))
+print(outcome { || plus(9223372036854775807, 1) })
+print(outcome { || minus(-9223372036854775808, -1) })
+print(outcome { || variable(1, 1, 64) })

@@ -52,7 +52,7 @@ for name in 'dominates?' 'initialized?' identifier immediate canonical intrinsic
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
 done
-for name in 'productLoop?' 'remainderLoop?' 'wordArithmetic?'; do
+for name in 'productLoop?' 'remainderLoop?' 'wordArithmetic?' 'shiftedOperand?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/flow.json"
   done
@@ -490,6 +490,24 @@ fi
 ./blast test tests/compiler/fractions.blast
 ./blast test tests/compiler/wide-numbers.blast
 ./blast test tests/compiler/float-errors.blast
+example=tests/compiler/shifted-operands.blast
+./blast test "$example"
+./blast "$example" > "$work/shifted"
+printf '%s\n' '[34359738364,-253,1,-9223372036854775808,-1,-7]' '[5,4,4]' \
+  13 6 23 BLAST_OVERFLOW BLAST_OVERFLOW BLAST_RANGE | cmp - "$work/shifted"
+./blast build --emit asm "$example" -o "$work/shifted.s" > /dev/null
+case "$(uname -m)" in
+  arm64|aarch64)
+    grep -Eq 'eor x[0-9]+, x[0-9]+, x[0-9]+, lsr #29$' "$work/shifted.s"
+    grep -Eq 'orr x[0-9]+, x[0-9]+, x[0-9]+, lsl #8$' "$work/shifted.s"
+    grep -Eq 'and x[0-9]+, x[0-9]+, x[0-9]+, lsl #63$' "$work/shifted.s"
+    grep -Eq 'adds x[0-9]+, x[0-9]+, x[0-9]+, lsl #1$' "$work/shifted.s"
+    grep -Eq 'subs x[0-9]+, x[0-9]+, x[0-9]+, lsr #63$' "$work/shifted.s" ;;
+esac
+cc -x assembler -c "$work/shifted.s" -o "$work/shifted.o"
+cc "$work/shifted.o" $blast_link -o "$work/assembled-shifted"
+"$work/assembled-shifted" | cmp - "$work/shifted"
+
 example=tests/compiler/strides.blast
 ./blast test "$example"
 ./blast "$example" > "$work/strides"

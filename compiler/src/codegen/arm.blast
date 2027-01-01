@@ -14,6 +14,7 @@ import "./allocation" {
   variadicSystem?,
   intrinsic,
   carriesProduct?,
+  shiftedOperand?,
   fuses,
   literalBranch?,
   indexedWrite,
@@ -337,11 +338,21 @@ func condition(mut m: Machine, code: int, name: text)
   end
 end
 
-func three(mut m: Machine, opcode: int, op: text, dst: int, a: int, b: int)
-  emit(mut m, opcode + b * 65536 + a * 32 + dst)
+// A negative distance denotes a logical right shift of the second
+// source register. Zero leaves the ordinary register encoding intact.
+func three(mut m: Machine, opcode: int, op: text, dst: int, a: int, b: int, distance: int = 0)
+  const bits = distance < 0 ? 0x400000 - distance * 1024 : distance * 1024
+
+  emit(mut m, opcode + bits + b * 65536 + a * 32 + dst)
 
   if m.listing
-    line(mut m, `${op} ${reg(dst)}, ${reg(a)}, ${reg(b)}`)
+    const suffix = if distance < 0
+      ", lsr #" + text(-distance)
+    else
+      distance > 0 ? ", lsl #" + text(distance) : ""
+    end
+
+    line(mut m, `${op} ${reg(dst)}, ${reg(a)}, ${reg(b)}${suffix}`)
   end
 end
 
@@ -1720,13 +1731,11 @@ func multiply(mut m: Machine, step: Instruction, dst: int)
   condition(mut m, 1, failure)
 end
 
-func logical(mut m: Machine, step: Instruction, dst: int, a: int)
-  const op = step.op
-  const right = step.args[1]
+func logical(mut m: Machine, op: text, right: text, dst: int, a: int, distance: int = 0)
   const name = op === "and" ? "and" : op === "or" ? "orr" : "eor"
   const code = op === "and" ? 0 : op === "or" ? 0x20000000 : 0x40000000
 
-  if immediate(right)
+  if distance === 0 && immediate(right)
     const mask = logicalMask(int(right))
 
     if mask >= 0
@@ -1756,7 +1765,7 @@ func logical(mut m: Machine, step: Instruction, dst: int, a: int)
 
   const b = read(mut m, right, 1)
 
-  three(mut m, 0x8a000000 + code, name, dst, a, b)
+  three(mut m, 0x8a000000 + code, name, dst, a, b, distance)
 end
 
 // Subtract from the length so a hostile offset cannot wrap into range.
@@ -1801,14 +1810,14 @@ func readBytes(mut m: Machine, step: Instruction, dst: int, base: int, index: in
   end
 end
 
-func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
+func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int, distance: int = 0)
   const op = step.op
   const failure = step.target
 
   if op === "add"
-    three(mut m, 0x8b000000, "add", dst, a, b)
+    three(mut m, 0x8b000000, "add", dst, a, b, distance)
   else if op === "sub"
-    three(mut m, 0xcb000000, "sub", dst, a, b)
+    three(mut m, 0xcb000000, "sub", dst, a, b, distance)
   else if op === "offset"
     offset(mut m, dst, a, b)
   else if op === "readLE" || op === "readBE"
@@ -1836,9 +1845,9 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int)
     m.overflow = m.overflow || failure === ""
 
     if op === "checkedAdd"
-      three(mut m, 0xab000000, "adds", dst, a, b)
+      three(mut m, 0xab000000, "adds", dst, a, b, distance)
     else
-      three(mut m, 0xeb000000, "subs", dst, a, b)
+      three(mut m, 0xeb000000, "subs", dst, a, b, distance)
     end
 
     condition(mut m, 6, failure === "" ? "__overflow" : failure)
@@ -2382,7 +2391,7 @@ func instruction(mut m: Machine, step: Instruction, next: text)
     const a = read(mut m, args[0], 0)
 
     if op === "and" || op === "or" || op === "xor"
-      logical(mut m, step, dst, a)
+      logical(mut m, op, args[1], dst, a)
       save(mut m, step.result, dst)
 
       return
@@ -2431,6 +2440,24 @@ func instruction(mut m: Machine, step: Instruction, next: text)
   if step.result !== ""
     save(mut m, step.result, dst)
   end
+end
+
+func combineShift(mut m: Machine, shifted: Instruction, next: Instruction)
+  const count = int(shifted.args[1])
+  const distance = shifted.op === "shiftLeft" ? count : -count
+  const other = next.args[0] === shifted.result ? next.args[1] : next.args[0]
+  const dst = result(m, next.result)
+  const a = read(mut m, other, 0)
+
+  if next.op === "and" || next.op === "or" || next.op === "xor"
+    logical(mut m, next.op, shifted.args[0], dst, a, distance)
+  else
+    const b = read(mut m, shifted.args[0], 1)
+
+    binary(mut m, next, dst, a, b, distance)
+  end
+
+  save(mut m, next.result, dst)
 end
 
 func preload(mut m: Machine, words: int[])
@@ -2531,6 +2558,11 @@ export func arm64(mut m: Machine, fn: Routine)
       fn.source === "" &&
       carriesProduct?(m.frame, fn.steps, i)
       productSum(mut m, fn.steps[i], fn.steps[i + 1])
+
+      after += 1
+    else if (fn.steps[i].op === "shiftLeft" || fn.steps[i].op === "shiftRight") &&
+      fn.source === "" && shiftedOperand?(m.frame, fn.steps, i)
+      combineShift(mut m, fn.steps[i], fn.steps[i + 1])
 
       after += 1
     else if fn.source === "" && !fn.bounded && singleReservation?(fn.steps[i])

@@ -219,6 +219,8 @@ The [instruction selector](../compiler/src/codegen/limits.blast) tracks upper bo
 
 The compiler can omit the overflow check on a sum or product when both maxima fit the operation. Subtracting two nonnegative words always fits, though the result can be negative and loses its bound. The original reads still check the input length. The [arithmetic tests](../tests/compiler/byte-arithmetic.blast) cross the exact limit for a four-byte input. Instrumented builds keep the original checks.
 
+An Arm64 instruction can shift one source register as it reads it. If a constant shift feeds exactly one operand of the next AND, OR, XOR, addition or subtraction, the [allocator](../compiler/src/codegen/allocation.blast) checks whether that is the last use. Subtraction accepts only a shifted right operand. The [encoder](../compiler/src/codegen/arm.blast) preserves the overflow branch on checked sums and differences. Variable counts, invalid counts and debug builds keep separate instructions. See the [shifted operand tests](../tests/compiler/shifted-operands.blast).
+
 ## Small native calls
 
 The [inliner](../compiler/src/codegen/inlining.blast) considers a small function with one return, scalar operations and no effects on caller storage. It works after [instruction selection](../compiler/src/codegen/select.blast) and before register allocation. Copying a function also copies its failure paths, so a size budget limits expansion at multiple sites.

@@ -367,6 +367,28 @@ The [pixel workload](../bench/pixels.blast) expands all 65,536 RGB565 words into
 
 Each pass adds its converted values. Complementary pairs sum to the maximum color in the destination format. With 32,768 pairs, the checksums are 549,755,781,120 and 2,147,450,880. The two passes alternate order. Both input lists are built outside the timed region. The [report checker](../tests/oracles/pixels.blast) recalculates the summary statistics for 51 samples after four warmups in each direction and checks for managed allocations, copies and retained bytes.
 
+### Using shifted registers
+
+The Arm64 backend can combine a shift with a bitwise operation that consumes its result. On the expansion loop it combines four shift and OR pairs. Both builds passed the independent color checks for every 16-bit input. The conversion loops allocated and copied no managed storage.
+
+The host was an Apple M4 Max running macOS 27.2.1 on Arm64. Both builds used Blast native objects, the system linker, managed accounting and a clock with 42 ns resolution. Each process discarded four warmups per direction and retained 51 samples. A pilot ran the original and updated builds in the order ABBA BAAB. A second run reversed the order and repeated it three times. Verification jobs were running concurrently. Each timing below is in microseconds for one pass over 65,536 pixels.
+
+| Run | Conversion | Samples per build | Mean before | Mean after | Median before | Median after | Slowest before | Slowest after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pilot | Expand | 204 | 55.976 | 44.304 | 49.708 | 43.875 | 193.791 | 49.959 |
+| Pilot | Pack | 204 | 30.206 | 27.954 | 26.250 | 26.916 | 112.333 | 34.167 |
+| Repeat | Expand | 612 | 51.555 | 44.902 | 50.833 | 44.417 | 176.000 | 79.875 |
+| Repeat | Pack | 612 | 28.247 | 28.232 | 27.000 | 27.167 | 93.000 | 34.042 |
+
+Expansion was faster in both runs. Packing showed no consistent improvement. The same builds also ran the [table workload](#table-operations) with the same schedule. It included long pauses on both sides. For 32,768 hits and 32,768 misses, one text sample took almost 160 ms. The lookup measurements below include every pause. They do not establish a consistent speedup.
+
+| Run | Keys | Samples per build | Mean before | Mean after | Median before | Median after | Slowest before | Slowest after |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pilot | Integer | 204 | 2117.082 | 1792.518 | 925.250 | 912.666 | 48526.125 | 71747.000 |
+| Pilot | Text | 204 | 4442.904 | 4147.214 | 1778.375 | 1772.438 | 159884.875 | 107209.542 |
+| Repeat | Integer | 612 | 1897.472 | 1659.732 | 897.958 | 904.917 | 101663.458 | 96228.042 |
+| Repeat | Text | 612 | 2854.823 | 3021.898 | 1724.188 | 1756.875 | 127113.708 | 123174.416 |
+
 ### Measuring constant folding
 
 The [same workload](../bench/pixels.blast) and runtime from `914a03c` ran with the compiler from `2fb2c15` and then with checked constant folding from `06315b9`. Two native builds per compiler each ran six times, alternating compiler order. The host was an Apple M4 Max, macOS 27.2.1 arm64. Apple Clang 21.0.0 built the runtime with `-std=c11 -O2 -fno-strict-aliasing`. Managed accounting was enabled and clock resolution was 42 ns.

@@ -588,6 +588,34 @@ export func literalBranch?(frame: Frame, steps: Instruction[], index: int)
   return steps[index].op === "equalLiteral" && branchOnly?(frame, steps, index)
 end
 
+// Arm can shift the second register while performing the operation.
+// Keep checked counts and values used again as separate instructions.
+export func shiftedOperand?(frame: Frame, steps: Instruction[], index: int)
+  const shift = steps[index]
+
+  if (shift.op !== "shiftLeft" && shift.op !== "shiftRight") ||
+    index + 1 >= steps.length || shift.target !== "" || shift.result.empty? ||
+    frame.last.getOr(shift.result, -1) !== index + 1 || !immediate(shift.args[1])
+    return false
+  end
+
+  const count = int(shift.args[1])
+  const next = steps[index + 1]
+  const subtract = next.op === "sub" || next.op === "checkedSub"
+
+  if count < 0 || count >= 64 || (!subtract && next.op !== "add" && next.op !== "checkedAdd" &&
+    next.op !== "and" && next.op !== "or" && next.op !== "xor")
+    return false
+  end
+
+  const first = next.args[0] === shift.result
+  const second = next.args[1] === shift.result
+
+  // Reversing subtraction changes the result. A constant in the other
+  // operand may already fit the operation's immediate encoding.
+  return first !== second && (!subtract || second) && !immediate(next.args[first ? 1 : 0])
+end
+
 // The product must feed exactly one operand of the next sum. Keep a
 // materialized word when another instruction can still observe it.
 export func carriesProduct?(frame: Frame, steps: Instruction[], index: int)
