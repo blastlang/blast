@@ -12,6 +12,7 @@ import "../ir/builder" {
 import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
+import "./test_terms" { testTerm }
 import "./test_values" { savedCall }
 
 func listItem(at: Token, input: Value): text
@@ -276,7 +277,7 @@ end
 
 // Only publish the name after its initializer.
 export func bindLocal(
-  mut s: State, t: Token, expected: text, first: int, editable: bool, effects: int
+  mut s: State, t: Token, expected: text, first: int, editable: bool, effects: int, start: int
 )
   let kind = expected
 
@@ -303,6 +304,7 @@ export func bindLocal(
   const stable = s.inTest && !editable && effects === s.effects
   const origin = stable ? testOrigin(s, first, stop) : -1
   const call = stable && origin < 0 ? savedCall(s, first, stop) : ""
+  const term = stable && origin < 0 ? testTerm(mut s, start, first, stop, s.result) : 0
 
   bind(mut s, t, t.raw, kind, editable, true, addr, binding: true)
 
@@ -310,14 +312,16 @@ export func bindLocal(
     copyFields(mut s, addr, s.result.code)
   end
 
-  if stable && (!call.empty? || (origin >= 0 && !s.locals[origin].editable))
+  if stable && (term !== 0 || !call.empty? || (origin >= 0 && !s.locals[origin].editable))
     let last = s.locals[s.locals.length - 1]
 
     if origin >= 0
       last.original = s.locals[origin].original
       last.testCall = s.locals[origin].testCall
+      last.testTerm = s.locals[origin].testTerm
     else
       last.testCall = call
+      last.testTerm = term
     end
 
     mut s.locals.setAt(s.locals.length - 1, last)

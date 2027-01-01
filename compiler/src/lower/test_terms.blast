@@ -1,0 +1,211 @@
+import "../ir/builder" { Local, State, Value }
+import "../ir/program" { Instruction }
+import "../ir/relations" { wordTest? }
+import "../syntax/diagnostics" { Token }
+import "../syntax/lexer" { scan }
+
+// Record a computation by its operation and operand numbers. Repeated
+// operands have fixed size, even when each binding uses the last twice.
+// The table belongs to one test and never enters generated programs.
+func number(mut s: State, key: text): int
+  if const known = s.testTerms.get(key)
+    return known
+  end
+
+  const id = s.testTerms.length + 1
+
+  mut s.testTerms.setAt(key, id)
+
+  return id
+end
+
+func binding(mut s: State, slot: text): int
+  for item of s.locals
+    if item.slot === slot
+      if item.editable || (item.kind !== "int" && item.kind !== "bool")
+        return 0
+      end
+
+      if item.testTerm !== 0
+        return item.testTerm
+      end
+
+      return number(mut s, "local:" + item.original)
+    end
+  end
+
+  return 0
+end
+
+// Ignore the generated frame and source location only for checked integer
+// operations and direct calls with a simple return and scalar parameters.
+func argumentsStart(s: State, step: Instruction): int
+  if step.op !== "call"
+    return wordTest?(step.op) || step.op === "xor" ? 0 : -1
+  end
+
+  if step.args.length < 2 || step.args[0] !== "frame" || !step.args[1].startsWith?("&")
+    return -1
+  end
+
+  const name = step.target
+
+  if name === "bl_add" ||
+    name === "bl_sub" ||
+    name === "bl_mul" ||
+    name === "bl_div" ||
+    name === "bl_rem"
+    return 2
+  end
+
+  if const suffix = name.stripPrefix("blast_f")
+    if const index = int.parse(suffix) when index >= 0 && index < s.decls.length
+      const decl = s.decls[index]
+
+      if decl.simpleReturn && (decl.result === "int" || decl.result === "bool") &&
+        decl.types.all? { |kind| kind === "int" || kind === "bool" }
+        return 2
+      end
+    end
+  end
+
+  return -1
+end
+
+const yes = -1
+const no = -2
+
+func operation(mut s: State, step: Instruction, registers: int[by text]): int
+  if step.op === "load"
+    return binding(mut s, step.args[0])
+  end
+
+  const first = argumentsStart(s, step)
+
+  if first < 0
+    return 0
+  end
+
+  let key = step.op + ":" + step.target
+  let left = 0
+
+  for i of first..<step.args.length
+    const arg = step.args[i]
+
+    let value = registers.getOr(arg, 0)
+
+    if value === 0
+      if int.parse(arg) === nil
+        return 0
+      end
+
+      value = number(mut s, "word:" + arg)
+    end
+
+    if i === first
+      left = value
+    else if step.op === "xor" && arg === "1" && left < 0
+      return left === yes ? no : yes
+    else if value === left && wordTest?(step.op)
+      return step.op === "eq" || step.op === "sle" || step.op === "sge" ? yes : no
+    end
+
+    key += ":" + text(value)
+  end
+
+  return number(mut s, key)
+end
+
+// A property can lower to the very comparison used to test it. Preserve
+// that independent check, and keep constants distinct from their values.
+func scalarSyntax?(tokens: Token[], first: int, stop: int, locals: Local[])
+  for i of first..<stop
+    const item = tokens[i]
+    const part = item.raw
+
+    if item.kind === "number" || part === "true" || part === "false"
+      continue
+    else if item.kind === "name"
+      const next = tokens[i + 1].raw
+
+      if next !== ":" && next !== "(" && !locals.any? { |entry| entry.name === part }
+        return false
+      end
+    else if part !== "(" && part !== ")" && part !== "," && part !== ":" &&
+      part !== "+" && part !== "-" && part !== "*" && part !== "/" && part !== "%" &&
+      part !== "!" && part !== "===" && part !== "!==" &&
+      part !== "<" && part !== "<=" && part !== ">" && part !== ">="
+      return false
+    end
+  end
+
+  return true
+end
+
+// Work on the typed operations, where grouping and argument labels have
+// already been resolved. An unsupported step makes the entire result
+// unknown. In particular, a mutable read is never a saved expression.
+export func testTerm(mut s: State, start: int, first: int, stop: int, result: Value): int
+  if (result.kind !== "int" && result.kind !== "bool") || start >= s.body.steps.length ||
+    !scalarSyntax?(s.src.cursor.tokens, first, stop, s.locals)
+    return 0
+  end
+
+  let registers: int[by text] = []
+
+  for i of start..<s.body.steps.length
+    const step = s.body.steps[i]
+    const id = operation(mut s, step, registers)
+
+    if id === 0 || step.result.empty?
+      return 0
+    end
+
+    mut registers.setAt(step.result, id)
+  end
+
+  return registers.getOr(result.code, 0)
+end
+
+func proven(term: int, value: Value): bool
+  return value.kind === "bool" && ((term === yes && value.code === "1") ||
+    (term === no && value.code === "0"))
+end
+
+export func sameTerm?(left: int, right: int, a: Value, b: Value)
+  return (left !== 0 && left === right) || proven(left, b) || proven(right, a)
+end
+
+test "a property and its implementation are different ways to obtain an answer" do
+  const n = Local(
+    name: "n", kind: "int", declaration: nil, slot: "v9", editable: false, release: false, original: "n"
+  )
+
+  for input of ["price((2))", "price(units: n)", "!(price(n) !== n)", "n * 3 + 17"]
+    const tokens = scan(input + ";", "test.blast")
+
+    expect(scalarSyntax?(tokens, 0, tokens.length - 2, [n])).toEqual(true)
+  end
+
+  for input of ["n.zero?", "(-0f).negative?", "(n..n).empty?", "limit", "fee(1.0)", "n[0]", "nil"]
+    const tokens = scan(input + ";", "test.blast")
+
+    expect(scalarSyntax?(tokens, 0, tokens.length - 2, [n])).toEqual(false)
+  end
+end
+
+test "unknown expressions have no identity and only matching truth values are redundant" do
+  const positive = Value(kind: "bool", code: "1")
+  const negative = Value(kind: "bool", code: "0")
+  const number = Value(kind: "int", code: "1")
+  const result = Value(kind: "bool", code: "r5")
+
+  expect(sameTerm?(0, 0, result, result)).toEqual(false)
+  expect(sameTerm?(7, 7, result, result)).toEqual(true)
+  expect(sameTerm?(1, 2, result, result)).toEqual(false)
+  expect(sameTerm?(-1, 0, result, positive)).toEqual(true)
+  expect(sameTerm?(0, -2, negative, result)).toEqual(true)
+  expect(sameTerm?(0, -1, number, result)).toEqual(false)
+  expect(sameTerm?(-1, 0, result, negative)).toEqual(false)
+  expect(sameTerm?(-2, 0, result, positive)).toEqual(false)
+end

@@ -23,6 +23,7 @@ import "../ir/handlers" { Handler, setup, beginHandler, endHandler }
 import "../syntax/cursor" { advance, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
 import "./expressions" { directValue, expression }
+import "./test_terms" { sameTerm?, testTerm }
 import "./test_values" { fingerprint }
 
 func obvious(s: State, first: int, last: int, expected: int, limit: int): bool
@@ -201,11 +202,14 @@ export func expectation(mut s: State)
   need(mut s.src.cursor, "(")
 
   const first = s.src.cursor.pos
+  const start = s.body.steps.length
 
   directValue(mut s, "")
 
   const firstEnd = s.src.cursor.pos
   const actual = s.result
+  const middle = s.body.steps.length
+  const left = effects === s.effects ? testTerm(mut s, start, first, firstEnd, actual) : 0
 
   if actual.kind === "void"
     complain(t, "Compare two values.")
@@ -223,6 +227,7 @@ export func expectation(mut s: State)
   const secondEnd = s.src.cursor.pos
   const wanted = s.result
   const unchanged = effects === s.effects
+  const right = unchanged ? testTerm(mut s, middle, second, secondEnd, wanted) : 0
 
   requireType(t, wanted.kind, actual.kind)
 
@@ -252,13 +257,14 @@ export func expectation(mut s: State)
   need(mut s.src.cursor, ";")
 
   if unchanged
-    if (fingerprint(s, first, firstEnd) === fingerprint(s, second, secondEnd) || obvious(
-      s,
-      first,
-      firstEnd,
-      second,
-      secondEnd
-    ) || obvious(s, second, secondEnd, first, firstEnd))
+    if (sameTerm?(left, right, actual, wanted) ||
+      fingerprint(s, first, firstEnd) === fingerprint(s, second, secondEnd) || obvious(
+        s,
+        first,
+        firstEnd,
+        second,
+        secondEnd
+      ) || obvious(s, second, secondEnd, first, firstEnd))
       complain(
         t,
         "BLAST_TAUTOLOGY Both sides check the same result. Supply an independent expected value."

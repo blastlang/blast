@@ -89,6 +89,12 @@ EXPECTED
 ./blast test tests/compiler/records.blast
 ./blast test tests/compiler/visibility.blast
 ./blast test --mutate tests/compiler/grouping.blast
+./blast test --mutate=entry --json compiler/src/lower/test_terms.blast > "$work/terms.json"
+for name in 'scalarSyntax?' proven 'sameTerm?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/terms.json"
+  done
+done
 ./blast build tests/runtime/grouping.blast -o "$work/groups" > /dev/null
 "$work/groups" valid > "$work/grouped.blast"
 ./blast "$work/grouped.blast" > "$work/result"
@@ -111,6 +117,7 @@ reject_nesting missing syntax BLAST_SYNTAX 2 'Expected ).'
 reject_nesting calls types BLAST_DEPTH 4 'nested too deeply'
 reject_nesting same types BLAST_TAUTOLOGY 3 'independent expected value'
 reject_nesting alias types BLAST_TAUTOLOGY 4 'independent expected value'
+reject_nesting argument types BLAST_TAUTOLOGY 5 'independent expected value'
 
 cp tests/compiler/meter.blast "$work/"
 reject_private_access() {
