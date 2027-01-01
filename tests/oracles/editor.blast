@@ -100,6 +100,14 @@ print("🎁"); print(Bonus(pointz).points)`
   change(uri, 6, [{text: gift}])
   request(10, "textDocument/codeAction", {textDocument, range: span(6, 26, 26), context})
   change(uri, 7, [{range: span(6, 25, 31), text: "points: pointz"}])
+
+  const prefix = `print("🪐"); print([2, -3].reject { |n| n < 0 }.`
+
+  change(uri, 8, [{text: prefix + "length( ))"}])
+  request(11, "textDocument/codeAction", {textDocument, range: span(0, 55, 55), context})
+  change(uri, 9, [{range: span(0, 48, 57), text: "length"}])
+  change(uri, 10, [{text: prefix + "length(/* keep */))"}])
+  request(12, "textDocument/codeAction", {textDocument, range: span(0, 49, 49), context})
   close(uri)
   request(9, "textDocument/formatting", {textDocument})
   done()
@@ -395,7 +403,7 @@ end
 func checkEdits(rows: JSON[], versioned: bool)
   const uri = "untitled:🪐"
 
-  require(rows.length === 24, `Unexpected reply count ${rows.length}.`)
+  require(rows.length === 29, `Unexpected reply count ${rows.length}.`)
   errorCode(rows[0], null, -32700)
   errorCode(rows[1], null, -32600)
   errorCode(rows[2], null, -32600)
@@ -448,9 +456,30 @@ func checkEdits(rows: JSON[], versioned: bool)
   require(edits.length === 1 && edits[0].range === label.range, "Wrong field range.")
   require(edits[0].newText.text() === "points: pointz", "A field fix switched locals.")
   diagnostics(rows[20], uri, 7, 0)
-  diagnostics(rows[21], uri, 7, 0)
-  errorCode(rows[22], JSON(9), -32602)
-  finished(rows[23])
+  diagnostics(rows[21], uri, 8, 1)
+
+  const length = rows[21].params.diagnostics[0]
+  const actions = result(rows[22], 11)
+
+  require(length.code.text() === "BLAST_QUERY", "Missing property error.")
+  require(length.range === span(0, 48, 57), "Expected the complete empty call.")
+  require(actions.length === 1, "Expected a single property fix.")
+
+  const property = actions[0].edit
+  const changeset = versioned ? property.documentChanges[0].edits : property.changes[uri]
+
+  if versioned
+    require(property.documentChanges[0].textDocument.version.int() === 8, "Stale property fix.")
+  end
+
+  require(changeset.length === 1 && changeset[0].range === span(0, 48, 57), "Bad property span.")
+  require(changeset[0].newText.text() === "length", "Left parentheses on the property.")
+  diagnostics(rows[23], uri, 9, 0)
+  diagnostics(rows[24], uri, 10, 1)
+  require(result(rows[25], 12).length === 0, "An edit would discard the comment.")
+  diagnostics(rows[26], uri, 10, 0)
+  errorCode(rows[27], JSON(9), -32602)
+  finished(rows[28])
 end
 
 func definition(item: JSON, uri: text, range: JSON)

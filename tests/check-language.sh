@@ -332,6 +332,25 @@ check_query_edit 'printJSON([7].mapValues { |n| n + 1 })' map
 check_query_edit 'printJSON([1].flatMpa { |n| [n] })' flatMap
 check_query_edit 'print([1, 2].includes(2))' 'contains?'
 check_query_edit 'print([1, 2].sum())' sum
+check_query_edit 'print([1, 2].reject { |n| n < 0 }.length())' length
+check_query_edit 'print(["x": 3].empty?())' 'empty?'
+check_query_edit 'printJSON([1, 2].first( ))' first
+check_query_edit 'print("🪐".byteLength())' byteLength
+check_query_edit 'printJSON("🪐".last())' last
+check_query_edit 'print((1..<4).inclusive?())' 'inclusive?'
+check_query_edit 'print(JSON([1]).length())' length
+check_query_edit 'import "std:bytes" { fromText }
+print(fromText("a").empty?())' 'empty?'
+check_query_edit 'const scores: int[]? = nil
+print(scores?.length() ?? 0)' length
+check_query_edit 'printJSON([3, 1].sort())' sort
+check_query_edit 'const rows = [3, 1].lazy()' lazy
+check_query_edit 'print([1].length(/* keep */))' ''
+check_query_edit 'print([1].length(
+))' ''
+check_query_edit 'print([1].length() + "x")' ''
+check_query_edit 'print([1].length())
+print(missing)' ''
 check_query_edit 'printJSON(["🪐"].map((word, i) => word + text(i)))' 'map { |word, i| word + text(i) }'
 grep -Fq '"fix":{"range":{"start":{"offset":17,"line":1,"column":18},"end":{"offset":49,"line":1,"column":50}}' "$work/error"
 check_query_edit 'printJSON([1, 2].map(n => n /* keep */ + 1))' 'map { |n| n /* keep */ + 1 }'

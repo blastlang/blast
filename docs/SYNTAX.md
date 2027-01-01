@@ -1830,6 +1830,8 @@ const customer = "sample"
 log.info("order.paid", order, total, name: secret(customer))
 ```
 
+Read a property directly, as in `items.length`, `items.empty?` or `prices.select { |price| price > 0 }.length`. Use parentheses for a method call such as `items.get(0)`. A [stack](../library/collections.blast) defines a method called `length`, so write `stack.length()`. If you type `[1, 2].length()`, the checker can offer to remove the parentheses after checking the corrected program.
+
 | Operation | Result |
 |---|---|
 | `items.get(i)`, `items[i]` | Read a list, range, text or bytes at one index. A missing position gives `nil` with `get` or raises `BLAST_INDEX` with brackets. |

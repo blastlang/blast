@@ -1,10 +1,11 @@
 import "../project/standard" { unicodeMethods }
+import "../syntax/cursor" { Cursor }
 import "./collections" { element, keyType }
 import "./constraints" { validKey }
 import "./numbers" { metricUnits, unitScale }
 import "./optional" { optional, payload }
 import "./parameters" { arithmeticKind, baseName, label, ordered, substitute, typeInputs }
-import "./queries" { cursorQuery? }
+import "./queries" { cursorQuery?, suggestProperty }
 import "./references" { describe }
 import "./signatures" { constructor }
 import "./symbols" { Decl, errorNames, errorTypes, findDecl, tagged }
@@ -48,6 +49,39 @@ end
 
 export func rangeProperties(): text[]
   return ["start", "stop", "inclusive?", "empty?", "first", "last", "length"]
+end
+
+// Completion and empty-call diagnostics must agree about the receiver.
+// A record, even one with a method named length, owns its own API.
+func properties(kind: text): text[]
+  if kind === "Range"
+    return rangeProperties()
+  else if kind === "JSON"
+    return ["length"]
+  else if kind === "text"
+    return ["length", "byteLength", "empty?", "first", "last", "lazy"]
+  else if kind === "bytes"
+    return ["length", "empty?", "lazy"]
+  else if kind === "TextFiles" || kind === "ByteFiles" || keyType(kind) !== ""
+    return ["length", "empty?"]
+  else if element(kind) !== ""
+    return ["length", "empty?", "first", "last"]
+  end
+
+  return []
+end
+
+export func checkProperty(c: Cursor, kind: text)
+  if c.pos + 3 >= c.tokens.length || c.tokens[c.pos + 2].raw !== "(" ||
+    c.tokens[c.pos + 3].raw !== ")"
+    return
+  end
+
+  const at = c.tokens[c.pos + 1]
+
+  if properties(kind).contains?(at.raw) && at.raw !== "lazy"
+    suggestProperty(at, c.tokens[c.pos + 3], at.raw)
+  end
 end
 
 export type Member
@@ -149,12 +183,8 @@ func queries(mut items: Member[], kind: text)
   end
 
   if kind !== "Range"
-    add(mut items, ["length", "empty?"], kind, false)
+    add(mut items, properties(kind), kind, false)
     add(mut items, ["each"], kind, true)
-
-    if !table
-      add(mut items, ["first", "last"], kind, false)
-    end
   end
 
   if optional(item)
@@ -331,7 +361,7 @@ export func members(
     add(mut items, jsonQuestions(), kind, true)
     add(mut items, jsonMethods(), kind, true)
     mut items.push(Member(name: "decode", detail: "JSON.decode<T>(): T", method: true))
-    add(mut items, ["length"], kind, false)
+    add(mut items, properties(kind), kind, false)
   else if kind === "text"
     add(mut items, textMethods(), kind, true)
 
@@ -342,10 +372,10 @@ export func members(
       true
     )
 
-    add(mut items, ["length", "byteLength", "empty?", "first", "last", "lazy"], kind, false)
+    add(mut items, properties(kind), kind, false)
   else if kind === "bytes"
     add(mut items, byteMethods(), kind, true)
-    add(mut items, ["length", "empty?", "lazy"], kind, false)
+    add(mut items, properties(kind), kind, false)
 
     add(
       mut items,
@@ -354,7 +384,7 @@ export func members(
       true
     )
   else if kind === "TextFiles" || kind === "ByteFiles"
-    add(mut items, ["length", "empty?"], kind, false)
+    add(mut items, properties(kind), kind, false)
   else if kind === "Error"
     const names = errorNames()
     const types = errorTypes()
@@ -375,7 +405,7 @@ export func members(
       end
     end
   else if kind === "Range"
-    add(mut items, rangeProperties(), kind, false)
+    add(mut items, properties(kind), kind, false)
     add(mut items, ["each"], kind, true)
     queries(mut items, kind)
   else if element(kind) !== ""

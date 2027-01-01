@@ -32,6 +32,7 @@ import "../check/instances" {
 import "../check/members" {
   Member,
   boundMethod,
+  checkProperty,
   cursorItem,
   implicitLoop?,
   byteMethods,
@@ -63,7 +64,7 @@ import "../check/presence" {
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" {
-  checkQuery, cursorQuery?, forwardQuery, queryExample, queryName, selectionQuery?
+  checkQuery, cursorQuery?, forwardQuery, queryExample, queryName, selectionQuery?, suggestProperty
 }
 import "../check/sequences" {
   listTarget, listWindows, pairTarget, positionCall, positionInput?, positionTarget,
@@ -4943,7 +4944,9 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
       advance(mut s.src.cursor)
 
       if peek(s.src.cursor) === ")"
-        complain(at, "BLAST_QUERY Use .sort without parentheses or .sort(descending: true).")
+        const message = "Use .sort without parentheses or .sort(descending: true)."
+
+        suggestProperty(at, token(s.src.cursor), "sort", message)
       end
 
       const reverse = direction(mut s)
@@ -5469,6 +5472,8 @@ func member(mut s: State, hint: text, chained: bool)
   if t.raw !== "["
     const name = s.src.cursor.tokens[s.src.cursor.pos + 1]
 
+    checkProperty(s.src.cursor, base.kind)
+
     if name.raw === "eachBatch" && supportsBatches?(s, base.kind, name.raw)
       return
     end
@@ -5549,7 +5554,16 @@ func member(mut s: State, hint: text, chained: bool)
         const next = s.src.cursor.tokens[s.src.cursor.pos + 2].raw
 
         if next === "(" || trailingBlock(s, s.src.cursor.pos + 2)
-          complain(name, "BLAST_QUERY Use ." + name.raw + " by itself.")
+          const message = "Use ." + name.raw + " by itself."
+          const last = s.src.cursor.pos + 3
+
+          if next === "(" &&
+            last < s.src.cursor.tokens.length &&
+            s.src.cursor.tokens[last].raw === ")"
+            suggestProperty(name, s.src.cursor.tokens[last], name.raw, message)
+          end
+
+          complain(name, "BLAST_QUERY " + message)
         end
       end
 

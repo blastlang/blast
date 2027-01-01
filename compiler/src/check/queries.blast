@@ -178,6 +178,24 @@ func arrow(c: Cursor, name: text, message: text)
   end
 end
 
+// A replacement must cover exactly one empty call. Keep comments and
+// line breaks intact when we can only give the reader an explanation.
+export func suggestProperty(at: Token, last: Token, name: text, help: text = "")
+  const message = help.empty? ? "Use ." + name + " without parentheses." : help
+
+  if at.source !== "" && last.line === at.line
+    let member = at
+
+    member.raw = sliceBytes(at.source, at.offset, last.offset + 1)
+
+    if findText(member.raw, "/", 0) < 0
+      propose(member, "types", "BLAST_QUERY", message, name)
+    end
+  end
+
+  complain(at, "BLAST_QUERY " + message)
+end
+
 export func checkQuery(c: Cursor, table: bool): bool
   if c.pos + 2 >= c.tokens.length
     return false
@@ -298,20 +316,7 @@ export func checkQuery(c: Cursor, table: bool): bool
       const closing = c.pos + 3
 
       if closing < c.tokens.length && c.tokens[closing].raw === ")"
-        let member = at
-
-        const message = "Use ." + name + " without parentheses."
-        const last = c.tokens[closing]
-
-        if at.source !== "" && last.line === at.line
-          member.raw = sliceBytes(at.source, at.offset, last.offset + 1)
-
-          if findText(member.raw, "/", 0) < 0
-            propose(member, "types", "BLAST_QUERY", message, name)
-          end
-        end
-
-        complain(at, "BLAST_QUERY " + message)
+        suggestProperty(at, c.tokens[closing], name)
       end
 
       if name === "compact"
