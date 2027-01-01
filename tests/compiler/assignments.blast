@@ -1,5 +1,5 @@
 import "std:collections" { Set, queue, set }
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { bufferCopies, liveObjects, managedBytes }
 
 test "repeat a mutable method and keep the optional result" do
   let pending = queue([0, 2, 7])
@@ -263,4 +263,64 @@ test "a thrown call keeps its own edits but skips the assignment" do
 
   expect(liveObjects()).toEqual(count)
   expect(managedBytes()).toEqual(bytes)
+end
+
+func assignSum(mut data: int[], index: int, a: int, b: int)
+  data[index] = a + b
+end
+
+func addProduct(mut data: float[], index: int, a: float, b: float)
+  data[index] += a * b
+end
+
+test "bounds run before overflow and failure leaves shared lists attached" do
+  const saved = [3, 5, 7]
+  const last = 9223372036854775807
+
+  let data = saved
+  let seen: text[] = []
+
+  for i of [-1, 1, 3]
+    try
+      assignSum(mut data, i, last, 1)
+    catch error
+      mut seen.push(error.code)
+    end
+  end
+
+  expect(seen).toEqual(["BLAST_INDEX", "BLAST_OVERFLOW", "BLAST_INDEX"])
+  expect(data).toEqual(saved)
+
+  const before = bufferCopies()
+
+  assignSum(mut data, 2, 13, 11)
+  assignSum(mut data, 1, -1, 1)
+
+  const copies = bufferCopies() - before
+
+  expect(copies).toEqual(1)
+  expect(data).toEqual([3, 0, 24])
+  expect(saved).toEqual([3, 5, 7])
+end
+
+test "a compound float operation checks before evaluating the product" do
+  let data = [0f, 2f]
+  let seen: text[] = []
+
+  const saved = data
+
+  for i of [-1, 0, 2]
+    try
+      addProduct(mut data, i, 1e308f, 1e308f)
+    catch error
+      mut seen.push(error.code)
+    end
+  end
+
+  expect(seen).toEqual(["BLAST_INDEX", "BLAST_OVERFLOW", "BLAST_INDEX"])
+
+  addProduct(mut data, 1, 3f, 7f)
+
+  expect(data).toEqual([0f, 23f])
+  expect(saved).toEqual([0f, 2f])
 end

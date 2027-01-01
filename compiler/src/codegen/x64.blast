@@ -15,6 +15,7 @@ import "./allocation" {
   fuses,
   indexedWrite,
   dynamicWrite,
+  checkedWrite?,
   singleReservation?,
   wordTransform
 }
@@ -1207,7 +1208,7 @@ func reserveOne(mut m: Machine, step: Instruction)
   mark(mut m, "__written" + step.result)
 end
 
-func writable(mut m: Machine, item: Instruction, write: Instruction)
+func writable(mut m: Machine, item: Instruction, write: Instruction, checked: bool)
   const shared = "__detach" + write.result
 
   let base = 0
@@ -1224,7 +1225,10 @@ func writable(mut m: Machine, item: Instruction, write: Instruction)
 
   const index = read(mut m, write.args[3], 1)
 
-  checkIndex(mut m, base, index, failure)
+  if !checked
+    checkIndex(mut m, base, index, failure)
+  end
+
   requireUnique(mut m, base, shared)
   memory(mut m, 0x8d, 0, base, index, 32)
   save(mut m, write.result, 0)
@@ -1823,7 +1827,9 @@ export func x64(mut m: Machine, fn: Routine)
       reserveOne(mut m, fn.steps[i])
       mut shared.push(fn.steps[i])
     else if write || (fn.source === "" && !fn.bounded && dynamicWrite(fn.steps[i]))
-      writable(mut m, fn.steps[i], fn.steps[after - 1])
+      const checked = !write && checkedWrite?(fn.steps, i)
+
+      writable(mut m, fn.steps[i], fn.steps[after - 1], checked)
       mut shared.push(fn.steps[after - 1])
     else
       instruction(mut m, fn.steps[i], next)

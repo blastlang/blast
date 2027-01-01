@@ -491,8 +491,14 @@ export func indexedWrite(frame: Frame, steps: Instruction[], index: int): bool
 
   const next = steps[index + 1]
 
-  if next.op !== "call" || next.target !== "bl_writable_at" || next.result === "" ||
-    next.args.length !== 4 || next.args[3] !== item.args[1]
+  return next.op === "call" && next.target === "bl_writable_at" &&
+    next.result !== "" && sameElement?(steps, index, next)
+end
+
+func sameElement?(steps: Instruction[], index: int, next: Instruction)
+  const item = steps[index]
+
+  if item.args.length !== 2 || next.args.length !== 4 || next.args[3] !== item.args[1]
     return false
   end
 
@@ -504,7 +510,8 @@ export func indexedWrite(frame: Frame, steps: Instruction[], index: int): bool
 
   const base = steps[at]
 
-  return base.op === "load" && base.result === item.args[0] && base.args[0] === next.args[2]
+  return base.op === "load" && base.args.length === 1 &&
+    base.result === item.args[0] && base.args[0] === next.args[2]
 end
 
 // A nontrivial right-hand side or a compound update can separate the
@@ -513,6 +520,36 @@ end
 export func dynamicWrite(step: Instruction): bool
   return step.op === "call" && step.target === "bl_writable_at" && step.result !== "" &&
     step.args.length === 4 && !immediate(step.args[3])
+end
+
+// A completed read already checked the bounds. A short expression
+// between the read and the write may fail, but only a normal return
+// reaches this write. Do not cross a call, a store or a block boundary.
+export func checkedWrite?(steps: Instruction[], index: int)
+  if index <= 0 || index >= steps.length || !dynamicWrite(steps[index])
+    return false
+  end
+
+  const write = steps[index]
+
+  let at = index - 1
+
+  while at > 0 && index - at <= 8
+    const step = steps[at]
+
+    if step.op === "checkedItem"
+      return sameElement?(steps, at, write)
+    end
+
+    match step.op
+      "load", "add", "sub", "mul", "checkedAdd", "checkedSub", "checkedMul",
+        "floatAdd", "floatSub", "floatMul", "floatDiv" => at -= 1
+
+      _ => return false
+    end
+  end
+
+  return false
 end
 
 // A request for one extra word can reuse a unique buffer with spare

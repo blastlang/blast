@@ -7,6 +7,7 @@ import "./allocation" {
   fuses,
   indexedWrite,
   dynamicWrite,
+  checkedWrite?,
   singleReservation?,
   intrinsic,
   wordTransform
@@ -259,6 +260,94 @@ test "only a request for one extra item can use the short capacity check" do
   call.target = "bl_map_range"
 
   expect(singleReservation?(call)).toEqual(false)
+end
+
+test "a scalar update reuses a bounds check only for an unchanged list and index" do
+  const item = Instruction(op: "checkedItem", args: ["items", "i"], result: "old", target: "bad")
+
+  const call = Instruction(
+    op: "call", args: ["frame", "&site", "list", "i"], result: "address", target: "bl_writable_at"
+  )
+
+  const sum = Instruction(op: "floatAdd", args: ["old", "x"], result: "sum", target: "range")
+  const load = read("list", "items")
+
+  expect(checkedWrite?([load, item, sum, call], 3)).toEqual(true)
+  expect(checkedWrite?([item, sum, call], 2)).toEqual(false)
+  expect(checkedWrite?([load, item, sum, call], 4)).toEqual(false)
+  expect(checkedWrite?([call], 0)).toEqual(false)
+  expect(checkedWrite?([load, item, sum], 2)).toEqual(false)
+
+  let steps = [load, read("key", "i"), item, sum, call]
+
+  for op of [
+    "load", "add", "sub", "mul", "checkedAdd", "checkedSub", "checkedMul",
+    "floatAdd", "floatSub", "floatMul", "floatDiv"
+  ]
+    steps[3].op = op
+
+    expect(checkedWrite?(steps, 4)).toEqual(true)
+  end
+
+  for op of ["store", "storeIndex", "call", "label", "branch", "jump", "return", "unknown"]
+    steps[3].op = op
+
+    expect(checkedWrite?(steps, 4)).toEqual(false)
+  end
+
+  steps[3] = sum
+  steps[4].args[3] = "other"
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+
+  steps[4] = call
+  steps[4].args[2] = "other"
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+
+  steps[4] = call
+  steps[1] = write("list", "other")
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+
+  steps[1] = read("key", "i")
+  steps[2].args = ["items"]
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+
+  steps[2] = item
+  steps[0].args = []
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+
+  steps[0] = load
+  steps[4].args = ["frame", "&site", "list"]
+
+  expect(checkedWrite?(steps, 4)).toEqual(false)
+end
+
+test "an expression longer than the local search keeps its own write check" do
+  const item = Instruction(op: "checkedItem", args: ["items", "i"], result: "old", target: "bad")
+
+  const call = Instruction(
+    op: "call", args: ["frame", "&site", "list", "i"], result: "address", target: "bl_writable_at"
+  )
+
+  let steps = [read("list", "items"), item]
+
+  7.times do |i|
+    mut steps.push(read("cell", "v" + text(i)))
+  end
+
+  mut steps.push(call)
+
+  expect(checkedWrite?(steps, 9)).toEqual(true)
+
+  steps[9] = read("cell", "last")
+
+  mut steps.push(call)
+
+  expect(checkedWrite?(steps, 10)).toEqual(false)
 end
 
 test "a discarded bounds read must refer to the same slot and the same index" do
