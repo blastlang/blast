@@ -28,11 +28,14 @@ done
 
 ./blast test tests/compiler/compression.blast
 ./blast test tests/compiler/compressed-json.blast
+./blast test tests/compiler/paths.blast
 
 ./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" > /dev/null
 mkdir "$work/data"
 cd "$work/data"
 "$work/fixtures"
+ln -s one.json reports/link.json
+ln -s nowhere reports/broken
 "$root/blast" test "$root/tests/compiler/compressed-tables.blast"
 "$root/blast" test "$root/tests/compiler/documents.blast"
 printf '%s\n' 'Document extraction and rejection checks passed.'

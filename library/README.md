@@ -39,6 +39,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
 | `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
+| `std:path` | `Path`, `path` | [Join paths, list children and read typed files](../docs/FILES.md#work-with-paths). |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
 | `std:process` | `run`, `runBytes`, `ProcessResult`, `envOr`, `exit` | [Run a program](#running-a-program), read an environment value with a fallback or end the process. Tests cannot pass by calling `exit`. |
 | `std:random` | `Random`, `random`, `randomStreams` | [Replay a simulation](#reproducible-sampling) or sample a list without changing it. |

@@ -182,6 +182,8 @@ mkdir "$work/documents"
 (
   cd "$work/documents"
   "$work/fixtures"
+  ln -s one.json reports/link.json
+  ln -s nowhere reports/broken
   "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
 )
 test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }

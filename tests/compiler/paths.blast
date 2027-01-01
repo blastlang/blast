@@ -1,0 +1,85 @@
+import "std:path" { Path, path }
+
+test "names and parents work without an existing directory" do
+  const root = path("/")
+  const input = path("run//南/")
+
+  expect(root.absolute?).toEqual(true)
+  expect(root.name()).toEqual("/")
+  expect(root.parent()).toEqual(root)
+  expect(root.join("log").parent()).toEqual(root)
+  expect(path("log").parent()).toEqual(path("."))
+  expect(path("///").parent()).toEqual(root)
+  expect(input.absolute?).toEqual(false)
+  expect(input.name()).toEqual("南")
+  expect(input.parent().text()).toEqual("run")
+  expect(input.join("../a b").text()).toEqual("run//南/../a b")
+  expect(input.text()).toEqual("run//南/")
+  expect(path("A\\B").name()).toEqual("A\\B")
+end
+
+test "only the last suffix changes and leading dots belong to the name" do
+  const archive: Path = path("./.team/飞行.2026.zip")
+  const first = path(".env")
+  const second = path(".env.local")
+
+  expect(archive.stem()).toEqual("飞行.2026")
+  expect(archive.extension()).toEqual("zip")
+  expect(archive.withExtension(nil).text()).toEqual("./.team/飞行.2026")
+  expect(archive.withExtension("csv").text()).toEqual("./.team/飞行.2026.csv")
+  expect(first.extension()).toEqual(nil)
+  expect(first.withExtension("local")).toEqual(second)
+  expect(second.withExtension(nil)).toEqual(first)
+  expect(path("draft.").withExtension("md").name()).toEqual("draft.md")
+
+  for name of [".", "..", "plain", "...hidden", "folder.with.dots/name", "file."]
+    const item = path(name)
+
+    expect(item.extension()).toEqual(nil)
+    expect(item.stem()).toEqual(item.name())
+  end
+end
+
+test "invalid names and extensions fail before file access" do
+  let codes: text[] = []
+
+  for name of ["", "cut\u0000here"]
+    try
+      path(name)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  const root = path("not-created")
+
+  for child of ["", "bad\u0000name", "/absolute"]
+    try
+      root.join(child)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  for ext of [".txt", "a/b", "a.b"]
+    try
+      root.files(ext)
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  for name of ["/", "dir/", ".", "dir/..", "dir/..."]
+    try
+      path(name).withExtension("data")
+    catch error
+      mut codes.push(error.code)
+    end
+  end
+
+  expect(codes).toEqual([
+    "path.invalid", "path.invalid", "path.invalid", "path.invalid", "path.absolute",
+    "path.extension", "path.extension", "path.extension", "path.extension",
+    "path.extension", "path.extension", "path.extension", "path.extension"
+  ])
+end

@@ -4,6 +4,7 @@ import "std:files" {
   readBytes, readCSV, readData, readDocument, readDOC, readDOCX, readJSON, readJSONLines, readPDF,
   readRecords, readText, readTOML, readTSV, readXLS, readXLSX, readXML, readYAML
 }
+import "std:path" { Path, path }
 import "std:perf" { liveObjects }
 
 type Status
@@ -33,6 +34,52 @@ type Node
   name: text
   attributes: text[by text]
   children: JSON[]
+end
+
+test "directory entries keep exact names and file queries skip links" do
+  const reports: Path = path("reports")
+  const absent = reports.join("absent")
+  const child = reports.join("empty.json")
+  const link = reports.join("link.json")
+  const broken = reports.join("broken")
+
+  expect(reports.directory?).toEqual(true)
+  expect(reports.file?).toEqual(false)
+  expect(reports.link?).toEqual(false)
+  expect(absent.exists?).toEqual(false)
+  expect(child.entries()).toEqual([])
+  expect(link.link?).toEqual(true)
+  expect(link.file?).toEqual(false)
+  expect(link.canonical()).toEqual(reports.join("one.json").canonical())
+  expect(broken.exists?).toEqual(true)
+  expect(broken.link?).toEqual(true)
+  expect(broken.directory?).toEqual(false)
+
+  expect(reports.entries().map { |entry| entry.name() }).toEqual([
+    ".draft", "broken", "empty.json", "link.json", "one.json", "three.JSON", "二.json"
+  ])
+
+  expect(reports.files().map { |entry| entry.name() }).toEqual([
+    ".draft", "one.json", "three.JSON", "二.json"
+  ])
+
+  expect(reports.files("json").map { |file| file.readJSON<int>() }).toEqual([1, 2])
+  expect(reports.files("JSON").map { |file| file.readData<int>() }).toEqual([3])
+end
+
+test "paths pass the exact spelling to the requested reader" do
+  const root = path(".")
+  const file = root.join("status.JsOn")
+  const status = Status(ok: true, value: 42)
+  const catalog = root.join("shop.toml").readData<Catalog>()
+
+  expect(file.readJSON<Status>()).toEqual(status)
+  expect(file.readJSON().ok.bool()).toEqual(true)
+  expect(file.readData().value.int()).toEqual(42)
+  expect(catalog.rows[1].id).toEqual(6)
+  expect(root.join("word.docx").readDocument()).toEqual("One & two\t🚀\nThree")
+  expect(root.join("binary.data").readText()).toEqual("raw")
+  expect(root.join("binary.data").readBytes()).toEqual(pack([114, 97, 119]))
 end
 
 test "structured readers can load directly into application types" do

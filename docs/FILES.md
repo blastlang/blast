@@ -33,6 +33,33 @@ The output is `{"name":"blastc","entry":"src/main.blast"}`. Try a different inpu
 
 `readDocument` also accepts PDF, DOC and DOCX files and returns `text` directly. With `readData` the same text is a JSON string. Extract it with `.text()`. An unknown extension raises a catchable error.
 
+## Work with paths
+
+A [Path](../library/path.blast) keeps a file name and its directory together. Run this from the checkout to find the compiler entry point.
+
+```blast
+import "std:path" { path }
+
+const folder = path("compiler")
+
+for file of folder.files("toml")
+  const manifest = file.readData()
+  const source = file.parent().join(manifest.package.entry.text())
+
+  printJSON({name: manifest.package.name.text(), entry: source.text(), exists: source.file?})
+end
+```
+
+This prints `{"name":"blastc","entry":"compiler/src/main.blast","exists":true}`. Use `file.readData<Report>()` to check a [typed value](#read-a-typed-value) or `file.readJSON<Report>()` to use JSON regardless of the name. The other readers are `readText()`, `readBytes()` and `readDocument()`.
+
+- `path("data/day.csv")` works before the file exists. `text()` returns its spelling. `name()` returns `"day.csv"`, `stem()` returns `"day"` and `extension()` returns `"csv"`. A missing extension is `nil`. Leading dots belong to the name.
+- `withExtension("json")` returns a new path. `withExtension(nil)` drops the last extension. Both leave the file untouched.
+- `parent()` and `join("logs/day.txt")` operate on names. `join` accepts a relative path and keeps `..` as written. `canonical()` asks the filesystem to resolve an existing path, including links. A joined path can lead outside its starting folder.
+- Use `absolute?`, `exists?`, `file?`, `directory?` and `link?` for individual questions. A broken link is an entry and counts as existing. The filesystem checks examine the last component as supplied. A trailing slash asks the OS to resolve a directory.
+- `entries()` lists immediate children by name, including hidden entries. `files()` keeps regular files and skips links. `files("csv")` matches the last extension exactly, including case. A directory may change between listing and reading. Handle read errors at the point of use.
+
+See the [name tests](../tests/compiler/paths.blast) and [directory tests](../tests/compiler/documents.blast) for examples.
+
 ## Write a new file
 
 Give `writeData` a path and a value. The extension chooses the format, just as it does for `readData`. Try this in an empty directory.

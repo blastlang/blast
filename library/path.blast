@@ -1,0 +1,207 @@
+import "std:files" {
+  readBytes as loadBytes, readData as loadData, readDocument as loadDocument,
+  readJSON as loadJSON, readText as loadText
+}
+import "std:fs" { canonicalPath, listDir, pathKind }
+import "std:text" { byteAt, sliceBytes }
+
+func validate(value: text)
+  if value.empty? || value.contains?("\u0000")
+    throw Error("Supply a nonempty file path without NUL.", code: "path.invalid")
+  end
+end
+
+// Scan only for ASCII separators. Keep every other byte as written.
+func trimEnd(value: text, endAt: int): int
+  let i = endAt
+
+  while i > 1 && byteAt(value, i - 1) === 47
+    i -= 1
+  end
+
+  return i
+end
+
+func startOfName(value: text, limit: int): int
+  let i = limit
+
+  while i > 0 && byteAt(value, i - 1) !== 47
+    i -= 1
+  end
+
+  return i
+end
+
+func hasStem?(name: text, limit: int)
+  for i of 0..<limit
+    if byteAt(name, i) !== 46
+      return true
+    end
+  end
+
+  return false
+end
+
+func suffix(name: text): int
+  let i = name.byteLength
+
+  while i > 1
+    i -= 1
+
+    if byteAt(name, i) === 46
+      return i + 1 < name.byteLength && hasStem?(name, i) ? i : -1
+    end
+  end
+
+  return -1
+end
+
+func checkExtension(value: text)
+  validate(value)
+
+  if value.contains?("/") || value.contains?(".")
+    throw Error("Supply one extension without a dot or slash.", code: "path.extension")
+  end
+end
+
+export type Path
+  private raw: text
+
+  func text(): text
+    return this.raw
+  end
+
+  func absolute?
+    return this.raw.startsWith?("/")
+  end
+
+  func join(relative: text): Path
+    validate(relative)
+
+    if relative.startsWith?("/")
+      throw Error("Join a relative path.", code: "path.absolute")
+    end
+
+    const separator = this.raw.endsWith?("/") ? "" : "/"
+
+    return {raw: this.raw + separator + relative}
+  end
+
+  func name(): text
+    const limit = trimEnd(this.raw, this.raw.byteLength)
+    const start = startOfName(this.raw, limit)
+
+    return start === limit ? "/" : sliceBytes(this.raw, start, limit)
+  end
+
+  func parent(): Path
+    const limit = trimEnd(this.raw, this.raw.byteLength)
+    const start = startOfName(this.raw, limit)
+
+    if start === 0
+      return {raw: "."}
+    end
+
+    return {raw: sliceBytes(this.raw, 0, trimEnd(this.raw, start))}
+  end
+
+  func stem(): text
+    const name = this.name()
+    const dot = suffix(name)
+
+    return dot < 0 ? name : sliceBytes(name, 0, dot)
+  end
+
+  func extension(): text?
+    const name = this.name()
+    const dot = suffix(name)
+
+    return dot < 0 ? nil : sliceBytes(name, dot + 1, name.byteLength)
+  end
+
+  func withExtension(extension: text?): Path
+    const name = this.name()
+
+    if this.raw.endsWith?("/") || !hasStem?(name, name.byteLength)
+      throw Error("Choose a file name before changing its extension.", code: "path.extension")
+    end
+
+    const dot = suffix(name)
+
+    const base = dot < 0 ? this.raw : sliceBytes(
+      this.raw,
+      0,
+      this.raw.byteLength - name.byteLength + dot
+    )
+
+    if extension === nil
+      return {raw: base}
+    end
+
+    checkExtension(extension)
+
+    const separator = dot < 0 && base.endsWith?(".") ? "" : "."
+
+    return {raw: base + separator + extension}
+  end
+
+  func canonical(): Path
+    return {raw: canonicalPath(this.raw)}
+  end
+
+  func exists?
+    return pathKind(this.raw) !== "missing"
+  end
+
+  func file?
+    return pathKind(this.raw) === "file"
+  end
+
+  func directory?
+    return pathKind(this.raw) === "directory"
+  end
+
+  func link?
+    return pathKind(this.raw) === "link"
+  end
+
+  func entries(): Path[]
+    return listDir(this.raw).sort.map { |name| this.join(name) }
+  end
+
+  func files(extension: text? = nil): Path[]
+    if extension !== nil
+      checkExtension(extension)
+    end
+
+    return this.entries().select do |entry|
+      return (extension === nil || entry.extension() === extension) && entry.file?
+    end
+  end
+
+  func readText(): text
+    return loadText(this.raw)
+  end
+
+  func readBytes(): bytes
+    return loadBytes(this.raw)
+  end
+
+  func readJSON<T: JSONData = JSON>(): T
+    return loadJSON<T>(this.raw)
+  end
+
+  func readDocument(): text
+    return loadDocument(this.raw)
+  end
+
+  func readData<T: JSONData = JSON>(): T
+    return loadData<T>(this.raw)
+  end
+end
+
+export func path(value: text): Path
+  validate(value)
+
+  return {raw: value}
+end
