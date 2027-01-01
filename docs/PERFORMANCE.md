@@ -355,7 +355,7 @@ Each run records four warmups and 51 samples per operation. Encoding measures `t
 
 The [report checker](../tests/oracles/json.blast) verifies the sample counts, ranks, means and memory accounting. Allocation and copy counts sum the 51 measured samples. Retained storage describes one result, including spare capacity. The encoder can grow the output buffer. A separate allocation per record fails the check.
 
-On this input validation has a budget of five managed allocations per row and typed decoding has twelve, including validation. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
+On this input validation has a budget of 32 managed allocations and one buffer copy per document. Typed decoding has eight allocations per row including validation. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
 
 ### JSON measurements
 
@@ -379,6 +379,20 @@ The following counts are **managed allocations / buffer copies per operation**. 
 | `1a7fd26` | 14 / 1 | 45,588 / 16,385 | 100,384 / 26,625 |
 | `2d6d5c4` | 14 / 1 | 8,205 / 2,049 | 61,977 / 5,121 |
 | `0e574dc` and `7304585` | 14 / 1 | 8,205 / 2,049 | 23,065 / 5,121 |
+
+### Short object keys
+
+The [validator](../library/formats/json.blast) can hold four names of up to seven UTF-8 bytes each in local integers. A leading one preserves the length even for the empty name or one containing zero bytes. Escapes are decoded before comparison. Longer names and additional keys use the existing list and index. The [boundary tests](../tests/compiler/json-input.blast) include escaped duplicates on both paths.
+
+The same 2,048 records ran on an Apple M4 Max with macOS 27.2.1 arm64, Blast native objects, the system linker and managed accounting enabled. The clock reported 42 ns resolution. Twelve processes per build each ran four warmups and 51 measured iterations per operation. The order was old, new, new, old repeated six times. Other verification suites were running.
+
+| Operation | Previous mean / slowest (µs) | Short keys mean / slowest (µs) | Allocations before / after | Copies before / after |
+|---|---:|---:|---:|---:|
+| Encode | 269.78 / 16,347.08 | 248.13 / 4,523.58 | 14 / 14 | 1 / 1 |
+| Validate | 1,279.45 / 33,535.58 | 951.11 / 24,219.42 | 8,205 / 13 | 2,049 / 1 |
+| Decode | 2,457.57 / 15,936.83 | 2,281.03 / 31,228.17 | 23,065 / 14,873 | 5,121 / 3,073 |
+
+Each time covers 612 samples. Allocation and copy counts are per operation. The encoder was unchanged, so its timing variation gives a sense of run-to-run noise. Validation and decoding used fewer allocations in every process. Decoding had a larger worst sample in this run.
 
 ## Managed storage
 

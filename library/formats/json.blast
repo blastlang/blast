@@ -1,3 +1,4 @@
+import "std:bits" { bitOr, shiftLeft }
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, codePoint, sliceBytes }
 
@@ -215,7 +216,9 @@ func compactStop(text: text, start: int): int
   return at
 end
 
-func checkedString(text: text, mut at: int, mut first: int, mut out: text, key: bool): text
+// A nil result keeps the original bytes in place. Only an escaped
+// string needs to hand its replacement to the caller.
+func checkedString(text: text, mut at: int, mut first: int, mut out: text, key: bool): text?
   if dataByte(text, at) !== 34
     badJSON(at, "Expected a quoted string.")
   end
@@ -231,7 +234,7 @@ func checkedString(text: text, mut at: int, mut first: int, mut out: text, key: 
   if byteAt(text, at) === 34
     at += 1
 
-    return key ? sliceBytes(text, start + 1, at - 1) : ""
+    return nil
   end
 
   const decoded = escapedString(text, start + 1, mut at)
@@ -243,6 +246,22 @@ func checkedString(text: text, mut at: int, mut first: int, mut out: text, key: 
   first = at
 
   return decoded
+end
+
+// A leading one makes all names up to seven bytes distinct, including
+// the empty name and names containing zero bytes. Zero means too long.
+func shortKey(input: text, start: int, stop: int): int
+  if stop - start > 7
+    return 0
+  end
+
+  let word = 1
+
+  for i of start..<stop
+    word = bitOr(shiftLeft(word, 8), byteAt(input, i))
+  end
+
+  return word
 end
 
 // Compare a short list directly. For a wider object build an index once,
@@ -278,7 +297,7 @@ func remember(name: text, at: int, mut names: text[], mut index: bool[by text]?)
   index = keys
 end
 
-// Arrays share the empty list. The first key of an object detaches it.
+// Only objects that outgrow the four local keys need a private list.
 const noKeys: text[] = []
 
 func jsonCheck(text: text, mut at: int, depth: int, mut first: int, mut out: text)
@@ -327,13 +346,36 @@ func jsonCheck(text: text, mut at: int, depth: int, mut first: int, mut out: tex
 
   let names = noKeys
   let index: bool[by text]? = nil
+  let key1 = 0
+  let key2 = 0
+  let key3 = 0
+  let key4 = 0
 
   if dataByte(text, at) !== close
     while true
       if object
+        const start = at + 1
         const name = checkedString(text, mut at, mut first, mut out, true)
+        const word = name === nil ? shortKey(text, start, at - 1) : shortKey(name, 0, name.byteLength)
 
-        remember(name, at, mut names, mut index)
+        if word !== 0 && (word === key1 || word === key2 || word === key3 || word === key4)
+          badJSON(at, "Duplicate object key.")
+        end
+
+        if word === 0 || key4 !== 0
+          const key = name ?? sliceBytes(text, start, at - 1)
+
+          remember(key, at, mut names, mut index)
+        else if key1 === 0
+          key1 = word
+        else if key2 === 0
+          key2 = word
+        else if key3 === 0
+          key3 = word
+        else
+          key4 = word
+        end
+
         spaces(text, mut at, mut first, mut out)
 
         if dataByte(text, at) !== 58

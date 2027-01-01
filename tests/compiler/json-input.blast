@@ -119,10 +119,37 @@ test "duplicate detection spans small and indexed objects and releases rejected 
   const before = liveObjects()
   const size = managedBytes()
 
-  for count of [1, 2, 7, 8, 9, 16, 1024]
+  for count of [1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 16, 1024]
     checkKeys(count)
   end
 
   expect(liveObjects()).toEqual(before)
   expect(managedBytes()).toEqual(size)
+end
+
+test "four short keys stay in place even in nested objects" do
+  const row = `{"":0,"abcdefg":1,"🚀abc":2,"ok":{"ok":true}}`
+  const entries = "[" + (row + ",").repeat(512) + row + "]"
+
+  expect(validateCompact(entries)).toEqual(0)
+end
+
+test "decoded key identity crosses the short name and list boundaries" do
+  const unique = `{"":0,"\\u0000":1,"a":2,"\\u0000a":3,"a\\u0000":4,"abcdefg":5,"abcdefgh":6}`
+
+  expect(issue(unique)).toEqual(unique)
+
+  const suffix = `,"b":1,"c":2,"d":3,"e":4,"f":5,"g":6,"h":7,"i":8,"j":9,"k":10,"l":11,"m":12`
+
+  for pair of [
+    ["", ""], ["a", "\\u0061"], ["\\u0061", "a"],
+    ["abcdefg", "abcdef\\u0067"], ["abcdefg\\u0068", "abcdefgh"],
+    ["🚀abc", "\\uD83D\\uDE80abc"], ["\\uD83D\\uDE80abcd", "🚀abcd"],
+    ["a\\u0000", "\\u0061\\u0000"]
+  ]
+    const prefix = `{"${pair[0]}":0${suffix},"${pair[1]}"`
+    const expected = `Invalid JSON at byte ${prefix.byteLength}. Duplicate object key.`
+
+    expect(issue(prefix + ":13}")).toEqual(expected)
+  end
 end
