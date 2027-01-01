@@ -1,0 +1,54 @@
+import "std:io" { fail }
+import "std:perf" { blackBox }
+import "std:time" { clockResolutionNanos, monotonicNanos }
+
+func make(seed: int): int[]
+  return (0..<262_144).map { |i| (i * 73 + seed) % 65_536 }
+end
+
+func verify(input: int[], seed: int)
+  if input.length !== 262_144 || input.sum !== 8_589_803_520
+    fail("Wrong length or sum.")
+  end
+
+  let expected = seed % 65_536
+
+  for value of input
+    if expected !== value
+      fail("Wrong item or order.")
+    end
+
+    expected += 73
+
+    if expected >= 65_536
+      expected -= 65_536
+    end
+  end
+end
+
+if args.length !== 1
+  fail("Supply one nonnegative seed for the range map.")
+end
+
+const first = int(args[0])
+
+if first < 0 || first > 2_147_483_647
+  fail("Use a seed between 0 and 2147483647.")
+end
+
+print(clockResolutionNanos())
+
+for i of 0..<56
+  const seed = first + i
+  const start = monotonicNanos()
+  const items = make(seed)
+  const last = blackBox(items[262_143])
+  const elapsed = monotonicNanos() - start
+
+  if last !== (seed + 65_536 - 73) % 65_536 || elapsed < 0
+    fail("Unexpected endpoint or clock.")
+  end
+
+  verify(items, seed)
+  print(elapsed)
+end

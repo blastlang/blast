@@ -192,6 +192,40 @@ test "range maps reserve modest results once and still fail in source order" do
   expect(managedBytes() - start).toEqual(0)
 end
 
+func scale(shift: int): int[]
+  return (0..<262_144).map { |i| (i * 73 + shift) % 65_536 }
+end
+
+func subtract(shift: int): int[]
+  return (0..<262_144).map { |i| i - shift }
+end
+
+test "a fixed map preserves the first failing operation and ordered results" do
+  const before = managedBytes()
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect { subtract(low) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { scale(high) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { scale(high - 73 * 262_142) }.toThrow(code: "BLAST_OVERFLOW")
+  expect(managedBytes()).toEqual(before)
+
+  const items = scale(-1)
+
+  expect(items.length).toEqual(262_144)
+  expect(items[0]).toEqual(-1)
+  expect(items[1]).toEqual(72)
+  expect(items[262_143]).toEqual(65_462)
+
+  const a = (0..<131_072).map { |i| i + 1 }
+  const b = (0..<131_073).map { |i| i * 2 }
+  const c = (0..<1_048_576).map { |i| i - 1 }
+
+  expect(a[131_071]).toEqual(131_072)
+  expect(b[131_072]).toEqual(262_144)
+  expect(c[1_048_575]).toEqual(1_048_574)
+end
+
 func footprint(span: Range): int[]
   const start = managedBytes()
   const items = span.map { |value| value }

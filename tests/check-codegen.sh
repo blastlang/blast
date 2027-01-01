@@ -488,6 +488,20 @@ for name in 'zeroMap?' 'ownsBest?'; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/local-queries"
   done
 done
+./blast test --mutate=entry --json compiler/src/codegen/fixed_maps.blast > "$work/maps.json"
+for name in 'ready?' 'direct?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/maps.json"
+  done
+done
+./blast build --emit asm bench/range-maps.blast -o "$work/range-map.s" > /dev/null
+if grep -Eq '_?bl_map_(reserve|range)' "$work/range-map.s"; then
+  printf '%s\n' 'A fixed scalar map retained a per-item reservation.' >&2
+  exit 1
+fi
+./blast bench/range-maps.blast 3717 > "$work/range-map"
+test "$(wc -l < "$work/range-map")" -eq 57
+
 ./blast test tests/compiler/zero-maps.blast
 ./blast build --emit ir tests/compiler/zero-maps.blast -o "$work/zero-maps" >/dev/null
 test "$(grep -c 'call bl_zero_words(' "$work/zero-maps")" = 4

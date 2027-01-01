@@ -256,6 +256,21 @@ Each entry shows **mean / largest** for 24 whole processes in that run. CPU time
 
 Blast had the lower energy estimate in every pairing by seed and set. Mean energy was 23.3% and 24.5% lower than Rust, and 21.8% and 21.6% lower than Blood. Absolute values rose for all three in the repeat. These jobs mix all four workloads. The readings cannot assign energy to a single operation or predict another machine's consumption.
 
+## Building a list from a range
+
+The [range map](../bench/range-maps.blast) builds 262,144 signed integers with `(i * 73 + seed) % 65_536`. The timer includes the last checked read and a compiler barrier. After each reading, the program checks length, sum and every item in order using repeated addition and wraparound. Run `./blast bench/range-maps.blast 3717` to print the clock resolution followed by 56 elapsed times in nanoseconds.
+
+An Apple M4 Max running macOS 27.2.1 arm64 built the same program with the native compiler before and after direct indexed writes, using the Apple Clang 21 linker driver, `BLAST_MEMORY_AUDIT=0` and `BLAST_NO_CACHE=1`. Each set ran the order A B B A B A A B twice, with A the ordinary builder. Each side used starting seeds `3717 * k` for `k` from 1 through 8 and incremented the seed per list. Discarding the first five lists of each process left 408 readings per side per set. The reported clock resolution was 42 ns. No elapsed time was zero.
+
+| Set | Builder | Mean µs | Median µs | Slowest µs |
+| --- | --- | ---: | ---: | ---: |
+| First | Ordinary | 496.117 | 528.562 | 1,785.541 |
+| First | Indexed | 158.631 | 146.500 | 662.958 |
+| Repeat | Ordinary | 489.480 | 528.105 | 1,110.833 |
+| Repeat | Indexed | 170.681 | 147.750 | 3,304.000 |
+
+The mean dropped by 68.0% and 65.1%. All 16 paired process means improved. The slowest indexed observation in the repeat was nearly three times the slowest ordinary one. These measurements on a shared host give no upper bound on latency.
+
 ## Executable size
 
 These are complete executable files in bytes on an Apple M4 Max running macOS 27.2.1 arm64. Each cell shows **linked / stripped** for one build. Byte counts use `stat -f %z`. No timing is involved. All executables linked only to the system's `libSystem.B.dylib`.

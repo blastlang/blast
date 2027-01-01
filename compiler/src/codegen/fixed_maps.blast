@@ -1,0 +1,234 @@
+import "../ir/program" { Instruction, Routine, Slot }
+import "../ir/verify" { immediate }
+import "./predicates" { incoming }
+
+// A large range normally waits for the first result before reserving
+// storage. Prove that this first item cannot fail or observe the buffer.
+// Later iterations still perform every checked operation in source order.
+func ready?(steps: Instruction[], head: int, endIndex: int, count: int)
+  let zeros = ["0", steps[head].result]
+
+  for i of (head + 1)..<endIndex
+    const step = steps[i]
+
+    if step.op !== "call" || step.args.length !== 4 || step.result.empty?
+      return false
+    end
+
+    const left = zeros.contains?(step.args[2])
+    const right = zeros.contains?(step.args[3])
+    const name = step.target
+
+    if name === "bl_add" || name === "bl_sub" || name === "bl_mul"
+      if count > 131_072 && !right && (!left || name === "bl_sub")
+        return false
+      end
+
+      if (left && right) || (name === "bl_mul" && (left || right))
+        mut zeros.push(step.result)
+      end
+    else if name === "bl_rem" && immediate(step.args[3]) && int(step.args[3]) > 0
+      if left
+        mut zeros.push(step.result)
+      end
+    else
+      return false
+    end
+  end
+
+  return true
+end
+
+// Recognize an entire zero-based scalar map, including both entry
+// edges, the back edge and the length update. No pointer to either
+// private cell or to an intermediate list may escape the pattern.
+func direct?(
+  fn: Routine, at: int, edges: int[by text], uses: int[by text]
+)
+  if at < 4 || at + 16 > fn.steps.length
+    return false
+  end
+
+  const s = fn.steps[at..<at + 16]
+
+  const ops = [
+    "call", "call", "call", "offset", "add", "store", "add", "store",
+    "slt", "branch", "label", "call", "store", "jump", "label", "load"
+  ]
+
+  for op, i of ops
+    if s[i].op !== op
+      return false
+    end
+  end
+
+  if s[0].target !== "bl_map_reserve" || s[0].args.length !== 4 || s[0].args[3] !== "0" ||
+    s[2].args.length !== 3 || s[7].args.length !== 2
+    return false
+  end
+
+  const slot = s[0].args[0]
+  const position = s[0].args[1]
+  const stop = s[0].args[2]
+  const list = s[0].result
+  const length = s[1].result
+  const index = s[7].args[0]
+
+  if !immediate(stop) || int(stop) < 1 || int(stop) > 1_048_576 ||
+    index === slot || uses.getOr(slot, 0) !== 3 || uses.getOr(index, 0) !== 3 ||
+    !fn.slots.any? { |local| local.name === index && local.words === 1 } ||
+    !fn.slots.any? { |local| local.name === slot && local.words === 1 }
+    return false
+  end
+
+  if s[1].target !== "bl_len" || s[1].args !== [list] || s[2].target !== "bl_put" ||
+    !s[2].result.empty? || s[2].args[0] !== list || s[2].args[1] !== length ||
+    s[3].args !== [list, "1"] || s[4].args !== [length, "1"] ||
+    s[5].args !== [s[3].result, s[4].result] ||
+    uses.getOr(list, 0) !== 3 || uses.getOr(length, 0) !== 2 ||
+    uses.getOr(s[3].result, 0) !== 1 || uses.getOr(s[4].result, 0) !== 1
+    return false
+  end
+
+  if s[6].args !== [position, "1"] || s[7].args[1] !== s[6].result ||
+    s[8].args !== [s[6].result, stop] || s[9].args !== [s[8].result] ||
+    s[9].target !== s[13].target || s[9].otherwise !== s[14].target ||
+    s[11].target !== "bl_map_range" || s[11].args !== ["0", "0", stop, "0"] ||
+    s[12].args !== [slot, s[11].result] || uses.getOr(s[11].result, 0) !== 1 ||
+    s[15].args !== [slot] || edges.getOr(s[10].target, 0) !== 1 ||
+    edges.getOr(s[13].target, 0) !== 2 || edges.getOr(s[14].target, 0) !== 1
+    return false
+  end
+
+  let head = at - 1
+
+  while head > 3 && fn.steps[head].op === "call"
+    head -= 1
+  end
+
+  const entry = fn.steps[head - 3..<head + 1]
+
+  return entry[0].op === "store" && entry[0].args === [index, "0"] &&
+    entry[1].op === "jump" && entry[1].target === s[10].target &&
+    entry[2].op === "label" && entry[2].target === s[13].target &&
+    entry[3].op === "load" && entry[3].args === [index] && entry[3].result === position &&
+    ready?(fn.steps, head, at, int(stop))
+end
+
+export func fixedMaps(fn: Routine): Routine
+  if fn.bounded || !fn.source.empty? || fn.steps.length < 20 ||
+    !fn.steps.any? { |s| s.target === "bl_map_reserve" }
+    return fn
+  end
+
+  const edges = incoming(fn.steps)
+
+  let uses: int[by text] = []
+  let steps: Instruction[] = []
+  let first = 0
+
+  for step of fn.steps
+    for arg of step.args
+      mut uses.setAt(arg, uses.getOr(arg, 0) + 1)
+    end
+  end
+
+  for step, i of fn.steps
+    if i < first || step.target !== "bl_map_reserve" || !direct?(fn, i, edges, uses)
+      continue
+    end
+
+    for j of first..<i
+      mut steps.push(fn.steps[j])
+    end
+
+    const write = fn.steps[i + 2]
+    const create = fn.steps[i + 11]
+
+    mut steps.push(Instruction(op: "load", args: [step.args[0]], result: step.result))
+    mut steps.push(write.with(args: [step.result, step.args[1], write.args[2]]))
+
+    for j of (i + 6)..<i + 11
+      mut steps.push(fn.steps[j])
+    end
+
+    mut steps.push(create.with(target: "bl_new", args: ["0", step.args[2]]))
+
+    first = i + 12
+  end
+
+  if first === 0
+    return fn
+  end
+
+  return fn.with(steps: steps + fn.steps[first..<fn.steps.length])
+end
+
+test "a fixed map must own both slots and every entry to its loop" do
+  const slots = [Slot(name: "i", words: 1), Slot(name: "out", words: 1)]
+
+  const steps = [
+    Instruction(op: "store", args: ["i", "0"]),
+    Instruction(op: "jump", args: [], target: "start"),
+    Instruction(op: "label", args: [], target: "body"),
+    Instruction(op: "load", args: ["i"], result: "n"),
+    Instruction(op: "call", args: ["frame", "&a", "n", "5"], result: "m", target: "bl_mul"),
+    Instruction(op: "call", args: ["frame", "&b", "m", "seed"], result: "v", target: "bl_add"),
+    Instruction(op: "call", args: ["out", "n", "262144", "0"], result: "list", target: "bl_map_reserve"),
+    Instruction(op: "call", args: ["list"], result: "len", target: "bl_len"),
+    Instruction(op: "call", args: ["list", "len", "v"], target: "bl_put"),
+    Instruction(op: "offset", args: ["list", "1"], result: "field"),
+    Instruction(op: "add", args: ["len", "1"], result: "size"),
+    Instruction(op: "store", args: ["field", "size"]),
+    Instruction(op: "add", args: ["n", "1"], result: "next"),
+    Instruction(op: "store", args: ["i", "next"]),
+    Instruction(op: "slt", args: ["next", "262144"], result: "more"),
+    Instruction(op: "branch", args: ["more"], target: "body", otherwise: "done"),
+    Instruction(op: "label", args: [], target: "start"),
+    Instruction(op: "call", args: ["0", "0", "262144", "0"], result: "buffer", target: "bl_map_range"),
+    Instruction(op: "store", args: ["out", "buffer"]),
+    Instruction(op: "jump", args: [], target: "body"),
+    Instruction(op: "label", args: [], target: "done"),
+    Instruction(op: "load", args: ["out"], result: "items")
+  ]
+
+  const fn = Routine(name: "map", parameters: ["seed"], slots, steps)
+  const selected = fixedMaps(fn).steps
+
+  expect(selected.length).toEqual(18)
+  expect(selected[6]).toEqual(Instruction(op: "load", args: ["out"], result: "list"))
+  expect(selected[7]).toEqual(steps[8].with(args: ["list", "n", "v"]))
+  expect(selected[13]).toEqual(steps[17].with(target: "bl_new", args: ["0", "262144"]))
+
+  for extra of [
+    steps[1], steps[19], steps[21], Instruction(op: "load", args: ["i"], result: "extra"),
+    Instruction(op: "return", args: ["len"]), Instruction(op: "return", args: ["list"])
+  ]
+    const changed = fn.with(steps: steps + [extra])
+
+    expect(fixedMaps(changed)).toEqual(changed)
+  end
+
+  for i in steps
+    let changed = fn
+
+    mut changed.steps.setAt(i, Instruction(op: "stop", args: []))
+
+    expect(fixedMaps(changed)).toEqual(changed)
+  end
+
+  for replacement of [
+    steps[5].with(target: "bl_sub"), steps[5].with(target: "bl_rem"),
+    steps[5].with(target: "observe"), steps[5].with(args: ["frame", "&b", "seed", "1"])
+  ]
+    let changed = fn
+
+    mut changed.steps.setAt(5, replacement)
+
+    expect(fixedMaps(changed)).toEqual(changed)
+  end
+
+  for changed of [fn.with(slots: []), fn.with(source: "edit.blast"), fn.with(bounded: true)]
+    expect(fixedMaps(changed)).toEqual(changed)
+  end
+end
