@@ -88,6 +88,18 @@ func edits(versioned: bool)
   request(8, "textDocument/formatting", {textDocument, options: {tabSize: 2, insertSpaces: true}})
   change(uri, 5, [{text: "// " + "🌎".repeat(19_000) + "\nprint(42)\n"}])
   notify("textDocument/didSave", {textDocument})
+
+  const gift = `type Bonus
+  points: int
+end
+
+const pointz = 7
+const points = 99
+print("🎁"); print(Bonus(pointz).points)`
+
+  change(uri, 6, [{text: gift}])
+  request(10, "textDocument/codeAction", {textDocument, range: span(6, 26, 26), context})
+  change(uri, 7, [{range: span(6, 25, 31), text: "points: pointz"}])
   close(uri)
   request(9, "textDocument/formatting", {textDocument})
   done()
@@ -383,7 +395,7 @@ end
 func checkEdits(rows: JSON[], versioned: bool)
   const uri = "untitled:🪐"
 
-  require(rows.length === 21, `Unexpected reply count ${rows.length}.`)
+  require(rows.length === 24, `Unexpected reply count ${rows.length}.`)
   errorCode(rows[0], null, -32700)
   errorCode(rows[1], null, -32600)
   errorCode(rows[2], null, -32600)
@@ -426,9 +438,19 @@ func checkEdits(rows: JSON[], versioned: bool)
   require(formatted.newText.text() === "const n = 42\n\nprint(n)\n", "Unexpected formatting.")
   diagnostics(rows[16], uri, 5, 0)
   diagnostics(rows[17], uri, 5, 0)
-  diagnostics(rows[18], uri, 5, 0)
-  errorCode(rows[19], JSON(9), -32602)
-  finished(rows[20])
+  diagnostics(rows[18], uri, 6, 1)
+
+  const label = rows[18].params.diagnostics[0]
+  const fix = result(rows[19], 10)[0].edit
+  const edits = versioned ? fix.documentChanges[0].edits : fix.changes[uri]
+
+  require(label.code.text() === "BLAST_FIELD" && label.range === span(6, 25, 31), "Bad label.")
+  require(edits.length === 1 && edits[0].range === label.range, "Wrong field range.")
+  require(edits[0].newText.text() === "points: pointz", "A field fix switched locals.")
+  diagnostics(rows[20], uri, 7, 0)
+  diagnostics(rows[21], uri, 7, 0)
+  errorCode(rows[22], JSON(9), -32602)
+  finished(rows[23])
 end
 
 func definition(item: JSON, uri: text, range: JSON)

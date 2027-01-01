@@ -1675,8 +1675,29 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       complain(at, "BLAST_PRIVATE The field " + field + " is private to its module.")
     end
 
-    if pos < 0 || fields.contains?(pos)
-      complain(at, "BLAST_FIELD Unknown or repeated field " + field + ".")
+    if pos < 0
+      const target = member < 0 ? patternDecl.name : patternDecl.name + "." + patternDecl.names[member]
+      const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+
+      // A shorthand field also names a local. Repair only the label,
+      // even if a different local has the suggested spelling.
+      const suffix = next === "," || next === close ? ": " + field : ""
+
+      let available: text[] = []
+
+      for name, i of shape.names
+        if !fields.contains?(i) && (!outside || !patternDecl.privateFields.contains?(name))
+          mut available.push(name)
+        end
+      end
+
+      const message = "No field named " + field + " on " + target + "."
+
+      misspelled(at, "BLAST_FIELD", message, available, suffix)
+    end
+
+    if fields.contains?(pos)
+      complain(at, "BLAST_FIELD Repeated field " + field + ".")
     end
 
     if s.options.indexed && member < 0 && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"

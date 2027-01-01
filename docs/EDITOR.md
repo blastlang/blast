@@ -15,6 +15,23 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 
 Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/project/builtins.blast).
 
+### Correct a field name
+
+In a record literal, constructor, enum case or `with` update, a misspelled field can offer a correction. The compiler considers unused fields visible to the caller. If two names fit, it leaves the choice to you. A repeated field has its own diagnostic.
+
+```blast
+type Bonus
+  points: int
+end
+
+const pointz = 7
+const points = 99
+
+print(Bonus(points: pointz).points)
+```
+
+Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `points: pointz` so the result stays `7`. Replacing the whole shorthand with `points` would read the other local and print `99`. A fix is offered only when the corrected program type checks.
+
 ## Find references
 
 Open the files you want to search. Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor can highlight the occurrences in the current file.

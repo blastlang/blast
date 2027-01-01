@@ -130,6 +130,57 @@ result=0
 test "$result" = 1
 grep -Fq '"code":"BLAST_FIELD"' "$work/error"
 if grep -Fq 'readings' "$work/error"; then exit 1; fi
+
+check_bad_label() {
+  result=0
+  ./blast check --json "$work/label.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  grep -Fq '"code":"BLAST_FIELD"' "$work/error"
+  grep -Fq "$1" "$work/error"
+  if [ -n "${2:-}" ]; then
+    grep -Fq '"text":"'"$2"'","verified":"types"' "$work/error"
+  elif grep -Fq '"fix":' "$work/error"; then
+    exit 1
+  fi
+}
+
+printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").with(readins: [1]).label)' > "$work/label.blast"
+check_bad_label 'No field named readins on Meter.'
+if grep -Fq 'readings' "$work/error"; then exit 1; fi
+
+printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").with(lable: "ok").label)' > "$work/label.blast"
+check_bad_label 'Did you mean label?' label
+
+cat > "$work/fields" <<'END'
+type Bonus
+  points: int
+  paints: int = 0
+end
+
+const pointz = 7
+const points = 99
+END
+
+check_bonus_label() {
+  cat "$work/fields" > "$work/label.blast"
+  printf '%s\n' "$1" >> "$work/label.blast"
+  check_bad_label "$2" "${3:-}"
+}
+check_bonus_label 'print(Bonus(pointz).points)' 'Did you mean points?' 'points: pointz'
+sed 's/Bonus(pointz)/Bonus(points: pointz)/' "$work/label.blast" > "$work/fixed.blast"
+./blast "$work/fixed.blast" > "$work/out"
+printf '7\n' | cmp - "$work/out"
+check_bonus_label 'const b: Bonus = {pointz: 3}' 'Did you mean points?' points
+check_bonus_label 'const b = Bonus(pointz: "3")' 'Did you mean points?'
+check_bonus_label 'const b = Bonus(paints: 0, pints: 1)' 'Did you mean points?' points
+check_bonus_label 'const b = Bonus(points: 3, pointz)' 'No field named pointz on Bonus."'
+check_bonus_label 'const b = Bonus(pints: 1)' 'No field named pints on Bonus."'
+check_bonus_label 'const b = Bonus(points: 1, points: 2)' 'Repeated field points.'
+
+printf '%s\n' 'enum Status' '  paid(id: int)' 'end' 'const s: Status = .paid(di: 1)' > "$work/label.blast"
+check_bad_label 'No field named di on Status.paid. Did you mean id?' id
+
 ./blast build tests/compiler/library.blast -o "$work/library"
 printf ' 🚀hi \n' | "$work/library" "$work/data" > "$work/out" 2> "$work/error"
 printf '🚀hi two one\n6\n240\n🚀\n🚀\n4\ntrue\ntrue\na//b\n7\n0\nok' > "$work/want"
