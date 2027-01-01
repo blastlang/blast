@@ -430,6 +430,8 @@ This prints `200 Hz`, `3` and `[8,3,0]`. With `n` samples, `result.frequency(k)`
 
 For repeated measurements, `fourier(size)` builds one reusable table of roots. The plan provides `fft`, `ifft` and `spectrum` with the same arguments as the functions. Concurrent calls have separate work arrays. The radix-2 algorithm uses O(n log n) operations and O(n) storage.
 
+A real spectrum packs neighboring samples into the two coordinates of one half-length transform. It needs two work arrays with one float per sample between them. Run `./blast bench signal --json | ./blast tests/oracles/signal.blast` to check timings and storage for a 4,096-sample frame with and without a reusable plan.
+
 Use a power of two from 1 to 16,777,216 samples (`signal.size`). The input must match the plan (`signal.length`). A nonpositive rate raises `signal.rate` and a bin outside the result raises `signal.bin`.
 
 The [vibration example](../examples/vibration.blast) reads CSV or TSV in frames and emits one JSON line per complete frame. It reports a short final frame as an error. See the [signal tests](../tests/compiler/signal.blast) for mixed frequencies and shared plans.

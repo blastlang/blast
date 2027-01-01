@@ -1,0 +1,41 @@
+import "std:math" { near? }
+import "std:signal" { Spectrum, fourier, spectrum }
+
+import "./series" { Series, reportSeries, sample }
+
+func check(result: Spectrum): int
+  const levels = result.amplitudes()
+
+  if levels.length !== 2049 ||
+    levels[0] !== 5.0625f || levels[1024] !== 2.125f || levels[2048] !== 1.0625f ||
+    !near?(levels[1], 0.125f, within: 1e-15f)
+    return 0
+  end
+
+  return levels.length
+end
+
+func measure(size: int): Series[]
+  // A repeating four-sample wave with one impulse four samples in.
+  const input = (0..<size).map do |i|
+    const value = i % 4 === 0 ? 8f : 4f
+
+    return i === 4 ? value + 256f : value
+  end
+
+  const plan = fourier(size)
+  const frame = { || check(plan.spectrum(input, 8.khz)) }
+  const once = { || check(spectrum(input, 8.khz)) }
+
+  let a = Series(name: "frame")
+  let b = Series(name: "single")
+
+  55.times do
+    sample(mut a, frame, 2049)
+    sample(mut b, once, 2049)
+  end
+
+  return [a, b]
+end
+
+reportSeries(args, 4096, measure(4096))

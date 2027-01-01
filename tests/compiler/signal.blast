@@ -1,6 +1,6 @@
 import "std:bits" { floatFromBits }
 import "std:complex" { Complex, complex }
-import "std:math" { cos, sin }
+import "std:math" { cos, sin, sqrt }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 import "std:signal" { Fourier, Peak, fft, fourier, ifft, spectrum }
 
@@ -153,4 +153,42 @@ test "a frame uses two work arrays and a result without copying the input or pla
 
   expect(liveObjects()).toEqual(owners)
   expect(managedBytes()).toEqual(bytes)
+end
+
+test "even and odd readings recover both halves of a direct real transform" do
+  for size of [1, 2, 4, 8, 16, 32, 64]
+    const values = (0..<size).map { |i| float((i * (i + 9) + 17) % 13 - 5) }
+    const levels = spectrum(values, 2.khz).amplitudes()
+
+    for level, k of levels
+      let x = 0f
+      let y = 0f
+
+      for value, i of values
+        const angle = 6.283185307179586f * float((k * i) % size) / float(size)
+
+        x += value * cos(angle)
+        y -= value * sin(angle)
+      end
+
+      const signs = k === 0 || 2 * k === size ? 1f : 2f
+      const expected = signs * sqrt(x * x + y * y) / float(size)
+
+      expect(level).toEqual(expected, within: 2e-14f)
+    end
+  end
+end
+
+test "the two endpoints of a pair and the middle bin keep their scales" do
+  const pair = spectrum([7f, -3f], 2.hz)
+
+  expect(pair.amplitudes()).toEqual([2f, 5f])
+
+  for level of [floatFromBits(1), 1f, floatFromBits(0x7fefffffffffffff)]
+    const a = spectrum([level, 0f, -level, 0f], 8.hz)
+    const b = spectrum([0f, level, 0f, -level], 8.hz)
+
+    expect(a.amplitudes()).toEqual([0f, level, 0f])
+    expect(b.amplitudes()).toEqual([0f, level, 0f])
+  end
 end

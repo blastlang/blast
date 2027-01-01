@@ -74,33 +74,36 @@ export type Fourier
     end
 
     const size = this.count
-    const skip = min(63, leadingZeros(size) + 1)
-    const limit = 8e307f / float(size)
 
-    let real = (0..<size).map { |i| 0f }
-    let imaginary = (0..<size).map { |i| 0f }
-    let large = false
-
-    for i of 0..<size
-      const value = samples[i]
-
-      real[shiftRight(reverseBits(i), skip)] = value
-      large = large || abs(value) > limit
+    if size === 1
+      return Spectrum(levels: [abs(samples[0])], samples: size, rate)
     end
 
-    const scale = normalize(mut real, mut imaginary, large)
+    // One complex transform holds both real subsequences. Reverse
+    // the pair index once and send neighboring samples to each lane.
+    const half = quotient(size, 2)
+    const skip = min(63, leadingZeros(half) + 1)
+    const limit = 8e307f / float(size)
+
+    let real = (0..<half).map { |i| 0f }
+    let imaginary = (0..<half).map { |i| 0f }
+    let large = false
+
+    for i of 0..<half
+      const j = shiftRight(reverseBits(i), skip)
+      const a = samples[2 * i]
+      const b = samples[2 * i + 1]
+
+      real[j] = a
+      imaginary[j] = b
+      large = large || abs(a) > limit || abs(b) > limit
+    end
+
+    const scale = normalize(mut real, mut imaginary, size, large)
 
     butterflies(mut real, mut imaginary, this.roots, false)
 
-    // Mirror bins have the same amplitude. Count each pair once.
-    // DC and the Nyquist bin each have only one representative.
-    const last = quotient(size, 2)
-
-    const levels = (0..last).map do |i|
-      const factor = i === 0 || i === last ? scale : 2f * scale
-
-      return hypot(real[i], imaginary[i]) * factor
-    end
+    const levels = amplitudes(real, imaginary, this.roots, scale)
 
     return Spectrum(levels, samples: size, rate)
   end
@@ -155,6 +158,41 @@ export func fourier(size: int): Fourier
   return Fourier(count: size, roots)
 end
 
+// For Z = FFT(even + i * odd), combine Z[k] with conjugate(Z[half-k]).
+// The two mirror bins use the same rotation. Keep the sums doubled
+// until the final scaling to include both signs of each frequency.
+func amplitudes(real: float[], imaginary: float[], roots: float[], scale: float): float[]
+  const half = real.length
+
+  let levels = (0..half).map { |i| 0f }
+
+  levels[0] = abs(real[0] + imaginary[0]) * scale
+  levels[half] = abs(real[0] - imaginary[0]) * scale
+
+  if half > 1
+    const middle = quotient(half, 2)
+
+    levels[middle] = hypot(real[middle], imaginary[middle]) * (scale * 2f)
+
+    for k of 1..<middle
+      const other = half - k
+      const a = real[k]
+      const b = imaginary[k]
+      const c = real[other]
+      const d = imaginary[other]
+      const x = roots[2 * k]
+      const y = roots[2 * k + 1]
+      const u = x * (b + d) + y * (a - c)
+      const v = y * (b + d) - x * (a - c)
+
+      levels[k] = hypot((a + c) + u, (b - d) + v) * scale
+      levels[other] = hypot((a + c) - u, (b - d) - v) * scale
+    end
+  end
+
+  return levels
+end
+
 func checkLength(size: int, count: int)
   if size !== count
     throw Error("Match the input length to the transform size.", code: "signal.length")
@@ -163,8 +201,8 @@ end
 
 // Normalize after the transform to retain subnormals. Near the
 // upper end of binary64, move the power of two to the input side.
-func normalize(mut real: float[], mut imaginary: float[], large: bool): float
-  const scale = 1f / float(real.length)
+func normalize(mut real: float[], mut imaginary: float[], size: int, large: bool): float
+  const scale = 1f / float(size)
 
   if !large
     return scale
@@ -197,7 +235,7 @@ func transform(size: int, roots: float[], values: Complex[], inverse: bool): Com
     large = large || abs(value.real) > limit || abs(value.imaginary) > limit
   end
 
-  const scale = inverse ? normalize(mut real, mut imaginary, large) : 1f
+  const scale = inverse ? normalize(mut real, mut imaginary, size, large) : 1f
 
   butterflies(mut real, mut imaginary, roots, inverse)
 
@@ -211,7 +249,7 @@ func butterflies(mut real: float[], mut imaginary: float[], roots: float[], inve
 
   while half < size
     const width = half * 2
-    const step = quotient(size, half)
+    const step = quotient(roots.length, half)
 
     let start = 0
 
