@@ -87,6 +87,31 @@ Pass `maxElements` to reject an oversized result before multiplication. It count
 
 `values()` and `shape()` give snapshots. `reshape(shape)` preserves storage order. `transpose()` swaps the last two axes of each matrix and leaves a vector or scalar alone. `points.map { |value| float(value) }` converts the elements and keeps the shape. These operations also work with [nonnumeric values](../tests/compiler/tensor.blast).
 
+## Turn scores into probabilities
+
+Give each item a score for every class. Put the classes on the last axis or choose another with `axis`. For an item with scores `[1000, -1000]`, the model confidently picks class zero. The true class in this example is one.
+
+```blast
+import "std:tensor" { argmax, crossEntropy, crossEntropyGradient, softmax, tensor }
+
+const scores = tensor([2, 2], [1000f, -1000f, 3f, 3f])
+const labels = tensor([2], [1, 0])
+const losses = crossEntropy(scores, labels)
+
+printJSON(argmax(scores).values())
+printJSON(softmax(scores).values())
+print(losses.at([0]))
+printJSON(crossEntropyGradient(scores, labels).values())
+```
+
+The predictions are `[0,0]`. The probabilities are `[1,0,0.5,0.5]` in row order. The first loss is 2,000. Taking the logarithm after rounding that probability to zero would lose this information.
+
+- `softmax` and `logSoftmax` normalize the raw scores independently along the class axis and keep the input shape. For just the winning positions, use `argmax` directly.
+- `crossEntropy` accepts raw scores and a tensor of zero-based integer labels. Remove the class axis to get the required label shape and the shape of the returned losses. A vector of scores takes one scalar label such as `tensor([], [1])`. Blast checks every label before calculating a loss.
+- `crossEntropyGradient` gives the derivative of the **sum** of the losses with respect to the scores. It returns `[1,-1,-0.5,0.5]` in this example. For a mean loss, scale by `1f / float(labels.size())`. The operation uses the integer labels directly, so you can skip constructing a separate matrix of target probabilities.
+
+Equal scores split probability evenly. A very small probability can round to zero while its log remains finite. A requested logarithm or loss outside the finite float range raises `BLAST_OVERFLOW`. The [tests](../tests/compiler/tensor-probabilities.blast) compare derivatives against changes in the total loss.
+
 ## Read digits with a small network
 
 Run the [seven-bar display reader](../examples/digits.blast).

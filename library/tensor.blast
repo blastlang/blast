@@ -1,5 +1,5 @@
 import "std:internal" { zeroFloats }
-import "std:math" { max, quotient }
+import "std:math" { exp, log, max, quotient }
 import "std:statistics" { stridedMean }
 
 // Dimensions and coordinates are ordered from the outermost axis to
@@ -224,6 +224,160 @@ export func argmin<T: Ordered>(
   keepAxis: bool = false
 ): Tensor<int>
   return extreme(input, axis, keepAxis, false)
+end
+
+enum ScoreOutput
+  probability
+  logarithm
+  loss
+  gradient
+end
+
+func targetIndices(plan: Reduction, labels: Tensor<int>): int[]
+  if labels.shape() !== plan.shape
+    throw "Expected one class index per slice, with the class axis removed."
+  end
+
+  const indices = labels.values()
+
+  for index of indices
+    if index < 0 || index >= plan.width
+      throw `Class index ${index} is outside the ${plan.width} classes.`
+    end
+  end
+
+  return indices
+end
+
+func relativeWeight(score: float, peak: float): float
+  // The exponential is already below the binary64 range in this case.
+  // Subtracting two finite values of opposite signs could overflow.
+  if score < 0f && peak > 0f && (score < -750f || peak > 750f)
+    return 0f
+  end
+
+  return exp(score - peak)
+end
+
+func logTotal(rest: float): float
+  // Restore the low part lost when rounding 1 + rest. A confident
+  // prediction can still have a nonzero loss when the sum rounds to 1.
+  const total = 1f + rest
+
+  if total === 1f
+    return rest
+  end
+
+  return log(total) * (rest / (total - 1f))
+end
+
+func normalizeScores(
+  scores: Tensor<float>,
+  axis: int,
+  output: ScoreOutput,
+  labels: Tensor<int>? = nil
+): Tensor<float>
+  const plan = reduction(scores.shape(), scores.size(), axis, false)
+  const values = scores.values()
+  const loss = output === ScoreOutput.loss
+  const logs = output === ScoreOutput.logarithm
+  const gradient = output === ScoreOutput.gradient
+
+  let indices: int[] = []
+
+  if const targets = labels
+    indices = targetIndices(plan, targets)
+  end
+
+  let result = zeroFloats(loss ? plan.groups : values.length)
+
+  for group of 0..<plan.groups
+    const start = plan.first(group)
+
+    let winner = start
+
+    for i of 1..<plan.width
+      const at = start + i * plan.stride
+
+      if values[at] > values[winner]
+        winner = at
+      end
+    end
+
+    const peak = values[winner]
+
+    let rest = 0f
+    let correction = 0f
+
+    for i of 0..<plan.width
+      const at = start + i * plan.stride
+      const weight = at === winner ? 1f : relativeWeight(values[at], peak)
+
+      if !loss && !logs
+        result[at] = weight
+      end
+
+      if at !== winner
+        const adjusted = weight - correction
+        const next = rest + adjusted
+
+        correction = (next - rest) - adjusted
+        rest = next
+      end
+    end
+
+    if loss
+      const target = start + indices[group] * plan.stride
+
+      result[group] = (peak - values[target]) + logTotal(rest)
+    else if logs
+      const offset = logTotal(rest)
+
+      for i of 0..<plan.width
+        const at = start + i * plan.stride
+
+        result[at] = (values[at] - peak) - offset
+      end
+    else
+      const total = 1f + rest
+
+      for i of 0..<plan.width
+        const at = start + i * plan.stride
+
+        if gradient && i === indices[group]
+          result[at] = at === winner ? -rest / total : result[at] / total - 1f
+        else
+          result[at] = result[at] / total
+        end
+      end
+    end
+  end
+
+  return tensor(loss ? plan.shape : scores.shape(), result)
+end
+
+export func softmax(scores: Tensor<float>, axis: int = -1): Tensor<float>
+  return normalizeScores(scores, axis, ScoreOutput.probability)
+end
+
+export func logSoftmax(scores: Tensor<float>, axis: int = -1): Tensor<float>
+  return normalizeScores(scores, axis, ScoreOutput.logarithm)
+end
+
+export func crossEntropy(
+  scores: Tensor<float>,
+  labels: Tensor<int>,
+  axis: int = -1
+): Tensor<float>
+  return normalizeScores(scores, axis, ScoreOutput.loss, labels)
+end
+
+export func crossEntropyGradient(
+  scores: Tensor<float>,
+  labels: Tensor<int>,
+  axis: int = -1
+): Tensor<float>
+  return normalizeScores(scores, axis, ScoreOutput.gradient, labels)
 end
 
 export func dot<T: Number>(left: T[], right: T[]): T

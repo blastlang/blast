@@ -1,0 +1,160 @@
+import "std:math" { abs, log }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+import "std:tensor" {
+  crossEntropy, crossEntropyGradient, logSoftmax, softmax, sum, tensor
+}
+
+func near?(actual: float, expected: float)
+  return abs(actual - expected) <= 1e-12f
+end
+
+func failure(operation: () => int): text
+  try
+    return text(operation())
+  catch error
+    return error.code
+  end
+end
+
+test "normalize independently across a strided class axis" do
+  const scores = tensor([3, 2], [log(2f), 999f, log(3f), 999f, log(5f), 999f])
+  const labels = tensor([2], [1, 2])
+  const chances = softmax(scores, axis: 0)
+  const logs = logSoftmax(scores, axis: -2)
+  const losses = crossEntropy(scores, labels, axis: 0)
+  const changes = crossEntropyGradient(scores, labels, axis: -2)
+
+  expect(near?(1f, 1.0001f)).toEqual(false)
+  expect(chances.shape()).toEqual([3, 2])
+  expect(changes.shape()).toEqual([3, 2])
+  expect(losses.shape()).toEqual([2])
+  expect(near?(chances.at([0, 0]), 0.2f)).toEqual(true)
+  expect(near?(chances.at([1, 0]), 0.3f)).toEqual(true)
+  expect(near?(chances.at([2, 0]), 0.5f)).toEqual(true)
+  expect(near?(chances.at([1, 1]), 1f / 3f)).toEqual(true)
+  expect(near?(logs.at([1, 0]), -1.2039728043259361f)).toEqual(true)
+  expect(near?(losses.at([0]), 1.2039728043259361f)).toEqual(true)
+  expect(near?(losses.at([1]), 1.0986122886681098f)).toEqual(true)
+  expect(near?(changes.at([1, 0]), -0.7f)).toEqual(true)
+  expect(near?(changes.at([0, 1]), 1f / 3f)).toEqual(true)
+  expect(near?(changes.at([2, 1]), -2f / 3f)).toEqual(true)
+
+  for value of sum(changes, axis: 0).values()
+    expect(near?(value, 0f)).toEqual(true)
+  end
+end
+
+test "preserve a loss and gradient smaller than the spacing around one" do
+  const scores = tensor([2], [20f, -20f])
+  const labels = tensor([], [0])
+  const loss = crossEntropy(scores, labels)
+  const changes = crossEntropyGradient(scores, labels)
+  const tail = 4.248354255291589e-18f
+
+  expect(loss.rank()).toEqual(0)
+  expect(softmax(scores).at([0])).toEqual(1f)
+  expect(near?(loss.at([]) / tail, 1f)).toEqual(true)
+  expect(near?(changes.at([0]) / tail, -1f)).toEqual(true)
+  expect(near?(changes.at([1]) / tail, 1f)).toEqual(true)
+  expect(near?(logSoftmax(scores).at([0]) / tail, -1f)).toEqual(true)
+end
+
+test "a zero probability can still have a finite logarithm and loss" do
+  const scores = tensor([2, 2], [1000f, -1000f, 1e308f, 1e308f])
+  const labels = tensor([2], [1, 0])
+  const losses = crossEntropy(scores, labels)
+
+  expect(softmax(scores).values()).toEqual([1f, 0f, 0.5f, 0.5f])
+  expect(logSoftmax(scores).at([0, 1])).toEqual(-2000f)
+  expect(losses.at([0])).toEqual(2000f)
+  expect(near?(losses.at([1]), 0.6931471805599453f)).toEqual(true)
+  expect(crossEntropyGradient(scores, labels).values()).toEqual([1f, -1f, -0.5f, 0.5f])
+
+  const lone = tensor([2, 1], [1e308f, -1e308f])
+  const targets = tensor([2], [0, 0])
+
+  expect(softmax(lone).values()).toEqual([1f, 1f])
+  expect(logSoftmax(lone).values()).toEqual([0f, 0f])
+  expect(crossEntropy(lone, targets).values()).toEqual([0f, 0f])
+  expect(crossEntropyGradient(lone, targets).values()).toEqual([0f, 0f])
+end
+
+test "report an unrepresentable log result only when the caller requests it" do
+  const scores = tensor([2], [-1e308f, 1e308f])
+  const wrong = tensor([], [0])
+  const right = tensor([], [1])
+
+  expect(softmax(scores).values()).toEqual([0f, 1f])
+  expect(crossEntropy(scores, right).at([])).toEqual(0f)
+  expect(crossEntropyGradient(scores, wrong).values()).toEqual([-1f, 1f])
+  expect(failure { || logSoftmax(scores).size() }).toEqual("BLAST_OVERFLOW")
+  expect(failure { || crossEntropy(scores, wrong).size() }).toEqual("BLAST_OVERFLOW")
+end
+
+test "reject every bad label before computing the first loss" do
+  const scores = tensor([2, 2], [-1e308f, 1e308f, 0f, 0f])
+  const negative = tensor([2], [0, -1])
+  const large = tensor([2], [0, 2])
+  const wrong = tensor([1, 2], [0, 1])
+
+  expect(failure { || crossEntropy(scores, negative).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || crossEntropy(scores, large).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || crossEntropyGradient(scores, large).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || crossEntropy(scores, wrong).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || softmax(scores, axis: 2).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || logSoftmax(scores, axis: -3).size() }).toEqual("BLAST_FAILURE")
+  expect(failure { || softmax(tensor([], [1f])).size() }).toEqual("BLAST_FAILURE")
+end
+
+test "each score derivative agrees with a central difference of the total loss" do
+  const shape = [2, 3, 2]
+  const data = [1f, 2f, 3f, 2f, 1f, 0f, -1f, 3f, -2f, 0f, -3f, 3f]
+  const labels = tensor([2, 2], [1, 0, 2, 1])
+  const scores = tensor(shape, data)
+  const gradient = crossEntropyGradient(scores, labels, axis: 1)
+  const step = 1e-5f
+
+  for i in data
+    let plus = data
+    let minus = data
+
+    plus[i] += step
+    minus[i] -= step
+
+    const above = crossEntropy(tensor(shape, plus), labels, axis: 1).values().sum
+    const below = crossEntropy(tensor(shape, minus), labels, axis: 1).values().sum
+    const slope = (above - below) / (2f * step)
+
+    expect(abs(slope - gradient.values()[i]) < 1e-8f).toEqual(true)
+  end
+
+  expect(scores.values()).toEqual(data)
+end
+
+test "normalization storage grows with the output and releases on failure" do
+  const scores = tensor([512, 8], (0..<4096).map { |i| float(i) })
+  const classes = tensor([512], (0..<512).map { |i| i % 8 })
+  const before = heapAllocs()
+  const chances = softmax(scores)
+  const losses = crossEntropy(scores, classes)
+  const gradient = crossEntropyGradient(scores, classes)
+  const allocations = heapAllocs() - before
+
+  expect(chances.size()).toEqual(4096)
+  expect(losses.size()).toEqual(512)
+  expect(gradient.size()).toEqual(4096)
+  expect(allocations < 64).toEqual(true)
+
+  const extreme = tensor([2, 2], [0f, 0f, -1e308f, 1e308f])
+  const labels = tensor([2], [0, 0])
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    expect(failure { || logSoftmax(extreme).size() }).toEqual("BLAST_OVERFLOW")
+    expect(failure { || crossEntropy(extreme, labels).size() }).toEqual("BLAST_OVERFLOW")
+  end
+
+  expect(liveObjects() - owners).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
