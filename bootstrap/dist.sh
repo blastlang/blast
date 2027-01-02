@@ -28,6 +28,7 @@ set -- blast LICENSE SECURITY.md docs/NATIVE.md \
   examples/workspace/packages/*/dependencies.toml examples/workspace/packages/*/src/*.blast \
   bench/run.sh bench/kernels.sh bench/*.blast \
   tests/check-native.sh tests/check-ui.sh tests/check-format.sh tests/check-language.sh tests/check-core.sh tests/check-codegen.sh tests/check-laps.sh tests/check-cross.sh \
+  tests/oracles/record-defaults.blast \
   tests/check-crypto.sh tests/check-debug.sh tests/oracles/debug.blast tests/check-calendar.sh tests/oracles/calendar.blast \
   tests/check-statistics.sh tests/oracles/statistics.blast \
   tests/check-tensor.sh tests/oracles/tensor.blast tests/oracles/classifier.blast \

@@ -2,12 +2,13 @@ import "../check/collections" { element, keyType }
 import "../check/constant_values" { Literal }
 import "../check/numbers" { exact }
 import "../check/optional" { payload }
-import "../check/symbols" { Decl, enumIndex, managed, tagged }
-import "../syntax/diagnostics" { Token }
-import "./builder" { State, Value, stringConstant, value }
+import "../check/symbols" { Decl, enumIndex, findDecl, indexOf, managed, tagged }
+import "../syntax/diagnostics" { Token, complain }
+import "./builder" { State, Value, recordLayout, stringConstant, value }
 import "./constant_tables" { tableIndex }
 import "./enums" { caseSymbol }
 import "./program" { Data, Unit }
+import "./tables" { emptyAddress }
 
 func prefix(index: int, core: bool): text
   return (core ? "core_const_" : "user_const_") + text(index) + "_"
@@ -64,8 +65,23 @@ func resultOf(item: Literal, name: text, part: int, decls: Decl[], core: bool): 
   return result
 end
 
-export func emitConstant(mut unit: Unit, decls: Decl[], index: int, core: bool)
-  emitData(mut unit, decls, decls[index].literals ?? [], prefix(index, core), core)
+// Keep omitted fields as references to the declaration's initializer.
+// In a tree of repeated defaults each field needs one static buffer,
+// regardless of how many parents share it.
+type Defaults
+  prefix: text
+  values: text[by text] = []
+  depth: int = 0
+end
+
+export func emitConstants(mut unit: Unit, decls: Decl[], core: bool)
+  let defaults = Defaults(prefix: core ? "core_field_" : "user_field_")
+
+  for i in decls
+    if const parts = decls[i].literals
+      emitData(mut unit, decls, parts, prefix(i, core), core, mut defaults)
+    end
+  end
 end
 
 // Materialize a default only where a caller actually uses it. Repeated
@@ -93,7 +109,9 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
 
     const name = s.prefix + "default_" + text(s.initializers.length) + "_"
 
-    emitData(mut s.unit, s.decls, parts, name, s.options.core)
+    let defaults = Defaults(prefix: name + "field_")
+
+    emitData(mut s.unit, s.decls, parts, name, s.options.core, mut defaults)
 
     s.result = resultOf(item, name, last, s.decls, s.options.core)
 
@@ -121,7 +139,62 @@ func reference(decls: Decl[], input: Literal, core: bool): text
   return constant(decls, item.reference, core).code
 end
 
-func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core: bool)
+func fieldValue(
+  mut unit: Unit, decls: Decl[], owner: int, field: int, core: bool, mut defaults: Defaults
+): text
+  const decl = decls[owner]
+  const initial = decl.defaults[field]
+
+  if initial === nil
+    return "0"
+  end
+
+  const key = text(owner) + "_" + text(field)
+
+  if const prior = defaults.values.get(key)
+    return prior
+  end
+
+  const kind = payload(decl.types[field])
+  const at = initial.token
+
+  let code = "0"
+
+  if const parts = initial.literals
+    // At the maximum record depth a scalar field may still have a default.
+    if defaults.depth > 64
+      complain(at, "BLAST_LAYOUT Record defaults exceed 64 nested levels.")
+    end
+
+    const last = parts.length - 1
+    const item = parts[last]
+    const name = defaults.prefix + key + "_"
+
+    defaults.depth += 1
+
+    emitData(mut unit, decls, parts, name, core, mut defaults)
+
+    defaults.depth -= 1
+
+    code = item.reference >= 0 ? reference(decls, item, core) :
+      operand(item, name, last, decls, core)
+  else if at.kind === "empty"
+    code = emptyAddress(core, keyType(kind), element(kind))
+  else if at.kind === "case"
+    const index = enumIndex(decls, kind)
+    const member = indexOf(decls[index].names, at.raw)
+
+    code = operand(Literal(kind, member, items: []), "", 0, decls, core)
+  end
+
+  mut defaults.values.setAt(key, code)
+
+  return code
+end
+
+func emitData(
+  mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core: bool, mut defaults: Defaults
+)
   let values: text[] = []
 
   for i in parts
@@ -141,6 +214,27 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
 
     const name = base + text(i)
     const stored = payload(item.kind)
+
+    if item.record
+      const owner = findDecl(decls, stored)
+      const layout = "&" + recordLayout(core, owner)
+
+      let fields: text[] = []
+
+      for child, field of item.items
+        if child < 0
+          const value = fieldValue(mut unit, decls, owner, field, core, mut defaults)
+
+          mut fields.push(value)
+        else
+          mut fields.push(values[child])
+        end
+      end
+
+      mut unit.data.push(Data(name, kind: "record", text: layout, words: fields))
+
+      continue
+    end
 
     if item.member >= 0
       const index = enumIndex(decls, stored)

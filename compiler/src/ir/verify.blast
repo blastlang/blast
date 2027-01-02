@@ -467,19 +467,23 @@ export func verify(unit: Unit)
 
   for item of unit.data
     const variant = item.kind === "variant"
-    const vector = item.kind === "words" || item.kind === "refs" || variant
+    const mixed = item.layout().present?
+    const vector = item.kind === "words" || item.kind === "refs" || mixed
 
     if vector !== item.words.present? ||
-      (vector && ((!variant && item.text !== "") || item.line !== 0 || item.column !== 0))
+      (vector && ((!mixed && item.text !== "") || item.line !== 0 || item.column !== 0))
       invalid(item.name, "Invalid constant payload.")
     end
 
     if const words = item.words
-      const fields = variant ? layouts.getOr(item.text, "") : ""
+      const fields = mixed ? layouts.getOr(item.text, "") : ""
 
       if variant &&
         (words.length < 2 || fields.byteLength !== words.length || byteAt(fields, 0) !== 48)
         invalid(item.name, "Invalid case layout.")
+      else if item.kind === "record" &&
+        (words.empty? ? fields !== "0" : fields.byteLength !== words.length)
+        invalid(item.name, "Invalid record layout.")
       end
 
       for value, i of words
@@ -490,7 +494,7 @@ export func verify(unit: Unit)
           ) !== -1
             invalid(item.name, "Invalid enum tag.")
           end
-        else if item.kind === "refs" || (variant && byteAt(fields, i) === 49)
+        else if item.kind === "refs" || (mixed && byteAt(fields, i) === 49)
           if value === "0"
             continue
           end

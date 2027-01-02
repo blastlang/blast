@@ -200,6 +200,22 @@ cc -x assembler -c "$work/constant-math.s" -o "$work/constant-math.o"
 cc "$work/constant-math.o" $blast_link -o "$work/assembled-constant-math"
 "$work/assembled-constant-math" | cmp - "$work/constant-math"
 
+./blast build tests/oracles/record-defaults.blast -o "$work/levels" >/dev/null
+"$work/levels" limit > "$work/levels.blast"
+"$work/levels" over > "$work/too-deep.blast"
+./blast "$work/levels.blast" > "$work/leaf"
+printf '%s\n' 73 leaf | cmp - "$work/leaf"
+./blast emit "$work/levels.blast" > "$work/levels.ir"
+test "$(grep -Ec '^record user_(const|field)_' "$work/levels.ir")" = 65
+./blast build --emit asm "$work/levels.blast" -o "$work/levels.s" >/dev/null
+cc -x assembler -c "$work/levels.s" -o "$work/levels.o"
+cc "$work/levels.o" $blast_link -o "$work/assembled-levels"
+"$work/assembled-levels" | cmp - "$work/leaf"
+result=0
+./blast check "$work/too-deep.blast" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+grep -Fq 'BLAST_LAYOUT · Record nesting exceeds 64 levels.' "$work/error"
+
 example=tests/compiler/formula-defaults.blast
 ./blast "$example" > "$work/defaults"
 printf '%s\n' '[[1,2],[3,4],[4096]]' '[[4],[9,2]]' '[[],[]]' '[[],[]]' \

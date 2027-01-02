@@ -1,5 +1,5 @@
 import "../project/modules" { Binding, Source, qualify }
-import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/cursor" { advance, identifier, need, peek, token, typeEnd }
 import "../syntax/diagnostics" { complain, misspelled }
 import "./constant_values" { Literal, WrittenType }
 import "./defaults" { preview }
@@ -16,6 +16,72 @@ export func caseOwner(decls: Decl[], name: text): int
   end
 
   return -1
+end
+
+func writtenType(mut src: Source, name: text): WrittenType?
+  const head = token(src.cursor)
+
+  if src.indexed
+    mut src.annotations.push(Binding(module: src.file, name: head.raw, key: name, token: head))
+  end
+
+  advance(mut src.cursor)
+
+  if peek(src.cursor) !== "<"
+    return nil
+  end
+
+  let args: text[] = []
+
+  const inputs = readTypeArguments(mut src, mut args)
+  const raw = applied(name, args)
+  const site = TypeSite(at: head, owner: name, inputs)
+
+  return WrittenType(kind: raw, site)
+end
+
+export func constantRecord(mut src: Source, decls: Decl[], hint: text): Literal?
+  const at = token(src.cursor)
+  const name = qualify(src, at.raw)
+  const index = findDecl(decls, name)
+
+  if index < 0
+    return nil
+  end
+
+  const decl = decls[index]
+
+  if decl.role === "alias"
+    const tokens = src.cursor.tokens
+    const next = src.cursor.pos + 1
+    const call = tokens[next].raw === "<" ? typeEnd(tokens, next) + 1 : next
+
+    if tokens[call].raw === "("
+      complain(at, "BLAST_ALIAS Use " + at.raw + " in a type annotation.")
+    end
+  end
+
+  if decl.role !== "type"
+    return nil
+  end
+
+  if !decl.privateFields.empty? && decl.token.file !== src.file
+    complain(
+      at,
+      "BLAST_PRIVATE " + decl.name + " has private fields. Use a function from its module to create it."
+    )
+  end
+
+  const explicit = writtenType(mut src, name)
+  const target = payload(hint)
+
+  let kind = baseName(target) === name ? target : name
+
+  if explicit !== nil
+    kind = preview(decls, explicit.kind, at)
+  end
+
+  return Literal(kind, written: explicit, record: true, items: [])
 end
 
 export type Case
@@ -44,21 +110,10 @@ export func constantCase(mut src: Source, decls: Decl[], hint: text): Case?
   let kind = target
 
   if !implicit
-    if src.indexed
-      mut src.annotations.push(Binding(module: src.file, name: head.raw, key: name, token: head))
-    end
+    written = writtenType(mut src, name)
 
-    advance(mut src.cursor)
-
-    if peek(src.cursor) === "<"
-      let args: text[] = []
-
-      const inputs = readTypeArguments(mut src, mut args)
-      const raw = applied(name, args)
-      const site = TypeSite(at: head, owner: name, inputs)
-
-      written = WrittenType(kind: raw, site)
-      kind = preview(decls, raw, head)
+    if written !== nil
+      kind = preview(decls, written.kind, head)
     else if baseName(target) !== name
       kind = preview(decls, name, head)
     end

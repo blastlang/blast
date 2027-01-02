@@ -722,6 +722,32 @@ test "constant vectors validate raw words and references before emission" do
   end
 end
 
+test "a constant record pairs each word with the earlier field layout" do
+  const layout = Data(name: "line", kind: "layout", text: "010")
+  const title = Data(name: "name", kind: "text", text: "paid")
+  const row = Data(name: "row", kind: "record", text: "&line", words: ["-7", "&name", "0"])
+  const empty = row.with(words: [])
+  const prefix = "BLAST_IR Invalid instruction stream in row. "
+  const bad = prefix + "Invalid record layout."
+  const slot = layout.with(text: "0")
+
+  expect(tagIssue([layout, title, row])).toEqual("")
+  expect(tagIssue([layout, row.with(words: ["0", "0", "1"])])).toEqual("")
+  expect(tagIssue([slot, empty])).toEqual("")
+  expect(tagIssue([empty])).toEqual(bad)
+  expect(tagIssue([layout, empty])).toEqual(bad)
+  expect(tagIssue([slot, title, row])).toEqual(bad)
+  expect(tagIssue([title, row, layout])).toEqual(bad)
+  expect(tagIssue([layout, title, row.with(text: "&name")])).toEqual(bad)
+  expect(tagIssue([layout, row, title])).toEqual(prefix + "Expected an earlier constant buffer.")
+
+  const swapped = row.with(words: ["&name", "0", "-7"])
+  const number = row.with(words: ["-7", "1", "0"])
+
+  expect(tagIssue([layout, title, swapped])).toEqual(prefix + "Invalid constant word.")
+  expect(tagIssue([layout, number])).toEqual(prefix + "Expected a constant reference.")
+end
+
 test "a constant payload follows its layout and holds an earlier tag" do
   const layout = Data(name: "shape", kind: "layout", text: "001")
   const label = Data(name: "name", kind: "text", text: "paid")

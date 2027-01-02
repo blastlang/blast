@@ -2751,7 +2751,28 @@ end
 
 After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts with `[5, 2]`. Reading the list uses no heap allocation. The first write copies the outer list and the edited row. Other rows stay shared.
 
-Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
+Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. If a value depends on a function call, compute it in a function or a script.
+
+Declare a [record](../tests/compiler/constant-records.blast) before constructing a constant of that type. Fields can use earlier constants, nested records and defaults from the declaring module.
+
+```blast
+type Route
+  name: text
+  stops: text[] = ["North", "South"]
+  express: bool = false
+end
+
+export const city = Route(name: "Market")
+
+let detour = city
+
+detour.stops[1] = "Station"
+
+printJSON(city.stops)
+printJSON(detour.stops)
+```
+
+This prints `["North","South"]` followed by `["North","Station"]`. An assignment copies only the data it changes. The same constructor rules apply inside functions. A module can export a constant with private fields, and only the declaring module can construct that record.
 
 An [enum case](../tests/compiler/constant-cases.blast) can appear in a constant. Declare the enum first. Write the name once, then use the short form where the type is clear.
 

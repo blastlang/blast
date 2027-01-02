@@ -15,7 +15,7 @@ import "../ir/builder" {
 }
 import "../ir/enums" { emitCases }
 import "../ir/tables" { emitEmptyCollections }
-import "../ir/constants" { emitConstant }
+import "../ir/constants" { emitConstants }
 import "../ir/flow" { reachableEnds }
 import "../ir/platform" { borrowsFrame?, rawEntry? }
 import "../ir/program" { Data, DebugBinding, debugElement, Unit, emptyUnit, routine, merge }
@@ -630,11 +630,10 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
   let bodies: int[] = []
 
   emitEmptyCollections(mut output.unit, options.core)
+  emitConstants(mut output.unit, decls, options.core)
 
   for i in decls
-    if decls[i].role === "const"
-      emitConstant(mut output.unit, decls, i, options.core)
-    else if decls[i].role === "func" || decls[i].role === "test"
+    if decls[i].role === "func" || decls[i].role === "test"
       mut bodies.push(i)
     end
   end
@@ -688,20 +687,20 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
     validateLayouts(registered)
   end
 
-  // Constant collections and defaults can refer to enum instances
-  // specialized while checking bodies. Emit all their buffers first.
-  let cases = emptyUnit()
+  // Constants and defaults can reference specializations discovered
+  // while checking bodies. Emit all layouts and case tags first.
+  let shapes = emptyUnit()
 
   for i in registered
     if registered[i].role === "type" && !template(registered[i])
-      mut output.unit.data.push(layout(registered[i], i, options.core))
+      mut shapes.data.push(layout(registered[i], i, options.core))
     else if registered[i].role === "enum" && !template(registered[i])
-      emitCases(mut cases, registered[i], options.core, i)
+      emitCases(mut shapes, registered[i], options.core, i)
     end
   end
 
-  if !cases.data.empty?
-    output.unit.data = cases.data + output.unit.data
+  if !shapes.data.empty?
+    output.unit.data = shapes.data + output.unit.data
   end
 
   if !options.core

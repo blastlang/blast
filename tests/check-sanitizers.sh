@@ -93,6 +93,7 @@ for sanitizer in address thread; do
     tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/shared-ranges.blast \
     tests/compiler/table-constants.blast tests/compiler/constant-orders.blast \
     tests/compiler/constant-cases.blast tests/compiler/constant-fields.blast \
+    tests/compiler/constant-records.blast \
     tests/compiler/constant-math.blast tests/compiler/formula-defaults.blast \
     tests/compiler/optional-constants.blast tests/compiler/strings.blast \
     tests/compiler/guards.blast tests/compiler/sorting.blast \
