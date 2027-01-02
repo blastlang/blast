@@ -5,11 +5,20 @@ import "./program" { Routine }
 type Block
   first: int
   stop: int
-  incoming: int[]
-  outgoing: int[]
+  taken: int = -1
+  other: int = -1
+  incoming: int = -1
+  nextTaken: int = -1
+  nextOther: int = -1
   visited: bool = false
   order: int = -1
   parent: int = -1
+
+  // The two exits of a block may lead to different joins. Each exit
+  // links to the next predecessor of its own destination.
+  func nextTo(target: int): int
+    return this.taken === target ? this.nextTaken : this.nextOther
+  end
 end
 
 func graph(fn: Routine): Block[]
@@ -25,7 +34,7 @@ func graph(fn: Routine): Block[]
     end
 
     if step.op === "return" || step.op === "stop" || step.op === "branch" || step.op === "jump"
-      mut blocks.push(Block(first: first, stop: i + 1, incoming: [], outgoing: []))
+      mut blocks.push(Block(first, stop: i + 1))
 
       first = i + 1
     end
@@ -37,20 +46,22 @@ func graph(fn: Routine): Block[]
 end
 
 func destinations(fn: Routine, mut blocks: Block[], labels: int[by text])
-  for i in blocks
+  for i of 0..<blocks.length
     const endStep = fn.steps[blocks[i].stop - 1]
 
     if endStep.op === "branch" || endStep.op === "jump"
       const yes = labels[endStep.target]
 
-      mut blocks[i].outgoing.push(yes)
-      mut blocks[yes].incoming.push(i)
+      blocks[i].taken = yes
+      blocks[i].nextTaken = blocks[yes].incoming
+      blocks[yes].incoming = i
 
       if endStep.op === "branch" && endStep.otherwise !== endStep.target
         const no = labels[endStep.otherwise]
 
-        mut blocks[i].outgoing.push(no)
-        mut blocks[no].incoming.push(i)
+        blocks[i].other = no
+        blocks[i].nextOther = blocks[no].incoming
+        blocks[no].incoming = i
       end
     end
   end
@@ -76,10 +87,15 @@ func postorder(mut blocks: Block[]): int[]
     else
       blocks[id].visited = true
 
-      for target of blocks[id].outgoing
-        if !blocks[target].visited
-          mut pending.push(target)
-        end
+      const yes = blocks[id].taken
+      const no = blocks[id].other
+
+      if yes >= 0 && !blocks[yes].visited
+        mut pending.push(yes)
+      end
+
+      if no >= 0 && !blocks[no].visited
+        mut pending.push(no)
       end
     end
   end
@@ -116,9 +132,7 @@ end
 
 // Meet the reachable predecessors in reverse postorder. Back edges may
 // change the answer after the first traversal, so iterate to a fixed point.
-func dominators(mut blocks: Block[])
-  const order = postorder(mut blocks)
-
+func dominators(mut blocks: Block[], order: int[])
   blocks[0].parent = 0
 
   let changed = true
@@ -132,11 +146,14 @@ func dominators(mut blocks: Block[])
       const id = order[i]
 
       let parent = -1
+      let from = blocks[id].incoming
 
-      for from of blocks[id].incoming
+      while from >= 0
         if blocks[from].parent >= 0
           parent = parent < 0 ? from : common(blocks, parent, from)
         end
+
+        from = blocks[from].nextTo(id)
       end
 
       if parent !== blocks[id].parent
@@ -169,8 +186,9 @@ func guarded?(fn: Routine, blocks: Block[], use: int, word: text)
     const parent = blocks[block].parent
     const gate = blocks[parent]
 
-    if blocks[block].incoming.length === 1 && gate.outgoing.length === 2 &&
-      gate.outgoing[0] === block && fn.steps[gate.stop - 1].args[0] === word
+    if gate.taken === block && gate.other >= 0 &&
+      blocks[block].incoming === parent && gate.nextTaken < 0 &&
+      fn.steps[gate.stop - 1].args[0] === word
       return true
     end
 
@@ -192,7 +210,9 @@ export func guardedStores(fn: Routine, candidates: int[by int]): bool[by int]
     return proven
   end
 
-  dominators(mut blocks)
+  const order = postorder(mut blocks)
+
+  dominators(mut blocks, order)
 
   for block, id of blocks
     if !block.visited
@@ -216,6 +236,16 @@ type Access
   escaped: bool = false
 end
 
+func predecessors(mut pending: int[], blocks: Block[], id: int)
+  let from = blocks[id].incoming
+
+  while from >= 0
+    mut pending.push(from)
+
+    from = blocks[from].nextTo(id)
+  end
+end
+
 // Reads before a block's first store need a write on every incoming
 // path. Walk back only to the nearest stores. Visiting each predecessor
 // once also handles a loop that can read a slot on its first iteration.
@@ -228,9 +258,7 @@ func initialized?(blocks: Block[], access: Access)
       return false
     end
 
-    for from of blocks[use].incoming
-      mut pending.push(from)
-    end
+    predecessors(mut pending, blocks, use)
   end
 
   while !pending.empty?
@@ -248,9 +276,7 @@ func initialized?(blocks: Block[], access: Access)
 
     mut seen.setAt(id, true)
 
-    for from of blocks[id].incoming
-      mut pending.push(from)
-    end
+    predecessors(mut pending, blocks, id)
   end
 
   return true
@@ -331,12 +357,12 @@ export func verifyFlow(
   for first, i of starts
     const stop = i + 1 < starts.length ? starts[i + 1] : fn.steps.length
 
-    mut blocks.push(Block(first, stop, incoming: [], outgoing: []))
+    mut blocks.push(Block(first, stop))
   end
 
   destinations(fn, mut blocks, labels)
 
-  dominators(mut blocks)
+  const order = postorder(mut blocks)
 
   let access: Access[by text] = []
 
@@ -368,6 +394,12 @@ export func verifyFlow(
       const origin = locals.getOr(arg, 0)
 
       if origin < -1 && origin !== -id - 1
+        // Only a value defined in another block needs the dominator
+        // tree. Slot initialization follows the incoming edges directly.
+        if blocks[0].parent < 0
+          dominators(mut blocks, order)
+        end
+
         if !dominates?(blocks, -origin - 1, id)
           fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${arg} is unavailable on an incoming path.`)
         end

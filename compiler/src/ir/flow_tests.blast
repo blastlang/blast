@@ -170,3 +170,41 @@ test "only paths from the present edge can supply a stored value" do
 
   expect(count).toEqual(196)
 end
+
+test "a join checks every incoming arm even when other arms loop" do
+  let fn = routine("example", ["flag"])
+
+  fn.slots = [Slot(name: "slot", words: 1)]
+  fn.steps = [edge(["choose0"])]
+
+  // Every arm has a distinct path from entry. Alternate the branch
+  // position of the join. Every arm also has a self edge.
+  for i of 0..<65
+    const name = "path" + text(i)
+    const next = "choose" + text(i + 1)
+
+    mut fn.steps.push(label("choose" + text(i)))
+    mut fn.steps.push(edge(i === 64 ? [name] : [name, next]))
+
+    mut fn.steps.push(label(name))
+    mut fn.steps.push(write(text(i)))
+    mut fn.steps.push(edge(i % 2 === 0 ? ["join", name] : [name, "join"]))
+  end
+
+  mut fn.steps.push(label("join"))
+  mut fn.steps.push(read())
+  mut fn.steps.push(finish())
+
+  expect(problem(fn)).toEqual("")
+  expect(reachableEnds(fn).length).toEqual(132)
+
+  // Omitting just one store has to fail at the front, middle and
+  // back of the join, for either position of its outgoing edge.
+  for i of [0, 1, 31, 32, 63, 64]
+    let broken = fn
+
+    broken.steps[4 + 5 * i] = define().with(result: "ignored")
+
+    expect(problem(broken)).toEqual(badRead())
+  end
+end
