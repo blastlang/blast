@@ -1,4 +1,4 @@
-import "./program" { Instruction, Routine, Slot }
+import "./program" { Instruction, Routine, Slot, routine }
 
 // A short-circuit expression can either produce a Boolean value or decide
 // which block runs next. In the latter case, redirect both incoming edges
@@ -9,18 +9,45 @@ type Usage
   incoming: int[by text]
 end
 
+// Only a candidate's slots, result and destination labels influence
+// the rewrite. Still visit every instruction, including other blocks
+// that might read the slot or add another edge into a candidate.
 func count(mut counts: int[by text], name: text)
-  mut counts.setAt(name, counts.getOr(name, 0) + 1)
+  const before = counts.getOr(name, -1)
+
+  if before >= 0
+    mut counts.setAt(name, before + 1)
+  end
 end
 
-func usage(steps: Instruction[]): Usage
+func usage(steps: Instruction[], joins: int[] = [], choices: int[by int] = []): Usage
   let info = Usage(reads: [], firstStore: [], incoming: [])
 
-  for i in steps
-    const step = steps[i]
+  for at of joins
+    const load = steps[at + 1]
 
-    if step.op === "store" && !info.firstStore.has?(step.args[0])
-      mut info.firstStore.setAt(step.args[0], i)
+    mut info.reads.setAt(load.args[0], 0)
+    mut info.reads.setAt(load.result, 0)
+    mut info.firstStore.setAt(load.args[0], -1)
+    mut info.incoming.setAt(steps[at].target, 0)
+  end
+
+  for at, start of choices
+    mut info.reads.setAt(steps[at + 7].args[0], 0)
+
+    // Include forwarding blocks, both arms and the final join.
+    for i of (start + 1)..(at + 6)
+      if steps[i].op === "label"
+        mut info.incoming.setAt(steps[i].target, 0)
+      end
+    end
+  end
+
+  for step, i of steps
+    if step.op === "store"
+      if info.firstStore.getOr(step.args[0], 0) === -1
+        mut info.firstStore.setAt(step.args[0], i)
+      end
     else if step.op === "jump" || step.op === "branch"
       count(mut info.incoming, step.target)
 
@@ -81,7 +108,7 @@ func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
     end
   end
 
-  const info = usage(steps)
+  const info = usage(steps, joins: sites)
 
   let remove: bool[by int] = []
   let edits: Instruction[by int] = []
@@ -138,6 +165,47 @@ func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
   end
 
   return out
+end
+
+test "both short circuit directions keep the other operand conditional" do
+  const storage = [Slot(name: "temp", words: 1)]
+  const right = Instruction(op: "label", args: [], target: "right")
+  const evaluate = Instruction(op: "call", args: ["value"], target: "check", result: "b")
+  const final = Instruction(op: "branch", args: ["b"], target: "yes", otherwise: "no")
+
+  for early of [
+    Instruction(op: "branch", args: ["a"], target: "right", otherwise: "join"),
+    Instruction(op: "branch", args: ["a"], target: "join", otherwise: "right")
+  ]
+    const steps = [
+      Instruction(op: "store", args: ["temp", "a"]),
+      early,
+      right,
+      evaluate,
+      Instruction(op: "store", args: ["temp", "b"]),
+      Instruction(op: "jump", args: [], target: "join"),
+      Instruction(op: "label", args: [], target: "join"),
+      Instruction(op: "load", args: ["temp"], result: "result"),
+      Instruction(op: "branch", args: ["result"], target: "yes", otherwise: "no")
+    ]
+
+    const first = early.target === "right" ? early.with(otherwise: "no") : early.with(target: "yes")
+
+    expect(redirect(steps, storage)).toEqual([first, right, evaluate, final])
+    expect(redirect(steps, [])).toEqual(steps)
+
+    for extra of [
+      Instruction(op: "call", args: ["temp"], target: "inspect"),
+      Instruction(op: "load", args: ["temp"], result: "later"),
+      Instruction(op: "return", args: ["result"]),
+      Instruction(op: "jump", args: [], target: "join"),
+      Instruction(op: "branch", args: ["c"], target: "no", otherwise: "join")
+    ]
+      const observed = steps + [extra]
+
+      expect(redirect(observed, storage)).toEqual(observed)
+    end
+  end
 end
 
 // Empty alternatives and joins often just name the same next instruction.
@@ -332,7 +400,7 @@ export func directChoices(fn: Routine): Routine
     return fn
   end
 
-  const info = usage(fn.steps)
+  const info = usage(fn.steps, choices: sites)
 
   let slots: bool[by text] = []
   let removed: bool[by text] = []
@@ -369,4 +437,56 @@ export func directChoices(fn: Routine): Routine
   const storage = fn.slots.reject { |slot| removed.has?(slot.name) }
 
   return fn.with(steps: steps, slots: storage)
+end
+
+test "a later use protects only the slot it observes" do
+  const first = [
+    Instruction(op: "branch", args: ["flag"], target: "copy", otherwise: "skip"),
+    Instruction(op: "label", args: [], target: "copy"),
+    Instruction(op: "store", args: ["left", "a"]),
+    Instruction(op: "jump", args: [], target: "middle"),
+    Instruction(op: "label", args: [], target: "skip"),
+    Instruction(op: "store", args: ["left", "b"]),
+    Instruction(op: "jump", args: [], target: "middle"),
+    Instruction(op: "label", args: [], target: "middle"),
+    Instruction(op: "load", args: ["left"], result: "selected")
+  ]
+
+  const second = [
+    Instruction(op: "branch", args: ["selected"], target: "pass", otherwise: "fail"),
+    Instruction(op: "label", args: [], target: "pass"),
+    Instruction(op: "store", args: ["right", "1"]),
+    Instruction(op: "jump", args: [], target: "done"),
+    Instruction(op: "label", args: [], target: "fail"),
+    Instruction(op: "store", args: ["right", "0"]),
+    Instruction(op: "jump", args: [], target: "done"),
+    Instruction(op: "label", args: [], target: "done"),
+    Instruction(op: "load", args: ["right"], result: "ok")
+  ]
+
+  const left = Slot(name: "left", words: 1)
+  const right = Slot(name: "right", words: 1)
+  const stored = Instruction(op: "select", args: ["flag", "a", "b"], result: "selected")
+  const answer = Instruction(op: "ne", args: ["selected", "0"], result: "ok")
+  const observe = Instruction(op: "call", args: ["left"], target: "inspect")
+  const finish = Instruction(op: "return", args: ["ok"])
+
+  let fn = routine("pair", ["flag", "a", "b"])
+
+  fn.slots = [left, right]
+  fn.steps = first + second + [observe, finish]
+
+  expect(directChoices(fn)).toEqual(fn.with(
+    slots: [left],
+    steps: first + [answer, observe, finish]
+  ))
+
+  const read = observe.with(args: ["right"])
+
+  fn.steps = [read] + first + second + [finish]
+
+  expect(directChoices(fn)).toEqual(fn.with(
+    slots: [right],
+    steps: [read, stored] + second + [finish]
+  ))
 end
