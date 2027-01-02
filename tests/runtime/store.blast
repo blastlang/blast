@@ -6,6 +6,56 @@ type Counter
   label: text = "☕"
 end
 
+type OldCounter
+  version: int
+  value: int
+  caption: text
+end
+
+type Saved
+  version: int
+  count: int
+  label: text
+end
+
+func loadCounter(data: JSON): Counter
+  const version = data.get("version")?.int()
+
+  if version === 1
+    const old = data.decode<OldCounter>()
+
+    return Counter(count: old.value, label: old.caption)
+  end
+
+  if version !== 2
+    throw "Unsupported counter version."
+  end
+
+  const saved = data.decode<Saved>()
+
+  return Counter(count: saved.count, label: saved.label)
+end
+
+func saveCounter(value: Counter): JSON
+  return JSON({version: 2, value.count, value.label})
+end
+
+func lossy(value: Counter): JSON
+  return JSON({version: 2, value.count, label: "lost"})
+end
+
+func failSave(value: Counter): JSON
+  throw "Cannot encode " + value.label
+end
+
+func loadOptional(data: JSON): int?
+  return data.get("value")?.decode<int?>()
+end
+
+func saveOptional(value: int?): JSON
+  return JSON({value})
+end
+
 func advance(value: Counter): Counter
   return Counter(count: value.count + 1, label: value.label)
 end
@@ -66,6 +116,67 @@ else if action === "optional"
   printJSON(value.update { |n| nil })
   printJSON(value.read())
   printJSON(value.update { |n| n ?? 0 })
+else if action === "load"
+  printJSON(counter.withCodec(loadCounter, saveCounter).read())
+else if action === "change"
+  const migrated = counter.withCodec(loadCounter, saveCounter)
+
+  printJSON(migrated.update(advance))
+else if action === "swap"
+  const changed = counter.withCodec(loadCounter, saveCounter)
+  const expected = Counter(count: 7, label: "tea")
+
+  print(changed.compareAndSet(Counter(count: 0), expected))
+  print(changed.compareAndSet(expected, advance(expected)))
+  printJSON(changed.read())
+else if action === "loss"
+  const broken = counter.withCodec(loadCounter, lossy)
+
+  printJSON(broken.update(advance))
+else if action === "loss-compare"
+  const broken = counter.withCodec(loadCounter, lossy)
+  const before = broken.read()
+
+  print(broken.compareAndSet(before, advance(before)))
+else if action === "reject-before-encode"
+  const broken = counter.withCodec(loadCounter, failSave)
+
+  print(broken.compareAndSet(Counter(count: -1), Counter(count: 0)))
+else if action === "fail-save"
+  printJSON(counter.withCodec(loadCounter, failSave).update(advance))
+else if action === "other-bytes"
+  const reformat: (Counter) => JSON = do |value|
+    rewriteTextFile(path, args[2])
+
+    return saveCounter(value)
+  end
+
+  const racing = counter.withCodec(loadCounter, reformat)
+  const before = racing.read()
+
+  print(racing.compareAndSet(before, advance(before)))
+else if action === "rebase"
+  const latest = counter.withCodec(loadCounter, saveCounter)
+
+  const result = latest.update do |before|
+    if before.count === 7
+      if !latest.compareAndSet(before, Counter(count: 40, label: "winner"))
+        throw "The competing migration failed."
+      end
+    end
+
+    return advance(before)
+  end
+
+  printJSON(result)
+else if action === "maybe"
+  const wrapped = store<int?>(path, 5).withCodec(loadOptional, saveOptional)
+
+  printJSON(wrapped.read())
+  printJSON(wrapped.update { |n| nil })
+  printJSON(wrapped.read())
+  print(wrapped.compareAndSet(nil, 0))
+  printJSON(wrapped.read())
 else if action === "text"
   printJSON(readTextIfPresent(path))
   print(commitText(path, nil, ""))

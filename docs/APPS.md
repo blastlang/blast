@@ -100,6 +100,43 @@ Keep the transformation free of external effects. Send a receipt or print a conf
 
 A store rewrites a complete JSON file. Cooperating writers on the same machine publish a finished replacement in the same directory. Use a directory you control and regular files on a local filesystem. Independent editors do not participate in the write protocol. Use [local transactions and migrations](DATABASE.md) to keep a schema and related records together. Cross-machine writes, large queries and transactions across multiple files require a database designed for those workloads.
 
+### Keep a field name on disk
+
+Suppose the program now calls a note's title its `summary`, but an older client still reads `title`. Give the store a pair of functions with `withCodec`. The first converts JSON to a note. The second writes the document that both clients understand.
+
+Put `{"title":"Ship"}` in `note.json` in a temporary directory and run this program there.
+
+```blast
+import "std:store" { store }
+
+type Note
+  summary: text
+end
+
+type SavedNote
+  title: text
+end
+
+func loadNote(data: JSON): Note
+  return Note(summary: data.decode<SavedNote>().title)
+end
+
+func saveNote(note: Note): JSON
+  return JSON({title: note.summary})
+end
+
+const notes = store("note.json", Note(summary: "")).withCodec(loadNote, saveNote)
+const saved = notes.update { |note| note.with(summary: note.summary + "!") }
+
+print(saved.summary)
+```
+
+The program prints `Ship!` and saves `{"title":"Ship!"}` followed by a newline. Calling `read()` alone leaves the original file untouched. A missing file uses the initial note. Invalid JSON fails before the reader runs.
+
+The store calls the reader on each proposed document before publishing. If the decoded value differs from the proposed note, it raises `store.codec`. Errors thrown by either function also stop the write. This check uses Blast value equality. It cannot recover extra fields your reader discarded. Use a complete saved type, validate versions and keep a recoverable copy before changing a file format.
+
+Both functions can run more than once, so keep them free of side effects. `compareAndSet` checks the decoded value and then compares the original file bytes when it publishes. Even a concurrent formatting change can cause a conflict. `update` retries with the latest document. For a stored revision and a coordinated schema change, see [database migrations](DATABASE.md#change-the-schema).
+
 ## Handle a request
 
 This program serves JSON at the address it prints. Visiting `/?name=Nova` yields `{"message":"Hello, Nova!"}`.

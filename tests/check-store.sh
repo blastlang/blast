@@ -90,6 +90,58 @@ false
 true
 "ok"' big large
 
+expect_output '{"count":0,"label":"☕"}' load absent
+test ! -e absent
+reject store.codec loss absent
+test ! -e absent
+printf '%s' '{"value":7, "version":1, "caption":"tea"}' > legacy
+cp legacy current
+expect_output '{"count":7,"label":"tea"}' load current
+expect_output 'false' reject-before-encode current
+reject store.codec loss current
+reject store.codec loss-compare current
+reject 'Cannot encode tea' fail-save current
+cmp legacy current
+
+# Replacing the file with a different encoding of the same value must
+# still lose the byte comparison when publication starts.
+formatted='{ "version": 1, "value": 7, "caption": "tea" }'
+expect_output 'false' other-bytes current "$formatted"
+printf '%s' "$formatted" | cmp - current
+expect_output 'false
+true
+{"count":8,"label":"tea"}' swap current
+printf '%s\n' '{"version":2,"count":8,"label":"tea"}' | cmp - current
+expect_output '{"count":9,"label":"tea"}' change current
+printf '%s\n' '{"version":2,"count":9,"label":"tea"}' | cmp - current
+cp legacy current
+expect_output '{"count":41,"label":"winner"}' rebase current
+printf '%s\n' '{"version":2,"count":41,"label":"winner"}' | cmp - current
+
+printf '%s' '{"version":1,"value":0,"caption":"🌿\u0000☕"}' > current
+expect_output '{"count":1,"label":"🌿\u0000☕"}' change current
+printf '%s\n' '{"version":2,"count":1,"label":"🌿\u0000☕"}' | cmp - current
+expect_output '5
+null
+null
+true
+0' maybe wrapped
+printf '%s\n' '{"value":0}' | cmp - wrapped
+for invalid in '{"version":3,"count":1,"label":"tea"}' '{"value":7,"caption":"tea"}'; do
+  printf '%s' "$invalid" > current
+  reject 'Unsupported counter version' change current
+  printf '%s' "$invalid" | cmp - current
+done
+reject_document() {
+  printf '%s' "$1" > current
+  reject "$2" change current
+  printf '%s' "$1" | cmp - current
+}
+reject_document '{"version":1,"value":"7","caption":"tea"}' 'Expected int at $.value.'
+reject_document '{"version":2,"label":null,"count":7}' 'Expected text at $.label.'
+reject_document '{"version":' 'Invalid JSON'
+printf '%s\n' 'Store codecs preserved old bytes on failure, retried migrations and checked round trips.'
+
 mkdir invalid
 mkdir names
 printf old > names/.file

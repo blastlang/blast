@@ -10,16 +10,46 @@ func retryDelay(attempt: int, nanos: int): Duration
   return (window + nanos % window).us
 end
 
+type Codec<T>
+  decode: (JSON) => T
+  encode: (T) => JSON
+end
+
 export type Store<T: JSONData>
   private path: text
   private initial: T
+  private codec: Codec<T>?
+
+  func withCodec(decode: (JSON) => T, encode: (T) => JSON): Store<T>
+    return this.with(codec: Codec<T>(decode, encode))
+  end
 
   private func decode(source: text?): T
     if const contents = source
+      if const codec = this.codec
+        return codec.decode(parseJSON(contents))
+      end
+
       return parseJSON<T>(contents)
     end
 
     return this.initial
+  end
+
+  // A custom writer can silently lose a field. Check the exact document
+  // before publishing and keep the original bytes for the comparison.
+  private func encode(value: T): text
+    if const codec = this.codec
+      const document = codec.encode(value)
+
+      if codec.decode(document) !== value
+        throw Error("The store codec changed the value.", code: "store.codec")
+      end
+
+      return toJSON(document) + "\n"
+    end
+
+    return toJSON(value) + "\n"
   end
 
   func read(): T
@@ -33,7 +63,7 @@ export type Store<T: JSONData>
       return false
     end
 
-    return commitText(this.path, source, toJSON(replacement) + "\n")
+    return commitText(this.path, source, this.encode(replacement))
   end
 
   // A concurrent writer can win between reading and committing.
@@ -43,7 +73,7 @@ export type Store<T: JSONData>
       const source = readTextIfPresent(this.path)
       const replacement = change(this.decode(source))
 
-      if commitText(this.path, source, toJSON(replacement) + "\n")
+      if commitText(this.path, source, this.encode(replacement))
         return replacement
       end
 
