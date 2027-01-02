@@ -3716,6 +3716,20 @@ func needsOptional?(s: State, hint: text)
     (at >= 2 && tokens[at - 2].raw === "mut" && hint === "")
 end
 
+// Only an immutable local or a stable path from it can keep this fact.
+// The optional view remains available for a fallback or a presence test.
+func knownNonempty?(s: State, base: Value, hint: text)
+  if base.owned || s.known.empty?
+    return false
+  end
+
+  if const origin = base.origin
+    return s.known.contains?(origin.with(nonempty: true)) && !needsOptional?(s, hint)
+  end
+
+  return false
+end
+
 export func receiver(mut s: State)
   advance(mut s.src.cursor)
 
@@ -5995,7 +6009,15 @@ func member(mut s: State, hint: text, chained: bool)
         invoke(mut s, "rt_textLength", ["frame", s.location, base.code])
       end
 
-      take(mut s, property === "length" ? "int" : "text?", s.reg)
+      if property !== "length" && knownNonempty?(s, base, hint)
+        const result = s.reg
+
+        requireIndex(mut s, result)
+        take(mut s, "text", result)
+      else
+        take(mut s, property === "length" ? "int" : "text?", s.reg)
+      end
+
       drop(mut s, base)
 
       return
@@ -6013,7 +6035,20 @@ func member(mut s: State, hint: text, chained: bool)
         invoke(mut s, "bl_last", [base.code])
       end
 
-      selected(mut s, element(base.kind), s.reg)
+      const item = element(base.kind)
+
+      if !optional(item) && knownNonempty?(s, base, hint)
+        const address = s.reg
+
+        site(mut s, t)
+        requireIndex(mut s, address)
+        instruction(mut s, "load", [address])
+
+        s.result = value(item, s.reg)
+      else
+        selected(mut s, item, s.reg)
+      end
+
       drop(mut s, base)
 
       return
@@ -6074,6 +6109,12 @@ func member(mut s: State, hint: text, chained: bool)
       instruction(mut s, "eq", [s.reg, "0"])
 
       s.result = value("bool", s.reg)
+
+      if const origin = base.origin
+        if !s.locals[origin.binding].editable && (base.kind === "text" || endsWith(base.kind, "[]"))
+          s.result.proof = proofOf(origin.with(nonempty: true), false)
+        end
+      end
     else
       s.result = value("int", s.reg)
     end

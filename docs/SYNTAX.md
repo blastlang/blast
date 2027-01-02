@@ -1805,6 +1805,22 @@ print(firstPrice([42]))
 
 This prints `unlisted`, `free` and `42`. In `price.present? && price > 0` the right side runs only for a present price. A check carries past a branch only when every path to that point proves the value exists. The [presence tests](../tests/compiler/presence.blast) exercise the same rules with records and Boolean values.
 
+An empty check on an immutable list or text also tells Blast when `.first` and `.last` exist. In this example the empty case has already returned, so both reads yield integers.
+
+```blast
+func elapsed(times: int[]): int
+  if times.empty?
+    return 0
+  end
+
+  return times.last - times.first
+end
+
+printJSON([elapsed([]), elapsed([7]), elapsed([2, 5, 13])])
+```
+
+This prints `[0,0,11]`. The same rule works for a field on an immutable record and for the right side of `!word.empty? && word.first === word.last`. An `int?[]` can still contain `nil` at either end. For a mutable list, bind a `const` snapshot before the check or use an optional read. The [endpoint tests](../tests/compiler/nonempty.blast) cover these cases.
+
 A concrete default lets you use a local directly. Here the first calculation keeps the supplied zero and the second uses the default.
 
 ```blast

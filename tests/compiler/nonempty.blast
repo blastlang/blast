@@ -1,0 +1,136 @@
+import "std:perf" { blackBox, heapAllocs }
+
+type Trace
+  names: text[]
+  offsets: int[]
+end
+
+func endpoints(names: text[]): text
+  if names.empty?
+    return "(none)"
+  end
+
+  return names.first + " → " + names.last
+end
+
+func span(trace: Trace): int
+  return trace.offsets.empty? ? -1 : trace.offsets.last - trace.offsets.first
+end
+
+func wraps?(word: text)
+  return !word.empty? && word.first === word.last
+end
+
+func description(trace: Trace?): text
+  if trace.nil? || trace.names.empty? || trace.offsets.empty?
+    return "missing"
+  end
+
+  return trace.names.first + " at " + text(trace.offsets.last)
+end
+
+func finalFlag(flags: bool[]?): bool
+  if flags.nil? || flags.empty?
+    return true
+  end
+
+  return flags.last
+end
+
+func initial(word: text): text
+  return word.empty? ? "?" : word.first
+end
+
+func optionalRead(items: int[]): int?
+  if items.empty?
+    return nil
+  end
+
+  if items.first.nil? || items.last === nil || nil === items.first
+    throw "A guarded list lost an endpoint."
+  end
+
+  if const final = items.last
+    return (items.first ?? -1) + final
+  end
+
+  return nil
+end
+
+test "empty, singleton, zero and false are distinct" do
+  expect(endpoints([])).toEqual("(none)")
+  expect(endpoints(["solo"])).toEqual("solo → solo")
+  expect(endpoints(["", "🛰"])).toEqual(" → 🛰")
+  expect(span(Trace(names: [], offsets: []))).toEqual(-1)
+  expect(span(Trace(names: [], offsets: [0]))).toEqual(0)
+  expect(span(Trace(names: [], offsets: [0, 3, 12]))).toEqual(12)
+  expect(finalFlag(nil)).toEqual(true)
+  expect(finalFlag([])).toEqual(true)
+  expect(finalFlag([true, false])).toEqual(false)
+  expect(optionalRead([])).toEqual(nil)
+  expect(optionalRead([0, 3, 12])).toEqual(12)
+end
+
+test "the text endpoints are complete Unicode scalars" do
+  expect(initial("")).toEqual("?")
+  expect(initial("🐈‍⬛")).toEqual("🐈")
+  expect(wraps?("")).toEqual(false)
+  expect(wraps?("🐈")).toEqual(true)
+  expect(wraps?("🐈abc🐈")).toEqual(true)
+  expect(wraps?("🐈abc🦁")).toEqual(false)
+end
+
+test "guarded integer endpoints need no optional boxes" do
+  const start = heapAllocs()
+  const trace = Trace(names: [], offsets: [blackBox(-5), 1, blackBox(19)])
+  const before = heapAllocs()
+
+  let total = 0
+
+  for i of 0..<10_000
+    total += span(trace)
+  end
+
+  const after = heapAllocs()
+
+  expect(before > start).toEqual(true)
+  expect(total).toEqual(240_000)
+  expect(after - before).toEqual(0)
+end
+
+test "stable paths keep separate presence and length checks" do
+  expect(description(nil)).toEqual("missing")
+  expect(description(Trace(names: [], offsets: [4]))).toEqual("missing")
+  expect(description(Trace(names: ["west"], offsets: []))).toEqual("missing")
+  expect(description(Trace(names: ["west", "east"], offsets: [0, 13]))).toEqual("west at 13")
+
+  const items: int?[] = [nil, 0, nil]
+
+  if items.empty?
+    throw "Expected three items."
+  end
+
+  expect(items.first).toEqual(nil)
+  expect(items.last).toEqual(nil)
+end
+
+test "a read from a shared list survives the writer releasing its copy" do
+  let values = [["north"], ["south"]]
+
+  const snapshot = values
+
+  if snapshot.empty?
+    throw "Missing fixture."
+  end
+
+  const start = snapshot.first
+  const stop = snapshot.last
+
+  mut values.dropLast()
+
+  values[0] = ["changed"]
+
+  expect(start).toEqual(["north"])
+  expect(stop).toEqual(["south"])
+  expect(values).toEqual([["changed"]])
+end

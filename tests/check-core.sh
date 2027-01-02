@@ -826,6 +826,12 @@ for name in 'canShip?' 'available?'; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done
 done
+./blast test --mutate --json tests/compiler/nonempty.blast > "$work/report"
+for name in 'wraps?' finalFlag; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  done
+done
 ./blast test --mutate --json tests/compiler/field-presence.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"canUse?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

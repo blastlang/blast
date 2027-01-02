@@ -166,7 +166,7 @@ for sanitizer in address thread; do
   check_thread_start -O1 -g -fno-omit-frame-pointer -fsanitize="$checks" -fno-sanitize-recover=all
   printf 'Checked recovery from failed thread creation under %s sanitizer.\n' "$sanitizer"
 done
-for name in queries collections generics stacks conditional conditions errors visibility records enums variants presence regex strings ranges floats ordering quantities statistics binary utf8 url json; do
+for name in queries collections generics stacks conditional conditions errors visibility records enums variants presence nonempty regex strings ranges floats ordering quantities statistics binary utf8 url json; do
   library=core
   if [ "$name" = json ]; then library=json; fi
   instrument address "tests/compiler/$name.blast" test "$library"
