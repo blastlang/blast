@@ -34,6 +34,21 @@ Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `point
 
 Try `Bonus(3 + 4)`. The only available field is `points`, so the editor can insert `points: ` without replacing the expression. The same rule works in a [record update](SYNTAX.md#update-a-record) or an enum case. When several unused fields are visible, the diagnostic lists the choices and leaves the value alone.
 
+A [field path](SYNTAX.md#records-and-methods) supplies its last name. When a model changes, you may still need the old name on the wire.
+
+```blast
+type TaskEdit
+  title: text
+  priority: int
+end
+
+const task = {summary: "Ship", priority: 3}
+
+printJSON(TaskEdit(title: task.summary, task.priority))
+```
+
+This prints `{"title":"Ship","priority":3}`. Remove `title: ` to try the fix. The compiler highlights `summary`. The later argument already supplies `priority`, so the editor can put `title: ` before `task.summary` and preserve the expression. If you remove the second argument too, two fields are available and the editor leaves the choice to you.
+
 ### Correct a comparison
 
 Blast uses `===` for equality and `!==` for inequality. In the following example, change `===` to `==`. The editor highlights just the operator and offers to restore `===`.

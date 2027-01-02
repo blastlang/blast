@@ -308,6 +308,16 @@ check_bonus_label 'const b = Bonus(pints: 1)' 'No field named pints on Bonus."'
 check_bonus_label 'const b = Bonus(points: 1, points: 2)' 'Repeated field points.'
 
 check_bonus_label 'print(Bonus(7, 2))' 'Choose from points, paints.'
+check_bonus_label 'print(Bonus(7, paints: 2).points)' 'Add points: before this expression.' 'points: '
+check_bonus_label 'const row = {score: 7, paints: 2}
+print(Bonus(row.score, row.paints).points)' 'Add points: before this path.' 'points: '
+check_bonus_label 'const row = {score: 7}
+print(Bonus(row.score).points)' 'Give this value an explicit field name.'
+check_bonus_label 'const row = {score: "tea", paints: 2}
+print(Bonus(row.score, row.paints).points)' 'Add points: before this path.'
+check_bonus_label 'const row = {score: 7, paints: 2}
+print(Bonus(row.score, row.paints).points)
+print(unknown)' 'Add points: before this path.'
 check_bonus_label 'print(Bonus(paints: 1, -7).points)' 'Add points: before this expression.' 'points: '
 check_bonus_label 'print(Bonus(points, points + 1).paints)' 'Add paints: before this expression.' 'paints: '
 check_bonus_label 'print(Bonus(paints: 1, "wrong").points)' 'Add points: before this expression.'

@@ -386,6 +386,90 @@ export func fieldName(c: Cursor): bool
   return before === "." || before === "?." || c.tokens[c.pos + 1].raw === ":"
 end
 
+// Consult the rest of a constructor only after finding an invalid
+// field. Ignore commas inside groups. Leave the choices unchanged
+// when a block, type argument list or unfinished value is ambiguous.
+export func followingFields(c: Cursor, close: text): text[]
+  const tokens = c.tokens
+
+  let names: text[] = []
+  let stack: text[] = []
+
+  for i of c.pos..<(tokens.length - 1)
+    const part = tokens[i]
+    const raw = part.raw
+
+    if raw === "(" || raw === "[" || raw === "{" || part.kind === "interpolation"
+      mut stack.push(raw === "(" ? ")" : raw === "[" ? "]" : "}")
+
+      continue
+    end
+
+    if const expected = stack.last
+      if raw === expected
+        mut stack.dropLast()
+      else if raw === ")" || raw === "]" || raw === "}"
+        return []
+      end
+
+      continue
+    end
+
+    if raw === close
+      return names
+    else if raw === ";" || raw === "<" || raw === ")" || raw === "}" || raw === "]"
+      return []
+    else if raw === "do" || raw === "match" || raw === "if" || raw === "end"
+      const here = Cursor(tokens, pos: i)
+
+      if !fieldName(here) && !shorthand?(here, close)
+        return []
+      end
+    else if raw === "," && tokens[i + 1].raw !== close
+      const start = Cursor(tokens, pos: i + 1)
+      const label = fieldPath(start)
+
+      if token(start).kind !== "name" || needsLabel?(start, label, close)
+        return []
+      end
+
+      if !shorthand?(label, close) && tokens[label.pos + 1].raw !== ":"
+        return []
+      end
+
+      mut names.push(peek(label))
+    end
+  end
+
+  return []
+end
+
+test "a later explicit or implied field can disambiguate a missing label" do
+  for source of [
+    "task.summary, task.priority, owner: name)",
+    "read(1, x), priority, who?.owner)",
+    "task.amount, priority: max(2, 3), owner: { x: 0, y: 1 })",
+    "values[0], priority: [1, 2], owner: row.match,)"
+  ]
+    const c = Cursor(tokens: scan(source, "example"), pos: 0)
+
+    expect(followingFields(c, ")")).toEqual(["priority", "owner"])
+  end
+
+  const record = Cursor(tokens: scan("task.title, task.id }", "record"), pos: 0)
+
+  expect(followingFields(record, "}")).toEqual(["id"])
+
+  for source of [
+    "value, 1)", "value, other + 1)", "value, field: make<A, B>())",
+    "value, name: match b", "value, name: [call(0, 1)]", "value, x: [)}", "value, name,"
+  ]
+    const c = Cursor(tokens: scan(source, "example"), pos: 0)
+
+    expect(followingFields(c, ")")).toEqual([])
+  end
+end
+
 test "field names can look like block delimiters" do
   for source of ["if: true", "end: 1", "catch: 0"]
     expect(fieldName(Cursor(tokens: scan(source, "case"), pos: 0))).toEqual(true)
