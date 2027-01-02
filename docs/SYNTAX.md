@@ -2796,7 +2796,7 @@ After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts 
 
 Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. If a value depends on a function call, compute it in a function or a script.
 
-Declare a [record](../tests/compiler/constant-records.blast) before constructing a constant of that type. Fields can use earlier constants, nested records and defaults from the declaring module.
+Declare a [record](../tests/compiler/constant-records.blast) before constructing a constant of that type. Use `Route(name: "Market")` to name the type in the expression. When the type is already known, write `{name: "Market"}`. This also works for field and parameter defaults, nested records, list entries and table values. A list can take its element type from an earlier entry.
 
 ```blast
 type Route
@@ -2805,7 +2805,7 @@ type Route
   express: bool = false
 end
 
-export const city = Route(name: "Market")
+export const city: Route = {name: "Market"}
 export const direct = city.with(express: true)
 
 let detour = direct
