@@ -57,19 +57,24 @@ export func suggestions(doc: Document, open: Document[by text], position: JSON):
   const prefix = sliceBytes(source, first, cursor)
   const start = endpoint(before, 0, 0)
   const range: JSON = {start, end: start.with(character: start.character + stop - first)}
+  const selector = byteAt(source, first - 1) === 46
 
-  if byteAt(source, first - 1) !== 46
+  if !selector
     const imported = importSuggestions(doc, open, before, prefix, after, range)
 
     if !imported.empty?
       return imported
     end
 
-    return argumentSuggestions(doc, open, cursor, prefix, range)
+    const arguments = argumentSuggestions(doc, open, cursor, prefix, range)
+
+    if !arguments.empty? || prefix.empty?
+      return arguments
+    end
   end
 
-  // Keep the next line's first token out of the unfinished selector.
-  // Only a dot reached by the expression checker can supply candidates.
+  // Replace the whole unfinished word. The expression checker must
+  // reach this exact position as a selector or as a value.
   const parenthesized = after.trim().startsWith?("(")
   const probe = doc.with(source: before + "_" + after)
   const choices = complete(projectFor(probe, open), first)
@@ -84,7 +89,7 @@ export func suggestions(doc: Document, open: Document[by text], position: JSON):
 
       mut result.push({
         label: choice.name,
-        kind: choice.variant ? 20 : choice.method ? 2 : 5,
+        kind: !selector ? 6 : choice.variant ? 20 : choice.method ? 2 : 5,
         detail: choice.detail,
         textEdit
       })

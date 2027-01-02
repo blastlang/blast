@@ -15,6 +15,22 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 
 Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/project/builtins.blast).
 
+### Complete a local name
+
+```blast
+func order(line: text)
+  if const [name, raw] = line.splitOnce("="), count = int.parse(raw) when count > 0
+    printJSON({name, count})
+  end
+end
+
+order("tea=3")
+```
+
+This prints `{"name":"tea","count":3}`. In the `when` condition, shorten `count` to `cou` and request completion. The suggestion shows `count: int`. Selecting it repairs the whole word, even with the cursor in the middle. Try the same edit in `printJSON`.
+
+Start a name with at least one character. Blast uses the parameters, captures and locals available at that position. A checked optional can show its more specific type. After `end`, the names from the condition disappear. [The editor tests](../tests/oracles/editor.blast) apply these edits and check the changed source.
+
 ### Correct a field name
 
 In a record literal, constructor, enum case or `with` update, a misspelled field can offer a correction. The compiler considers unused fields visible to the caller. If two names fit, it leaves the choice to you. A repeated field has its own diagnostic.

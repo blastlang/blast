@@ -1,7 +1,7 @@
 import "std:text" { byteLength, findText }
 
 import "./diagnostics" { Token, complain, propose }
-import "./lexer" { scan }
+import "./lexer" { scan, decoded }
 
 export type Cursor
   tokens: Token[]
@@ -389,7 +389,7 @@ end
 // Consult the rest of a constructor only after finding an invalid
 // field. Ignore commas inside groups. Leave the choices unchanged
 // when a block, type argument list or unfinished value is ambiguous.
-export func followingFields(c: Cursor, close: text): text[]
+export func followingFields(c: Cursor, close: text, quoted: bool = false): text[]
   const tokens = c.tokens
 
   let names: text[] = []
@@ -427,6 +427,13 @@ export func followingFields(c: Cursor, close: text): text[]
       end
     else if raw === "," && tokens[i + 1].raw !== close
       const start = Cursor(tokens, pos: i + 1)
+
+      if quoted && token(start).kind === "string" && tokens[i + 2].raw === ":"
+        mut names.push(decoded(token(start)))
+
+        continue
+      end
+
       const label = fieldPath(start)
 
       if token(start).kind !== "name" || needsLabel?(start, label, close)
@@ -468,6 +475,13 @@ test "a later explicit or implied field can disambiguate a missing label" do
 
     expect(followingFields(c, ")")).toEqual([])
   end
+end
+
+test "only JSON accepts a following quoted key" do
+  const input = Cursor(tokens: scan("amount, \"cost\": [1, 2], total}", "example"), pos: 0)
+
+  expect(followingFields(input, "}")).toEqual([])
+  expect(followingFields(input, "}", quoted: true)).toEqual(["cost", "total"])
 end
 
 test "field names can look like block delimiters" do

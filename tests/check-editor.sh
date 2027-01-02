@@ -115,7 +115,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in independent watch watch-denied versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
+for mode in independent watch watch-denied versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases locals blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

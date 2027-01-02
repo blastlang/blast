@@ -2019,6 +2019,142 @@ func completeAt(uri: text, version: int, source: text, line: int, column: int)
   request(version + 1, "textDocument/completion", {textDocument: {uri}, position})
 end
 
+type LocalExample
+  source: text
+  detail: text = ""
+  line: text = ""
+end
+
+func localExamples(): LocalExample[]
+  return [
+    LocalExample(
+      source: "const count = 5\nprintJSON([\"🍜\", cou§ntry])",
+      detail: "count: int",
+      line: "printJSON([\"🍜\", count])"
+    ),
+    LocalExample(
+      source: "func parse(input: text?)\n  if input.present?\n    print(in§.length)",
+      detail: "input: text",
+      line: "    print(input.length)"
+    ),
+    LocalExample(
+      source: "func parse(input: text?)\n  print(in§ ?? \"\")",
+      detail: "input: text?",
+      line: "  print(input ?? \"\")"
+    ),
+    LocalExample(
+      source: "const count = 5\nlet counter = 1\nco§ += 1",
+      detail: "counter: int",
+      line: "counter += 1"
+    ),
+    LocalExample(
+      source: "const extra = 2\nprintJSON([1].map { |n| n + ex§ })",
+      detail: "extra: int",
+      line: "printJSON([1].map { |n| n + extra })"
+    ),
+    LocalExample(
+      source: "if const row = int.parse(\"2\"), total = int.parse(text(ro§))",
+      detail: "row: int",
+      line: "if const row = int.parse(\"2\"), total = int.parse(text(row))"
+    ),
+    LocalExample(
+      source: "if const row = int.parse(\"2\"), total = int.parse(\"1\") when to§ > 0",
+      detail: "total: int",
+      line: "if const row = int.parse(\"2\"), total = int.parse(\"1\") when total > 0"
+    ),
+    LocalExample(
+      source: "let names = [\"a\"]\nfor mut name of names\n  print(na§)",
+      detail: "name: text",
+      line: "  print(name)"
+    ),
+    LocalExample(
+      source: "const amount = 2\nconst amortized = 3\nprintJSON({am§, \"amount\": 3})",
+      detail: "amortized: int",
+      line: "printJSON({amortized, \"amount\": 3})"
+    ),
+    LocalExample(source: "const amount = 2\nprintJSON({amount, am§})"),
+    LocalExample(source: "const count = 3\nprint(\"cou§\")"),
+    LocalExample(source: "const count = 3\n// print(co§)"),
+    LocalExample(source: "const count = 3\nconst co§ = 1"),
+    LocalExample(source: "const count = 3\nco§ += 1"),
+    LocalExample(source: "print(co§)\nconst count = 3"),
+    LocalExample(source: "if true\n  const count = 3\nend\nprint(co§)"),
+    LocalExample(source: "if const name = int.parse(\"2\")\n  print(name)\nelse\n  print(na§)"),
+    LocalExample(source: "let ids = [1]\nfor mut id of ids\n  printJSON([2].map { |n| ids§ })")
+  ]
+end
+
+func scalarIndex(line: text, column: int): int
+  let units = 0
+
+  for point, i of line.codePoints()
+    if units === column
+      return i
+    end
+
+    units += point > 65535 ? 2 : 1
+  end
+
+  require(units === column, "Edit splits a character or extends past the line.")
+
+  return line.length
+end
+
+func localCompletions(sending: bool)
+  const uri = "untitled:Locals"
+  const cases = localExamples()
+
+  if sending
+    start(true)
+
+    for sample, i of cases
+      const parts = sample.source.split("§")
+      const lines = parts[0].split("\n")
+      const column = (lines.last ?? "").codePoints().sum { |c| c > 65535 ? 2 : 1 }
+
+      completeAt(uri, i + 1, parts.join(""), lines.length - 1, column)
+    end
+
+    done()
+
+    return
+  end
+
+  const rows = replies()
+
+  initialized(rows[0])
+
+  for sample, i of cases
+    const choices = response(rows, i + 2).values()
+
+    if sample.detail.empty?
+      require(choices.empty?, `Unexpected local in ${sample.source}.`)
+
+      continue
+    end
+
+    require(choices.length === 1, `Expected one local in ${sample.source}.`)
+
+    const item = choices[0]
+    const change = item.textEdit
+    const at = change.range.start
+    const stop = change.range.end
+
+    require(item.kind.int() === 6 && item.detail.text() === sample.detail, "Wrong variable type.")
+    require(item.label.text() === sample.detail.split(":")[0], "Wrong local label.")
+    require(at.line === stop.line, "A local edit changed another line.")
+
+    const line = sample.source.replaceAll("§", "").split("\n")[at.line.int()]
+    const first = scalarIndex(line, at.character.int())
+    const last = scalarIndex(line, stop.character.int())
+    const fixed = line[0..<first] + change.newText.text() + line[last..<line.length]
+
+    require(fixed === sample.line, `Wrong completion in ${sample.source}.`)
+  end
+
+  finished(rows[rows.length - 1])
+end
+
 func blockCompletions()
   const uri = "untitled:Blocks"
 
@@ -3515,6 +3651,8 @@ else if args[1] === "offsets"
   else
     checkOffsets(replies())
   end
+else if args[1] === "locals"
+  localCompletions(args[0] === "send")
 else if args[1] === "blocks"
   if args[0] === "send"
     blockCompletions()

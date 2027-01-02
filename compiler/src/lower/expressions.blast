@@ -1592,6 +1592,23 @@ func primitiveCall(mut s: State, t: Token, row: text[], receiver: Value, decoded
   arguments(mut s, t, -1, callee, inputs.types, inputs.modes, result, receiver, names, shown)
 end
 
+// A partial key can still be a shorthand read. Keep explicit labels
+// and paths with a receiver in their own completion contexts.
+func suggestShorthand(mut s: State, label: Cursor, prior: text[], json: bool = false)
+  if label.pos !== s.src.cursor.pos ||
+    (!shorthand?(label, "}") && label.tokens[label.pos + 1].raw !== "")
+    return
+  end
+
+  const taken = prior + followingFields(label, "}", quoted: json)
+
+  advance(mut s.src.cursor)
+
+  const choices = localChoices(s, "").reject { |item| taken.contains?(item.name) }
+
+  throw toJSON({members: choices})
+end
+
 // A bare field reads the binding with the same name. Leave that token for
 // normal expression checking, including ownership and optional narrowing.
 func fieldValue(mut s: State, label: Cursor, close: text, code: text)
@@ -1654,6 +1671,10 @@ func inferRecord(mut s: State, t: Token, direct: bool)
     const label = fieldLabel(s.src.cursor, "}")
     const at = token(label)
     const name = identifier(label)
+
+    if at.offset === s.src.memberOffset
+      suggestShorthand(mut s, label, seen.keys())
+    end
 
     if seen.has?(name)
       complain(at, "BLAST_FIELD Repeated field " + name + ".")
@@ -2052,6 +2073,10 @@ func jsonPart(mut s: State, buffer: text, checked: bool, calls: int)
 
       if field.kind !== "name" && field.kind !== "string"
         complain(field, "BLAST_JSON Expected a field name or a quoted key.")
+      end
+
+      if field.offset === s.src.memberOffset
+        suggestShorthand(mut s, label, fields, json: true)
       end
 
       const name = field.kind === "string" ? decoded(field) : field.raw
@@ -3976,6 +4001,36 @@ end
 
 // Grouping, negation and a read-only function's inputs preserve the
 // opportunity for a single leading write. Later operands are reads.
+// Only a probe that reached a value expression can see locals here.
+// Mirror the read rules for borrowed slots and narrowed optionals.
+func localChoices(s: State, hint: text): Member[]
+  const cursor = s.src.cursor
+
+  const writing = s.receiverDepth === s.depth || assignmentOperator(peek(cursor)) ||
+    (cursor.pos >= 2 && cursor.tokens[cursor.pos - 2].raw === "mut")
+
+  let items: Member[] = []
+
+  for item, i of s.locals
+    if item.name.startsWith?("#") || (writing && !item.editable) ||
+      item.slot === "#borrowed" || s.loops.any? { |loop| loop.exclusive === item.slot }
+      continue
+    end
+
+    let kind = item.kind
+
+    if optional(kind) && s.known.contains?(Subject(binding: i)) && !needsOptional?(s, hint)
+      kind = payload(kind)
+    end
+
+    const detail = item.name + ": " + typeName(kind)
+
+    mut items.push(Member(name: item.name, detail, method: false))
+  end
+
+  return items
+end
+
 func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, level: int = 1)
   const t = token(s.src.cursor)
 
@@ -4111,6 +4166,10 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   end
 
   advance(mut s.src.cursor)
+
+  if s.src.memberOffset === t.offset && t.raw === "_"
+    throw toJSON({members: localChoices(s, hint)})
+  end
 
   if t.raw === "await"
     awaited(mut s, t, hint)
