@@ -237,3 +237,125 @@ test "a selected managed result outlives the edit and temporary owners" do
   expect(liveObjects()).toEqual(before)
   expect(managedBytes()).toEqual(bytes)
 end
+
+func chooseName(primary: text?, secondary: text?, mut attempts: int): text
+  const name = primary ?? secondary ?? return label(mut attempts, 1)
+
+  return "[" + name + "]"
+end
+
+func enabled?(input: bool?)
+  const flag = input ?? return true
+
+  return flag
+end
+
+test "an early return runs once and only after the last missing value" do
+  let attempts = 0
+
+  expect(chooseName("", "other", mut attempts)).toEqual("[]")
+  expect(chooseName(nil, "backup", mut attempts)).toEqual("[backup]")
+  expect(attempts).toEqual(0)
+  expect(chooseName(nil, nil, mut attempts)).toEqual("item 1")
+  expect(attempts).toEqual(1)
+
+  expect(enabled?(false)).toEqual(false)
+  expect(enabled?(nil)).toEqual(true)
+end
+
+func checkedValue(input: int?): int
+  let n: int? = 6
+
+  if n.nil?
+    throw "expected present input"
+  end
+
+  const value = input ?? return clear(mut n)
+
+  return n + value
+end
+
+test "the continuing path keeps its facts and the enclosing block owns the return" do
+  const numbers = ["0", "bad", "-1", "5"].filterMap do |input|
+    const n = int.parse(input) ?? return nil
+
+    return n * 4
+  end
+
+  expect(numbers).toEqual([0, -4, 20])
+  expect(checkedValue(nil)).toEqual(3)
+  expect(checkedValue(9)).toEqual(15)
+end
+
+type Batch
+  tag: text
+  values: text[]
+end
+
+func collect(batches: Batch?[], mut finished: text[]): text[]
+  let result: text[] = []
+
+  for batch of batches
+    const { tag, values } = batch ?? continue
+
+    try
+      let jobs = queue(values)
+
+      while true
+        const item = mut jobs.dequeue() ?? break
+
+        try
+          const n = int.parse(item) ?? continue
+
+          mut result.push(tag + text(n))
+        finally
+          mut finished.push(item)
+        end
+      end
+    finally
+      mut finished.push(tag)
+    end
+  end
+
+  return result
+end
+
+test "loop exits unwind to the right depth and consume each item once" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  64.times do
+    const first = Batch(tag: "a", values: ["0", "bad", "4"])
+    const last = Batch(tag: "b", values: ["-2"])
+    const batches: Batch?[] = [first, nil, last]
+
+    let finished: text[] = []
+
+    expect(collect(batches, mut finished)).toEqual(["a0", "a4", "b-2"])
+    expect(finished).toEqual(["0", "bad", "4", "a", "-2", "b"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+func summarize(inputs: text[][], mut visits: int): text
+  try
+    let [first, ...rest] = inputs.first ?? return "empty"
+
+    first += " +" + text(rest.length)
+
+    return first
+  finally
+    visits += 1
+  end
+end
+
+test "a return before list destructuring still runs finally" do
+  let visits = 0
+
+  expect(summarize([], mut visits)).toEqual("empty")
+  expect(visits).toEqual(1)
+  expect(summarize([["bread", "oil", "salt"]], mut visits)).toEqual("bread +2")
+  expect(visits).toEqual(2)
+end

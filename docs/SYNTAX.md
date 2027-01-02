@@ -1833,6 +1833,31 @@ print(contact(nil, nil) ?? "unlisted")
 
 This prints `["","desk",null]` and `unlisted`. The result of `personal ?? office` is still `text?` when both inputs are optional. A final text value makes `(personal ?? office) ?? "unlisted"` a `text`. Each fallback runs only if all preceding values are missing. See the [queue and ownership tests](../tests/compiler/lazy-edits.blast).
 
+A missing value can also end a function or skip a row. Put the exit at the end of a standalone `const` or `let` statement.
+
+```blast
+func total(rows: text[]?): int
+  const readings = rows ?? return 0
+
+  let sum = 0
+
+  for row of readings
+    const n = int.parse(row) ?? continue
+
+    sum += n
+  end
+
+  return sum
+end
+
+print(total(["2", "n/a", "0", "3"]))
+print(total(nil))
+```
+
+This prints `5` and `0`. Use `?? break` to stop at the first missing value. In a block, `?? return` leaves that invocation of the block. An enclosing `finally` still runs. The same rule applies when [binding several names](../tests/compiler/lazy-edits.blast), as in `const { title } = tasks.first ?? return nil`.
+
+Keep the exit outside a [call argument](../tests/ui/fallback/arg-return.blast) or a larger expression. Bind the value first, then use it in the call.
+
 One `?.` covers the required fields, indexes and calls that follow it. In the [time-trial view](../examples/workspace/apps/time-trial/src/view.blast), the lap can be missing. Every recorded lap has a run and every run has a course.
 
 ```blast

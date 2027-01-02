@@ -6541,7 +6541,7 @@ export func raise(mut s: State, at: Token, depth: int = -1)
   unreachable(mut s)
 end
 
-func fallback(mut s: State, direct: bool)
+func fallback(mut s: State, direct: bool, canLeave: bool)
   const left = s.result
   const at = token(s.src.cursor)
 
@@ -6563,13 +6563,30 @@ func fallback(mut s: State, direct: bool)
   branchTo(mut s, left.code, "existing" + tag, "fallback" + tag)
   mark(mut s, "fallback" + tag)
 
-  if peek(s.src.cursor) === "throw"
-    raise(mut s, token(s.src.cursor))
+  const next = token(s.src.cursor)
+
+  if next.raw === "throw"
+    raise(mut s, next)
+  else if next.raw === "return" || next.raw === "continue" || next.raw === "break"
+    if !canLeave
+      complain(
+        next,
+        "BLAST_CONTROL Put ?? " + next.raw + " at the end of a const or let statement."
+      )
+    end
+
+    // Only the present path reaches the binding. A return value may
+    // edit locals on the missing path without changing facts here.
+    const before = s.known
+
+    leave(mut s, next, arm: true)
+
+    s.known = before
   else
     const before = s.known
     const calls = s.mutatingCalls
 
-    parseExpression(mut s, 1, kind, direct: direct)
+    parseExpression(mut s, 1, kind, direct: direct, canLeave: canLeave)
 
     if optional(s.result.kind) || s.result.kind === "nil"
       kind = left.kind
@@ -7142,7 +7159,7 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
   s.matching = enclosing
 end
 
-export func binding(mut s: State, direct: bool = true)
+export func binding(mut s: State, direct: bool = true, standalone: bool = false)
   const editable = peek(s.src.cursor) === "let"
 
   advance(mut s.src.cursor)
@@ -7168,7 +7185,7 @@ export func binding(mut s: State, direct: bool = true)
       need(mut s.src.cursor, ";")
       bindGroup(mut s, at, pattern.names, results, editable)
     else
-      parseExpression(mut s, 1, "", direct: direct)
+      parseExpression(mut s, 1, "", direct: direct, canLeave: standalone)
       need(mut s.src.cursor, ";")
       bindList(mut s, at, pattern, editable)
     end
@@ -7176,7 +7193,7 @@ export func binding(mut s: State, direct: bool = true)
     const fields = recordFields(mut s)
 
     need(mut s.src.cursor, "=")
-    parseExpression(mut s, 1, "", direct: direct)
+    parseExpression(mut s, 1, "", direct: direct, canLeave: standalone)
     need(mut s.src.cursor, ";")
     bindRecord(mut s, fields, s.result, editable)
   else
@@ -7185,7 +7202,7 @@ export func binding(mut s: State, direct: bool = true)
     const effects = s.effects
     const start = s.body.steps.length
 
-    parseExpression(mut s, 1, kind, direct: direct)
+    parseExpression(mut s, 1, kind, direct: direct, canLeave: standalone)
     promote(mut s, kind)
     bindLocal(mut s, at, kind, first, editable, effects, start)
   end
@@ -7651,7 +7668,8 @@ func groupHints(s: State, count: int, hint: text): text[]
 end
 
 // Only a standalone match and its arms may dispatch actions. Its
-// subject, guards and arguments still need values.
+// subject, guards and arguments still need values. A binding can leave
+// through its final fallback only when no outer expression is in flight.
 func parseExpression(
   mut s: State,
   level: int,
@@ -7659,7 +7677,8 @@ func parseExpression(
   data: text = "",
   direct: bool = false,
   actions: bool = false,
-  sliceEnd: text = ""
+  sliceEnd: text = "",
+  canLeave: bool = false
 )
   if s.depth - s.grouped > 45
     complain(token(s.src.cursor), "Expression nesting limit reached.")
@@ -7710,7 +7729,7 @@ func parseExpression(
     prefix(mut s, hint, data, direct, actions, level)
   end
 
-  expressionTail(mut s, start, level, hint, data, calls, sliceEnd)
+  expressionTail(mut s, start, level, hint, data, calls, sliceEnd, canLeave)
 
   s.depth -= 1
 end
@@ -7721,7 +7740,8 @@ export func directValue(mut s: State, hint: text, actions: bool = false)
 end
 
 func expressionTail(
-  mut s: State, start: int, level: int, hint: text, data: text, calls: int, sliceEnd: text = ""
+  mut s: State, start: int, level: int, hint: text, data: text, calls: int,
+  sliceEnd: text = "", canLeave: bool = false
 )
   postfix(mut s, hint, data)
 
@@ -7800,7 +7820,7 @@ func expressionTail(
     // A completed read can choose an arm before the first write.
     // A write in the condition consumes that permission on both paths.
     if next === "??"
-      fallback(mut s, calls === s.mutatingCalls)
+      fallback(mut s, calls === s.mutatingCalls, canLeave)
     else if next === "?"
       choose(mut s, hint, data, calls === s.mutatingCalls)
     end
