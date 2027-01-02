@@ -25,6 +25,103 @@ test "table snapshots preserve insertion order and separate later writes" do
   expect(counts.getOr("absent", -1)).toEqual(-1)
 end
 
+test "add keeps the first value and remove reports only a real change" do
+  let owners: text[by int] = []
+  let claimed: text[] = []
+
+  for name of ["Ada", "Grace"]
+    if mut owners.add(42, name)
+      mut claimed.push(name)
+    end
+  end
+
+  expect(claimed).toEqual(["Ada"])
+  expect(owners[42]).toEqual("Ada")
+
+  const before = owners
+  const removed = mut owners.remove(42)
+  const missing = mut owners.remove(42)
+
+  expect(removed).toEqual(true)
+  expect(missing).toEqual(false)
+  expect(owners.empty?).toEqual(true)
+  expect(before[42]).toEqual("Ada")
+
+  mut owners.add(42, "Grace")
+  mut owners.add(42, "Ada")
+
+  expect(owners[42]).toEqual("Grace")
+
+  mut owners.setAt(42, "Lin")
+
+  expect(owners[42]).toEqual("Lin")
+end
+
+test "a nil entry still owns its key" do
+  let deadlines: int?[by text] = []
+
+  const first = mut deadlines.add("one", nil)
+  const second = mut deadlines.add("two", 2)
+  const changed = mut deadlines.add("one", 1)
+
+  expect(first).toEqual(true)
+  expect(second).toEqual(true)
+  expect(changed).toEqual(false)
+  expect(deadlines.keys()).toEqual(["one", "two"])
+  expect(deadlines["one"]).toEqual(nil)
+
+  if !mut deadlines.remove("one")
+    throw "A nil value has a key"
+  end
+
+  mut deadlines.add("one", 1)
+
+  expect(deadlines.keys()).toEqual(["two", "one"])
+  expect(deadlines["one"]).toEqual(1)
+end
+
+test "a nested insert can read the same table before it detaches" do
+  let orders = [["box": Item(name: "spare", count: 3)]]
+
+  const before = orders
+  const saved = orders[0].values()
+  const copied = mut orders[0].add(orders[0]["box"].name, orders[0]["box"])
+  const again = mut orders[0].add("spare", Item(name: "other", count: 7))
+  const removed = mut orders[0].remove("box")
+
+  orders[0]["spare"].count += 1
+
+  expect(copied).toEqual(true)
+  expect(again).toEqual(false)
+  expect(removed).toEqual(true)
+  expect(orders[0].keys()).toEqual(["spare"])
+  expect(orders[0]["spare"].count).toEqual(4)
+  expect(saved).toEqual([Item(name: "spare", count: 3)])
+  expect(before[0].keys()).toEqual(["box"])
+  expect(before[0]["box"].count).toEqual(3)
+end
+
+func unavailable(): int
+  throw "no price"
+end
+
+test "even a duplicate evaluates its value before changing the table" do
+  let costs = ["tea": 4]
+  let failed: text[] = []
+
+  for name of ["tea", "new"]
+    try
+      mut costs.add(name, unavailable())
+    catch error
+      mut failed.push(error.message)
+    end
+  end
+
+  expect(failed).toEqual(["no price", "no price"])
+  expect(costs.keys()).toEqual(["tea"])
+  expect(costs["tea"]).toEqual(4)
+end
+
 test "table keys use all bytes and the full signed integer range" do
   const words = ["": 0, "a": 1, "a\u0000b": 2, "🚀": 3]
   const limits = [-9223372036854775808: "low", 9223372036854775807: "high"]

@@ -180,7 +180,7 @@ import "../ir/optional" {
 import "../ir/queries" { queryState, openQuery, closeQuery, filterKeys }
 import "../ir/ranges" { Walk, literalBounds, rangeBounds, searchRange, rangeItem, rangeProperty }
 import "../ir/lists" { spreadList }
-import "../ir/tables" { emptyCollection, newTable, setEntry, readEntry, column }
+import "../ir/tables" { emptyCollection, newTable, setEntry, changeEntry, readEntry, column }
 import "../ir/tasks" { Task, Controls, dispatch }
 import "../ir/batches" { Batches, batchable, collectBatches }
 import "../ir/cursors" { resolveCursor }
@@ -3878,7 +3878,86 @@ export func receiver(mut s: State)
   s.receiverDepth = -1
 end
 
+// Like Set, a table reports whether add or remove changed its keys.
+// Evaluate both arguments before detaching a nested receiver. The value
+// can refer to an earlier snapshot of the table or its enclosing record.
+export func updateTable(mut s: State, t: Token, target: Value, action: bool)
+  if target.place === ""
+    complain(t, "BLAST_IMMUTABLE A table update needs a writable table.")
+  end
+
+  need(mut s.src.cursor, ".")
+
+  const op = token(s.src.cursor)
+
+  if op.raw === "setAt" && !action
+    complain(op, "BLAST_MUT setAt has no result. Use add to test whether a key was new.")
+  else if op.raw !== "setAt" && op.raw !== "add" && op.raw !== "remove"
+    complain(op, "BLAST_MUT Use add, setAt or remove to edit a table.")
+  end
+
+  if s.heldOwner !== "" && overlaps(s.heldOwner, target.place)
+    complain(
+      op,
+      "BLAST_BORROW This call can change the assignment destination. Save its result first."
+    )
+  end
+
+  advance(mut s.src.cursor)
+
+  if requested(s.src)
+    throw toJSON({call: collectionCall(op.raw, target.kind)})
+  end
+
+  need(mut s.src.cursor, "(")
+
+  const key = keyType(target.kind)
+  const start = token(s.src.cursor)
+
+  expression(mut s, 1, key)
+  requireType(start, s.result.kind, key)
+
+  const input = s.result
+
+  if op.raw !== "remove"
+    need(mut s.src.cursor, ",")
+
+    const item = token(s.src.cursor)
+    const kind = element(target.kind)
+
+    expression(mut s, 1, kind)
+    requireType(item, s.result.kind, kind)
+  end
+
+  need(mut s.src.cursor, ")")
+
+  if op.raw !== "remove" && target.place.contains?(".")
+    const saved = snapshot(mut s, s.result)
+
+    s.result = saved
+  end
+
+  s.mutatingCalls += 1
+
+  site(mut s, op)
+  writable(mut s, target.place)
+
+  if op.raw === "setAt"
+    setEntry(mut s, op, s.reg, input, s.result, false)
+
+    s.result = value("void", "")
+  else
+    changeEntry(mut s, op, s.reg, input, s.result)
+  end
+end
+
 export func change(mut s: State, target: Value, hint: text = "")
+  if keyType(target.kind) !== ""
+    updateTable(mut s, token(s.src.cursor), target, false)
+
+    return
+  end
+
   if peek(s.src.cursor) !== "."
     complain(token(s.src.cursor), "BLAST_MUT Call a mutating method on a writable value.")
   end
@@ -4234,7 +4313,7 @@ end
 func tableMethod(mut s: State, base: Value, t: Token)
   const name = t.raw === "has?" ? "has" : t.raw
 
-  if name === "setAt" || name === "remove"
+  if name === "add" || name === "setAt" || name === "remove"
     complain(t, "BLAST_MUT Use mut before a table update.")
   end
 
@@ -4242,7 +4321,7 @@ func tableMethod(mut s: State, base: Value, t: Token)
     misspelled(
       t,
       "BLAST_NAME",
-      "Unknown table method " + name + ". Use has, get, getOr, keyOf, lastKeyOf, keys, values, setAt or remove.",
+      "Unknown table method " + name + ". Use has, get, getOr, keyOf, lastKeyOf, keys, values, add, setAt or remove.",
       ["has", "get", "getOr", "keyOf", "lastKeyOf", "keys", "values"]
     )
   end

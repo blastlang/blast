@@ -1869,6 +1869,25 @@ A table has `text` or `int` keys and preserves insertion order. This program pri
 
 Use `mut stock.setAt("cocoa", 2)` to insert or replace. Both `stock["cocoa"]` and `stock["cocoa"] = 3` require an existing entry. A [missing key](../tests/compiler/collections.blast) raises `BLAST_KEY` and leaves the table unchanged.
 
+Use `add` to keep the first value for each key. Like [a set](../tests/compiler/sets.blast), a table tells you whether `add` or `remove` changed its keys.
+
+```blast
+let owners: text[by int] = []
+
+for name of ["Ada", "Grace"]
+  if mut owners.add(42, name)
+    print(name)
+  end
+end
+
+const released = mut owners.remove(42)
+const again = mut owners.remove(42)
+
+printJSON([released, again])
+```
+
+This prints `Ada` and `[true,false]`. An existing key keeps its position and its value, even when the value is `nil`. Blast evaluates both arguments before checking the key. Removing a key and adding it again puts it last.
+
 A matrix can be a list of rows. A table of rows uses the same type followed by a key. In this example, `before` keeps the original values after the edit.
 
 ```blast

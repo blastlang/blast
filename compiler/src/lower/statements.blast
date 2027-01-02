@@ -57,7 +57,7 @@ import "../ir/handlers" {
 import "../ir/optional" { replaceLocal }
 import "../ir/program" { routine }
 import "../ir/ranges" { Walk, rangeBounds, startRange, rangeHead, rangePosition, rangeStep }
-import "../ir/tables" { setEntry, writableItems }
+import "../ir/tables" { writableItems }
 import "../project/modules" { qualify }
 import "../syntax/cursor" {
   advance,
@@ -90,70 +90,13 @@ import "./expressions" {
   directValue,
   receiver,
   change,
+  updateTable,
   binding,
   missingAwait,
   raise
 }
 import "./logging" { logStatement }
 import "./testing" { expectation }
-
-func updateTable(mut s: State, t: Token, target: Value)
-  if target.place === ""
-    complain(t, "BLAST_IMMUTABLE A table update needs a writable table.")
-  end
-
-  need(mut s.src.cursor, ".")
-
-  const op = token(s.src.cursor)
-
-  if op.raw !== "setAt" && op.raw !== "remove"
-    complain(op, "BLAST_MUT Use setAt or remove to edit a table.")
-  end
-
-  advance(mut s.src.cursor)
-
-  if requested(s.src)
-    throw toJSON({call: collectionCall(op.raw, target.kind)})
-  end
-
-  need(mut s.src.cursor, "(")
-
-  const key = keyType(target.kind)
-  const start = token(s.src.cursor)
-
-  expression(mut s, 1, key)
-  requireType(start, s.result.kind, key)
-
-  const input = s.result
-
-  if op.raw === "setAt"
-    need(mut s.src.cursor, ",")
-
-    const item = token(s.src.cursor)
-    const kind = element(target.kind)
-
-    expression(mut s, 1, kind)
-    requireType(item, s.result.kind, kind)
-  end
-
-  need(mut s.src.cursor, ")")
-
-  if op.raw === "setAt" && target.place.contains?(".")
-    const saved = snapshot(mut s, s.result)
-
-    s.result = saved
-  end
-
-  site(mut s, op)
-  writable(mut s, target.place)
-
-  if op.raw === "setAt"
-    setEntry(mut s, op, s.reg, input, s.result, false)
-  else
-    perform(mut s, "bl_table_remove", [s.reg, input.code])
-    drop(mut s, input)
-  end
-end
 
 func update(mut s: State)
   const t = token(s.src.cursor)
@@ -164,7 +107,7 @@ func update(mut s: State)
   const kind = element(target.kind)
 
   if keyType(target.kind) !== ""
-    updateTable(mut s, t, target)
+    updateTable(mut s, t, target, true)
 
     return
   end
