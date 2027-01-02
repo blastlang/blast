@@ -2,6 +2,7 @@ import "std:io" { fail }
 import "std:process" { envOr }
 
 import "../check/parameters" { bindParameters }
+import "../check/optional" { maybe }
 import "../check/instances" { template }
 import "../check/layout" { validateLayouts, validateErrorLayout }
 import "../check/hints" { eligible, suggestions }
@@ -188,10 +189,46 @@ end
 // A statement block starts a fresh function frame. Give the expression
 // parser this entry point so blocks can contain calls with more blocks.
 func statements(input: State, at: Token): State
+  const start = input.src.cursor.pos
+
   let s = input
+
+  if s.returns === "#infer"
+    if const known = s.options.blockResults?.get(start)
+      s.returns = known
+    else
+      s.inferReturns = true
+      s.options.blockResults ??= []
+    end
+  end
 
   lowerBody(mut s)
   need(mut s.src.cursor, "end")
+
+  if const missing = s.missingResult
+    if s.returns === "#infer" || s.returns === "void"
+      complain(
+        missing,
+        "BLAST_FUNCTION Give the block an optional result type before returning nil."
+      )
+    end
+
+    // A scalar that was returned directly now needs a box. Rebuild from
+    // the entry state so earlier exits and finally paths agree on ownership.
+    // Keep nested results within this inference pass to avoid repeated work.
+    const result = maybe(s.returns)
+
+    let hints: text[by int] = s.options.blockResults ?? []
+
+    mut hints.setAt(start, result)
+
+    s = input
+    s.returns = result
+    s.options.blockResults = hints
+
+    lowerBody(mut s)
+    need(mut s.src.cursor, "end")
+  end
 
   if s.returns === "#infer"
     s.returns = "void"

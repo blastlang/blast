@@ -478,7 +478,7 @@ end
 print(total(4))
 ```
 
-This prints `10`. The expected function type supplies the result type when available. Otherwise the first `return` determines it. Give an optional result type before returning `nil`. A value must reach the caller on every path that completes normally. A block without a return value is a `void` function.
+This prints `10`. An expected function type supplies the result type. Otherwise Blast infers it from the returns. A block returning `nil` on one path and a value of type `T` on another has result type `T?` in either order. If every return gives `nil`, supply an optional result type. All paths that complete normally must agree on whether they return a value. A block without a return value is a `void` function.
 
 When you only need the effect of a call, you can leave its result unused. This works with both `{ ... }` and `do ... end` after a call. For example, you can [record a visit](DATABASE.md#retry-conflicting-writes) without keeping the snapshot. The call still runs and can raise an error.
 
@@ -1945,6 +1945,22 @@ This prints `Rae`. See the [ordering tests](../tests/compiler/ordering.blast) fo
 The [invoice example](../examples/invoices.blast) groups records, then uses `mapValues` to keep each customer name alongside its total. When the input to `groupBy` is a table, the block can use the original key as its second argument. Each group contains the original values in traversal order. A repeated key adds to its existing group.
 
 Both `compact` and `filterMap` remove only `nil`. A `bool?[]` becomes a `bool[]` and keeps every `false`. Use `map` to keep every position, including missing values. An annotation such as `const rows: Price[] = costs.map { |cost| {total: cost} }` gives the final block its result type. An empty list or table in one branch of `?` can take its type from the other branch, as in `items.flatMap { |n| n < 0 ? [] : [n] }`.
+
+In a `filterMap` block you can skip a value with an early return. The multiplication tells Blast the value is an integer even though `nil` comes first.
+
+```blast
+const scores = [-4, 0, 7, -2, 1].filterMap do |n|
+  if n.negative?
+    return nil
+  end
+
+  return n * 2
+end
+
+printJSON(scores)
+```
+
+This prints `[0,14,2]`. The block returns `int?` and `scores` is an `int[]`. Using `map` with the same block would keep all five positions in an `int?[]`.
 
 See [orders](../examples/orders.blast) for a query over records and [the query tests](../tests/compiler/queries.blast) for empty inputs, early exits, nested values and error recovery.
 

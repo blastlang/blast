@@ -261,6 +261,145 @@ test "an expected item type reaches nil and a statement callback can be chained"
   expect(selected).toEqual([9])
 end
 
+test "a missing return and a concrete return infer the same type in either order" do
+  const data = [-4, 0, 7, -2, 1]
+
+  const early = data.filterMap do |n|
+    if n.negative?
+      return nil
+    end
+
+    return n * 2
+  end
+
+  const late = data.filterMap do |n|
+    if n >= 0
+      return n * 2
+    end
+
+    return nil
+  end
+
+  const flags = data.filterMap do |n|
+    if n.negative?
+      return nil
+    end
+
+    return n.odd?
+  end
+
+  expect(early).toEqual([0, 14, 2])
+  expect(late).toEqual([0, 14, 2])
+  expect(flags).toEqual([false, true, true])
+end
+
+test "a later optional result retains earlier values and their positions" do
+  const parse = do |part: text|
+    if part.empty?
+      return 0
+    end
+
+    return int.parse(part)
+  end
+
+  const first = ["", "a", "0", "9"].findMap do |part|
+    if part.empty? || part === "a"
+      return nil
+    end
+
+    return int(part)
+  end
+
+  expect(["", "7", "bad"].map(parse)).toEqual([0, 7, nil])
+  expect(first).toEqual(0)
+end
+
+test "a caught conversion error and a failed worker differ from a successful nil" do
+  const scores = ["10", "bad", "0"].filterMap do |raw|
+    try
+      return int(raw)
+    catch error when error.code === "BLAST_INPUT"
+      return nil
+    end
+  end
+
+  const jobs = await parallel.settled(["", "0", "bad", "10"]) do |raw|
+    if raw.empty?
+      return nil
+    end
+
+    return int(raw)
+  end
+
+  expect(scores).toEqual([10, 0])
+  expect(jobs[0].success?).toEqual(true)
+  expect(jobs[0].value()).toEqual(nil)
+  expect(jobs[1].value()).toEqual(0)
+  expect(jobs[2].success?).toEqual(false)
+  expect { jobs[2].value() }.toThrow(code: "BLAST_INPUT")
+  expect(jobs[3].value()).toEqual(10)
+end
+
+test "optional returns cross handlers and finally releases replaced owners" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  20.times do
+    const collect = do |n: int|
+      try
+        if n < 0
+          return nil
+        end
+
+        if n === 3
+          throw "three"
+        end
+
+        return [text(n)]
+      catch error
+        return [error.message]
+      finally
+        if n === 1
+          return nil
+        end
+
+        if n === 2
+          throw "override"
+        end
+      end
+    end
+
+    expect(collect(-1)).toEqual(nil)
+    expect(collect(0)).toEqual(["0"])
+    expect(collect(1)).toEqual(nil)
+    expect { collect(2) }.toThrow(code: "BLAST_FAILURE")
+    expect(collect(3)).toEqual(["three"])
+  end
+
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
+test "nested query results and worker outputs have independent optional types" do
+  const rows = await parallel([-1, 0, 2]) do |n|
+    if n < 0
+      return nil
+    end
+
+    const parts = [0, 1, 2].filterMap do |i|
+      if i > n
+        return nil
+      end
+
+      return text(i)
+    end
+
+    return parts.join("/")
+  end
+
+  expect(rows).toEqual([nil, "0", "0/1/2"])
+end
+
 test "finally releases an earlier result even when it replaces the return or throws" do
   const before = liveObjects()
   const bytes = managedBytes()
