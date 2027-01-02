@@ -1,3 +1,4 @@
+import "std:fs" { readTextIfPresent }
 import "std:http" { Request, Response, Server, html, plain, json, redirect, escapeHTML }
 import "std:time" { sleep }
 
@@ -31,6 +32,18 @@ func reply(request: Request, greeting: text): Response
     return redirect("/view")
   else if request.path === "/header"
     return plain(request.header("X-Name") ?? "missing")
+  else if request.path === "/hold"
+    print("waiting")
+
+    for attempt of 0..<1000
+      if readTextIfPresent("release") !== nil
+        return plain("released")
+      end
+
+      sleep(10.ms)
+    end
+
+    throw "The other requests did not finish."
   else if request.path === "/slow"
     sleep(650.ms)
 
@@ -42,10 +55,10 @@ func reply(request: Request, greeting: text): Response
   return plain("Not found").withStatus(404)
 end
 
-func run(maxRequests: int, greeting: text)
-  const server = Server(port: 0, maxRequests, timeoutMs: 1500)
+func run(maxRequests: int, greeting: text, concurrency: int)
+  const server = Server(port: 0, maxRequests, timeoutMs: 1500, concurrency)
 
   server.serve { |request| reply(request, greeting) }
 end
 
-run(int(args[0]), "Hi ")
+run(int(args[0]), "Hi ", args.length > 1 ? int(args[1]) : 1)

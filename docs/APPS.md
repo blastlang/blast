@@ -110,6 +110,7 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 |---|---|
 | `serve(port, handler)` | Accept one request at a time on `127.0.0.1`. Print the bound URL before accepting. |
 | `Server(port: 0, maxRequests: 3, timeoutMs: 1500).serve(handler)` | Bound the number of requests and each read or write deadline. Defaults are unlimited requests and 5,000 milliseconds. |
+| `Server(port: 0, concurrency: 4).serve(handler)` | Handle up to four connections at once. Each free worker can immediately accept another connection. |
 | `request.method`, `request.path`, `request.query`, `request.body` | Read the method, raw path, decoded query table and UTF-8 body. The path excludes the query. |
 | `request.header("Content-Type")` | Look up an optional header ignoring ASCII case. |
 | `request.form()` | Read a URL-encoded form. Duplicate field names and invalid escapes are errors. |
@@ -123,6 +124,14 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) for local tools. It accepts GET, HEAD and POST, closes each connection after one request, limits headers to 16 KiB and the body to 64 KiB, and rejects transfer encodings and repeated headers. A POST requires a content length and an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) matching the printed address. The handler should keep GET and HEAD read-only. `std:url` supplies [URL components and form fields](../library/url.blast) with strict UTF-8 decoding.
 
 Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
+
+### Handle overlapping requests
+
+If one slow request would hold up a second caller, set `concurrency` on the server. Both `serve` and `serveTLS` default to one connection at a time. Values from 1 through 64 bound the number of active connections, including handshakes and writes. The [worker limit](SYNTAX.md#collect-every-result) can reduce that number. A server started inside another parallel group runs on its current worker.
+
+`maxRequests` counts across the whole server. For example, with `maxRequests: 4, concurrency: 2`, one worker can finish three requests while the other is still on the first. The server waits for that first request to finish before returning. An empty connection or a failed TLS handshake leaves the slot available for another connection.
+
+Handlers may finish in any order. Keep per-request state in the handler and coordinate writes to shared resources such as files. The network timeouts leave handler computation unbounded.
 
 ## Call a local service
 
@@ -207,7 +216,7 @@ The server prints a URL such as `https://127.0.0.1:54321/`. The client must veri
 
 The [TLS provider](../library/identities.blast) requires OpenSSL 3 or later and a minimum of TLS 1.3. It uses [peer verification](https://docs.openssl.org/3.0/man3/SSL_CTX_set_verify/) and an [explicit trust store](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/) for client certificates. A missing key, mismatched pair or unreadable trust store raises `BLAST_TLS` before the server listens. A failed [handshake](../library/sessions.blast) never reaches the handler. Missing provider support stops the build.
 
-Choose a dedicated client issuer. Every accepted client has the same access. This interface has no per-user permissions, revocation service or certificate reload. Restart with a fresh context to change identities or trust. Both entry points bind only to IPv4 loopback and handle one connection at a time. Keep public service traffic off these listeners.
+Choose a dedicated client issuer. Every accepted client has the same access. This interface has no per-user permissions, revocation service or certificate reload. Restart with a fresh context to change identities or trust. Both entry points bind only to IPv4 loopback and support the same [concurrency settings](#handle-overlapping-requests). Keep public service traffic off these listeners.
 
 The handshake and request share one read deadline. The write has its own deadline. Handler computation has no deadline. A failed handshake or an empty connection does not count toward `maxRequests`. Completed HTTP requests, including HTTP errors and timeouts after authentication, count toward it. The request limit does not rate-limit connections.
 

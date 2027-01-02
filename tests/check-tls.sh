@@ -125,7 +125,7 @@ configuration_error service.pem locked.key clients.pem
 configuration_error service.pem service.key missing.pem
 configuration_error missing.pem service.key clients.pem
 
-start_server "$program" service.pem service.key clients.pem 12
+BLAST_THREADS=3 start_server "$program" service.pem service.key clients.pem 12 3
 host=${origin#https://}
 client() {
   "$crypto_tool" s_client -quiet -ign_eof -connect "$host" -verify_return_error \
@@ -208,7 +208,7 @@ if [ -x ./https ]; then
   mkdir trust
   export SSL_CERT_FILE="$work/servers.pem" SSL_CERT_DIR="$work/trust"
 
-  start_server "$program" service.pem service.key clients.pem 37
+  BLAST_THREADS=2 start_server "$program" service.pem service.key clients.pem 37 4
   ./https "$address" < phrase
   finish_server
   test ! -s server.err

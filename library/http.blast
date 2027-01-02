@@ -1,7 +1,8 @@
 import "std:async" { attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
-  httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite, httpClose
+  httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite,
+  httpStop, httpClose
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
@@ -525,10 +526,31 @@ func exchange(
   end
 end
 
+func serveRequests(
+  listener: HTTPListener,
+  identity: TLSContext?,
+  endpoint: Endpoint,
+  timeout: int,
+  handle: (Request) => Response
+)
+  let reserve = true
+
+  try
+    while const client = httpAccept(listener, identity, reserve)
+      reserve = exchange(client, endpoint, timeout, handle)
+    end
+  catch error
+    httpStop(listener)
+
+    throw error
+  end
+end
+
 export type Server
   port: int
   maxRequests: int = 0
   timeoutMs: int = 5000
+  concurrency: int = 1
 
   func serve(handle: (Request) => Response)
     this.run(nil, handle)
@@ -547,7 +569,13 @@ export type Server
       throw "Choose a nonnegative request limit and a timeout from 1 to 60000 milliseconds."
     end
 
-    const listener = httpListen(this.port)
+    if this.concurrency < 1 || this.concurrency > 64
+      throw "Choose a concurrency from 1 to 64."
+    end
+
+    const limited = this.maxRequests > 0 && this.maxRequests < this.concurrency
+    const workers = limited ? this.maxRequests : this.concurrency
+    const listener = httpListen(this.port, this.maxRequests, workers)
 
     try
       const host = "127.0.0.1:" + text(httpPort(listener))
@@ -557,13 +585,11 @@ export type Server
 
       print(endpoint.origin + "/")
 
-      let count = 0
-
-      while this.maxRequests === 0 || count < this.maxRequests
-        const client = httpAccept(listener, identity)
-
-        if exchange(client, endpoint, timeout, handle)
-          count += 1
+      if workers === 1
+        serveRequests(listener, identity, endpoint, timeout, handle)
+      else
+        parallel for worker of 0..<workers
+          serveRequests(listener, identity, endpoint, timeout, handle)
         end
       end
     finally

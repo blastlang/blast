@@ -3,11 +3,13 @@ import "std:internal" {
   scratchWords, targetWord, readWord, writeWord, writeOctet, readOctet, wordSum, wordDifference,
   wordQuotient, wordProduct, nextWord, previousWord, wordFlag, wordBelow, callerFailure,
   descriptorFlags, makeSocket, socketOption, readSocketOption, connectAddress, bindAddress, listenSocket, socketAddress,
-  acceptSocket, waitSocket, receiveSocket, sendSocket, closeDescriptor
+  acceptSocket, waitSocket, receiveSocket, sendSocket, closeDescriptor,
+  newBuffer, acquireWord, compareExchangeWord, socketPair, read32
 }
 
 import "./cancellation" { rt_monotonicNanos }
 import "./descriptors" { bl_errno }
+import "./slots" { bl_slot, bl_get, bl_put }
 
 const socketError = 40
 const timeout = 41
@@ -19,6 +21,11 @@ const setDescriptor = 2
 const closeOnExec = 1
 const readFlags = 3
 const writeFlags = 4
+const listenerSocket = 0
+const remaining = 1
+const stopped = 2
+const wakeRead = 3
+const wakeWrite = 4
 
 export func bl_socket_option(fd: int, option: int): int
   const enabled = scratchWords(1)
@@ -112,7 +119,7 @@ export func bl_socket_error(fd: int): int
   return readWord(value, 0)
 end
 
-export func bl_http_listen(port: int): int
+export func bl_http_listen(port: int, limit: int, workers: int): int
   if wordBelow(65535, port)
     return callerFailure(socketError)
   end
@@ -137,7 +144,40 @@ export func bl_http_listen(port: int): int
     return callerFailure(socketError)
   end
 
-  return fd
+  let reader = -1
+  let writer = -1
+
+  if workers > 1
+    const pair = scratchWords(1)
+
+    if bl_socket_client(fd) < 0 || socketPair(1, targetWord(1, 524289, 524289), 0, pair) !== 0
+      closeDescriptor(fd)
+
+      return callerFailure(socketError)
+    end
+
+    reader = read32(pair, 0)
+    writer = read32(pair, 4)
+
+    if descriptorFlags(reader, setDescriptor, closeOnExec) < 0 ||
+      descriptorFlags(writer, setDescriptor, closeOnExec) < 0
+      closeDescriptor(reader)
+      closeDescriptor(writer)
+      closeDescriptor(fd)
+
+      return callerFailure(socketError)
+    end
+  end
+
+  const listener = newBuffer(0, 5)
+
+  bl_put(listener, listenerSocket, fd)
+  bl_put(listener, remaining, limit === 0 ? -1 : limit)
+  bl_put(listener, stopped, 0)
+  bl_put(listener, wakeRead, reader)
+  bl_put(listener, wakeWrite, writer)
+
+  return listener
 end
 
 export func bl_http_port(listener: int): int
@@ -146,18 +186,49 @@ export func bl_http_port(listener: int): int
 
   writeWord(size, 0, 16)
 
-  if socketAddress(listener, local, size) !== 0
+  if socketAddress(bl_get(listener, listenerSocket), local, size) !== 0
     return callerFailure(socketError)
   end
 
   return wordSum(wordProduct(readOctet(local, 2), 256), readOctet(local, 3))
 end
 
-export func bl_accept_socket(listener: int): int
-  const aborted = targetWord(53, 103, 103)
+export func bl_accept_socket(listener: int, reserve: int): int
+  // Claim a request before accepting so even the last slot has one owner.
+  // An empty connection or failed handshake reuses the same slot.
+  if reserve !== 0
+    const slots = bl_slot(listener, remaining)
 
-  while true
-    const fd = acceptSocket(listener, 0, 0)
+    let count = acquireWord(slots)
+
+    while count >= 0
+      if count === 0
+        return -1
+      end
+
+      const before = compareExchangeWord(slots, count, previousWord(count))
+
+      if before === count
+        break
+      end
+
+      count = before
+    end
+  end
+
+  const socket = bl_get(listener, listenerSocket)
+  const wake = bl_get(listener, wakeRead)
+  const entries = scratchWords(2)
+  const aborted = targetWord(53, 103, 103)
+  const wouldBlock = targetWord(35, 11, 11)
+
+  writeWord(entries, 0, socket)
+  writeOctet(entries, 4, readable)
+  writeWord(entries, 1, wake)
+  writeOctet(entries, 12, readable)
+
+  while acquireWord(bl_slot(listener, stopped)) === 0
+    const fd = acceptSocket(socket, 0, 0)
 
     if fd >= 0
       if bl_socket_client(fd) < 0
@@ -171,7 +242,20 @@ export func bl_accept_socket(listener: int): int
 
     const code = bl_errno()
 
-    if code !== interrupted && code !== aborted
+    if code === wouldBlock && wake >= 0
+      // Another worker can accept the connection between poll and accept.
+      const status = waitSocket(entries, 2, -1)
+
+      if status < 0
+        if bl_errno() !== interrupted
+          return callerFailure(socketError)
+        end
+      else if readOctet(entries, 14) !== 0
+        return -1
+      else if bitAnd(readOctet(entries, 6), invalid) !== 0
+        return callerFailure(socketError)
+      end
+    else if code !== interrupted && code !== aborted
       return callerFailure(socketError)
     end
   end
@@ -179,8 +263,30 @@ export func bl_accept_socket(listener: int): int
   return -1
 end
 
+// Closing the one writer wakes every idle worker. Keep both descriptors
+// watched by poll alive until all workers have joined.
+export func bl_http_stop(listener: int): int
+  if compareExchangeWord(bl_slot(listener, stopped), 0, 1) === 0
+    const writer = bl_get(listener, wakeWrite)
+
+    if writer >= 0
+      closeDescriptor(writer)
+    end
+  end
+
+  return 0
+end
+
 export func bl_http_close(listener: int): int
-  closeDescriptor(listener)
+  bl_http_stop(listener)
+
+  const reader = bl_get(listener, wakeRead)
+
+  if reader >= 0
+    closeDescriptor(reader)
+  end
+
+  closeDescriptor(bl_get(listener, listenerSocket))
 
   return 0
 end

@@ -45,7 +45,7 @@ Use these pairs for single-file compiler errors. Keep checks that need a running
 
 The [source checks](check-source.sh) validate imports between [compiler layers](../compiler/README.md), examples and documentation. The [native suite](check-native.sh) runs the diagnostic, language, runtime and mutation checks. The [distribution test](check-distribution.sh) rebuilds the compiler in a clean directory and runs the native suite there. See [verification commands](../CONTRIBUTING.md#verify-a-change) for sanitizers and cross-target builds.
 
-The [local app tests](check-board.sh) use temporary data. The HTTP checks bind to an OS-selected loopback port. If curl is missing, the scripts explicitly report skipped live requests. The command-line and in-process tests still run.
+The [local app tests](check-board.sh) use temporary data. The [HTTP checks](check-http.sh) bind to an OS-selected loopback port. One handler waits for a signal while a second worker serves three more requests, including a handler failure. The server must drain the waiting request and exit after four requests in total. If curl is missing, the scripts explicitly report skipped live requests. The command-line and in-process tests still run.
 
 The [TLS checks](check-tls.sh) use OpenSSL 3 or later. The standalone command requires the provider. The full suite reports a skip if it cannot find the optional installation or command. Confirm that the live check actually ran before reporting mutual TLS coverage. See [local trust and request limits](../docs/APPS.md#require-client-certificates).
 

@@ -5,7 +5,16 @@ export BLAST_MEMORY_AUDIT=1 BLAST_NO_CACHE=1
 cd "$(dirname "$0")/.."
 . ./tests/local-server.sh
 work=$(mktemp -d "${TMPDIR:-/tmp}/blast-http.XXXXXXXX")
-trap 'stop_server; rm -rf "$work"' EXIT
+held=
+cleanup() {
+  stop_server
+  if [ -n "$held" ]; then
+    kill "$held" 2>/dev/null || :
+    wait "$held" 2>/dev/null || :
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 if [ "$#" = 0 ]; then
@@ -102,3 +111,39 @@ printf '%s' 'Hi World!' | cmp - reply
 finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
 printf '%s\n' 'Loopback requests, forms, typed JSON, body limits and error recovery passed.'
+
+# A handler stays blocked until the other worker has served three requests.
+# Waiting for a signal from inside the handler makes the order independent
+# of process startup time. The last slot already belongs to the held request.
+BLAST_THREADS=4 start_server "$program" 4 2
+curl -q -fsS --noproxy '*' --max-time 12 --http1.1 "$origin/hold" > held &
+held=$!
+attempt=0
+while ! grep -qx waiting server.url; do
+  if ! kill -0 "$held" 2>/dev/null || [ "$attempt" -gt 200 ]; then
+    cat server.err >&2
+    printf '%s\n' 'The first request did not reach its handler.' >&2
+    exit 1
+  fi
+  sleep 0.02
+  attempt=$((attempt + 1))
+done
+request 200 '/?name=Nova'
+printf '%s' 'Hi Nova!' | cmp - reply
+request 500 /fail
+printf '%s\n' 'Internal Server Error' | cmp - reply
+request 200 /header -H 'X-Name: recovered'
+printf '%s' 'recovered' | cmp - reply
+: > release
+wait "$held"
+held=
+printf '%s' 'released' | cmp - held
+finish_server
+printf '%s\n' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
+
+BLAST_THREADS=1 start_server "$program" 2 64
+request 200 /
+request 200 /
+finish_server
+test ! -s server.err
+printf '%s\n' 'Concurrent requests shared a limit and drained in-flight work.'
