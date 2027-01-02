@@ -1,4 +1,9 @@
+import "std:bits" { bitAnd, bitOr, shiftLeft }
+
 import "./program" { Instruction, Routine, Slot }
+
+// One shared return area per caller, capped at 128 bytes.
+export const maxScalarWords = 16
 
 export type Entry
   name: text
@@ -42,7 +47,17 @@ type Uses
   roots: bool[by text]
   tags: bool[by text]
   blocked: bool[by int]
-  reads: bool[by int]
+  fields: int[by int]
+
+  mut func include(group: int, field: int)
+    const mask = this.fields.getOr(group, 0)
+
+    mut this.fields.setAt(group, bitOr(mask, shiftLeft(1, field)))
+  end
+
+  func needs?(group: int, field: int)
+    return bitAnd(this.fields.getOr(group, 0), shiftLeft(1, field)) !== 0
+  end
 end
 
 export func payloadWords(item: Instruction, plans: Plans): int
@@ -52,7 +67,7 @@ export func payloadWords(item: Instruction, plans: Plans): int
 
   const width = plans.layouts.getOr(item.args[0], 0)
 
-  return width > 0 && item.args[1] === text(width) ? width : 0
+  return width > 0 && width <= maxScalarWords && item.args[1] === text(width) ? width : 0
 end
 
 // A protected constructor may register its owner between allocation
@@ -326,7 +341,7 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
         uses.slots.has?(name)
         if const write = fieldWrite(steps, i, uses.widths[group])
           mut uses.writes.setAt(step.result, write)
-          mut uses.reads.setAt(group, true)
+          mut uses.include(group, write.index)
 
           continue
         end
@@ -336,8 +351,11 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
         mut uses.blocked.setAt(group, true)
       else if step.op === "store" && arg === 0 && step.args[1] === "0"
         mut uses.absent.setAt(group, true)
-      else if step.op === "return" || (step.op === "call" && step.target === "bl_get")
-        mut uses.reads.setAt(group, true)
+      else if step.op === "return"
+        // Callers may use any field. Keep the full return convention.
+        mut uses.fields.setAt(group, -1)
+      else if step.op === "call" && step.target === "bl_get" && !step.result.empty?
+        mut uses.include(group, int(step.args[1]))
       end
     end
   end
@@ -428,12 +446,16 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
       mut changed.args.push("scalar_1tmp")
       mut output.steps.push(changed)
 
-      // Each frame owns one scratch area. Snapshot all fields before
-      // another call can overwrite them, even if this result is read last.
+      // Snapshot every field used by any alias before a later call
+      // overwrites the return area. Presence alone needs no loads.
       const group = uses.groups[step.result]
 
-      if uses.reads.has?(group)
+      if uses.fields.has?(group)
         for field of 0..<uses.widths[group]
+          if !uses.needs?(group, field)
+            continue
+          end
+
           const at = address(mut output, "scalar_1tmp", i, field)
 
           mut output.steps.push(Instruction(
@@ -473,8 +495,12 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
   else if step.op === "load"
     const group = eligible(uses, args[0])
 
-    if group >= 0 && uses.reads.has?(group)
+    if group >= 0 && uses.fields.has?(group)
       for field of 0..<uses.widths[group]
+        if !uses.needs?(group, field)
+          continue
+        end
+
         mut output.steps.push(Instruction(
           op: "load", args: [part(args[0], field)], result: part(step.result, field)
         ))
@@ -492,8 +518,12 @@ func split(mut output: Routine, steps: Instruction[], uses: Uses, i: int)
     const group = eligible(uses, args[0])
 
     if group >= 0
-      if uses.reads.has?(group)
+      if uses.fields.has?(group)
         for field of 0..<uses.widths[group]
+          if !uses.needs?(group, field)
+            continue
+          end
+
           const word = payload(steps, uses, args[1], field)
 
           mut output.steps.push(Instruction(op: "store", args: [part(args[0], field), word]))
@@ -561,6 +591,10 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
     else if direct && plans.entries.has?(step.target)
       const entry = plans.entries[step.target]
 
+      if entry.words < 1 || entry.words > maxScalarWords
+        continue
+      end
+
       mut calls.setAt(step.result, entry)
       mut sizes.setAt(step.result, entry.words)
     end
@@ -580,7 +614,7 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
     roots: [],
     tags: [],
     blocked: [],
-    reads: []
+    fields: []
   )
 
   const count = follow(mut uses, fn)
@@ -645,9 +679,11 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
   for slot of fn.slots
     const group = eligible(uses, slot.name)
 
-    if group >= 0 && uses.reads.has?(group)
+    if group >= 0 && uses.fields.has?(group)
       for field of 0..<uses.widths[group]
-        mut result.slots.push(Slot(name: part(slot.name, field), words: 1))
+        if uses.needs?(group, field)
+          mut result.slots.push(Slot(name: part(slot.name, field), words: 1))
+        end
       end
     end
   end

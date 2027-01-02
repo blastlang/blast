@@ -389,6 +389,8 @@ verify="$work/verify-records"
 reject_series 's/"rows":100000/"rows":100001/' 'Unexpected record workload'
 reject_series 's/"name":"returned"/"name":"carry"/' 'Unexpected record operation'
 reject_series 's/"name":"updates"/"name":"construct"/' 'Unexpected record operation'
+reject_series 's/"name":"transforms"/"name":"carry"/' 'Unexpected record operation'
+reject_series 's/"allocations":0/"allocations":4080000/6' 'allocated, copied or retained'
 reject_series 's/"allocations":0/"allocations":5100051/3' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":51/4' 'allocated, copied or retained'
 reject_series 's/"bufferCopies":0/"bufferCopies":5100000/5' 'allocated, copied or retained'

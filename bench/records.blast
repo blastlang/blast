@@ -132,18 +132,75 @@ test "direct, returned, reassigned and optional vectors use no managed storage" 
   expect(managedBytes()).toEqual(memory)
 end
 
+type Matrix
+  xx: int
+  xy: int
+  xz: int
+  tx: int
+  yx: int
+  yy: int
+  yz: int
+  ty: int
+  zx: int
+  zy: int
+  zz: int
+  tz: int
+  wx: int
+  wy: int
+  wz: int
+  ww: int
+end
+
+func translation(i: int): Matrix?
+  if i % 5 === 1
+    return nil
+  end
+
+  return Matrix(
+    xx: 1, xy: 0, xz: 0, tx: i,
+    yx: 0, yy: 1, yz: 0, ty: i * 2,
+    zx: 0, zy: 0, zz: 1, tz: -i,
+    wx: 0, wy: 0, wz: 0, ww: 1
+  )
+end
+
+func transforms(count: int): int
+  let total = 0
+
+  for i of 0..<count
+    const matrix = translation(i) ?? continue
+
+    total += matrix.tx + matrix.ty + matrix.tz + matrix.ww
+  end
+
+  return total
+end
+
+test "the last column of a returned matrix uses no managed storage" do
+  const before = heapAllocs()
+  const result = transforms(100000)
+  const allocated = heapAllocs() - before
+
+  // All odd numbers through 199999 sum to 100000 squared. The skipped
+  // values are 3, 13, ..., 199993, with an average of 99998.
+  expect(result).toEqual(100000 * 100000 - 20000 * 99998)
+  expect(allocated).toEqual(0)
+end
+
 func measure(count: int): Series[]
   const local = { || construct(count) }
   const call = { || returned(count) }
   const move = { || carry(count) }
   const check = { || missing(count) }
   const edit = { || updates(count) }
+  const column = { || transforms(count) }
 
   let made = Series(name: "construct")
   let fields = Series(name: "returned")
   let previous = Series(name: "carry")
   let optional = Series(name: "missing")
   let writes = Series(name: "updates")
+  let matrices = Series(name: "transforms")
 
   55.times do |i|
     sample(mut made, local, -4999750000)
@@ -151,9 +208,10 @@ func measure(count: int): Series[]
     sample(mut previous, move, 4999949998)
     sample(mut optional, check, 11250850000)
     sample(mut writes, edit, 700000)
+    sample(mut matrices, column, 8000040000)
   end
 
-  return [made, fields, previous, optional, writes]
+  return [made, fields, previous, optional, writes, matrices]
 end
 
 if args.length !== 3

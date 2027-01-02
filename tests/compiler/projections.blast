@@ -299,6 +299,99 @@ test "parallel workers keep distinct return storage across a second call" do
   end
 end
 
+type Transform
+  xx: float
+  xy: float
+  xz: float
+  tx: float
+  yx: float
+  yy: float
+  yz: float
+  ty: float
+  zx: float
+  zy: float
+  zz: float
+  tz: float
+  wx: float
+  wy: float
+  wz: float
+  ww: float
+end
+
+func translation(t: float): Transform
+  return Transform(
+    xx: 1.0f, xy: 0.0f, xz: 0.0f, tx: t,
+    yx: 0.0f, yy: 1.0f, yz: 0.0f, ty: 2.0f * t,
+    zx: 0.0f, zy: 0.0f, zz: 1.0f, tz: -t,
+    wx: 0.0f, wy: 0.0f, wz: 0.0f, ww: 1.0f
+  )
+end
+
+func offset(n: int): Transform?
+  if n.negative?
+    return nil
+  end
+
+  return translation(float(n))
+end
+
+test "a full transform survives narrower calls, a missing result and a snapshot edit" do
+  const start = heapAllocs()
+
+  let matrix = translation(3.5f)
+
+  const old = matrix
+  const after = offset(7)
+  const tiny = current(12)
+  const missing = offset(-1)
+
+  matrix.tx = 8.0f
+  matrix.ww = old.ty
+
+  const allocations = heapAllocs() - start
+
+  expect(allocations).toEqual(0)
+  expect(missing.nil?).toEqual(true)
+  expect(old.tx).toEqual(3.5f)
+  expect(matrix.tx).toEqual(8.0f)
+  expect(old.ww).toEqual(1.0f)
+  expect(matrix.ww).toEqual(7.0f)
+  expect(after?.tz ?? 0.0f).toEqual(-7.0f)
+  expect(tiny.meters).toEqual(24)
+end
+
+test "independent workers can use sparse fields from two transforms" do
+  const samples = await parallel(0..<257, limit: 5) do |i|
+    const left = offset(i)
+    const right = translation(float(i) + 0.5f)
+
+    return [left?.tx ?? -1.0f, right.ty, left?.ww ?? 0.0f, right.tz]
+  end
+
+  for sample, i of samples
+    const n = float(i)
+
+    expect(sample).toEqual([n, float(i * 2 + 1), 1.0f, -0.5f - n])
+  end
+end
+
+func savedTransforms(): Transform[]
+  return [translation(3.0f), translation(7.0f)]
+end
+
+test "a list still owns every field when a complete record escapes" do
+  let frames = savedTransforms()
+
+  const before = frames
+
+  frames[1].tz = 999.0f
+
+  expect(before[0].tx).toEqual(3.0f)
+  expect(before[1].tz).toEqual(-7.0f)
+  expect(frames[1].tz).toEqual(999.0f)
+  expect(frames[0].ww).toEqual(1.0f)
+end
+
 print(sample(1200))
 print(current(7).meters)
 

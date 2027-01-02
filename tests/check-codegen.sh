@@ -460,7 +460,7 @@ done
 ./blast test tests/compiler/appends.blast
 
 ./blast test --mutate --json compiler/src/ir/scalars_tests.blast > "$work/scalars.json"
-for name in 'createsBox?' 'knownField?' 'permits?' inspect; do
+for name in 'createsBox?' 'knownField?' 'permits?' 'Uses.needs?' inspect; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/scalars.json"
   done

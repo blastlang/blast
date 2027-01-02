@@ -1058,6 +1058,25 @@ Each build ran first nine times in 18 pairs of processes. Every process ran four
 
 Each update sample went from 100,001 managed allocations and 100,000 buffer copies to zero of each. Both builds retained zero extra bytes. The other four loops made zero allocations and copies throughout. Three of their slowest samples took longer after the change. The executable shrank from 213,064 to 212,952 bytes.
 
+#### Reading the last column of a transform
+
+The sixth [record workload](../bench/records.blast) requests 100,000 optional 4×4 integer translation matrices. Every fifth call starting at index 1 returns `nil`. The other calls contribute the last column `[i, 2 * i, -i, 1]`. All odd numbers from 1 through 199,999 sum to 10,000,000,000. Skipping the 20,000 terms averaging 99,998 gives the expected sum of 8,000,040,000.
+
+Both compilers built the same source with `./blast build`, native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The host was an Apple M4 Max running macOS 27.2.1 Arm64. Clock resolution was 42 ns. We alternated which compiler's executable ran first in each pair. Each process ran four warmups and 51 measured samples per workload. Numbers below are **mean / slowest** in microseconds.
+
+| Workload | Prior, concurrent builds | Wider records, concurrent builds | Prior, lighter load | Wider records, lighter load |
+|---|---:|---:|---:|---:|
+| Transform column | 2,913.66 / 39,408.88 | 357.98 / 16,461.50 | 2,163.47 / 2,592.46 | 251.72 / 680.58 |
+| Construct locally | 63.33 / 1,747.33 | 78.54 / 4,319.42 | 56.98 / 170.54 | 56.21 / 170.42 |
+| Return through a wrapper | 361.01 / 17,637.25 | 388.61 / 11,172.50 | 270.13 / 725.54 | 270.19 / 758.25 |
+| Carry a previous value | 215.57 / 6,361.92 | 250.74 / 8,887.00 | 180.16 / 493.92 | 180.31 / 500.29 |
+| Return an optional | 379.37 / 40,390.08 | 338.07 / 7,975.04 | 255.80 / 672.54 | 256.64 / 671.79 |
+| Update fields | 78.54 / 2,671.46 | 81.45 / 1,615.83 | 65.12 / 191.17 | 65.48 / 191.08 |
+
+The first run had 16 pairs and 816 samples per cell. The second had 24 pairs and 1,224 samples per cell. We kept every timed observation. The five smaller loops and their three vector helpers emitted identical Arm64 assembly. Their averages varied more during concurrent builds.
+
+The transform loop used 80,000 managed allocations per sample before and zero after. The complete executable went from 83,032 to 83,016 bytes. The caller reads words 3, 7, 11 and 15 from its [return area](ARCHITECTURE.md#local-scalar-optionals). The [floating-point tests](../tests/compiler/projections.blast) also check independent workers, saved values and matrix edits.
+
 ### Collection blocks and exact durations
 
 ```sh

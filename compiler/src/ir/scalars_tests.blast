@@ -465,7 +465,7 @@ test "split only a fully initialized record whose field reads are known" do
   end
 end
 
-test "one caller scratch area accommodates different results and snapshots all fields" do
+test "a shared return area snapshots only the fields used across calls" do
   const plans = Plans(entries: [
     "fetch": Entry(name: "loadPair", words: 2),
     "read": Entry(name: "loadOne", words: 1)
@@ -482,7 +482,6 @@ test "one caller scratch area accommodates different results and snapshots all f
 
   expect(output.steps).toEqual([
     call("loadPair", ["number", "scalar_1tmp"], "p"),
-    load("scalar_1tmp", "scalar_p"),
     Instruction(op: "offset", args: ["scalar_1tmp", "1"], result: "scalar_3_0_1"),
     load("scalar_3_0_1", "scalar_2_1_p"),
     call("loadOne", ["other", "scalar_1tmp"], "q"),
@@ -510,13 +509,17 @@ test "return conventions reject mixed widths, owned fields and oversized records
   let routines = [fn]
 
   const plans = optionalReturns(mut routines, [
-    shape, shape.with(name: "limit", text: "0000"), shape.with(name: "large", text: "00000")
+    shape,
+    shape.with(name: "limit", text: "0000000000000000"),
+    shape.with(name: "large", text: "00000000000000000"),
+    shape.with(name: "managed", text: "0000000000000001")
   ])
 
   expect(plans.entries["blast_f3"].words).toEqual(2)
   expect(plans.entries["blast_f3"].present).toEqual(true)
-  expect(plans.layouts.get("&limit")).toEqual(4)
+  expect(plans.layouts.get("&limit")).toEqual(16)
   expect(plans.layouts.get("&large")).toEqual(nil)
+  expect(plans.layouts.get("&managed")).toEqual(nil)
 
   expect(routines[1].steps).toEqual([
     save("scalar_0out", "number"),
@@ -672,4 +675,54 @@ test "only a proven present result may bypass the checked write" do
 
   expect(localScalars(input, ready).steps.last).toEqual(save("scalar_a", "other"))
   expect(localScalars(input, maybe)).toEqual(input)
+end
+
+test "two aliased slots keep the union of the first and last fields" do
+  const plans = Plans(entries: ["fetch": Entry(name: "direct", words: 16, present: true)])
+
+  const body = block([
+    call("fetch", ["number"], "v"),
+    save("a", "v"),
+    load("a", "first"),
+    save("b", "first"),
+    load("b", "next"),
+    call("bl_get", ["first", "0"], "x"),
+    call("bl_get", ["next", "15"], "y")
+  ])
+
+  const output = localScalars(body, plans)
+
+  expect(output.slots).toEqual([
+    Slot(name: "a", words: 1), Slot(name: "b", words: 1),
+    Slot(name: "scalar_1tmp", words: 16),
+    Slot(name: "scalar_a", words: 1), Slot(name: "scalar_2_15_a", words: 1),
+    Slot(name: "scalar_b", words: 1), Slot(name: "scalar_2_15_b", words: 1)
+  ])
+
+  expect(output.steps.select { |s| s.op === "offset" }).toEqual([
+    Instruction(op: "offset", args: ["scalar_1tmp", "15"], result: "scalar_3_0_15")
+  ])
+
+  expect(output.steps[output.steps.length - 2..]).toEqual([
+    Instruction(op: "add", args: ["scalar_first", "0"], result: "x"),
+    Instruction(op: "add", args: ["scalar_2_15_next", "0"], result: "y")
+  ])
+
+  for field of ["16", "015", "-1", "other"]
+    let unknown = body
+
+    mut unknown.steps.push(call("bl_get", ["next", field], "late"))
+
+    expect(localScalars(unknown, plans)).toEqual(unknown)
+  end
+end
+
+test "invalid caller widths cannot reserve a return area" do
+  const body = block([call("read", ["number"], "v"), call("bl_drop", ["v"])])
+
+  for words of [0, -1, 17, 64]
+    const plans = Plans(entries: ["read": Entry(name: "direct", words)])
+
+    expect(localScalars(body, plans)).toEqual(body)
+  end
 end
