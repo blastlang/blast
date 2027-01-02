@@ -367,7 +367,8 @@ func readRecord(
   index: int,
   position: text,
   format: RowFormat,
-  cursor: text
+  cursor: text,
+  input: text = "input"
 )
   const decl = s.decls[index]
 
@@ -380,7 +381,7 @@ func readRecord(
 
   const record = s.result
 
-  fields(mut s, at, decl, -1, record.code, "input", "path", position, format, cursor)
+  fields(mut s, at, decl, -1, record.code, input, "path", position, format, cursor)
 
   if decl.key === calendarDate || decl.key === "std:calendar::DateTime"
     const name = decl.key === calendarDate ? "checkDecodedDate" : "checkDecodedDateTime"
@@ -535,6 +536,11 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   const item = element(kind)
   const key = keyType(kind)
   const table = key !== ""
+  const reuse = !table && managed(item)
+  const record = s.lookup(item)
+
+  const direct = !table && !cells && record >= 0 && s.decls[record].role === "type" &&
+    directFields?(s.decls[record].types)
 
   let keys = ""
   let data = value("JSON[]", "input")
@@ -557,19 +563,29 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
     values = s.reg
   end
 
-  // JSON Lines arrives as a borrowed list of complete rows.
+  // Only the file readers pass row lists. Their caller owns the
+  // whole list until decoding completes or the frame unwinds.
   invoke(mut s, "bl_len", [values])
 
   const size = s.reg
 
   if table
     newTable(mut s, key, item)
+
+    output = s.reg
+  else if reuse
+    output = values
   else
-    invoke(mut s, "bl_new", [managed(item) ? "1" : "0", size])
+    invoke(mut s, "bl_new", ["0", size])
     take(mut s, kind, s.reg)
+
+    output = s.reg
   end
 
-  output = s.reg
+  if direct
+    beginOffsets(mut s, s.decls[record].types.length)
+    stack(mut s, "cursor", 1)
+  end
 
   stack(mut s, "index", 1)
   store(mut s, "index", "0")
@@ -605,19 +621,20 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
 
   invoke(mut s, "bl_get", [values, i])
 
+  const row = s.reg
+
   if columns
-    const row = s.reg
     const reader = decoder(mut s, at, item, false, RowFormat.columns)
 
     invoke(mut s, reader, ["frame", "from", row, path.code, i])
     take(mut s, item, s.reg)
-
-    // The input is the private list returned by bl_column_rows. Drop this
-    // row now. Only the unread suffix needs to survive a later failure.
-    effect(mut s, "bl_put", [values, i, "0"])
-    effect(mut s, "bl_drop", [row])
+  else if direct
+    // Each JSON line starts a fresh document. The field index can
+    // span the batch, while the byte offset restarts on every row.
+    store(mut s, "cursor", "0")
+    readRecord(mut s, at, record, i, RowFormat.json, "cursor", row)
   else
-    read(mut s, at, item, s.reg, path.code, table ? "-1" : i, cells: cells)
+    read(mut s, at, item, row, path.code, table ? "-1" : i, cells: cells)
   end
 
   if table
@@ -625,6 +642,14 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   else
     keep(mut s, s.result)
     effect(mut s, "bl_put", [output, i, s.result.code])
+
+    // Both the converted prefix and the raw suffix own references.
+    // Scalar output uses separate storage and leaves empty slots.
+    if !reuse
+      effect(mut s, "bl_put", [values, i, "0"])
+    end
+
+    effect(mut s, "bl_drop", [row])
   end
 
   drop(mut s, path)
@@ -633,7 +658,14 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   jump(mut s, "loop")
   mark(mut s, "finish")
   drop(mut s, data)
-  forget(mut s, output)
+
+  if direct
+    endOffsets(mut s)
+  end
+
+  if !reuse
+    forget(mut s, output)
+  end
 
   if table
     op(mut s, "load", [output])
@@ -918,7 +950,7 @@ export func recordRows(mut s: State, at: Token, kind: text, inputs: text[])
 
     invoke(mut s, "bl_column_rows", inputs + [separator, names, order])
     take(mut s, "text?[][]", s.reg)
-    decode(mut s, at, kind, s.result, true, true)
+    decodeRows(mut s, at, kind, s.result, columns: true)
   else
     dynamicRows(mut s, at, kind, inputs, true)
   end
@@ -933,7 +965,7 @@ export func recordRows(mut s: State, at: Token, kind: text, inputs: text[])
     take(mut s, "JSON[]", s.reg)
 
     if kind !== "JSON[]"
-      decode(mut s, at, kind, s.result)
+      decodeRows(mut s, at, kind, s.result)
     end
   else
     dynamicRows(mut s, at, kind, inputs, false)
@@ -947,9 +979,23 @@ export func recordRows(mut s: State, at: Token, kind: text, inputs: text[])
   take(mut s, kind, s.reg)
 end
 
-export func decode(
-  mut s: State, at: Token, kind: text, input: Value, cells: bool = false, columns: bool = false
-)
+export func decode(mut s: State, at: Token, kind: text, input: Value, cells: bool = false)
+  convert(mut s, at, kind, input, cells ? RowFormat.cells : RowFormat.json, false)
+end
+
+// Only call on a fresh, unshared list from a file reader. Conversion
+// consumes the input one slot at a time, even when a later row fails.
+export func decodeRows(mut s: State, at: Token, kind: text, input: Value, columns: bool = false)
+  const expected = columns ? "text?[][]" : "JSON[]"
+
+  if input.kind !== expected || !input.owned || !kind.endsWith?("[]")
+    complain(at, "BLAST_PROVIDER The row reader must supply an owned list.")
+  end
+
+  convert(mut s, at, kind, input, columns ? RowFormat.columns : RowFormat.json, true)
+end
+
+func convert(mut s: State, at: Token, kind: text, input: Value, format: RowFormat, rows: bool)
   if kind.contains?("~")
     requireData(s.decls, kind, at)
     drop(mut s, input)
@@ -959,13 +1005,22 @@ export func decode(
     return
   end
 
-  const rows = input.kind === "JSON[]" || input.kind === "text?[][]"
-  const format = columns ? RowFormat.columns : cells ? RowFormat.cells : RowFormat.json
   const name = decoder(mut s, at, kind, rows, format)
 
   site(mut s, at)
   stringConstant(mut s, "$")
   invoke(mut s, name, ["frame", s.location, input.code, s.reg, "-1"])
-  take(mut s, kind, s.reg)
-  drop(mut s, input)
+
+  if rows && managed(element(kind))
+    // The reader returned the same list, still rooted by the caller.
+    // Transfer that owner and trim any spare input capacity.
+    const result = s.reg
+
+    forget(mut s, input.code)
+    invoke(mut s, "bl_fit_list", [result])
+    take(mut s, kind, s.reg)
+  else
+    take(mut s, kind, s.reg)
+    drop(mut s, input)
+  end
 end

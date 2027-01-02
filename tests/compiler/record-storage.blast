@@ -1,0 +1,26 @@
+import "std:files" { readJSONLines }
+import "std:perf" { managedBytes, peakManagedBytes }
+
+type Shipment
+  id: int
+  item: text
+  city: text
+  status: text
+end
+
+// Run alone so an earlier test cannot set the process high-water mark.
+test "a batch releases source rows as the typed result grows" do
+  const before = managedBytes()
+  const rows = readJSONLines<Shipment[]>("shipments.jsonl")
+  const peak = peakManagedBytes() - before
+
+  expect(rows.length).toEqual(8192)
+  expect(rows[0].city).toEqual("Paris")
+  expect(rows[8190].item).toEqual("tea")
+  expect(rows[8191].status).toEqual("sent")
+  expect(rows.sum { |row| row.id }).toEqual(8194)
+
+  // Allow 224 bytes per row. The four fields, three text values and
+  // list entry fit here. Keeping all the JSON strings too exceeds it.
+  expect(peak > 0 && peak < 8192 * 224).toEqual(true)
+end

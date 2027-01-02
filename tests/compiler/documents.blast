@@ -113,6 +113,21 @@ test "structured readers can load directly into application types" do
   expect(readData<text>("word.docx")).toEqual("One & two\t🚀\nThree")
 end
 
+type Station
+  name: text
+  value: int
+  ready: bool = true
+end
+
+test "each JSON line has its own offsets and omitted fields" do
+  const stations = readJSONLines<Station[]>("stations.ndjson")
+
+  expect(stations.length).toEqual(3)
+  expect(stations[0]).toEqual(Station(name: "Tea", value: 2, ready: false))
+  expect(stations[1]).toEqual(Station(name: "🪴", value: -1, ready: true))
+  expect(stations[2]).toEqual(Station(name: "", value: 0, ready: false))
+end
+
 func chosen(mut calls: int, file: text): text
   calls += 1
 
@@ -161,6 +176,8 @@ test "typed JSON Lines never coerce numbers inside quotes" do
   const before = liveObjects()
 
   20.times do
+    expect { readJSONLines<Reading[]>("quoted.jsonl") }.toThrow(code: "BLAST_FAILURE")
+    expect { readJSONLines<int[]>("values.JsonL") }.toThrow(code: "BLAST_FAILURE")
     expect(rejectedRow("quoted.jsonl")).toEqual("Expected int at $[1].v.")
     expect(rejectedRow("invalid-row.ndjson")).toEqual("Expected int at $[1].v.")
     expect(rejectedRow("bad.jsonl").startsWith?("JSON Lines row 2.")).toEqual(true)

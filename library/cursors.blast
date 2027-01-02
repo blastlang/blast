@@ -5,6 +5,7 @@ import "std:internal" {
   writeWord, readOctet, writeOctet, reserveSpare, literalData, scratchWords
 }
 
+import "./buffers" { bl_boundary, bl_slice }
 import "./coordination" { bl_claim, bl_publish }
 import "./descriptors" { bl_checked_open, bl_read_chunk }
 import "./field_scan" { bl_break_mask, bl_field_width, bl_quote_width }
@@ -283,6 +284,39 @@ export func bl_line_width(data: int, length: int): int
   end
 
   return pos
+end
+
+// The same framing applies to text.lines() and whole-file JSON Lines.
+// A missing line is distinct from an empty line between two endings.
+export func bl_take_line(input: int, cursor: int): int
+  const pos = readWord(cursor, 0)
+  const length = bl_len(input)
+
+  if pos === length
+    return 0
+  end
+
+  if !bl_boundary(input, pos)
+    return callerFailure(6)
+  end
+
+  const data = bl_data(input)
+  const width = bl_line_width(wordSum(data, pos), wordDifference(length, pos))
+  const endAt = wordSum(pos, width)
+
+  let next = endAt
+
+  if next < length
+    next = nextWord(next)
+
+    if next < length && readOctet(data, endAt) === 13 && readOctet(data, next) === 10
+      next = nextWord(next)
+    end
+  end
+
+  writeWord(cursor, 0, next)
+
+  return bl_slice(input, pos, endAt)
 end
 
 // A line can span several body fragments. Look at most one byte past
