@@ -1,0 +1,103 @@
+import "std:calendar" { Date }
+import "std:files" { readRecords }
+import "std:io" { fail, writeText }
+import "std:perf" { blackBox, bufferCopies, heapAllocs, managedBytes }
+import "std:streams" { records }
+import "std:time" { monotonicNanos }
+
+import "./series" { Series, record, reportSeries }
+
+type Invoice
+  customer: text
+  amount: decimal
+  paidOn: Date?
+end
+
+func batch(file: text): decimal[by text]
+  return readRecords<Invoice[]>(file)
+    .select { |invoice| invoice.paidOn.present? }
+    .groupBy { |invoice| invoice.customer }
+    .mapValues { |items| items.sum { |item| item.amount } }
+end
+
+func stream(file: text): decimal[by text]
+  const input = records<Invoice>(file)
+
+  let totals: decimal[by text] = []
+
+  while const invoice = input.next()
+    if invoice.paidOn.present?
+      const customer = invoice.customer
+
+      mut totals.setAt(customer, totals.getOr(customer, 0.00) + invoice.amount)
+    end
+  end
+
+  return totals
+end
+
+func scan(file: text, read: (text) => decimal[by text]): int
+  const start = monotonicNanos()
+  const output = toJSON(read(file))
+  const size = blackBox(output.byteLength)
+  const elapsed = monotonicNanos() - start
+
+  // 2,048 pairs of paid invoices at 10 and 20 cents give 61,440 cents.
+  const expected = `{"Oak":614.4,"Elm":0}`
+
+  if size !== expected.byteLength || output !== expected
+    fail(`Wrong paid totals for ${file}. Expected ${expected}, got ${output}.`)
+  end
+
+  return elapsed
+end
+
+func measure(mut series: Series, file: text, read: (text) => decimal[by text])
+  const before = heapAllocs()
+  const copies = bufferCopies()
+  const bytes = managedBytes()
+  const elapsed = scan(file, read)
+
+  record(mut series, elapsed, before, copies, bytes)
+end
+
+func trials(): Series[]
+  let batchCSV = Series(name: "batchCSV")
+  let streamCSV = Series(name: "streamCSV")
+  let batchJSONL = Series(name: "batchJSONL")
+  let streamJSONL = Series(name: "streamJSONL")
+
+  55.times do
+    measure(mut batchCSV, "invoices.csv", batch)
+    measure(mut streamCSV, "invoices.csv", stream)
+    measure(mut batchJSONL, "invoices.jsonl", batch)
+    measure(mut streamJSONL, "invoices.jsonl", stream)
+  end
+
+  return [batchCSV, streamCSV, batchJSONL, streamJSONL]
+end
+
+if args.length !== 4 || args[3] !== "--private-fixtures"
+  fail("Use blast bench imports to measure invoice imports.")
+end
+
+const header = "paidOn,customer,amount\r\n"
+
+const csv = [
+  "2024-02-29,Oak,0.10",
+  ",Pine,1.25",
+  "2026-05-02,Elm,0.00",
+  "2026-05-03,Oak,0.20"
+].join("\r\n") + "\r\n"
+
+const jsonl = [
+  `{"customer":"Oak","amount":0.10,"paidOn":{"year":2024,"month":2,"day":29}}`,
+  `{"customer":"Pine","amount":1.25,"paidOn":null}`,
+  `{"customer":"Elm","amount":0.00,"paidOn":{"year":2026,"month":5,"day":2}}`,
+  `{"customer":"Oak","amount":0.20,"paidOn":{"year":2026,"month":5,"day":3}}`
+].join("\n") + "\n"
+
+writeText("invoices.csv", header + csv.repeat(2048))
+writeText("invoices.jsonl", jsonl.repeat(2048))
+
+reportSeries(args, 8192, trials())

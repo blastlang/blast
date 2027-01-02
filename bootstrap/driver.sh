@@ -37,6 +37,7 @@ Blast · native development toolchain
   blast bench exact [--json]
   blast bench floats [--json]
   blast bench streams [--json]
+  blast bench imports [--json]
   blast bench sets [--json]
   blast bench json [--json]
   blast bench optionals [--json]

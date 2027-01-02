@@ -1518,6 +1518,35 @@ print(files[1])
 
 A path lookup hashes the full key and may visit multiple occupied slots. A known integer index has constant-time addressing. Reading a whole file scales with its byte count. Scanning can return early with `fileContains`. Use `readRange(path, offset, count)` for an exact byte window.
 
+### Importing paid invoices
+
+```sh
+./blast bench imports
+./blast bench imports --json | ./blast tests/oracles/imports.blast
+```
+
+The [benchmark](../bench/imports.blast) reads 8,192 invoices from the filesystem cache, totals payments by customer and serializes the result to JSON. Each scan opens the file again. Fixture creation, checking the output and printing the report run outside the timer. The [checker](../tests/oracles/imports.blast) verifies all 204 measurements, checks the allocation budgets and rejects storage copies or retained results.
+
+Both files contain 2,048 groups of four invoices. Each group includes two payments of 10 and 20 cents from Oak, an unpaid invoice from Pine and a paid zero from Elm. Every result must match `{"Oak":614.4,"Elm":0}` byte for byte. CSV puts the date first, uses CRLF and leaves unpaid dates empty. JSON Lines uses LF, date objects and explicit nulls.
+
+- `batchCSV` and `batchJSONL` use [readRecords](FILES.md) followed by selection, grouping and summation as in the [invoice example](../examples/invoices.blast).
+- `streamCSV` and `streamJSONL` pull one record at a time and update the two customer totals directly. This bounds live storage even as the input grows. The managed allocation count includes short-lived values.
+
+#### Field decoding
+
+A separate paired experiment isolates reading and decoding. Each scan read 8,192 invoices and counted the 5,462 with a payment date. The input included nine customer names, Unicode, quotes, tabs, embedded line breaks, signed decimal amounts and null dates. Timing included opening the file. The last row used the resident compact document and summed the byte lengths of its lines.
+
+Both native builds used Blast objects and the system linker on an Apple M4 Max running macOS 27.2.1 with `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Each of 32 pairs alternated which executable ran first. Each process took four warmups and 15 measured samples per input, for 480 samples per build and input. Times are in nanoseconds.
+
+| Input | Earlier mean | Earlier slowest | With field ranges, mean | With field ranges, slowest | Managed allocations per scan, earlier → with ranges |
+|---|---:|---:|---:|---:|---:|
+| Compact JSON Lines, 594,518 bytes | 10,525,345 | 15,672,916 | 9,166,951 | 10,235,625 | 106,513 → 76,478 |
+| Spaced JSON Lines, 635,480 bytes | 12,429,677 | 17,835,833 | 11,003,910 | 21,762,292 | 136,496 → 106,461 |
+| CSV, 199,211 bytes | 2,721,214 | 4,481,917 | 2,747,675 | 5,736,541 | 50,999 → 50,999 |
+| Resident lines, 594,518 bytes | 465,579 | 3,140,084 | 464,479 | 1,466,250 | 8,203 → 8,203 |
+
+The [decoder](../compiler/src/ir/decoding.blast) reads decimal fields directly from the original JSON text. Both JSON inputs saved 30,035 managed allocations. The benchmark executable shrank from 172,360 to 153,480 bytes. The spaced input had a higher maximum. CSV and resident line splitting do not use this path. The CSV mean increased by about 1%.
+
 ### Streaming reads
 
 ```sh

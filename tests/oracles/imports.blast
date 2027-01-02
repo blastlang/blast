@@ -1,0 +1,36 @@
+import "std:io" { fail, readStdin }
+import "std:json" { parseJSON }
+
+import "./series" { observations }
+
+const summary = parseJSON(readStdin())
+const names = ["batchCSV", "streamCSV", "batchJSONL", "streamJSONL"]
+const results = observations(summary, names.length)
+
+if summary.rows.int() !== 8192
+  fail("Expected 8,192 invoices per import.")
+end
+
+// Budget each four-row group separately from file setup and output.
+// Leave room for fewer temporary values as the decoders improve.
+const perGroup = [25, 40, 38, 46]
+
+for i in results
+  const row = results[i]
+
+  if row.name.text() !== names[i]
+    fail("Unexpected invoice import operation.")
+  end
+
+  const allocations = row.allocations.int()
+
+  if allocations < 51 || allocations > 51 * (2048 * perGroup[i] + 64)
+    fail("Unexpected invoice import allocation count.")
+  end
+
+  if row.bufferCopies.int() !== 0 || row.resultBytes.int() !== 0
+    fail("An invoice import copied or retained managed storage.")
+  end
+end
+
+print("Verified 204 batch and streaming invoice imports.")

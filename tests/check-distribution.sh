@@ -24,7 +24,7 @@ grep -qF '[MIT License](LICENSE)' "$toolchain/README.md"
 cmp SECURITY.md "$toolchain/SECURITY.md"
 grep -qF '[security policy](SECURITY.md)' "$toolchain/README.md"
 for source in compiler/src/main.blast compiler/src/*/*.blast library/*.blast library/calendar/*.blast library/formats/*.blast library/regex/*.blast \
-              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/slices.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/counts.blast tests/oracles/sums.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast \
+              bench/*.blast tests/oracles/folding.blast tests/oracles/series.blast tests/oracles/slices.blast tests/oracles/json.blast tests/oracles/optionals.blast tests/oracles/records.blast tests/oracles/choices.blast tests/oracles/counts.blast tests/oracles/sums.blast tests/oracles/matrices.blast tests/oracles/signal.blast tests/oracles/quantiles.blast tests/oracles/expressions.blast tests/oracles/pixels.blast tests/oracles/sets.blast tests/oracles/tables.blast tests/oracles/storage.blast tests/oracles/calls.blast tests/oracles/exact.blast tests/oracles/floats.blast tests/oracles/streams.blast tests/oracles/imports.blast \
               examples/classifier.blast examples/classify.blast tests/oracles/classifier.blast tests/oracles/workspace.blast \
               tools/crypto.blast tests/check-ui.sh tests/ui/*/*.blast tests/ui/*/*.stderr; do
   cmp "$source" "$toolchain/$source"
@@ -280,6 +280,19 @@ reject_series 's/"allocations":3342438/"allocations":0/' 'Unexpected stream allo
 reject_series 's/"allocations":1785/"allocations":1734/' 'Unexpected stream allocation count'
 reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'stream copied'
 reject_series 's/"resultBytes":0/"resultBytes":1/' 'stream copied'
+
+native bench imports --json > "$work/series"
+native build tests/oracles/imports.blast -o "$work/verify-imports" > /dev/null
+verify="$work/verify-imports"
+"$verify" < "$work/series"
+reject_series 's/"rows":8192/"rows":8191/' 'Expected 8,192 invoices'
+reject_series 's/"name":"streamCSV"/"name":"batchCSV"/' 'Unexpected invoice import operation'
+reject_series 's/"allocations":[0-9]*/"allocations":0/' 'Unexpected invoice import allocation count'
+reject_series 's/"allocations":[0-9]*/"allocations":9999999/4' 'Unexpected invoice import allocation count'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/' 'invoice import copied'
+reject_series 's/"resultBytes":0/"resultBytes":1/' 'invoice import copied'
+reject_series 's/"mean":[0-9.]*/"mean":-1/' 'reported mean'
+reject_series 's/"max":[0-9]*/"max":-1/' 'reported rank'
 
 native bench storage --json > "$work/series"
 native build tests/oracles/storage.blast -o "$work/verify-storage" > /dev/null
