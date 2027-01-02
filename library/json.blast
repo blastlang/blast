@@ -17,6 +17,7 @@ import "./decoding" {
 }
 import "./formats/json" { checkedJSON, jsonCodeUnit, jsonString }
 import "./formats/text" { dataText }
+import "./slots" { bl_store_offset }
 
 // Only the JSON reader and writer introduce this compact representation.
 // JSON and its elements own immutable, validated text in the runtime.
@@ -244,19 +245,22 @@ end
 // The first half of a span index holds starts, the second holds ends.
 // Readers for text, integers and Booleans need only the starts. Check
 // names first so an unexpected field still precedes a bad value.
-export func bl_record_offsets(
-  input: text, path: text, position: int, names: text[], order: int[], mut cursor: int, mut offsets: int[]
+export func bl_index_fields(
+  input: text, path: text, position: int, names: text[], order: int[], mut cursor: int, offsets: int, words: int
 )
   if byteAt(input, cursor) !== 123
     throw `Expected an object at ${bl_index_path(path, position)}.`
   end
 
-  const spans = offsets.length > names.length
+  // The caller owns this scratch space. Readers only consult the
+  // end of a present field.
+  const spans = words !== names.length
 
-  for i of 0..<names.length
-    mut offsets.setAt(i, 0)
+  if spans && words !== names.length * 2
+    fail("Invalid JSON field index size.")
   end
 
+  let ordered = true
   let next = 0
   let pos = cursor + 1
 
@@ -264,17 +268,33 @@ export func bl_record_offsets(
     const field = recordField(input, pos, path, position, names, order, next)
     const start = pos + names[field].byteLength + 3
 
-    mut offsets.setAt(field, start)
+    // The prefix is already populated. On the first gap or reorder,
+    // clear the rest once before accepting fields in arbitrary order.
+    if ordered && field !== next
+      for i of next..<names.length
+        bl_store_offset(offsets, words, i, 0)
+      end
+
+      ordered = false
+    end
+
+    bl_store_offset(offsets, words, field, start)
 
     next = field + 1
     pos = jsonNext(input, start)
 
     if spans
-      mut offsets.setAt(names.length + field, pos)
+      bl_store_offset(offsets, words, names.length + field, pos)
     end
 
     if byteAt(input, pos) === 44
       pos += 1
+    end
+  end
+
+  if ordered
+    for i of next..<names.length
+      bl_store_offset(offsets, words, i, 0)
     end
   end
 

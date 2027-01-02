@@ -504,6 +504,71 @@ test "a scalar record can use full and partial readers in the same program" do
   expect { JSON({active: null}).applyTo(current) }.toThrow(code: "BLAST_FAILURE")
 end
 
+test "patching a small record allocates only the new record" do
+  const input = parseJSON(`{"id":12}`)
+  const original = Settings(id: 4, name: "saved", active: true)
+  const before = heapAllocs()
+  const live = liveObjects()
+
+  let total = 0
+
+  512.times do
+    const next = input.applyTo(original)
+
+    total += next.id
+  end
+
+  const allocations = heapAllocs() - before
+  const held = liveObjects() - live
+
+  expect(total).toEqual(6144)
+  expect(original.id).toEqual(4)
+  expect(held).toEqual(0)
+  expect(allocations <= 512).toEqual(true)
+end
+
+// Seventeen mixed fields take 34 words, just over the stack limit.
+type Budget
+  owner: text
+  year: int
+  opening: decimal?
+  jan: decimal?
+  feb: decimal?
+  mar: decimal?
+  apr: decimal?
+  may: decimal?
+  jun: decimal?
+  jul: decimal?
+  aug: decimal?
+  sep: decimal?
+  oct: decimal?
+  nov: decimal?
+  dec: decimal?
+  fees: decimal?
+  closing: decimal?
+end
+
+test "a wide field index resets between rows and unwinds on a bad last field" do
+  const first = `{"closing":-5.25,"owner":"Oak","year":2025,"jan":12.50}`
+  const second = `{"dec":0.14,"year":2026,"owner":"Elm"}`
+  const invalid = `{"year":2027,"owner":"Pine","closing":"later"}`
+  const rows = read<Budget[]>(`[${first},${second}]`)
+
+  expect(rows[0]).toEqual(Budget(owner: "Oak", year: 2025, jan: 12.50, closing: -5.25))
+  expect(rows[1]).toEqual(Budget(owner: "Elm", year: 2026, dec: 0.14))
+
+  const source = `[${first},${second},${invalid}]`
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    expect(issue<Budget[]>(source)).toEqual("Expected decimal at $[2].closing.")
+  end
+
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
 type Branch
   id: int
   next: Branch?
