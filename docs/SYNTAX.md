@@ -980,6 +980,38 @@ This prints `cache hello`, `201 created`, `waiting`, `offline` and `true`. In th
 
 Use `when` to check the names you just bound. A failed test or guard skips the branch or ends a `while` loop. A plain declaration, a `for` loop or a block parameter can only bind names. See the [record examples](../tests/compiler/record-values.blast) for generic fields, writable copies and loops.
 
+### Select fields inside a record
+
+Put another pair of braces after a field name. Here the first arm needs a customer with an active account. A missing or inactive customer takes the fallback.
+
+```blast
+type Customer
+  name: text
+  active: bool
+end
+
+type Order
+  customer: Customer?
+end
+
+func recipient(order: Order): text
+  return match order
+    { customer: { name, active: true } } => name
+    _ => "guest"
+  end
+end
+
+print(recipient(Order()))
+print(recipient(Order(customer: Customer(name: "Ana", active: false))))
+print(recipient(Order(customer: Customer(name: "Sam", active: true))))
+```
+
+This prints `guest`, `guest` and `Sam`. The arm binds only `name`. To keep the whole customer instead, use `{ customer }` and handle the optional value.
+
+An optional step makes the pattern a test. You can use `if const { customer: { name } } = order` to bind a name only when a customer is present. You can also select fields inside an [enum case](#binding-one-case), as in `.paid(order: { customer: { name } })`.
+
+When every step is required, the same braces work in declarations, loops and block parameters. For example, `orders.map { |{ shipping: { city } }| city }` selects the city from each shipping address. See the [nested field tests](../tests/compiler/nested-fields.blast) for writable copies, guards and parallel work.
+
 ### Read fields in a loop
 
 Use a field list in place of the item name. This loop reads two fields and gives the finish position a separate name.
@@ -1497,7 +1529,7 @@ print(show(nil))
 
 This prints `cache ready`, `201 ready`, `waiting`, `timeout` and `offline`. The first arm checks two fields before testing the bound text. If the guard fails, the second arm can still use the same reply.
 
-Each record pattern needs its own arm. A pattern with only names, like `{ body: message }`, handles every present record. An optional record also needs an arm for `nil`. You can use `_` to cover everything left, including `nil`. Blast rejects an [unreachable pattern](../tests/ui/record-match/covered.blast) and asks for a fallback when all arms have tests or guards. See [more record matches](../tests/compiler/record-match.blast) for actions, closures and records created in the match itself.
+Each record pattern needs its own arm. A pattern with only names on required paths, like `{ body: message }`, handles every present record. An optional record also needs an arm for `nil`. You can use `_` to cover everything left, including `nil`. Blast rejects an [unreachable pattern](../tests/ui/record-match/covered.blast) and asks for a fallback when all arms have tests or guards. See [more record matches](../tests/compiler/record-match.blast) for actions, closures and records created in the match itself.
 
 ### Matching lists
 

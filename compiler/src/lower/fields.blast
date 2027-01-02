@@ -27,21 +27,25 @@ import "../syntax/diagnostics" { Token, complain, misspelled, propose }
 type Field
   name: Token
   binding: Token
+  test: Pattern? = nil
+  nested: Fields? = nil
 end
 
 export type Fields
   at: Token
   items: Field[]
-  conditions: Pattern[by text] = []
 end
 
 // Both record and case patterns precede their subject. Resolve field
 // names after evaluating the subject once, before its scope can change.
-func fieldList(mut s: State, close: text, conditional: bool): Fields
+func fieldList(mut s: State, close: text, conditional: bool, depth: int = 0): Fields
   const at = token(s.src.cursor)
 
+  if depth > 64
+    complain(at, "BLAST_DEPTH This pattern is nested too deeply. Bind an inner record first.")
+  end
+
   let items: Field[] = []
-  let conditions: Pattern[by text] = []
 
   advance(mut s.src.cursor)
 
@@ -51,30 +55,32 @@ func fieldList(mut s: State, close: text, conditional: bool): Fields
     identifier(s.src.cursor)
     advance(mut s.src.cursor)
 
-    let binding = name
+    let item = Field(name, binding: name)
 
     if peek(s.src.cursor) === ":"
       advance(mut s.src.cursor)
 
-      binding = token(s.src.cursor)
+      const binding = token(s.src.cursor)
 
-      if literalItem?(binding)
+      if binding.raw === "{"
+        item.nested = fieldList(mut s, "}", conditional, depth + 1)
+      else if literalItem?(binding)
         if !conditional
           complain(binding, "BLAST_MATCH A field test can fail. Use if const or while const.")
         end
 
-        const test = itemPattern(mut s.src.cursor)
-
-        mut conditions.setAt(name.raw, test)
+        item.test = itemPattern(mut s.src.cursor)
       else
         identifier(s.src.cursor)
         advance(mut s.src.cursor)
+
+        item.binding = binding
       end
     else if close === "}" && peek(s.src.cursor) === "as"
       complain(token(s.src.cursor), "BLAST_FIELD Rename a field with " + name.raw + ": localName.")
     end
 
-    mut items.push(Field(name, binding))
+    mut items.push(item)
 
     if peek(s.src.cursor) !== close
       need(mut s.src.cursor, ",")
@@ -83,7 +89,11 @@ func fieldList(mut s: State, close: text, conditional: bool): Fields
 
   advance(mut s.src.cursor)
 
-  return Fields(at, items, conditions)
+  if close === "}" && items.empty?
+    complain(at, "BLAST_FIELD Name at least one record field.")
+  end
+
+  return Fields(at, items)
 end
 
 export func readFields(mut s: State): Fields?
@@ -94,7 +104,7 @@ export func readFields(mut s: State): Fields?
   return fieldList(mut s, ")", conditional: true)
 end
 
-export func testField(
+func testField(
   mut s: State, condition: Pattern, name: text, kind: text, input: Value, position: int, miss: text
 )
   if condition.kind === "nil"
@@ -118,13 +128,7 @@ export func testField(
 end
 
 export func recordFields(mut s: State, conditional: bool = false): Fields
-  const fields = fieldList(mut s, "}", conditional)
-
-  if fields.items.empty?
-    complain(fields.at, "BLAST_FIELD Name at least one record field.")
-  end
-
-  return fields
+  return fieldList(mut s, "}", conditional)
 end
 
 // A missing field can be a method read without its parentheses. Only
@@ -182,14 +186,197 @@ export func fieldIndex(
   return index
 end
 
-export func bindRecord(
+// Test every path while the subject owns the whole tree. A later
+// mismatch must not leave earlier fields retained or in scope.
+type Binding
+  item: Field
+  kind: text
+  owner: text
+  position: int
+end
+
+type Selection
+  bindings: Binding[] = []
+  conditions: Pattern[by text] = []
+  proof: Presence? = nil
+end
+
+func selectField(
+  mut s: State, mut selected: Selection, item: Field, kind: text, input: Value,
+  pos: int, miss: text, prefix: text
+)
+  if item.test === nil && item.nested === nil
+    mut selected.bindings.push(Binding(item, kind, owner: input.code, position: pos))
+
+    return
+  end
+
+  const path = prefix + item.name.raw
+  const origin = input.place === "" ? input.origin?.child(pos) : nil
+
+  if const test = item.test
+    testField(mut s, test, path, kind, input, pos, miss)
+    mut selected.conditions.setAt(path, test)
+
+    if optional(kind) && test.kind !== "nil"
+      selected.proof = combined(selected.proof, proofOf(origin), true)
+    end
+  else if const nested = item.nested
+    invoke(mut s, "bl_get", [input.code, text(pos)])
+
+    const child = Value(kind: payload(kind), code: s.reg, origin)
+
+    if optional(kind)
+      if miss === ""
+        complain(
+          nested.at,
+          "BLAST_OPTIONAL Use if const or if let to bind fields of the optional record " + path + "."
+        )
+      end
+
+      const present = "fieldPresent" + text(s.serial)
+
+      s.serial += 1
+
+      branchTo(mut s, child.code, present, miss)
+      mark(mut s, present)
+      mut selected.conditions.setAt(path, Pattern(nested.at, kind: "present"))
+
+      selected.proof = combined(selected.proof, proofOf(origin), true)
+    end
+
+    selectFields(mut s, mut selected, nested, child, miss, path + ".")
+  end
+end
+
+func selectFields(
+  mut s: State, mut selected: Selection, fields: Fields, input: Value, miss: text, prefix: text
+)
+  const index = s.lookup(input.kind)
+
+  if index < 0 || s.decls[index].role !== "type" || tagged(s.decls[index])
+    complain(
+      fields.at,
+      "BLAST_FIELD Expected a record to bind fields. Got " + label(input.kind) + "."
+    )
+  end
+
+  const decl = s.decls[index]
+
+  let used: int[] = []
+
+  for item of fields.items
+    const pos = fieldIndex(mut s, decl, item.name, input.code)
+
+    if used.contains?(pos)
+      complain(item.name, "BLAST_FIELD Already bound field " + item.name.raw + ".")
+    end
+
+    mut used.push(pos)
+    selectField(mut s, mut selected, item, decl.types[pos], input, pos, miss, prefix)
+  end
+end
+
+func bindSelected(mut s: State, selected: Selection, editable: bool, release: bool)
+  for { item, kind, owner, position } of selected.bindings
+    slot(mut s)
+
+    const address = s.reg
+
+    bind(
+      mut s, item.binding, item.binding.raw, kind, editable, release, address,
+      binding: true, shorthand: item.name.offset === item.binding.offset
+    )
+
+    invoke(mut s, "bl_get", [owner, text(position)])
+
+    if release
+      keep(mut s, value(kind, s.reg))
+    end
+
+    store(mut s, address, s.reg)
+  end
+end
+
+export func bindFields(
   mut s: State,
   fields: Fields,
-  input: Value,
-  editable: bool,
-  stable: bool = false,
-  miss: text = ""
-): Presence?
+  decl: Decl,
+  member: int,
+  subject: Value,
+  miss: text,
+  mode: text = ""
+): Pattern[by text]
+  if member >= decl.names.length || decl.variants[member].names.empty?
+    complain(fields.at, "BLAST_MATCH This case has no fields to bind.")
+  end
+
+  if fields.items.empty?
+    complain(fields.at, "BLAST_MATCH Name a field or omit the parentheses to ignore the data.")
+  end
+
+  const variant = decl.variants[member]
+  // Variant positions follow the tag and are specific to this case.
+  // They cannot describe a stable path on the enum itself.
+  const input = value(subject.kind, subject.code)
+
+  let selected = Selection()
+  let used: int[] = []
+
+  for item of fields.items
+    const name = item.name.raw
+    const pos = indexOf(variant.names, name)
+
+    if pos < 0
+      misspelled(
+        item.name,
+        "BLAST_MATCH",
+        "Unknown field " + name + " for " + decl.name + "." + decl.names[member] + ".",
+        variant.names
+      )
+    end
+
+    if used.contains?(pos)
+      complain(item.name, "BLAST_MATCH Already bound field " + name + ".")
+    end
+
+    mut used.push(pos)
+
+    selectField(
+      mut s,
+      mut selected,
+      item,
+      decl.types[variant.start + pos],
+      input,
+      pos + 1,
+      miss,
+      ""
+    )
+  end
+
+  bindSelected(mut s, selected, mode === "let", mode !== "")
+
+  return selected.conditions
+end
+
+func matchRecord(
+  mut s: State, fields: Fields, input: Value, editable: bool, stable: bool, miss: text
+): Selection
+  let selected = Selection(proof: proofOf(input.origin))
+
+  selectFields(mut s, mut selected, fields, input, miss, "")
+
+  // A loop can borrow from the sequence. Writable copies and fields
+  // of temporary records need their own owner.
+  bindSelected(mut s, selected, editable, !stable || editable || input.owned)
+  drop(mut s, input)
+
+  return selected
+end
+
+export func bindRecord(
+  mut s: State, fields: Fields, input: Value, editable: bool, stable: bool = false
+)
   if optional(input.kind)
     if stable
       complain(
@@ -204,75 +391,7 @@ export func bindRecord(
     )
   end
 
-  const index = s.lookup(input.kind)
-
-  if index < 0 || s.decls[index].role !== "type" || tagged(s.decls[index])
-    complain(
-      fields.at,
-      "BLAST_FIELD Expected a record to bind fields. Got " + label(input.kind) + "."
-    )
-  end
-
-  const decl = s.decls[index]
-  // An immutable loop binding can borrow from the retained sequence.
-  // Writable copies and fields of temporary records need their own owner.
-  const release = !stable || editable || input.owned
-
-  let used: int[] = []
-  let proof = proofOf(input.origin)
-
-  for item of fields.items
-    const pos = fieldIndex(mut s, decl, item.name, input.code)
-
-    if used.contains?(pos)
-      complain(item.name, "BLAST_FIELD Already bound field " + item.name.raw + ".")
-    end
-
-    mut used.push(pos)
-
-    if const test = fields.conditions.get(item.name.raw)
-      const kind = decl.types[pos]
-
-      testField(mut s, test, item.name.raw, kind, input, pos, miss)
-
-      // Only an immutable path can be read again as the same value.
-      if const root = input.origin when input.place === "" && optional(kind) && test.kind !== "nil"
-        proof = combined(proof, proofOf(root.child(pos)), true)
-      end
-    end
-  end
-
-  // Reject a partial match before keeping any of the selected values.
-  for item, i of fields.items
-    if fields.conditions.has?(item.name.raw)
-      continue
-    end
-
-    const pos = used[i]
-
-    slot(mut s)
-
-    const address = s.reg
-    const kind = decl.types[pos]
-
-    bind(
-      mut s, item.binding, item.binding.raw, kind, editable, release, address,
-      binding: true, shorthand: item.name.offset === item.binding.offset
-    )
-
-    invoke(mut s, "bl_get", [input.code, text(pos)])
-
-    if release
-      keep(mut s, value(kind, s.reg))
-    end
-
-    store(mut s, address, s.reg)
-  end
-
-  // Each binding keeps its own value even if the original is replaced.
-  drop(mut s, input)
-
-  return proof
+  matchRecord(mut s, fields, input, editable, stable, "")
 end
 
 // A record arm borrows from the single match subject. A field test or
@@ -304,13 +423,13 @@ export func recordCase(
   mark(mut s, body)
 
   const input = subject.with(kind: payload(subject.kind), owned: false)
-  const proof = bindRecord(mut s, fields, input, false, stable: true, miss: next)
+  const selected = matchRecord(mut s, fields, input, false, true, next)
 
-  s.known = given(s.known, proof, true)
+  s.known = given(s.known, selected.proof, true)
 
-  coverFields(mut covered, fields.at, "record", fields.conditions, guarded)
+  coverFields(mut covered, fields.at, "record", selected.conditions, guarded)
 
-  if !guarded && fields.conditions.empty?
+  if !guarded && selected.conditions.empty?
     covered.records = true
     covered.complete = covered.missing || !optional(subject.kind)
   end
@@ -323,13 +442,9 @@ export func selectRecord(
 ): Presence?
   const input = s.result
 
-  if !optional(input.kind) && fields.conditions.empty?
-    complain(
-      fields.at, "BLAST_OPTIONAL A conditional binding needs an optional record or a field test."
-    )
-  end
+  const cleanup = input.owned &&
+    fields.items.any? { |item| item.test !== nil || item.nested !== nil }
 
-  const cleanup = input.owned && !fields.conditions.empty?
   const miss = cleanup ? "skipRecord" + text(s.serial) : no
 
   if optional(input.kind)
@@ -348,5 +463,15 @@ export func selectRecord(
     mark(mut s, yes)
   end
 
-  return bindRecord(mut s, fields, input.with(kind: payload(input.kind)), editable, miss: miss)
+  const selected = matchRecord(
+    mut s, fields, input.with(kind: payload(input.kind)), editable, false, miss
+  )
+
+  if !optional(input.kind) && selected.conditions.empty?
+    complain(
+      fields.at, "BLAST_OPTIONAL A conditional binding needs an optional record or a field test."
+    )
+  end
+
+  return selected.proof
 end

@@ -1,0 +1,189 @@
+import "std:collections" { queue }
+import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+
+type Stock
+  units: int?
+  labels: text[]
+end
+
+type Product
+  name: text
+  stock: Stock?
+end
+
+type Offer<T = Product>
+  main: T
+  other: T?
+end
+
+enum Change
+  update(product: Product?, approved: bool)
+  reset
+end
+
+func product(name: text, units: int?): Product
+  return Product(name, stock: Stock(units, labels: [name]))
+end
+
+func eligible?(offer: Offer?)
+  if const { main: { stock: { units: 0..9 } }, other: { name } } = offer when !name.blank?
+    return offer.main.stock.units < 5 && offer.other.name !== offer.main.name
+  end
+
+  return false
+end
+
+test "each optional parent and the tested leaf are present on the successful path" do
+  const tea = product("tea", 0)
+  const jam = product("jam", 7)
+  const sample = Offer(main: tea, other: jam)
+
+  expect(eligible?(sample)).toEqual(true)
+  expect(eligible?(sample.with(main: product("tea", 4)))).toEqual(true)
+  expect(eligible?(sample.with(main: jam, other: tea))).toEqual(false)
+  expect(eligible?(sample.with(main: product("tea", -1)))).toEqual(false)
+  expect(eligible?(sample.with(main: product("tea", nil)))).toEqual(false)
+  expect(eligible?(sample.with(main: tea.with(stock: nil)))).toEqual(false)
+  expect(eligible?(sample.with(other: nil))).toEqual(false)
+  expect(eligible?(sample.with(other: tea))).toEqual(false)
+  expect(eligible?(sample.with(other: product("", 5)))).toEqual(false)
+  expect(eligible?(nil)).toEqual(false)
+end
+
+func choose(offer: Offer): text
+  return match offer
+    { main: { name, stock: { units: 1..8 } } } if !name.blank? => name
+    { other: { name, stock: { units: 1..8 } } } => name
+    { main: { stock: { units: nil } } } => "unknown"
+    { main: { stock: nil } } => "missing"
+    { main: { name: first }, other: { name: second } } => first + "/" + second
+    { main: { name } } => "skip " + name
+  end
+end
+
+test "the same field on separate paths has a distinct test and binding" do
+  const tea = product("tea", 8)
+  const out = product("jam", 0)
+
+  expect(choose(Offer(main: tea, other: out))).toEqual("tea")
+  expect(choose(Offer(main: out, other: tea))).toEqual("tea")
+  expect(choose(Offer(main: product("", 1), other: tea))).toEqual("tea")
+  expect(choose(Offer(main: product("oil", nil)))).toEqual("unknown")
+  expect(choose(Offer(main: tea.with(stock: nil)))).toEqual("missing")
+  expect(choose(Offer(main: out, other: product("oil", 9)))).toEqual("jam/oil")
+  expect(choose(Offer(main: out))).toEqual("skip jam")
+end
+
+func changeName(input: Change): text
+  return match input
+    update(product: { name, stock: { units: 1..8 } }, approved: true) => name
+    update(product: { stock: { labels } }) => "held " + labels.join()
+    update(product: { name }) => "new " + name
+    update => "absent"
+    reset => "reset"
+  end
+end
+
+func later(input: Change): () => text
+  if let .update(product: { stock: { labels, units: 0 } }, approved: true) = input
+    mut labels.push("saved")
+
+    return { || labels.join("/") }
+  end
+
+  return { || "skipped" }
+end
+
+test "a nested case test leaves the remaining case open and copies writable bindings" do
+  const tea = product("tea", 1)
+  const out = product("jam", 0)
+  const original = Change.update(product: out, approved: true)
+
+  expect(changeName(.update(product: tea, approved: true))).toEqual("tea")
+  expect(changeName(.update(product: tea, approved: false))).toEqual("held tea")
+  expect(changeName(.update(product: tea.with(stock: nil), approved: false))).toEqual("new tea")
+  expect(changeName(.update(approved: true))).toEqual("absent")
+  expect(changeName(.reset)).toEqual("reset")
+  expect(later(original)()).toEqual("jam/saved")
+  expect(later(.update(product: out, approved: false))()).toEqual("skipped")
+  expect(changeName(original)).toEqual("held jam")
+end
+
+test "required records can be selected directly and in blocks or loops" do
+  const rows = [Offer(main: product("tea", 2)), Offer(main: product("jam", 1))]
+  const { main: { name: first, stock } } = rows[0]
+
+  expect(first).toEqual("tea")
+  expect(stock?.units).toEqual(2)
+  expect(rows.map { |{ main: { name } }, i| name + text(i) }).toEqual(["tea0", "jam1"])
+
+  let labels: text[] = []
+
+  for let { main: { name } } of rows
+    name += "!"
+
+    mut labels.push(name)
+  end
+
+  expect(labels).toEqual(["tea!", "jam!"])
+  expect(rows[0].main.name).toEqual("tea")
+
+  const result = await parallel(rows) do |{ main: { name } }, slot|
+    return name + text(slot)
+  end
+
+  expect(result).toEqual(["tea0", "jam1"])
+
+  let pending = queue(rows)
+
+  while let { main: { stock: { labels: tags } } } = mut pending.dequeue()
+    mut tags.push("ready")
+    mut labels.push(tags.join("-"))
+  end
+
+  expect(labels).toEqual(["tea!", "jam!", "tea-ready", "jam-ready"])
+end
+
+func nextOffer(mut calls: int): Offer
+  calls += 1
+
+  return Offer(main: product(text(calls), 1), other: product("none", 0))
+end
+
+func count(input: Offer): int
+  return match input
+    { main: { stock: { labels, units: 1..9 } } } => input.main.stock.units + labels.length
+    _ => 0
+  end
+end
+
+test "a late failure releases a temporary once and a match can borrow the inner buffers" do
+  const input = Offer(main: product("tea", 7))
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  let calls = 0
+
+  64.times do
+    if const { main: { name }, other: { stock: { units: 1 } } } = nextOffer(mut calls)
+      throw "unexpected match " + name
+    end
+  end
+
+  expect(calls).toEqual(64)
+  expect(liveObjects() - objects).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let total = 0
+
+  128.times do
+    total += count(input)
+  end
+
+  expect(total).toEqual(1024)
+  expect(heapAllocs() - before).toEqual(0)
+  expect(bufferCopies() - copies).toEqual(0)
+end

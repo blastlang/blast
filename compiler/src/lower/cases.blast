@@ -1,88 +1,11 @@
 import "../check/optional" { payload }
 import "../check/presence" { Presence, proofOf }
 import "../check/references" { member as propertyUse }
-import "../check/symbols" { Decl, indexOf }
-import "../ir/builder" {
-  State, Value, bind, branchTo, drop, invoke, jump, keep, mark, op, slot, store, value
-}
+import "../check/symbols" { indexOf }
+import "../ir/builder" { State, branchTo, drop, jump, mark, op }
 import "../ir/enums" { caseAddress, matchTag }
 import "../syntax/diagnostics" { Token, complain, misspelled }
-import "./fields" { Fields, testField }
-
-export func bindFields(
-  mut s: State,
-  fields: Fields,
-  decl: Decl,
-  member: int,
-  subject: Value,
-  miss: text,
-  mode: text = ""
-)
-  if member >= decl.names.length || decl.variants[member].names.empty?
-    complain(fields.at, "BLAST_MATCH This case has no fields to bind.")
-  end
-
-  if fields.items.empty?
-    complain(fields.at, "BLAST_MATCH Name a field or omit the parentheses to ignore the data.")
-  end
-
-  const variant = decl.variants[member]
-
-  let used: int[] = []
-
-  for item of fields.items
-    const name = item.name.raw
-    const pos = indexOf(variant.names, name)
-
-    if pos < 0
-      misspelled(
-        item.name,
-        "BLAST_MATCH",
-        "Unknown field " + name + " for " + decl.name + "." + decl.names[member] + ".",
-        variant.names
-      )
-    end
-
-    if used.contains?(pos)
-      complain(item.name, "BLAST_MATCH Already bound field " + name + ".")
-    end
-
-    mut used.push(pos)
-
-    if const condition = fields.conditions.get(name)
-      testField(mut s, condition, name, decl.types[variant.start + pos], subject, pos + 1, miss)
-    end
-  end
-
-  // No field binding takes ownership until every test has passed.
-  for item, i of fields.items
-    if fields.conditions.has?(item.name.raw)
-      continue
-    end
-
-    const pos = used[i]
-
-    slot(mut s)
-
-    const address = s.reg
-    const kind = decl.types[variant.start + pos]
-
-    bind(
-      mut s, item.binding, item.binding.raw, kind, mode === "let", mode !== "", address,
-      binding: true, shorthand: item.name.offset === item.binding.offset
-    )
-
-    invoke(mut s, "bl_get", [subject.code, text(pos + 1)])
-
-    // A match arm borrows its fields until finishBranches. A branch can
-    // replace the source, so each binding owns its copy before entry.
-    if mode !== ""
-      keep(mut s, value(kind, s.reg))
-    end
-
-    store(mut s, address, s.reg)
-  end
-end
+import "./fields" { Fields, bindFields }
 
 export func selectCase(
   mut s: State, name: Token, fields: Fields?, mode: text, yes: text, no: text
