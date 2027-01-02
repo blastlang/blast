@@ -34,6 +34,81 @@ func bins<T>(sample: T, lists: T[][] = [[], []]): T[][]
   return lists
 end
 
+func fresh<T>(sample: T): T[]
+  return []
+end
+
+test "empty list expressions allocate only on the first write" do
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let numbers = fresh(1)
+  let labels = fresh("tea")
+  let flags: bool?[] = []
+
+  const snapshot = numbers
+  const other = labels
+  const allocated = heapAllocs() - before
+
+  mut numbers.push(-1)
+  mut labels.push("tea")
+  mut flags.push(nil)
+
+  const firstWrites = heapAllocs() - before
+  const copied = bufferCopies() - copies
+
+  expect(allocated).toEqual(0)
+  expect(firstWrites).toEqual(3)
+  expect(copied).toEqual(0)
+  expect(numbers).toEqual([-1])
+  expect(labels).toEqual(["tea"])
+  expect(flags.length).toEqual(1)
+  expect(flags[0]).toEqual(nil)
+  expect(snapshot.empty?).toEqual(true)
+  expect(other.empty?).toEqual(true)
+
+  const saved = labels
+
+  mut labels.push("rice")
+
+  expect(saved).toEqual(["tea"])
+  expect(labels).toEqual(["tea", "rice"])
+end
+
+test "an empty branch and a missing optional list stay distinct" do
+  const before = liveObjects()
+
+  for i of 0..<128
+    let slots: text[][] = [[], []]
+
+    let items = match i % 3
+      0 => nil
+      1 => []
+      _ => [text(i)]
+    end
+
+    if items !== nil
+      mut items.push("x" + text(i))
+
+      slots[0] = items
+    end
+
+    mut slots[1].push("independent")
+
+    expect(slots[1]).toEqual(["independent"])
+
+    if i % 3 === 0
+      expect(slots[0].empty?).toEqual(true)
+    else if i % 3 === 1
+      expect(slots[0]).toEqual(["x" + text(i)])
+    else
+      expect(slots[0]).toEqual([text(i), "x" + text(i)])
+    end
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
 test "specializations share empty buffers only with matching element layouts" do
   const before = heapAllocs()
   const ids = empty(1)

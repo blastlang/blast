@@ -907,6 +907,18 @@ Each timing covers 612 samples. Allocation counts are per call and include resul
 
 ## Managed storage
 
+### Starting with an empty list
+
+```sh
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/formula-defaults.blast
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/parallel-buffers.blast
+./blast emit tests/compiler/formula-defaults.blast
+```
+
+The [empty-list test](../tests/compiler/formula-defaults.blast) creates `int[]`, `text[]` and `bool?[]` and saves two snapshots. Creating the three empty lists took three managed allocations before the change and zero afterwards. Appending one item to each needs three allocations in total, with no buffers copied. Appending again after saving a nonempty snapshot keeps the old contents intact. The [parallel test](../tests/compiler/parallel-buffers.blast) checks each row after up to 513 tasks start from the same empty list.
+
+In the emitted instructions, `user_empty_words` and `user_empty_refs` hold the two layouts. The [runtime](../library/storage.blast) uses the layout to decide whether a later write must retain an element. The empty list stays distinct from a missing optional list.
+
 ### Reading one field from a returned record
 
 In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.

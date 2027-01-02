@@ -2,6 +2,7 @@ import "../check/collections" { checkContainer, element, keyType }
 import "../check/optional" { payload }
 import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token, complain }
+import "./program" { Data, Unit }
 import "./builder" {
   take, watchSlot, State,
   Value,
@@ -17,6 +18,21 @@ import "./builder" {
   writable
 }
 
+func emptyName(core: bool, references: bool): text
+  return (core ? "core_empty_" : "user_empty_") + (references ? "refs" : "words")
+end
+
+// All empty lists share one of two immutable headers. Even when no
+// elements exist yet, the first append needs the right ownership rule.
+export func emitEmptyLists(mut unit: Unit, core: bool)
+  for references of [false, true]
+    const name = emptyName(core, references)
+    const kind = references ? "refs" : "words"
+
+    mut unit.data.push(Data(name, kind, words: [], text: ""))
+  end
+end
+
 export func emptyCollection(mut s: State, at: Token, hint: text)
   const kind = payload(hint)
   const item = element(kind)
@@ -28,15 +44,12 @@ export func emptyCollection(mut s: State, at: Token, hint: text)
 
   checkContainer(at, item)
 
-  const layout = managed(item) ? "1" : "0"
-
   if key === ""
-    invoke(mut s, "bl_new", [layout, "0"])
+    s.result = value(kind, "&" + emptyName(s.options.core, managed(item)))
   else
-    invoke(mut s, "bl_table_new", [managed(key) ? "1" : "0", layout])
+    invoke(mut s, "bl_table_new", [managed(key) ? "1" : "0", managed(item) ? "1" : "0"])
+    take(mut s, kind, s.reg)
   end
-
-  take(mut s, kind, s.reg)
 end
 
 // Keys and values are ordinary lists, each with its own ownership layout.
