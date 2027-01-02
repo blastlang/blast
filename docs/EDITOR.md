@@ -145,7 +145,9 @@ Local variables, loop bindings and block parameters can be renamed within one do
 
 In the [racing package](../examples/workspace/packages/racing/src/lib.blast), place the cursor on `qualifies` and rename it to `meetsCutoff`. Preview the changes in three files. The declaration and its test change together. The [trial package](../examples/workspace/packages/trial/src/lib.blast) updates its import and call. In the [CLI](../examples/workspace/apps/race-cli/src/main.blast), only the import changes to `meetsCutoff as isFast`. Its callers keep using `isFast`.
 
-Start in the file that declares the function. The server checks the local packages and their imports with your open buffers, applies the proposed edits in memory, then checks which calls and function values resolve to the renamed declaration. A conflicting name can compile and still redirect a call. If the bindings change or a package fails to check, the server withholds the edit.
+Start at the declaration, at a call in the trial package or on `qualifies` in the CLI import. Selecting `isFast` leaves the public function alone. You can start from a caller even with the declaration file closed.
+
+The server checks the local packages and their imports with your open buffers, applies the proposed edits in memory, then checks which calls and function values resolve to the renamed declaration. A conflicting name can compile and still redirect a call. If a binding changes, a package fails to check or the declaration file has changed on disk since the caller was checked, the server withholds the edit. Save the caller to refresh its dependencies.
 
 This works for named, top-level function exports in a package, including predicates ending in `?`. The command leaves import aliases, default exports, methods, fields and parameter labels alone. Closed files outside the package graph and consumers in other projects need a separate migration. See the [workspace tests](../tests/oracles/editor.blast).
 
@@ -153,13 +155,13 @@ This works for named, top-level function exports in a package, including predica
 
 In the same [racing package](../examples/workspace/packages/racing/src/lib.blast), rename `Lap` to `TimedLap`. The declaration, the parameter of `qualifies` and the constructor in its test all change. The [CLI](../examples/workspace/apps/race-cli/src/main.blast) and [time trial](../examples/workspace/packages/trial/src/lib.blast) update their imports and constructors. Preview eight edits in three files.
 
-The editor follows named exports of records, enums, interfaces and type aliases. It preserves optional suffixes, so `Lap?` becomes `TimedLap?`. With an explicit import alias such as `Lap as Entry`, only the imported name changes. Select the exported name in its own file to start the rename.
+The editor follows named exports of records, enums, interfaces and type aliases. It preserves optional suffixes, so `Lap?` becomes `TimedLap?`. With an explicit import alias such as `Lap as Entry`, only the imported name changes. In `Lap as Entry`, select `Lap` to rename the export. The editor also recognizes `Lap` in an unaliased constructor call.
 
 Find References distinguishes a type parameter from its constraint. For `T: Rated`, selecting `T` shows uses of that parameter in its declaration. Renaming the exported interface `Rated` updates the constraint and leaves `T` alone.
 
 ## Rename an exported constant
 
-Rename `gateMeters` in the [trial package](../examples/workspace/packages/trial/src/lib.blast) to `gateSpacing`. Check the import and the uses in [the driving code](../examples/workspace/apps/time-trial/src/drive.blast). The editor updates references in formulas and default arguments as well as ordinary expressions.
+Rename `gateMeters` in the [trial package](../examples/workspace/packages/trial/src/lib.blast) to `gateSpacing`. You can start at the import or any unaliased use in [the driving code](../examples/workspace/apps/time-trial/src/drive.blast). The editor updates references in formulas and default arguments as well as ordinary expressions.
 
 With `printJSON({gateMeters})`, the same edit gives `printJSON({gateMeters: gateSpacing})`. This preserves the key that a reader expects. Shorthand record fields keep their original names too. A local or function parameter with the old spelling keeps its own uses.
 

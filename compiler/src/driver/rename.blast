@@ -67,15 +67,20 @@ func selection(doc: Document, review: Review, position: JSON): Selection?
 
   const target = item.target
 
-  if target.nil? || target.file !== index.entry || target.raw === "_"
+  if target.nil? || target.raw === "_"
+    return nil
+  end
+
+  if review.editable.has?(target.file) && index.namedExport?(target) &&
+    item.at.raw === target.raw && !index.alias?(item.at)
+    return Selection(at: item.at, declaration: target, sites: [], workspace: index)
+  end
+
+  if target.file !== index.entry
     return nil
   end
 
   const sites = uses(index, target.offset, target.raw)
-
-  if review.localPackage && index.namedExport?(target)
-    return Selection(at: item.at, declaration: target, sites, workspace: index)
-  end
 
   if !sites.has?(item.at.offset) || !(sites.get(target.offset)?.binding ?? false)
     return nil
@@ -203,12 +208,31 @@ func renameExport(
 ): JSON
   const target = item.declaration
   const files = workspaceViews(doc, open, index, target, complete: true)
+  const owner = index.uri(doc, target, open)
+
+  const definition = files.get(owner) ?? throw Error(
+    "The declaration is outside the editable workspace.", code: "editor.rename"
+  )
+
+  // A closed dependency can change on disk after the caller was checked.
+  // Never reuse an old position to edit a different declaration.
+  if definition.doc.source !== target.source || definition.index.entry !== target.file ||
+    !definition.index.namedExport?(target)
+    throw Error(
+      "The declaration changed. Save the caller to refresh its dependencies, then retry.",
+      code: "editor.rename"
+    )
+  end
 
   let candidate = open
   let versions: Revision[by text] = []
 
   for file, uri of files
     const sites = uses(file.index, target.offset, target.raw, target.file)
+
+    if uri === doc.uri && !sites.has?(item.at.offset)
+      conflict()
+    end
 
     if sites.empty?
       continue
@@ -221,15 +245,15 @@ func renameExport(
     mut candidate.setAt(uri, revision.doc)
   end
 
-  const origin = versions.get(doc.uri) ??
-    throw Error("Open the declaration in its local package.", code: "editor.rename")
+  const origin = versions.get(owner) ??
+    throw Error("Recheck the exported declaration.", code: "editor.rename")
 
-  if origin.declaration < 0
+  if origin.declaration < 0 || !versions.has?(doc.uri)
     conflict()
   end
 
   const changed = target.with(raw: name, offset: origin.declaration, source: origin.doc.source)
-  const checked = workspaceViews(origin.doc, candidate, index, changed, complete: true)
+  const checked = workspaceViews(origin.doc, candidate, definition.index, changed, complete: true)
 
   if checked.keys().sort !== files.keys().sort
     conflict()
@@ -279,7 +303,7 @@ export func rename(
   versioned: bool
 ): JSON
   const item = selection(doc, review, params.position) ??
-    throw Error("Select a local binding or a named export in its own package.", code: "editor.rename")
+    throw Error("Select a local binding or the original name of a workspace export.", code: "editor.rename")
 
   const name = params.newName.text()
 

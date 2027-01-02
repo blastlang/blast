@@ -27,17 +27,22 @@ export type Navigation
   symbols: Symbol[]
   references: Reference[]
   imports: Binding[]
+  imported: Symbol[] = []
 
-  func exportedFunction?(at: Token)
-    return at.file === this.entry && this.symbols.any? { |item|
-      item.at.offset === at.offset && item.namedFunction
+  func declarationAt(at: Token): Symbol?
+    const items = at.file === this.entry ? this.symbols : this.imported
+
+    return items.find { |item|
+      item.at.file === at.file && item.at.offset === at.offset && item.at.raw === at.raw
     }
   end
 
+  func exportedFunction?(at: Token)
+    return this.declarationAt(at)?.namedFunction ?? false
+  end
+
   func namedExport?(at: Token)
-    return at.file === this.entry && this.symbols.any? { |item|
-      item.at.offset === at.offset && item.namedExport
-    }
+    return this.declarationAt(at)?.namedExport ?? false
   end
 
   // The right-hand side of an explicit alias and all of its uses
@@ -190,11 +195,27 @@ func symbolKind(decl: Decl): int
   return 12
 end
 
+func symbol(decl: Decl): Symbol
+  const namedExport = decl.exposed && !decl.primary && decl.name === decl.token.raw &&
+    !decl.name.contains?(".")
+
+  const namedFunction = namedExport && decl.role === "func"
+
+  return Symbol(
+    at: decl.token,
+    name: decl.name,
+    kind: symbolKind(decl),
+    namedFunction,
+    namedExport
+  )
+end
+
 // Declarations of methods precede the enclosing type in the checker's
 // list. Walk the original tokens once to restore source order.
 export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]): Navigation
   let symbols: Symbol[by int] = []
   let items: Symbol[] = []
+  let imported: Symbol[] = []
   let references = uses
 
   for at of src.typeParameters
@@ -208,20 +229,7 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
       continue
     end
 
-    const namedExport = decl.exposed && !decl.primary && decl.name === decl.token.raw &&
-      !decl.name.contains?(".")
-
-    const namedFunction = namedExport && decl.role === "func"
-
-    const symbol = Symbol(
-      at: decl.token,
-      name: decl.name,
-      kind: symbolKind(decl),
-      namedFunction,
-      namedExport
-    )
-
-    mut symbols.setAt(decl.token.offset, symbol)
+    mut symbols.setAt(decl.token.offset, symbol(decl))
     mut references.push(declaration(decl.token, decl))
 
     for i in decl.defaults
@@ -246,6 +254,10 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
     const index = findDecl(decls, binding.key)
 
     if index >= 0
+      if !binding.primary
+        mut imported.push(symbol(decls[index]))
+      end
+
       mut references.push(declaration(binding.token, decls[index]))
 
       if const alias = binding.alias
@@ -275,7 +287,14 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
     end
   end
 
-  return Navigation(root, entry: src.file, symbols: items, references, imports: src.bindings)
+  return Navigation(
+    root,
+    entry: src.file,
+    symbols: items,
+    references,
+    imports: src.bindings,
+    imported
+  )
 end
 
 export func navigate(

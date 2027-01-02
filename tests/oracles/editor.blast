@@ -1614,6 +1614,11 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
     nameAt(4, lib, 16, 10, "Lap")
     nameAt(5, lib, 16, 10, "qualifies")
     open(app, current)
+    prepareAt(13, app, 2, 12)
+    nameAt(14, app, 2, 12, "TimedLap")
+    nameAt(15, app, 0, 33, "meetsCutoff")
+    prepareAt(16, app, 0, 47)
+
     change(app, 4, [{text: draft}])
     nameAt(6, lib, 16, 10, "meetsCutoff")
     prepareAt(7, app, 6, 8)
@@ -1627,6 +1632,9 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
     change(app, 5, [{text: draft.replaceAll("Lap,", "Lap as Lap,")}])
     nameAt(11, lib, 11, 28, "TimedLap")
     prepareAt(12, app, 3, 13)
+
+    close(lib)
+    nameAt(17, app, 1, 28, "TimedLap")
     done()
 
     return
@@ -1643,9 +1651,9 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
   const definition = [editAt(11, 12, 21, "meetsCutoff"), editAt(16, 9, 18, "meetsCutoff")]
   const caller = [editAt(5, 33, 42, "meetsCutoff"), editAt(171, 17, 26, "meetsCutoff")]
 
-  for id of [3, 6]
-    const alias = [editAt(id === 3 ? 0 : 1, 33, 42, "meetsCutoff")]
-    const version: int? = id === 3 ? nil : 4
+  for id of [3, 6, 15]
+    const alias = [editAt(id === 6 ? 1 : 0, 33, 42, "meetsCutoff")]
+    const version: int? = id === 3 ? nil : (id === 6 ? 4 : 1)
     const changes = [app: alias, lib: definition, game: caller]
 
     const documents: JSON = {documentChanges: [
@@ -1668,18 +1676,35 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
   ]
 
   const trialEdits = [editAt(5, 28, 31, "TimedLap"), editAt(165, 16, 19, "TimedLap")]
-  const updates = [app: imported, lib: declared, game: trialEdits]
 
-  const typed: JSON = {documentChanges: [
-    {textDocument: {uri: app, version: 5}, edits: imported},
-    {textDocument: {uri: lib, version: 1}, edits: declared},
-    {textDocument: {uri: game, version: null}, edits: trialEdits}
-  ]}
+  const uses = [
+    editAt(0, 28, 31, "TimedLap"),
+    editAt(2, 12, 15, "TimedLap"),
+    editAt(8, 16, 19, "TimedLap")
+  ]
 
-  const expectedTypes = versioned ? typed : JSON({changes: updates})
+  const typePreview: JSON = {range: span(2, 12, 15), placeholder: "Lap"}
 
-  require(response(rows, 11) === expectedTypes, "A type rename changed an explicit alias.")
+  require(response(rows, 13) === typePreview, "A constructor should select the public type.")
   require(response(rows, 12).null?, "A local alias offered to rename the public type.")
+  require(response(rows, 16).null?, "Selecting an alias would change its export.")
+
+  for id of [11, 14, 17]
+    const edits = id === 14 ? uses : imported
+    const version = id === 14 ? 1 : 5
+    const owner: int? = id === 17 ? nil : 1
+    const updates = [app: edits, lib: declared, game: trialEdits]
+
+    const typed: JSON = {documentChanges: [
+      {textDocument: {uri: app, version}, edits},
+      {textDocument: {uri: lib, version: owner}, edits: declared},
+      {textDocument: {uri: game, version: null}, edits: trialEdits}
+    ]}
+
+    const expectedTypes = versioned ? typed : JSON({changes: updates})
+
+    require(response(rows, id) === expectedTypes, "Unexpected versions, type sites or alias edits.")
+  end
 
   for id of [4, 8, 9]
     const hit = rows.find { |row| row.get("id") === JSON(id) } ?? throw "Missing refusal"

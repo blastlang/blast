@@ -14,7 +14,7 @@ export type Review
   diagnostics: JSON[]
   fix: JSON?
   index: Navigation?
-  localPackage: bool = false
+  editable: bool[by text] = []
 end
 
 type Snapshot
@@ -189,9 +189,18 @@ export func review(doc: Document, open: Document[by text], related: bool): Revie
     snapshot.files = files
 
     const index = checkedIndex(snapshot.root, files, true)
-    const localPackage = project.owner >= 0 && project.manifests[project.owner].pin.nil?
 
-    return Review(dependencies: snapshot.paths(), diagnostics: [], index, localPackage)
+    let editable: bool[by text] = []
+
+    if project.owner >= 0 && project.manifests[project.owner].pin.nil?
+      for file of files
+        if file.owner >= 0 && project.manifests[file.owner].pin.nil?
+          mut editable.setAt(file.file, true)
+        end
+      end
+    end
+
+    return Review(dependencies: snapshot.paths(), diagnostics: [], index, editable)
   catch error when error.code === "BLAST_FAILURE" && error.message.startsWith?("{")
     return problem(doc, open, snapshot, related, parseJSON(error.message))
   catch error
