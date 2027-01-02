@@ -261,6 +261,58 @@ test "each and for agree on record fields and table keys" do
   expect(letters).toEqual(["xa", "zb"])
 end
 
+test "a brace loop can update its enclosing binding one action at a time" do
+  let order: int[] = []
+  let runs = 0
+  let word = ""
+
+  const steps = -2..0
+
+  3.times { |i| mut order.push(7 - i) }
+  0.times { runs += 100 }
+  2.times { runs += 1 }
+
+  steps.each { |n, i| mut order.push(n + i) }
+
+  "🍜a".each { |letter, i| word += `${i}${letter}` }
+
+  expect(order).toEqual([7, 6, 5, -2, 0, 2])
+  expect(runs).toEqual(2)
+  expect(word).toEqual("0🍜1a")
+end
+
+test "braces preserve keys, destructure items and keep nested batches alive" do
+  const prices = ["A": [2, 7, 8], "B": [1, 5]]
+
+  let totals: text[] = []
+  let labels: text[] = []
+
+  prices.each { |items, key|
+    items.eachBatch(2) { |part, i| mut totals.push(`${key}/${i}:${part.sum}`) }
+  }
+
+  entries().each { |{ name, items }, i| mut labels.push(`${i}:${name}=${items[0]}`) }
+  [[9, 1], [2, 7]].each { |[a, b]| mut labels.push(text(a - b)) }
+
+  expect(totals).toEqual(["A/0:9", "A/1:8", "B/0:6"])
+  expect(labels).toEqual(["0:one=1", "1:two=2", "2:three=3", "8", "-5"])
+end
+
+test "a later reassignment cannot invalidate an earlier brace loop" do
+  let label: text? = "invoice"
+  let sizes: int[] = []
+
+  if label.present?
+    2.times { mut sizes.push(label.length) }
+
+    label = nil
+  end
+
+  expect(sizes).toEqual([7, 7])
+
+  sizes.each { |size| expect(size).toEqual(7) }
+end
+
 type Board
   scores: int[by text]
 end

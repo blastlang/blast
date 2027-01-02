@@ -38,6 +38,23 @@ Use `of` to walk values. Add a second name to get the index or table key, in the
 
 Positions start at zero, including on a range like `-3..1`. Text positions count Unicode scalars. The second name is always read-only. With `for let value, key of stock` you can change a local copy. With `for mut value, key of stock` you change the stored value. See the [iteration tests](../tests/compiler/iteration.blast) and [range limits](../tests/compiler/ranges.blast).
 
+For one call or assignment, use braces. With `each`, the second name gives you the position or table key. With [`eachBatch`](#batches), it gives you the batch number. Batch numbers and the index in `times` start at zero.
+
+```blast
+const orders = [18, 7, 5]
+
+let total = 0
+let pages: int[] = []
+
+orders.each { |price| total += price }
+orders.eachBatch(2) { |page| mut pages.push(page.sum) }
+2.times { |i| print(pages[i]) }
+
+print(total)
+```
+
+This prints `25`, `5` and `30`. A loop can update a variable outside its braces. Its item is read-only. Use `do` and `end` for several actions or for `break` and `continue`. Use `map` when you need a result for each item.
+
 A function that promises a value cannot reach its closing `end` without returning one. A `while true` loop can return from inside the loop.
 
 ```blast

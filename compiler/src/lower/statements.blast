@@ -59,7 +59,9 @@ import "../ir/program" { routine }
 import "../ir/ranges" { Walk, rangeBounds, startRange, rangeHead, rangePosition, rangeStep }
 import "../ir/tables" { writableItems }
 import "../project/modules" { qualify }
+import "../syntax/block_edits" { expressionBody }
 import "../syntax/cursor" {
+  closingBrace,
   advance,
   identifier,
   need,
@@ -342,13 +344,20 @@ func effect(mut s: State, terminator: text, outer: bool = false, done: bool = fa
   const t = token(s.src.cursor)
   const op = t.raw
 
-  if op === "." && terminator === ";"
+  if op === "." && terminator !== ")"
     iterationBlock(mut s, start)
+
+    if terminator === "}"
+      need(mut s.src.cursor, "}")
+    end
 
     return false
   end
 
-  if endsStatement(s.src.cursor) && terminator === ";" && !assignmentOperator(op)
+  const complete = terminator === "}" ? op === "}" : terminator === ";" &&
+    endsStatement(s.src.cursor)
+
+  if complete && !assignmentOperator(op)
     const last = s.src.cursor.tokens[s.src.cursor.pos - 1].raw
     const trailing = s.blockCallEnd === s.src.cursor.pos && s.blockCallDepth === s.depth + 1
 
@@ -382,14 +391,20 @@ func effect(mut s: State, terminator: text, outer: bool = false, done: bool = fa
       end
     end
 
-    if unused
+    if unused && terminator === "}"
+      complain(start, "BLAST_QUERY A loop needs a call or assignment. Use map to collect results.")
+    else if unused
       complain(start, "Expected a call or assignment.")
     end
 
     drop(mut s, target)
   else
     if !assignmentOperator(op)
-      if terminator === ")"
+      if terminator === "}" && op === ""
+        complain(t, "BLAST_SYNTAX Close the loop with }.")
+      else if terminator === "}"
+        complain(t, "BLAST_SYNTAX Use do and end for more than one action in a loop.")
+      else if terminator === ")"
         complain(t, "BLAST_SYNTAX Use an assignment for the step of a for loop.")
       end
 
@@ -473,7 +488,7 @@ end
 
 // A previous iteration or an interrupted handler can leave a binding
 // empty. Inspect the complete region before allowing a read at its start.
-func stable(s: State, skip: int = 0): Subject[]
+func stable(s: State, skip: int = 0, braced: bool = false): Subject[]
   if s.known.empty?
     return s.known
   end
@@ -497,7 +512,11 @@ func stable(s: State, skip: int = 0): Subject[]
 
   cursor.pos = start
 
-  skipBody(mut cursor, true)
+  if braced
+    cursor.pos = closingBrace(cursor) ?? (cursor.tokens.length - 1)
+  else
+    skipBody(mut cursor, true)
+  end
 
   for i of start..<cursor.pos
     const t = cursor.tokens[i]
@@ -510,25 +529,65 @@ func stable(s: State, skip: int = 0): Subject[]
   return known
 end
 
-func preserve(mut s: State, skip: int = 0)
-  s.known = stable(s, skip)
+func preserve(mut s: State, skip: int = 0, braced: bool = false)
+  s.known = stable(s, skip, braced)
   s.preserved = either(s.preserved, s.known)
+end
+
+func recordLocation(mut s: State, start: int, line: int)
+  if s.options.debugRoot !== ""
+    for i of start..<s.body.steps.length
+      if s.body.steps[i].line === 0
+        s.body.steps[i].line = line
+      end
+    end
+  end
+end
+
+func loopAction(mut s: State, opening: Token)
+  const at = token(s.src.cursor)
+  const first = s.body.steps.length
+
+  if at.raw === "}"
+    complain(at, "BLAST_SYNTAX Give the loop one call or assignment inside the braces.")
+  end
+
+  expressionBody(opening, s.src.cursor, "void", loop: true)
+
+  if at.raw === "mut"
+    update(mut s)
+    need(mut s.src.cursor, "}")
+  else if at.raw === "log" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "."
+    logStatement(mut s, "}")
+  else if at.raw === "expect" && s.inTest
+    expectation(mut s, "}")
+  else
+    effect(mut s, "}")
+  end
+
+  recordLocation(mut s, first, at.line)
+
+  s.exits = false
 end
 
 // A loop can execute zero times. Its condition can establish new facts
 // on every entry. No fact established by the body survives the loop.
-func iteration(mut s: State, known: Subject[]? = nil)
+func iteration(mut s: State, known: Subject[]? = nil, opening: Token? = nil)
   const outer = s.preserved
 
   if known.nil?
-    preserve(mut s)
+    preserve(mut s, braced: opening.present?)
   end
 
   const before = s.known
 
   s.known = known ?? before
 
-  block(mut s)
+  if const brace = opening
+    loopAction(mut s, brace)
+  else
+    block(mut s)
+  end
 
   s.known = before
   s.preserved = outer
@@ -623,6 +682,7 @@ type LoopNames
   first: text
   second: Token? = nil
   pattern: InputPattern? = nil
+  opening: Token? = nil
 end
 
 func loopNames(mut s: State, mode: text, form: text): LoopNames
@@ -738,16 +798,33 @@ func iterationBlock(mut s: State, start: Token)
     plan = parsed
   end
 
-  need(mut s.src.cursor, "do")
+  const opening = token(s.src.cursor)
+  const braced = opening.raw === "{"
+
+  need(mut s.src.cursor, braced ? "{" : "do")
 
   let names = LoopNames(at: start, first: "")
 
-  if peek(s.src.cursor) === "|"
+  if peek(s.src.cursor) === "||"
+    advance(mut s.src.cursor)
+  else if peek(s.src.cursor) === "|"
     advance(mut s.src.cursor)
 
     names = loopNames(mut s, "const", method)
 
+    if peek(s.src.cursor) === ","
+      if method === "times"
+        complain(token(s.src.cursor), "BLAST_QUERY times takes at most one index.")
+      end
+
+      complain(token(s.src.cursor), "BLAST_QUERY " + method + " takes at most two names.")
+    end
+
     need(mut s.src.cursor, "|")
+  end
+
+  if braced
+    names.opening = opening
   end
 
   if let batches = plan
@@ -780,13 +857,15 @@ func iterationBlock(mut s: State, start: Token)
       depth: batches.boundary
     ))
 
-    iteration(mut s)
+    iteration(mut s, opening: names.opening)
     endBatches(mut s, batches)
   else
     iterate(mut s, tag, start, method, "const", names)
   end
 
-  need(mut s.src.cursor, "end")
+  if !braced
+    need(mut s.src.cursor, "end")
+  end
 end
 
 func iterateRange(
@@ -841,7 +920,7 @@ func iterateRange(
   end
 
   mut s.loops.push(Loop(isBlock: direction === "each", step, exit, depth))
-  iteration(mut s)
+  iteration(mut s, opening: names.opening)
   restore(mut s, depth)
   jump(mut s, step)
   mark(mut s, step)
@@ -912,7 +991,7 @@ func iterateCursor(
   end
 
   mut s.loops.push(Loop(isBlock: direction === "each", step: head, exit, depth: boundary))
-  iteration(mut s)
+  iteration(mut s, opening: names.opening)
   restore(mut s, boundary)
   jump(mut s, head)
   mark(mut s, exit)
@@ -1144,7 +1223,7 @@ func iterate(
     exclusive
   ))
 
-  iteration(mut s)
+  iteration(mut s, opening: names.opening)
   restore(mut s, boundary)
   jump(mut s, step)
   mark(mut s, step)
@@ -1634,13 +1713,7 @@ func block(mut s: State, outer: bool = false)
     end
 
     // Inner blocks have already recorded their more precise locations.
-    if s.options.debugRoot !== ""
-      for i of first..<s.body.steps.length
-        if s.body.steps[i].line === 0
-          s.body.steps[i].line = t.line
-        end
-      end
-    end
+    recordLocation(mut s, first, t.line)
   end
 
   restore(mut s, start)

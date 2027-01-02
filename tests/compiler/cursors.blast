@@ -203,6 +203,33 @@ test "nested cursor exits release all owners on read and body failures" do
   expect(managedBytes()).toEqual(bytes)
 end
 
+test "a braced cursor loop retains its items and unwinds on a failed read" do
+  const owners = liveObjects()
+  const bytes = managedBytes()
+
+  let count = 0
+
+  12.times do
+    let names: text[] = []
+
+    entries().each { |{ name }, i| mut names.push(text(i) + name) }
+
+    try
+      Broken().eachBatch(1) { |part| mut names.push(part[0]) }
+    catch error
+      expect(error.message).toEqual("read failed")
+
+      count += 1
+    end
+
+    expect(names).toEqual(["0red", "1blue", "value 1"])
+  end
+
+  expect(count).toEqual(12)
+  expect(liveObjects()).toEqual(owners)
+  expect(managedBytes()).toEqual(bytes)
+end
+
 test "an explicit each method takes precedence over implicit iteration" do
   const input = Special(value: 3)
 
@@ -210,7 +237,10 @@ test "an explicit each method takes precedence over implicit iteration" do
     return n + 1
   end
 
+  const braced = input.each { |n| n * 3 }
+
   expect(answer).toEqual(4)
+  expect(braced).toEqual(9)
 
   for item of input
     throw "unexpected"

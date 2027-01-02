@@ -228,6 +228,34 @@ test "only a complete context dependent literal can wait for another argument" d
   end
 end
 
+// A template owns its interpolations, including any braces inside them.
+export func closingBrace(body: Cursor): int?
+  let depth = 1
+  let templates = 0
+
+  for i of body.pos..<(body.tokens.length - 1)
+    const part = body.tokens[i]
+
+    if part.kind === "open"
+      templates += 1
+    else if part.kind === "close"
+      templates -= 1
+    else if templates === 0
+      if part.raw === "{"
+        depth += 1
+      else if part.raw === "}"
+        depth -= 1
+
+        if depth === 0
+          return i
+        end
+      end
+    end
+  end
+
+  return nil
+end
+
 export func blockOpening(raw: text): bool
   return raw === "{" || raw === "do"
 end
@@ -582,6 +610,19 @@ end
 
 export func need(mut c: Cursor, expected: text)
   if peek(c) !== expected
+    if peek(c) === "." && c.pos + 2 < c.tokens.length
+      const method = c.tokens[c.pos + 1]
+      const next = c.tokens[c.pos + 2].raw
+
+      if method.raw === "each" && blockOpening(next)
+        complain(method, "BLAST_QUERY each is a loop. Use map to collect results.")
+      else if method.raw === "eachBatch" && next === "("
+        complain(method, "BLAST_QUERY eachBatch is a loop. Use batches to keep the groups.")
+      else if method.raw === "times" && blockOpening(next)
+        complain(method, "BLAST_QUERY times is a loop. Use it on its own line.")
+      end
+    end
+
     if expected === ";"
       if endsStatement(c)
         return
