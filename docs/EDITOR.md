@@ -15,6 +15,8 @@ The editor starts the [language server](../compiler/src/driver/editor.blast) and
 
 Hover over a standard import or a call to see the parameter names. For example, `clamp` takes `value`, `min` and `max`. Hovering over `max` in `clamp(105, min: 0, max: 100)` shows the concrete type `int`. Import completion uses the same [standard signatures](../compiler/src/project/builtins.blast).
 
+When you write `Point(east.y, west.x)`, signature help highlights `y` first and `x` second. Type `east.` inside the call to see its members. An explicit label like `x: east.y` selects `x`.
+
 ### Complete a local name
 
 ```blast
