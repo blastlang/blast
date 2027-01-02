@@ -1205,6 +1205,24 @@ This prints `8.75`. A missing price stops the calculation and identifies the ite
 
 Use an alias in any type annotation or explicit type argument. Write `type History<T> = T[]` for a list, `type Index<T, K: Key = text> = T[by K]` for a table or `type Transform<T> = (T) => T` for a callback. The compiler checks every supplied type argument, including any constraints on it. Optional types keep the same checks for `nil`.
 
+When the alias names an [enum](../tests/compiler/constant-cases.blast), you can select a case through it. This keeps the payload type visible in one place.
+
+```blast
+enum Result<T>
+  waiting
+  ready(value: T)
+end
+
+type Score = Result<int>
+
+const first = Score.waiting
+const next = Score.ready(value: 42)
+
+printJSON([first, next])
+```
+
+This prints `["waiting",{"ready":{"value":42}}]`. The compiler checks `value` against `int`. For an enum without payloads, the alias also supports `.parse` and `.values`.
+
 An alias can refer to a type declared later. It cannot expand back into itself. For a tree, declare a record with a list of children. Construct records by their declared names or use a [record literal](#records-and-methods). An alias only names the type. Share it with `export type` and [import](#modules-and-comments) it like other declarations.
 
 ## Generic records and functions

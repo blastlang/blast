@@ -2703,7 +2703,9 @@ func call(mut s: State, t: Token, hint: text)
   let idx = s.lookup(key)
 
   if idx >= 0 && s.decls[idx].role === "alias"
-    complain(t, "BLAST_ALIAS Use " + name + " in a type annotation.")
+    aliasMember(mut s, t, idx, hint, s.mutableDepth === s.depth)
+
+    return
   end
 
   if idx >= 0 && s.decls[idx].role === "const"
@@ -3555,13 +3557,45 @@ func awaited(mut s: State, at: Token, hint: text)
   awaitOperation(mut s, t, hint)
 end
 
+// An alias selects exactly one concrete enum. Resolve the written type,
+// including constraints erased by the expansion, before checking a case.
+func aliasMember(mut s: State, head: Token, alias: int, hint: text, direct: bool)
+  const owner = s.decls[alias].key
+
+  let args: text[] = []
+  let inputs: TypeSite[] = []
+
+  if peek(s.src.cursor) === "<"
+    inputs = readTypeArguments(mut s.src, mut args)
+  end
+
+  if peek(s.src.cursor) === "."
+    const site = TypeSite(at: head, owner, inputs)
+    const spelling = args.empty? ? owner : applied(owner, args)
+    const kind = resolved(mut s.decls, spelling, head, site)
+
+    validateType(mut s.decls, kind, head, site)
+
+    const index = s.enumeration(kind)
+
+    if index >= 0
+      enumMember(mut s, head, index, hint, direct, alias: alias)
+
+      return
+    end
+  end
+
+  complain(head, "BLAST_ALIAS Use " + head.raw + " in a type annotation.")
+end
+
 func enumMember(
   mut s: State,
   head: Token,
   base: int,
   hint: text,
   direct: bool,
-  implicit: bool = false
+  implicit: bool = false,
+  alias: int = -1
 )
   if token(s.src.cursor).offset + 1 === s.src.memberOffset
     throw toJSON({members: enumMembers(s.decls[base], !implicit)})
@@ -3601,7 +3635,7 @@ func enumMember(
 
   if s.options.indexed
     if !implicit
-      mut s.references.push(declaration(head, decl))
+      mut s.references.push(declaration(head, alias < 0 ? decl : s.decls[alias]))
     end
 
     if member >= 0
@@ -4292,7 +4326,9 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
         return
       else if index >= 0 && s.decls[index].role === "alias"
-        complain(t, "BLAST_ALIAS Use " + t.raw + " in a type annotation.")
+        aliasMember(mut s, t, index, hint, direct)
+
+        return
       else if index >= 0 && s.decls[index].role === "const"
         if s.options.indexed
           const reference = declaration(t, s.decls[index])
