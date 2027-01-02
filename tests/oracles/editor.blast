@@ -1435,6 +1435,64 @@ print(ready?(3))`
   ])
 end
 
+func constantRename(folder: text, sending: bool)
+  const main = "file://" + folder.split("/").map(encodeComponent).join("/") + "/app.blast"
+
+  if sending
+    const draft = `export const limit = 10
+export const extra = limit + 5
+
+type Plan
+  limit: int = limit
+end
+
+func current(value: int = limit): int
+  return value
+end
+
+func shadow(limit: int)
+  printJSON({limit})
+end
+
+printJSON({limit, extra, copy: limit})
+printJSON(Plan(limit))
+printJSON(Plan())
+print(current())
+shadow(77)`
+
+    start(true)
+    open(main, draft)
+    prepareAt(2, main, 1, 22)
+    nameAt(3, main, 0, 13, "cap")
+    nameAt(4, main, 0, 13, "extra")
+    nameAt(5, main, 0, 13, "cap?")
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const preview: JSON = {range: span(1, 21, 26), placeholder: "limit"}
+
+  require(response(rows, 2) === preview, "Lost the constant in a formula.")
+
+  checkChanges(response(rows, 3), main, 1, true, [
+    editAt(0, 13, 18, "cap"),
+    editAt(1, 21, 26, "cap"),
+    editAt(4, 15, 20, "cap"),
+    editAt(7, 26, 31, "cap"),
+    editAt(15, 11, 16, "limit: cap"),
+    editAt(15, 31, 36, "cap"),
+    editAt(16, 15, 20, "limit: cap")
+  ])
+
+  for id of [4, 5]
+    const invalid = rows.find { |row| row.get("id") === JSON(id) } ?? throw "Missing refusal"
+
+    errorCode(invalid, JSON(id), -32803)
+  end
+end
+
 func typeRename(folder: text, sending: bool)
   const main = "file://" + folder.split("/").map(encodeComponent).join("/") + "/app.blast"
 
@@ -3291,6 +3349,8 @@ else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
 else if args[1] === "workspace-uses"
   workspaceUses(args[2], args[0] === "send")
+else if args[1] === "constant-rename"
+  constantRename(args[2], args[0] === "send")
 else if args[1] === "type-rename"
   typeRename(args[2], args[0] === "send")
 else if args[1] === "predicate-rename"

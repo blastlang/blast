@@ -157,6 +157,12 @@ The editor follows named exports of records, enums, interfaces and type aliases.
 
 Find References distinguishes a type parameter from its constraint. For `T: Rated`, selecting `T` shows uses of that parameter in its declaration. Renaming the exported interface `Rated` updates the constraint and leaves `T` alone.
 
+## Rename an exported constant
+
+Rename `gateMeters` in the [trial package](../examples/workspace/packages/trial/src/lib.blast) to `gateSpacing`. Check the import and the uses in [the driving code](../examples/workspace/apps/time-trial/src/drive.blast). The editor updates references in formulas and default arguments as well as ordinary expressions.
+
+With `printJSON({gateMeters})`, the same edit gives `printJSON({gateMeters: gateSpacing})`. This preserves the key that a reader expects. Shorthand record fields keep their original names too. A local or function parameter with the old spelling keeps its own uses.
+
 ## Inside a call
 
 Try this in a new file.

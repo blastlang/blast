@@ -17,7 +17,7 @@ for name in before packageName keyByte contains lock closesType endsStatement st
   done
 done
 ./blast test --mutate=entry --json compiler/src/driver/navigation.blast > "$work/navigation"
-for name in 'Navigation.exportedFunction?' 'Navigation.exportedType?' 'Navigation.alias?'; do
+for name in 'Navigation.exportedFunction?' 'Navigation.namedExport?' 'Navigation.alias?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/navigation"
   done
@@ -108,7 +108,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in versioned fallback project uses rename simple-rename predicate-rename type-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
+for mode in versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

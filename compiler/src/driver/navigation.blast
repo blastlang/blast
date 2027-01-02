@@ -18,7 +18,7 @@ type Symbol
   name: text
   kind: int
   namedFunction: bool
-  namedType: bool
+  namedExport: bool
 end
 
 export type Navigation
@@ -34,9 +34,9 @@ export type Navigation
     }
   end
 
-  func exportedType?(at: Token)
+  func namedExport?(at: Token)
     return at.file === this.entry && this.symbols.any? { |item|
-      item.at.offset === at.offset && item.namedType
+      item.at.offset === at.offset && item.namedExport
     }
   end
 
@@ -106,6 +106,8 @@ type Private
   id: int
 end
 
+export const cap = 8
+
 export enum Kind
   normal
 end
@@ -129,13 +131,17 @@ end`
   const at = tokens[2]
   const record = tokens.find { |t| t.raw === "Price" } ?? throw "Record"
   const enumeration = tokens.find { |t| t.raw === "Kind" } ?? throw "Enum"
+  const limit = tokens.find { |t| t.raw === "cap" } ?? throw "Constant"
   const hidden = tokens.find { |t| t.raw === "Private" } ?? throw "Local type"
 
-  expect(view.exportedType?(record)).toEqual(true)
-  expect(view.exportedType?(enumeration)).toEqual(true)
-  expect(view.exportedType?(record.with(file: "caller.blast"))).toEqual(false)
-  expect(view.exportedType?(hidden)).toEqual(false)
-  expect(view.exportedType?(at)).toEqual(false)
+  expect(view.namedExport?(record)).toEqual(true)
+  expect(view.namedExport?(enumeration)).toEqual(true)
+  expect(view.namedExport?(record.with(file: "caller.blast"))).toEqual(false)
+  expect(view.namedExport?(hidden)).toEqual(false)
+  expect(view.namedExport?(at)).toEqual(true)
+  expect(view.namedExport?(limit)).toEqual(true)
+  expect(view.exportedFunction?(limit)).toEqual(false)
+  expect(view.namedExport?(tokens.find { |t| t.raw === "price" } ?? throw "Default")).toEqual(false)
   expect(view.exportedFunction?(record)).toEqual(false)
   expect(view.exportedFunction?(at)).toEqual(true)
   expect(view.exportedFunction?(at.with(file: "caller.blast"))).toEqual(false)
@@ -202,20 +208,17 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
       continue
     end
 
-    const named = decl.exposed && !decl.primary && decl.name === decl.token.raw &&
+    const namedExport = decl.exposed && !decl.primary && decl.name === decl.token.raw &&
       !decl.name.contains?(".")
 
-    const namedFunction = named && decl.role === "func"
-
-    const namedType = named && (decl.role === "type" || decl.role === "enum" ||
-      decl.role === "alias" || decl.role === "interface")
+    const namedFunction = namedExport && decl.role === "func"
 
     const symbol = Symbol(
       at: decl.token,
       name: decl.name,
       kind: symbolKind(decl),
       namedFunction,
-      namedType
+      namedExport
     )
 
     mut symbols.setAt(decl.token.offset, symbol)
