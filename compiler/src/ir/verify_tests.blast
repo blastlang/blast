@@ -722,6 +722,33 @@ test "constant vectors validate raw words and references before emission" do
   end
 end
 
+test "a constant payload follows its layout and holds an earlier tag" do
+  const layout = Data(name: "shape", kind: "layout", text: "001")
+  const label = Data(name: "name", kind: "text", text: "paid")
+  const amount = Data(name: "cost", kind: "words", text: "", words: ["41", "2"])
+  const data = Data(name: "bill", kind: "variant", text: "&shape", words: ["&name", "-9", "&cost"])
+  const prefix = "BLAST_IR Invalid instruction stream in bill. "
+  const bad = prefix + "Invalid case layout."
+  const tag = prefix + "Invalid enum tag."
+
+  expect(tagIssue([layout, label, amount, data])).toEqual("")
+  expect(tagIssue([layout, label, data.with(words: ["&name", "0", "0"])])).toEqual("")
+  expect(tagIssue([label, amount, data, layout])).toEqual(bad)
+  expect(tagIssue([layout.with(text: "01"), label, amount, data])).toEqual(bad)
+  expect(tagIssue([layout.with(text: "101"), label, amount, data])).toEqual(bad)
+  expect(tagIssue([layout, label, amount, data.with(text: "&cost")])).toEqual(bad)
+  expect(tagIssue([layout, amount, data])).toEqual(tag)
+  expect(tagIssue([layout, label, data.with(words: ["0", "0", "0"])])).toEqual(tag)
+  expect(tagIssue([layout, amount, data.with(words: ["&cost", "0", "0"])])).toEqual(tag)
+
+  const scalar = data.with(words: ["&name", "&name", "0"])
+  const pointer = data.with(words: ["&name", "9", "1"])
+
+  expect(tagIssue([layout, label, scalar])).toEqual(prefix + "Invalid constant word.")
+  expect(tagIssue([layout, label, pointer])).toEqual(prefix + "Expected a constant reference.")
+  expect(tagIssue([layout, label, data])).toEqual(prefix + "Expected an earlier constant buffer.")
+end
+
 test "a static enum case must refer to an earlier text constant" do
   const name = Data(name: "label", kind: "text", text: "waiting")
   const layout = Data(name: "label", kind: "layout", text: "0")

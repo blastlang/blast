@@ -358,7 +358,7 @@ A misspelled or repeated label points to the label. A wrong argument type points
 
 Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A `mut` parameter always needs an argument.
 
-Defaults on parameters and record fields accept the same numbers, units, lists, tables, ranges and arithmetic as [module constants](#module-constants). You can also use `nil` for an optional or an enum case without fields.
+Defaults on parameters and record fields accept the same numbers, units, lists, tables, ranges and arithmetic as [module constants](#module-constants). You can also use `nil` for an optional or an enum case with constant fields.
 
 ```blast
 const KiB = 1_024
@@ -1794,7 +1794,7 @@ The `if` after a pattern is a **guard**. Blast tests the case first, binds its f
 
 A guard must produce a `bool`. Always include an unguarded arm for each case, even if earlier conditions seem to cover every input. You can group cases before a guard, as in `missing, paused if !online => "offline"`. [These tests](../tests/compiler/guards.blast) show how guards work with optional fields, nested matches and errors.
 
-Use the same named fields as a record. A case declared as `moved(x: int, y: int)` accepts `Event.moved(y: 3, x: 7)`. With locals named `x` and `y`, write `Event.moved(x, y)`. Omitted optional fields default to `nil`. A record field can default to a case with no fields.
+Use the same named fields as a record. A case declared as `moved(x: int, y: int)` accepts `Event.moved(y: 3, x: 7)`. With locals named `x` and `y`, write `Event.moved(x, y)`. Omitted optional fields default to `nil`. After declaring `Event`, a record field can use a default such as `start: Event = .moved(x: 0, y: 0)`.
 
 In a match, `moved(y, x)` binds both fields by name. Use `moved(x: left)` to bind just `x` as `left`. The names are read-only and local to that arm. Use `moved` alone to ignore its data. Group cases only when the arm needs no bindings. An arm can throw a message or an `Error`. At least one arm must produce a value.
 
@@ -2753,7 +2753,7 @@ After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts 
 
 Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
 
-An [enum case without fields](../tests/compiler/constant-cases.blast) can appear in a constant. Declare the enum first. Write the name once, then use the short form where the type is clear.
+An [enum case](../tests/compiler/constant-cases.blast) can appear in a constant. Declare the enum first. Write the name once, then use the short form where the type is clear.
 
 ```blast
 enum Phase
@@ -2770,6 +2770,23 @@ printJSON(order)
 ```
 
 This prints `["queued","running","done"]`. For a generic enum, give the type with `const start = Result<int>.waiting` or `const start: Result<int> = .waiting`. Cases with the same name in different enums stay distinct.
+
+A [case with fields](../tests/compiler/constant-fields.blast) accepts constant values in any field order. Give each field a name or use a matching constant as shorthand. Omitted optional fields are `nil`.
+
+```blast
+enum Step
+  move(x: int, y: int)
+  pause(ms: int, note: text?)
+end
+
+const origin = Step.move(x: 0, y: 0)
+
+export const route = [origin, .pause(ms: 250), .move(y: 4, x: 3)]
+
+printJSON(route[1])
+```
+
+This prints `{"pause":{"ms":250,"note":null}}`. The compiler stores the case and its fields together. Reading the route shares that data, including lists or tables inside a case.
 
 A [constant table](../tests/compiler/table-constants.blast) keeps its keys in source order. The compiler builds the lookup index and checks that each key occurs once. Keys must all be text or all be integers. For an empty table, declare both types.
 

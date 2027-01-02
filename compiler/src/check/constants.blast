@@ -8,14 +8,18 @@ import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element, keyType, spreadItem, tableType }
 import "./constant_cases" { caseOwner, constantCase }
 import "./constant_order" { sortedConstant }
-import "./constant_values" { Literal, calculate }
+import "./constant_values" { Literal, WrittenType, calculate }
+import "./defaults" { preview }
+import "./fields" { fieldIndex, fieldSignature }
+import "./inference" { complete, expected, infer, unsolved }
 import "./numbers" {
   Fraction, literalFloat, literalRatio, numericKind, product, scale, unitScale
 }
 import "./optional" { optional, payload }
-import "./parameters" { checkKey, label }
+import "./parameters" { TypeSite, applied, arity, baseName, checkKey, label, typeInputs }
 import "./queries" { groupedAfterQuery?, suggestProperty }
-import "./symbols" { Decl }
+import "./signatures" { requested }
+import "./symbols" { Decl, findDecl }
 
 type Scope
   names: Earlier[by text]
@@ -124,6 +128,7 @@ export func beforeDeclaration(
 
     let depth = 0
     let rhs = false
+    let fields = -1
 
     const exported = primary !== "" && tokens[i + 1].raw === primary
 
@@ -145,7 +150,7 @@ export func beforeDeclaration(
           // A call or subscript belongs to the executable script.
           literal = literal &&
             (["[", "(", ",", "=", "...", ":"].contains?(previous.raw) || precedence(previous.raw) >= 5 ||
-              (previous.raw === "sort" && tokens[i - 2].raw === "."))
+              (previous.raw === "sort" && tokens[i - 2].raw === ".") || i === fields)
         end
 
         depth += 1
@@ -162,10 +167,18 @@ export func beforeDeclaration(
 
           if tokens[last + 1].raw === "."
             i = last + 1
+
+            if !["values", "parse"].contains?(tokens[i + 1].raw)
+              fields = i + 2
+            end
           end
         else if at.raw === "+"
           addition = true
         else if at.raw === "."
+          if ["=", "[", ",", "(", ":"].contains?(previous.raw)
+            fields = i + 2
+          end
+
           literal = literal &&
             (tokens[i + 1].raw === "sort" || unitScale(tokens[i + 1].raw).present? ||
               ["=", "[", ",", "(", ":"].contains?(previous.raw))
@@ -440,6 +453,116 @@ func interval(
   return Literal(kind: "Range", items: [first, first + 1, first + 2])
 end
 
+// Read fields in source order. Store the children in declaration order,
+// with an explicit missing value for each omitted optional field.
+func constantFields(
+  mut src: Source, scope: Scope, mut parts: Literal[], start: Token, item: Literal, depth: int
+): Literal
+  const owner = findDecl(scope.decls, baseName(item.kind))
+  const decl = scope.decls[owner]
+  const shape = decl.variants[item.member]
+  const name = decl.name + "." + decl.names[item.member]
+  const params = decl.params
+
+  let args = typeInputs(item.kind)
+  let patterns: text[] = []
+  let fields: int[] = []
+  let children: int[] = []
+  let sites: Token[] = []
+  let inputs: TypeSite[] = []
+
+  if params !== nil
+    if item.kind === decl.key
+      args = unsolved(params)
+      inputs = args.map { |arg| TypeSite(at: start) }
+    else if params.kinds.length !== args.length
+      arity(start, decl.name, params.kinds.length, args.length)
+    end
+  else if !args.empty?
+    arity(start, decl.name, 0, args.length)
+  end
+
+  for i in shape.names
+    mut patterns.push(preview(scope.decls, decl.types[shape.start + i], start))
+    mut children.push(-1)
+    mut sites.push(start)
+  end
+
+  if requested(src)
+    const call = fieldSignature(decl, shape, item, patterns, args)
+
+    throw toJSON({call})
+  end
+
+  need(mut src.cursor, "(")
+
+  while peek(src.cursor) !== ")"
+    const field = src.cursor.pos
+    const pos = fieldIndex(mut src, decl, shape, fields, name)
+    const shorthand = src.indexed && field === src.cursor.pos
+    const annotation = src.annotations.length
+    const pattern = patterns[pos]
+    const hint = params === nil ? pattern : expected(pattern, params, args)
+    const at = token(src.cursor)
+    const value = calculation(mut src, scope, mut parts, hint, depth + 1, 5)
+
+    if shorthand && annotation < src.annotations.length
+      src.annotations[annotation].shorthand = true
+    end
+
+    if params !== nil && !inputs.empty?
+      infer(pattern, value.kind, params, mut args)
+
+      for i in inputs
+        if args[i] !== "" && inputs[i].at.offset === start.offset
+          inputs[i] = TypeSite(at)
+        end
+      end
+    end
+
+    sites[pos] = at
+    children[pos] = parts.length
+
+    mut fields.push(pos)
+    mut parts.push(value)
+
+    if peek(src.cursor) !== ","
+      break
+    end
+
+    advance(mut src.cursor)
+  end
+
+  need(mut src.cursor, ")")
+
+  let kind = item.kind
+  let written = item.written
+
+  if params !== nil && item.kind === decl.key
+    complete(start.with(raw: name), params, mut args)
+
+    kind = applied(decl.key, args)
+    written = WrittenType(kind, site: TypeSite(at: start, owner: decl.key, inputs))
+  end
+
+  for field, i of shape.names
+    const target = params === nil ? patterns[i] : expected(patterns[i], params, args)
+    const child = children[i]
+
+    if child >= 0
+      parts[child] = checked(sites[i], parts[child], target)
+    else if optional(target)
+      children[i] = parts.length
+
+      mut parts.push(Literal(kind: target, items: [], missing: true))
+    else
+      complain(start, "BLAST_FIELD Missing field " + field + " constructing " + name + ".")
+    end
+  end
+
+  return item.with(kind, written, items: children)
+end
+
 func primary(
   mut src: Source, scope: Scope, mut parts: Literal[], hint: text, depth: int
 ): Literal
@@ -447,8 +570,12 @@ func primary(
 
   if at.raw === "." ||
     (at.kind === "name" && [".", "<"].contains?(src.cursor.tokens[src.cursor.pos + 1].raw))
-    if const value = constantCase(mut src, scope.decls, hint)
-      return value
+    if const choice = constantCase(mut src, scope.decls, hint)
+      if choice.fields
+        return constantFields(mut src, scope, mut parts, at, choice.value, depth)
+      end
+
+      return choice.value
     end
   end
 
@@ -459,9 +586,9 @@ func primary(
   if at.raw === "("
     advance(mut src.cursor)
 
-    // Operators after the group can change its type. Only collections
-    // need an element type inside the group, for example ([]) or ([nil]).
-    const context = element(payload(hint)).empty? ? "" : hint
+    // Pass type hints through groups to empty collections and short
+    // enum cases. Arithmetic still checks only the outer result.
+    const context = numericKind(payload(hint)) ? "" : hint
     const item = calculation(mut src, scope, mut parts, context, depth + 1, 5, grouped: true)
 
     need(mut src.cursor, ")")
@@ -597,6 +724,10 @@ func calculation(
     return item
   end
 
+  return checked(at, item, hint)
+end
+
+func checked(at: Token, item: Literal, hint: text): Literal
   if optional(hint) && (item.kind === "nil" || item.kind === payload(hint))
     // A scalar needs its own one-word buffer. Other present values
     // already have an address, so an imported buffer can stay shared.

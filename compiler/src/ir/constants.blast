@@ -18,7 +18,7 @@ func operand(item: Literal, name: text, part: int, decls: Decl[], core: bool): t
     return "0"
   end
 
-  if item.member >= 0
+  if item.member >= 0 && item.items.empty?
     const index = enumIndex(decls, payload(item.kind))
     const tag = caseSymbol(core, index, item.member)
 
@@ -76,7 +76,7 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
 
   if item.reference >= 0
     s.result = constant(s.decls, item.reference, s.options.core)
-  else if item.member >= 0 || !managed(item.kind)
+  else if (item.member >= 0 && item.items.empty?) || !managed(item.kind)
     s.result = resultOf(item, "", last, s.decls, s.options.core)
   else if item.kind === "text"
     stringConstant(mut s, item.content)
@@ -135,12 +135,22 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
 
     mut values.push(operand(item, base, i, decls, core))
 
-    if item.missing || item.member >= 0 || !managed(item.kind)
+    if item.missing || (item.member >= 0 && item.items.empty?) || !managed(item.kind)
       continue
     end
 
     const name = base + text(i)
     const stored = payload(item.kind)
+
+    if item.member >= 0
+      const index = enumIndex(decls, stored)
+      const tag = "&" + caseSymbol(core, index, item.member)
+      const fields = [tag] + item.items.map { |child| values[child] }
+
+      mut unit.data.push(Data(name, kind: "variant", text: tag + "_layout", words: fields))
+
+      continue
+    end
 
     if stored === "text"
       mut unit.data.push(Data(name, kind: "text", text: item.content))

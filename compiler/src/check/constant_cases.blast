@@ -18,15 +18,21 @@ export func caseOwner(decls: Decl[], name: text): int
   return -1
 end
 
+export type Case
+  value: Literal
+  fields: bool
+end
+
 // Keep the type with the value. A spelling like .ready can only be
 // resolved from a declaration or a preceding entry in the collection.
-export func constantCase(mut src: Source, decls: Decl[], hint: text): Literal?
+export func constantCase(mut src: Source, decls: Decl[], hint: text): Case?
   const head = token(src.cursor)
   const implicit = head.raw === "."
   const target = payload(hint)
   const name = implicit ? baseName(target) : qualify(src, head.raw)
+  const named = caseOwner(decls, name)
 
-  if caseOwner(decls, name) < 0
+  if named < 0
     if implicit
       complain(head, "BLAST_ENUM Give the case an enum type or qualify its name.")
     end
@@ -67,7 +73,7 @@ export func constantCase(mut src: Source, decls: Decl[], hint: text): Literal?
   const decl = decls[owner]
 
   if token(src.cursor).offset + 1 === src.memberOffset
-    throw toJSON({members: enumMembers(decl, false, defaults: true)})
+    throw toJSON({members: enumMembers(decl, false)})
   end
 
   need(mut src.cursor, ".")
@@ -80,11 +86,18 @@ export func constantCase(mut src: Source, decls: Decl[], hint: text): Literal?
     misspelled(at, "BLAST_ENUM", "Unknown case " + decl.name + "." + label + ".", decl.names)
   end
 
-  if !decl.variants[member].names.empty?
-    complain(at, "BLAST_ENUM Construct a case with fields inside a function.")
+  const fields = !decl.variants[member].names.empty?
+
+  if fields &&
+    !implicit &&
+    written === nil &&
+    baseName(target) !== name &&
+    decls[named].role === "enum"
+    // Infer from the supplied fields before considering default type arguments.
+    kind = decl.key
   end
 
-  if decl.params.present? && kind === decl.key
+  if !fields && decl.params.present? && kind === decl.key
     complain(head, "BLAST_GENERIC Give the constant a concrete " + decl.name + " type.")
   end
 
@@ -100,9 +113,13 @@ export func constantCase(mut src: Source, decls: Decl[], hint: text): Literal?
 
   advance(mut src.cursor)
 
-  if peek(src.cursor) === "(" && token(src.cursor).line === at.line
+  if fields && peek(src.cursor) !== "("
+    complain(at, "BLAST_ENUM Supply fields for " + decl.name + "." + label + ".")
+  end
+
+  if !fields && peek(src.cursor) === "(" && token(src.cursor).line === at.line
     complain(at, "BLAST_ENUM Omit the parentheses on a case with no fields.")
   end
 
-  return Literal(kind, member, written, items: [])
+  return Case(value: Literal(kind, member, written, items: []), fields)
 end

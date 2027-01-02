@@ -1,0 +1,109 @@
+import "../project/modules" { Source }
+import "../syntax/cursor" {
+  advance,
+  followingFields,
+  identifier,
+  need,
+  needsLabel?,
+  shorthand?,
+  token
+}
+import "../syntax/diagnostics" { Token, complain, misspelled, propose }
+import "./constant_values" { Literal }
+import "./inference" { expected }
+import "./signatures" { Call, constructor }
+import "./symbols" { Decl, Variant, indexOf }
+
+export func availableFields(
+  decl: Decl,
+  shape: Variant,
+  used: int[],
+  outside: bool,
+  later: text[]
+): text[]
+  let available: text[] = []
+
+  for name, i of shape.names
+    if !used.contains?(i) &&
+      !later.contains?(name) &&
+      (!outside || !decl.privateFields.contains?(name))
+      mut available.push(name)
+    end
+  end
+
+  return available
+end
+
+export func missingLabel(at: Token, available: text[])
+  if available.empty?
+    complain(at, "BLAST_FIELD No more visible fields can take a value here.")
+  end
+
+  if available.length === 1
+    const label = available[0] + ":"
+
+    propose(
+      at, "types", "BLAST_FIELD", "Add " + label + " before this expression.", label + " ", before: at
+    )
+  end
+
+  complain(
+    at, "BLAST_FIELD This value needs a field name. Choose from " + available.join(", ") + "."
+  )
+end
+
+// A constant can use an earlier name as both the field and its value.
+export func fieldIndex(
+  mut src: Source, decl: Decl, shape: Variant, fields: int[], target: text
+): int
+  const at = token(src.cursor)
+
+  if needsLabel?(src.cursor, src.cursor, ")")
+    const later = followingFields(src.cursor, ")")
+
+    missingLabel(at, availableFields(decl, shape, fields, false, later))
+  end
+
+  const field = identifier(src.cursor)
+  const pos = indexOf(shape.names, field)
+
+  if pos < 0
+    const later = followingFields(src.cursor, ")")
+    const options = availableFields(decl, shape, fields, false, later)
+    const message = "No field named " + field + " on " + target + "."
+    const suffix = shorthand?(src.cursor, ")") ? ": " + field : ""
+
+    misspelled(at, "BLAST_FIELD", message, options, suffix)
+  end
+
+  if fields.contains?(pos)
+    complain(at, "BLAST_FIELD Repeated field " + field + ".")
+  end
+
+  if !shorthand?(src.cursor, ")")
+    advance(mut src.cursor)
+    need(mut src.cursor, ":")
+  end
+
+  return pos
+end
+
+export func fieldSignature(
+  decl: Decl, shape: Variant, item: Literal, patterns: text[], args: text[]
+): Call
+  if const params = decl.params
+    if !args.contains?("")
+      let types = decl.types
+
+      for i in shape.names
+        types[shape.start + i] = expected(patterns[i], params, args)
+      end
+
+      const concrete = decl.with(key: item.kind, params: nil, types)
+
+      return constructor(concrete, shape, item.member, false, false)
+    end
+  end
+
+  return constructor(decl, shape, item.member, false, false)
+end

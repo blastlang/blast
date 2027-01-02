@@ -1,0 +1,95 @@
+import "std:perf" { heapAllocs, liveObjects }
+
+import "./constant-fields-data" { Change, Event as Action, created, home, tag, init, steps, start }
+
+type Update = Change<int>
+
+const operations = [...steps, .result(change: .added(value: 4, note: "saved"))]
+const lookup: Action[by text] = ["move": home, "tag": tag, "start": .result(change: created)]
+const blank = Update.removed()
+const low = Action.moved(x: -9223372036854775808, y: 9223372036854775807)
+const previous = Change.removed(before: nil, after: 17)
+const nested = Change<Change<int>>.added(value: .removed(before: -3))
+const named: Change<text> = (.added(note: "literal", value: "work"))
+const table = Change.added(value: ["a": 2, "b": 6].sort(descending: true))
+
+type Session
+  event: Action = Action.named(labels: ["none"], title: "guest")
+  changes: Update[] = [.added(value: 12), .idle, .removed()]
+end
+
+func horizontal(event: Action): int
+  return match event
+    moved(x) => x
+    idle, named, result => 0
+  end
+end
+
+func labels(event: Action): text[]
+  return match event
+    named(labels) => labels
+    idle, moved, result => []
+  end
+end
+
+func checked?(event: Action)
+  return match event
+    result(verified: true) => true
+    result, idle, moved, named => false
+  end
+end
+
+test "static payload reads and constant defaults allocate no managed storage" do
+  const before = heapAllocs()
+  const moved = horizontal(lookup["move"])
+  const first = labels(operations[2])[0]
+  const change = start()
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(moved).toEqual(8)
+  expect(first).toEqual("tea")
+  expect(horizontal(low)).toEqual(-9223372036854775808)
+  expect(toJSON(change)).toEqual(`{"result":{"change":{"removed":{"before":null,"after":0}},"verified":null}}`)
+end
+
+test "field labels determine positions and missing fields keep their types" do
+  expect(home).toEqual(Action.moved(x: 8, y: -2))
+  expect(created).toEqual(Change.added(value: 41, note: nil))
+  expect(init).toEqual(Action.result(change: Change.added(value: 41), verified: false))
+  expect(checked?(init)).toEqual(false)
+  expect(checked?(lookup["start"])).toEqual(false)
+  expect(checked?(Action.result(change: blank, verified: true))).toEqual(true)
+  expect(previous).toEqual(Update.removed(after: 17))
+  expect(toJSON(blank)).toEqual(`{"removed":{"before":null,"after":null}}`)
+  expect(toJSON(named)).toEqual(`{"added":{"value":"work","note":"literal"}}`)
+  expect(toJSON(nested)).toEqual(`{"added":{"value":{"removed":{"before":-3,"after":null}},"note":null}}`)
+  expect(toJSON(table)).toEqual(`{"added":{"value":{"b":6,"a":2},"note":null}}`)
+  expect(operations.length).toEqual(5)
+  expect(operations[4]).toEqual(Action.result(change: Change.added(value: 4, note: "saved")))
+end
+
+test "a write detaches both an outer collection and a bound child" do
+  const saved = liveObjects()
+
+  for i of 0..<512
+    let copy = operations
+    let tags = labels(copy[2])
+
+    tags[1] = text(i)
+    copy[2] = Action.named(title: "new", labels: tags)
+
+    expect(labels(copy[2])[1]).toEqual(text(i))
+  end
+
+  expect(liveObjects() - saved).toEqual(0)
+  expect(labels(lookup["tag"])).toEqual(["tea", "coffee"])
+  expect(tag).toEqual(Action.named(title: "tea\u0000pot", labels: ["tea", "coffee"]))
+  expect(steps[2]).toEqual(tag)
+
+  const session = Session()
+
+  expect(session.changes[0]).toEqual(Update.added(value: 12))
+  expect(session.changes[2]).toEqual(blank)
+  expect(labels(session.event)).toEqual(["none"])
+end

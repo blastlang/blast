@@ -466,16 +466,31 @@ export func verify(unit: Unit)
   const runtime = runtimeSignatures()
 
   for item of unit.data
-    const vector = item.kind === "words" || item.kind === "refs"
+    const variant = item.kind === "variant"
+    const vector = item.kind === "words" || item.kind === "refs" || variant
 
     if vector !== item.words.present? ||
-      (vector && (item.text !== "" || item.line !== 0 || item.column !== 0))
+      (vector && ((!variant && item.text !== "") || item.line !== 0 || item.column !== 0))
       invalid(item.name, "Invalid constant payload.")
     end
 
     if const words = item.words
-      for value of words
-        if item.kind === "refs"
+      const fields = variant ? layouts.getOr(item.text, "") : ""
+
+      if variant &&
+        (words.length < 2 || fields.byteLength !== words.length || byteAt(fields, 0) !== 48)
+        invalid(item.name, "Invalid case layout.")
+      end
+
+      for value, i of words
+        if variant && i === 0
+          if !startsWith(value, "&") || symbols.getOr(
+            sliceBytes(value, 1, byteLength(value)),
+            0
+          ) !== -1
+            invalid(item.name, "Invalid enum tag.")
+          end
+        else if item.kind === "refs" || (variant && byteAt(fields, i) === 49)
           if value === "0"
             continue
           end

@@ -218,6 +218,11 @@ export func finish(mut m: Machine, fn: Routine)
   end
 end
 
+func pointer(mut image: Image, address: text)
+  mut image.pointers.push(Reference(name: address, kind: "pointer", offset: image.data.length))
+  wide(mut image.data, 0)
+end
+
 func constant(mut image: Image, item: Data)
   pad(mut image.data, 8)
 
@@ -235,23 +240,28 @@ func constant(mut image: Image, item: Data)
     wide(mut image.data, -1)
     wide(mut image.data, count)
     wide(mut image.data, count)
-    wide(mut image.data, layout)
 
-    if image.target.listing
-      image.listing += `  .quad -1, ${count}, ${count}, ${layout}\n`
+    if item.kind === "variant"
+      const address = sliceBytes(item.text, 1, n)
+
+      pointer(mut image, address)
+
+      if image.target.listing
+        image.listing += `  .quad -1, ${count}, ${count}, ${symbol(image.target, address)}\n`
+      end
+    else
+      wide(mut image.data, layout)
+
+      if image.target.listing
+        image.listing += `  .quad -1, ${count}, ${count}, ${layout}\n`
+      end
     end
 
     for word of words
-      if layout === 1 && word !== "0"
+      if startsWith(word, "&")
         const address = sliceBytes(word, 1, byteLength(word))
 
-        mut image.pointers.push(Reference(
-          name: address,
-          kind: "pointer",
-          offset: image.data.length
-        ))
-
-        wide(mut image.data, 0)
+        pointer(mut image, address)
 
         if image.target.listing
           image.listing += "  .quad " + symbol(image.target, address) + "\n"
@@ -280,8 +290,7 @@ func constant(mut image: Image, item: Data)
     wide(mut image.data, 1)
     wide(mut image.data, 0)
 
-    mut image.pointers.push(Reference(name: address, kind: "pointer", offset: image.data.length))
-    wide(mut image.data, 0)
+    pointer(mut image, address)
 
     if image.target.listing
       image.listing += "  .quad -1, 1, 1, 0, " + symbol(image.target, address) + "\n"
@@ -289,8 +298,7 @@ func constant(mut image: Image, item: Data)
   else if item.kind === "site"
     const address = sliceBytes(item.text, 1, n)
 
-    mut image.pointers.push(Reference(name: address, kind: "pointer", offset: offset))
-    wide(mut image.data, 0)
+    pointer(mut image, address)
     wide(mut image.data, item.line)
     wide(mut image.data, item.column)
 
