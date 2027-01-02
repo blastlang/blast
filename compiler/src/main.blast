@@ -7,7 +7,7 @@ import "./driver/compile" { compile }
 import "./driver/editor" { runEditor }
 import "./driver/format" { formatFiles }
 import "./driver/help" { showHelp }
-import "./driver/workspace" { checkWorkspace }
+import "./driver/workspace" { checkWorkspace, failedCheck }
 import "./ir/builder" { Options }
 import "./lower/logging" { severity }
 import "./project/input" { readSource }
@@ -16,30 +16,17 @@ import "./project/standard" { standardFile }
 import "./project/workspace" { Project, projectAt, lock, newProject, standalone }
 import "./syntax/lexer" { scan }
 
-if args.length === 1 && args[0] === "--lsp"
-  runEditor()
-else if args.length > 0 && args[0] === "--help-topic"
-  showHelp(args)
-else if args.length > 0 && args[0] === "--format"
-  formatFiles(args)
-else if args.length === 2 && args[0] === "--tokens"
-  const tokens = scan(readSource(args[1], args[1]), args[1])
-
-  for t of tokens
-    print(text(t.line) + ":" + text(t.column) + ":" + t.raw)
-  end
-else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0] === "--driver"
-  const level = severity(args[2])
+func driver(command: text[], json: bool)
+  const level = severity(command[2])
 
   if level < 0
     fail("Choose trace, debug, info, warn, error or off.")
   end
 
-  const action = args[1]
-  const input = args[4]
-  const member = args.length > 5 ? args[5] : ""
-  const frozen = args.length > 5 && args[6] === "yes"
-  const json = args.length > 5 && args[7] === "yes"
+  const action = command[1]
+  const input = command[4]
+  const member = command.length > 5 ? command[5] : ""
+  const frozen = command.length > 5 && command[6] === "yes"
 
   if action === "workspace"
     checkWorkspace(input, level, frozen, json)
@@ -96,10 +83,35 @@ else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0
         minimum: level
       )
 
-      const output = args.length === 10 ? Emission(format: args[8], target: args[9]) : Emission()
+      const output = command.length === 10 ? Emission(
+        format: command[8],
+        target: command[9]
+      ) : Emission()
 
-      compile(config, project, args[3], action, json, output, checkedPath: input)
+      compile(config, project, command[3], action, json, output, checkedPath: input)
     end
+  end
+end
+
+if args.length === 1 && args[0] === "--lsp"
+  runEditor()
+else if args.length > 0 && args[0] === "--help-topic"
+  showHelp(args)
+else if args.length > 0 && args[0] === "--format"
+  formatFiles(args)
+else if args.length === 2 && args[0] === "--tokens"
+  const tokens = scan(readSource(args[1], args[1]), args[1])
+
+  for t of tokens
+    print(text(t.line) + ":" + text(t.column) + ":" + t.raw)
+  end
+else if (args.length === 5 || args.length === 8 || args.length === 10) && args[0] === "--driver"
+  const json = args.length > 5 && args[7] === "yes"
+
+  try
+    driver(args, json)
+  catch error when error.code === "compiler.diagnostic"
+    failedCheck(error.message, json)
   end
 else if args.length >= 5 && args[0] === "--core"
   let config = Options(core: true, testing: false, challenge: false, source: "", minimum: 2)

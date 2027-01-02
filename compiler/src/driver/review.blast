@@ -150,13 +150,19 @@ func problem(
   const file = report.file.text()
   const local = file === snapshot.entry
 
-  const diagnostic: JSON = local ?
-    {range: span(issue.range), message: issue.message.text(), code, source: "Blast", severity: 1} :
-    importedIssue(doc, open, snapshot, file, issue, related)
+  let diagnostics: JSON[] = []
+
+  for item of report.diagnostics.values()
+    const diagnostic: JSON = local ?
+      {range: span(item.range), message: item.message.text(), code: item.code, source: "Blast", severity: 1} :
+      importedIssue(doc, open, snapshot, file, item, related)
+
+    mut diagnostics.push(diagnostic)
+  end
 
   let fix: JSON? = nil
 
-  if local
+  if local && diagnostics.length === 1
     if const proposal = issue.get("fix")
       fix = verified(doc, open, proposal)
     end
@@ -166,13 +172,13 @@ func problem(
     try
       const index = recoverIndex(projectFor(doc, open), file, issue.range.start.offset.int())
 
-      return Review(dependencies: snapshot.paths(), diagnostics: [diagnostic], fix, index)
+      return Review(dependencies: snapshot.paths(), diagnostics, fix, index)
     catch
       // Keep the actual diagnostic if a dependency changes during recovery.
     end
   end
 
-  return Review(dependencies: snapshot.paths(), diagnostics: [diagnostic], fix)
+  return Review(dependencies: snapshot.paths(), diagnostics, fix)
 end
 
 export func review(doc: Document, open: Document[by text], related: bool): Review

@@ -113,6 +113,12 @@ The player rules now check. In the time-trial app the editor marks `"./season"`.
 
 Once Blast has read the imports, it marks a direct import when possible. Otherwise it marks the first import that leads to the failing source. Even an unfinished string in another file can stop the compiler before it knows every import. In that case the editor marks the path it was following when it found the error. A failure with no known source path can still appear at the start of the document. Only a local error can offer a quick fix in that document.
 
+## See errors in separate functions
+
+Open the [player API](../examples/workspace/apps/player-api/src/main.blast) with the same unsaved `pending` edit. Both the server and its command-line client need a new `match` case. The editor marks each match in one update. A new buffer version replaces the previous diagnostics, including when the list becomes empty.
+
+After reading the declarations, Blast reports the first type or name error in each independent function, method, test or top-level script body. It stops after eight errors in the first failing file. Fix those errors to see the next ones. A syntax or declaration error can prevent checking the bodies. The editor offers a quick fix only if the complete edited program checks.
+
 ## Find references
 
 Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor highlights occurrences in the current file.
@@ -228,7 +234,7 @@ Unsaved buffers take precedence over files on disk. If your editor cannot report
 
 ## Behavior and limits
 
-- The server reports the first compiler error in each open document. Opening, editing, saving or closing a file also refreshes affected open importers. Close an unsaved dependency to return to its version on disk.
+- Opening, editing, saving or closing a file also refreshes affected open importers. Close an unsaved dependency to return to its version on disk.
 - Leave a call unfinished inside a top-level function and try jumping to a name above it. For an unfinished statement, signature or missing `end`, the server tries to check the rest of the current buffers in memory. Hover, definitions and the outline can keep working for the parts that still check. The original diagnostic stays visible. These temporary edits never appear as quick fixes or enter a build.
 - If the remaining code fails to check, navigation clears until the next edit. The server never falls back to positions from an older buffer. Completion can still work at a trailing dot if the compiler can resolve the receiver.
 - The client can send full text or incremental edits. Positions count UTF-16 code units. A character like 🚀 occupies two units. The server ignores out-of-date edits.

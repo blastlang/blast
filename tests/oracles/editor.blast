@@ -793,7 +793,9 @@ func workspaceSession(folder: text, mode: text, sending: bool)
 
       i += 1
 
-      diagnostics(row, uri, 1, broken ? 1 : 0)
+      const count = path === api ? 2 : 1
+
+      diagnostics(row, uri, 1, broken ? count : 0)
 
       if !broken
         continue
@@ -803,6 +805,17 @@ func workspaceSession(folder: text, mode: text, sending: bool)
       const related = issue.get("relatedInformation")
 
       require(issue.code.text() === "BLAST_MATCH", "Expected an incomplete match.")
+
+      if path === api
+        const next = row.params.diagnostics[1]
+
+        require(
+          next.code.text() === "BLAST_MATCH" && next.message.text() === note,
+          "Missed reply match."
+        )
+
+        require(next.range === span(38, 2, 7), "The second error belongs to the client.")
+      end
 
       if path === main || path === draft
         const expected = path === main ? span(7, 7, 17) : span(0, 14, 21)
@@ -1589,6 +1602,41 @@ print(Flag.ready)`
   const invalid = rows.find { |row| row.get("id") === JSON(12) } ?? throw "Missing refusal"
 
   errorCode(invalid, JSON(12), -32803)
+end
+
+func independentErrors(sending: bool)
+  const uri = "untitled:broken"
+
+  if sending
+    const functions = (0..<10).map { |i|
+      `func f${i}<T>(input: T): int\r\n  /* 🏁 */ return false\r\n  print(missing)\r\nend\r\n`
+    }
+
+    start(true)
+    open(uri, functions.join("\r\n"))
+    change(uri, 2, [{text: functions.drop(8).join("\r\n")}])
+    change(uri, 3, [{text: "print(42)\n"}])
+    done()
+
+    return
+  end
+
+  const rows = replies()
+
+  require(rows.length === 5, "Expected one diagnostic batch per buffer version.")
+  initialized(rows[0])
+  diagnostics(rows[1], uri, 1, 8)
+  diagnostics(rows[2], uri, 2, 2)
+  diagnostics(rows[3], uri, 3, 0)
+  finished(rows[4])
+
+  for version of [1, 2]
+    for issue, i of rows[version].params.diagnostics.values()
+      require(issue.code.text() === "BLAST_TYPE", "A second error in a broken body escaped.")
+      require(issue.message.text() === "Expected int. Got bool.", "Wrong generic return type.")
+      require(issue.range === span(5 * i + 1, 11, 17), "Lost a UTF-16 position after recovery.")
+    end
+  end
 end
 
 func watchedFiles(folder: text, sending: bool, denied: bool)
@@ -3445,6 +3493,8 @@ if args[0] === "chunks"
   checkChunks()
 else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
+else if args[1] === "independent"
+  independentErrors(args[0] === "send")
 else if args[1] === "watch" || args[1] === "watch-denied"
   watchedFiles(args[2], args[0] === "send", args[1] === "watch-denied")
 else if args[1] === "workspace-uses"

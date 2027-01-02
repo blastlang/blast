@@ -43,11 +43,11 @@ The example runs `race-cli` by default. A change to `Award` can break the player
 ./blast help workspace
 ```
 
-The first command prints `Checked 7 packages.` on the unchanged example. Adding a case to `Award` without updating its consumers can produce [three separate match errors](../tests/check-editor.sh). Each line names the package and the source location of its first error. In the time trial the missing branch is in [season.blast](../examples/workspace/apps/time-trial/src/season.blast).
+The first command prints `Checked 7 packages.` on the unchanged example. Adding a case to `Award` without updating its consumers produces [four match errors across three packages](../tests/check-editor.sh). The [player API](../examples/workspace/apps/player-api/src/main.blast) handles awards twice, once when serving the request and once when displaying the result. Both sites appear in the report. In the time trial the missing branch is in [season.blast](../examples/workspace/apps/time-trial/src/season.blast).
 
 Use a project directory or its `dependencies.toml`. The checker resolves the project once, then checks the entry and imports of every local package in name order. It works without a default member. Pinned dependencies remain subject to their lock and are checked through their callers. No program or test runs. For one package, use `--package NAME`. For a bounded entry, use `--profile bounded`.
 
-With `--json`, success writes a single report to standard output. Failure writes it to standard error and returns status 1. The [report](../tests/oracles/workspace.blast) has a `packages` list. Each item includes `name`, `ok`, `stage`, `file` and `diagnostics`. A successful item also carries its `source` digest. A shared source error appears for every entry that reaches it. A project or lock error stops the check before the list is built. For a verified edit to one package, run `./blast check --json --package player-api examples/workspace`.
+With `--json`, success writes a single report to standard output. Failure writes it to standard error and returns status 1. The [report](../tests/oracles/workspace.blast) has a `packages` list. Each item includes `name`, `ok`, `stage`, `file` and `diagnostics`. A successful item also carries its `source` digest. Each entry can report [up to eight independent errors](EDITOR.md#see-errors-in-separate-functions) in the first failing file. A shared source error appears for every entry that reaches it. A project or lock error stops the check before the list is built. For a verified edit to one package, run `./blast check --json --package player-api examples/workspace`.
 
 ## Share a scoring rule
 

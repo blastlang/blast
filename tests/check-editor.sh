@@ -97,6 +97,7 @@ result=0
 test "$result" = 1 && test ! -s "$work/out" || exit 1
 cat <<'ERRORS' | cmp - "$work/error"
 player-api · apps/player-api/src/main.blast:20:12 · BLAST_MATCH · The match on Award must also handle pending.
+player-api · apps/player-api/src/main.blast:39:3 · BLAST_MATCH · The match on Award must also handle pending.
 player-cli · apps/player-cli/src/main.blast:19:5 · BLAST_MATCH · The match on Award must also handle pending.
 time-trial · apps/time-trial/src/season.blast:63:22 · BLAST_MATCH · The match on Award must also handle pending.
 3 of 7 packages failed.
@@ -114,7 +115,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in watch watch-denied versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
+for mode in independent watch watch-denied versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

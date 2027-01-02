@@ -184,9 +184,9 @@ case "$action" in
       BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS=workspace exec "$compiler" --driver workspace "$minimum" "" "$input" "" "$frozen" "$json"
     fi
     if [ "$profile" = hosted ] && [ "$json" = no ]; then
-      BLAST_LIBRARY="$base/library" exec "$compiler" --driver check "$minimum" "" "$input" "$member" "$frozen" no check "$blast_host"
+      BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS="compiler-$BLAST_DIAGNOSTICS" exec "$compiler" --driver check "$minimum" "" "$input" "$member" "$frozen" no check "$blast_host"
     fi ;;
-  new|lock|graph) BLAST_LIBRARY="$base/library" exec "$compiler" --driver "$action" "$minimum" "" "$input" "$member" "$frozen" "$json" ;;
+  new|lock|graph) BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS="compiler-$BLAST_DIAGNOSTICS" exec "$compiler" --driver "$action" "$minimum" "" "$input" "$member" "$frozen" "$json" ;;
 esac
 dir=$(mktemp -d "${TMPDIR:-/tmp}/blast-self.XXXXXXXX")
 trap 'rm -rf "$dir"' EXIT
@@ -206,7 +206,7 @@ case "$action:$emit" in
 esac
 
 compile_source() {
-  BLAST_LIBRARY="$base/library" "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json" "$format" "$machine"
+  BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS="compiler-$BLAST_DIAGNOSTICS" "$compiler" --driver "$1" "$minimum" "$2" "$input" "$member" "$frozen" "$json" "$format" "$machine"
 }
 read_source() {
   if [ "$input" = - ]; then

@@ -1,4 +1,5 @@
 import "std:io" { fail }
+import "std:json" { parseJSON }
 import "std:process" { envOr }
 
 import "../check/parameters" { bindParameters }
@@ -418,6 +419,133 @@ func locations(mut unit: Unit, src: Source, root: text)
   end
 end
 
+type ModuleBodies
+  src: Source
+  registered: Decl[]
+  bodies: int[]
+  prefix: text
+  main: bool
+  config: Options
+end
+
+func bodyPass(group: ModuleBodies, mut s: State, mut position: int)
+  while position < group.bodies.length
+    const i = group.bodies[position]
+
+    position += 1
+
+    const decl = group.registered[i]
+
+    if decl.role === "func" && template(decl)
+      // Type-check even unused templates with opaque parameters. Their
+      // temporary instructions and specializations never reach a program.
+      let check = state(group.src, group.registered, group.prefix, group.config)
+
+      check.src.annotations = []
+      check.options.challenge = false
+      check.options.suggest = false
+
+      functionBody(mut check, i)
+      annotations(check.src, group.registered, mut s.references)
+
+      for item of check.references
+        mut s.references.push(item)
+      end
+    else if decl.testOnly && !s.options.testing
+      // A nested handler in a checked test may still call this function.
+      // Keep it through IR verification and let reachability remove both.
+      const measured = s.measured
+      const crypto = s.crypto
+      const threaded = s.threaded
+
+      functionBody(mut s, i)
+
+      s.measured = measured
+      s.crypto = crypto
+      s.threaded = threaded
+    else if decl.role === "func"
+      functionBody(mut s, i)
+    else if decl.role === "test"
+      testBody(mut s, i)
+    end
+  end
+
+  if group.main
+    position += 1
+    s.src.cursor.pos = group.src.cursor.pos
+
+    mainBody(mut s)
+  end
+end
+
+// A body can leave unfinished scopes, block results or generic instances
+// behind when it fails. Resume at the next declaration with the original
+// symbol table. No instructions from an invalid module reach the backend.
+func checkBodies(group: ModuleBodies, mut s: State)
+  const total = group.bodies.length + (group.main ? 1 : 0)
+
+  let position = 0
+
+  if group.config.core || total < 2
+    bodyPass(group, mut s, mut position)
+
+    return
+  end
+
+  const initial = s.options
+
+  let issues: JSON[] = []
+  let first: Error? = nil
+
+  while position < total
+    const from = position
+
+    try
+      bodyPass(group, mut s, mut position)
+
+      break
+    catch error when error.code === "compiler.diagnostic" ||
+      (error.code === "BLAST_FAILURE" && error.message.startsWith?("{"))
+      const report = parseJSON(error.message)
+
+      if position <= from || report.get("file") !== JSON(group.src.file) ||
+        report.get("stage") !== JSON("types")
+        if first.nil?
+          throw error
+        end
+
+        break
+      end
+
+      first ??= error
+
+      mut issues.push(report.diagnostics[0])
+
+      if issues.length === 8 || position === total
+        break
+      end
+
+      s = state(group.src, group.registered, group.prefix, initial)
+    end
+  end
+
+  if const original = first
+    if issues.length === 1
+      throw original
+    end
+
+    const message = toJSON({
+      schema: 1, ok: false, file: group.src.file, stage: "types", diagnostics: issues
+    })
+
+    if original.code === "compiler.diagnostic"
+      throw Error(message, code: "compiler.diagnostic")
+    end
+
+    throw message
+  end
+end
+
 func moduleCode(
   mut output: Output,
   src: Source,
@@ -451,48 +579,9 @@ func moduleCode(
     end
   end
 
-  for i of bodies
-    const decl = registered[i]
+  const group = ModuleBodies(src, registered, bodies, prefix, main, config)
 
-    if decl.role === "func" && template(decl)
-      // Type-check even unused templates with opaque parameters. Their
-      // temporary instructions and specializations never reach a program.
-      let check = state(src, registered, prefix, config)
-
-      check.src.annotations = []
-      check.options.challenge = false
-      check.options.suggest = false
-
-      functionBody(mut check, i)
-      annotations(check.src, registered, mut s.references)
-
-      for item of check.references
-        mut s.references.push(item)
-      end
-    else if decl.testOnly && !s.options.testing
-      // A nested handler in a checked test may still call this function.
-      // Keep it through IR verification and let reachability remove both.
-      const measured = s.measured
-      const crypto = s.crypto
-      const threaded = s.threaded
-
-      functionBody(mut s, i)
-
-      s.measured = measured
-      s.crypto = crypto
-      s.threaded = threaded
-    else if decl.role === "func"
-      functionBody(mut s, i)
-    else if decl.role === "test"
-      testBody(mut s, i)
-    end
-  end
-
-  if main
-    s.src.cursor.pos = src.cursor.pos
-
-    mainBody(mut s)
-  end
+  checkBodies(group, mut s)
 
   if config.indexed
     annotations(s.src, registered, mut s.references)

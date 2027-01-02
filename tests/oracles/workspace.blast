@@ -23,29 +23,31 @@ func require(condition: bool, message: text)
   end
 end
 
-func checkIssue(item: Package, code: text, line: int, column: int)
+func checkIssues(item: Package, code: text, positions: int[][])
   require(!item.ok && item.source === nil, item.name + " must fail.")
-  require(item.diagnostics.length === 1, item.name + " needs one diagnostic.")
+  require(item.diagnostics.length === positions.length, item.name + " has a wrong error count.")
 
-  const issue = item.diagnostics[0]
-  const start = issue.range.start
+  for [line, column], i of positions
+    const issue = item.diagnostics[i]
+    const start = issue.range.start
 
-  require(issue.code.text() === code, item.name + " reported a different error.")
-
-  require(
-    start.line.int() === line && start.column.int() === column,
-    item.name + " lost the source location."
-  )
-
-  if code === "BLAST_MATCH"
-    require(item.stage === "types", "Expected a type error.")
+    require(issue.code.text() === code, item.name + " reported a different error.")
 
     require(
-      issue.message.text() === "The match on Award must also handle pending.",
-      "Expected the new case."
+      start.line.int() === line && start.column.int() === column,
+      item.name + " lost the source location."
     )
-  else
-    require(item.stage === "syntax", "Expected a syntax error.")
+
+    if code === "BLAST_MATCH"
+      require(item.stage === "types", "Expected a type error.")
+
+      require(
+        issue.message.text() === "The match on Award must also handle pending.",
+        "Expected the new case."
+      )
+    else
+      require(item.stage === "syntax", "Expected a syntax error.")
+    end
   end
 end
 
@@ -76,18 +78,18 @@ for item, i of report.packages
 
   if mode === "broken" && (consumer || item.name === "players")
     require(item.file === entries[2], "Keep the path to the broken dependency.")
-    checkIssue(item, "BLAST_LEX", 1, 16)
+    checkIssues(item, "BLAST_LEX", [[1, 16]])
   else if mode === "pending" && consumer
     const file = timeTrial ? "apps/time-trial/src/season.blast" : entries[i]
 
     require(item.file === file, "Keep the path to the incomplete match.")
 
     if timeTrial
-      checkIssue(item, "BLAST_MATCH", 63, 22)
+      checkIssues(item, "BLAST_MATCH", [[63, 22]])
     else if item.name === "player-cli"
-      checkIssue(item, "BLAST_MATCH", 19, 5)
+      checkIssues(item, "BLAST_MATCH", [[19, 5]])
     else
-      checkIssue(item, "BLAST_MATCH", 20, 12)
+      checkIssues(item, "BLAST_MATCH", [[20, 12], [39, 3]])
     end
   else
     require(
