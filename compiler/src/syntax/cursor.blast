@@ -256,6 +256,61 @@ test "a fallback expression and an assignment have separate operators" do
   end
 end
 
+export func shorthand?(c: Cursor, close: text)
+  if token(c).kind !== "name"
+    return false
+  end
+
+  const next = c.tokens[c.pos + 1].raw
+
+  return next === "," || next === close
+end
+
+// Only a complete field path can supply its last name. Leave the
+// caller's cursor at the receiver for ordinary expression checking.
+export func fieldLabel(c: Cursor, close: text, code: text = "BLAST_FIELD"): Cursor
+  const tokens = c.tokens
+
+  if token(c).kind !== "name"
+    return c
+  end
+
+  let i = c.pos
+
+  while i + 2 < tokens.length && (tokens[i + 1].raw === "." || tokens[i + 1].raw === "?.") &&
+    tokens[i + 2].kind === "name"
+    i += 2
+  end
+
+  if i === c.pos
+    return c
+  end
+
+  const label = Cursor(tokens, pos: i)
+
+  if !shorthand?(label, close) || tokens[i].raw.endsWith?("?")
+    complain(tokens[i], code + " Give this expression a field name, as in total: order.total().")
+  end
+
+  return label
+end
+
+test "a shorthand field ends at the separator or the enclosing delimiter" do
+  for source of ["price,", "price}"]
+    expect(shorthand?(Cursor(tokens: scan(source, "case"), pos: 0), "}")).toEqual(true)
+  end
+
+  for source of ["price)", "price:", "price + tax", "price()", "7,", "\"price\"}", ""]
+    expect(shorthand?(Cursor(tokens: scan(source, "case"), pos: 0), "}")).toEqual(false)
+  end
+
+  const path = Cursor(tokens: scan("this.cart?.item.cost)", "case"), pos: 0)
+  const label = fieldLabel(path, ")")
+
+  expect(token(label).raw).toEqual("cost")
+  expect(token(path).raw).toEqual("this")
+end
+
 // A JSON key can share its spelling with a block keyword in either
 // a script or a function. Count only actual block delimiters.
 export func fieldName(c: Cursor): bool

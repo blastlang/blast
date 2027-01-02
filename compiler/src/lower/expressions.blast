@@ -179,6 +179,8 @@ import "../project/standard" { complexNumber, largeInteger, unicodeMethods }
 import "../syntax/cursor" {
   Cursor,
   literalEnd,
+  fieldLabel,
+  shorthand?,
   assignmentOperator,
   blockOpening,
   identifier,
@@ -1552,10 +1554,14 @@ end
 
 // A bare field reads the binding with the same name. Leave that token for
 // normal expression checking, including ownership and optional narrowing.
-func fieldValue(mut s: State, field: Token, close: text, code: text)
-  const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+func fieldValue(mut s: State, label: Cursor, close: text, code: text)
+  if label.pos !== s.src.cursor.pos
+    return
+  end
 
-  if field.kind === "name" && (next === "," || next === close)
+  const field = token(label)
+
+  if shorthand?(label, close)
     if s.options.indexed
       s.shorthandOffset = field.offset
     end
@@ -1594,8 +1600,9 @@ func inferRecord(mut s: State, t: Token)
   end
 
   while peek(s.src.cursor) !== "}"
-    const at = token(s.src.cursor)
-    const name = identifier(s.src.cursor)
+    const label = fieldLabel(s.src.cursor, "}")
+    const at = token(label)
+    const name = identifier(label)
 
     if seen.has?(name)
       complain(at, "BLAST_FIELD Repeated field " + name + ".")
@@ -1603,7 +1610,7 @@ func inferRecord(mut s: State, t: Token)
 
     const explicit = s.options.indexed && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
 
-    fieldValue(mut s, at, "}", "BLAST_FIELD")
+    fieldValue(mut s, label, "}", "BLAST_FIELD")
 
     const first = token(s.src.cursor)
 
@@ -1688,8 +1695,9 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
   // Evaluate fields in source order. Their types determine the storage
   // layout before any values are transferred into the record.
   while peek(s.src.cursor) !== close
-    const at = token(s.src.cursor)
-    const field = identifier(s.src.cursor)
+    const label = fieldLabel(s.src.cursor, close)
+    const at = token(label)
+    const field = identifier(label)
     const pos = indexOf(shape.names, field)
 
     if outside && patternDecl.privateFields.contains?(field)
@@ -1698,11 +1706,15 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
     if pos < 0
       const target = member < 0 ? patternDecl.name : patternDecl.name + "." + patternDecl.names[member]
-      const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
+      const message = "No field named " + field + " on " + target + "."
+
+      if label.pos !== s.src.cursor.pos
+        complain(at, "BLAST_FIELD " + message + " Give this value an explicit field name.")
+      end
 
       // A shorthand field also names a local. Repair only the label,
       // even if a different local has the suggested spelling.
-      const suffix = next === "," || next === close ? ": " + field : ""
+      const suffix = shorthand?(label, close) ? ": " + field : ""
 
       let available: text[] = []
 
@@ -1711,8 +1723,6 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
           mut available.push(name)
         end
       end
-
-      const message = "No field named " + field + " on " + target + "."
 
       misspelled(at, "BLAST_FIELD", message, available, suffix)
     end
@@ -1727,7 +1737,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       mut s.references.push(propertyUse(at, patternDecl, pos, labels))
     end
 
-    fieldValue(mut s, at, close, "BLAST_FIELD")
+    fieldValue(mut s, label, close, "BLAST_FIELD")
 
     const pattern = patternDecl.types[shape.start + pos]
 
@@ -1934,7 +1944,8 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
     jsonEntry(mut s, buffer, mut entries)
 
     if object
-      const field = token(s.src.cursor)
+      const label = fieldLabel(s.src.cursor, "}", "BLAST_JSON")
+      const field = token(label)
 
       if field.kind !== "name" && field.kind !== "string"
         complain(field, "BLAST_JSON Expected a field name or a quoted key.")
@@ -1949,7 +1960,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
       mut fields.push(name)
       jsonText(mut s, buffer, quoted(name) + ":")
 
-      fieldValue(mut s, field, "}", "BLAST_JSON")
+      fieldValue(mut s, label, "}", "BLAST_JSON")
     end
 
     jsonPart(mut s, buffer, checked)

@@ -17,6 +17,10 @@ end
 type Gamer
   name: text
   bag: Inventory
+
+  func summary(): JSON
+    return {this.name, this.bag.coins}
+  end
 end
 
 type Point = { x: int; y: int; }
@@ -206,6 +210,49 @@ test "shorthand reads fields by name and keeps defaults and snapshots" do
   expect(player.name).toEqual("Nova")
   expect(player.bag.coins).toEqual(1)
   expect(player.bag.items[0].remaining).toEqual(4)
+end
+
+test "a field path keeps the last name instead of taking the next slot" do
+  const west = Point(x: 3, y: 5)
+  const east = Point(x: 8, y: 13)
+  const mixed = Point(east.y, west.x)
+  const copy: Point = {east.x, west.y}
+
+  expect(mixed.x).toEqual(3)
+  expect(mixed.y).toEqual(13)
+  expect(copy.x).toEqual(8)
+  expect(copy.y).toEqual(5)
+  expect(toJSON(west.with(east.y))).toEqual(`{"x":3,"y":13}`)
+end
+
+test "field paths keep their types, snapshots and JSON keys" do
+  let draft = Note(value: ["one", "two"], views: 17)
+
+  const saved = Note(draft.views, draft.value)
+  const local = {draft.views, draft.value}
+  const empty: Note<int>? = nil
+  const raw: JSON = {empty?.label, draft.views, number: draft.value.length}
+
+  draft.value[0] = "later"
+  draft.views += 1
+
+  expect(saved.value[0]).toEqual("one")
+  expect(saved.views).toEqual(17)
+  expect(saved.label).toEqual("draft")
+  expect(local.value[0]).toEqual("one")
+  expect(local.views).toEqual(17)
+  expect(toJSON(raw)).toEqual(`{"label":null,"views":17,"number":2}`)
+end
+
+test "a receiver can supply nested fields without changing the output order" do
+  const player = Gamer(name: "Jun", bag: Inventory(items: [], coins: 13))
+  const row = {player.bag.coins, player.name}
+  const reply: JSON = {player.bag.coins, player.name}
+
+  expect(row.name).toEqual("Jun")
+  expect(row.coins).toEqual(13)
+  expect(toJSON(player.summary())).toEqual(`{"name":"Jun","coins":13}`)
+  expect(toJSON(reply)).toEqual(`{"coins":13,"name":"Jun"}`)
 end
 
 func nextNote(mut count: int): Note<text[]>

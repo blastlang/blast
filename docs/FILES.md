@@ -254,7 +254,7 @@ A compact document can share the original text. When validation removes spaces o
 
 ## Pass an inline document
 
-A parameter declared with `T: JSONData` accepts an inline document. Supply field names directly. A value with the same name can use the shorthand `title`.
+A parameter declared with `T: JSONData` accepts an inline document. Use a local name such as `title` or a field path such as `product.title` to supply the key and value together. Both write the key `"title"`. Give a different key explicitly when [two paths end in the same name](../tests/ui/json/path-key.blast).
 
 ```blast
 func body<T: JSONData>(value: T): text

@@ -767,7 +767,24 @@ print(preview.label())
 
 The scores are 100, 500 and 100. `Player(name: "Nova")` would start at zero. A method reads its receiver through `this`. A `mut func` can change it. A predicate such as `func paid?` returns a Boolean and can be called as `order.paid?`.
 
-A local with the same name as a field supplies its value. `Player(name, score: 100)` means `Player(name: name, score: 100)`. Fields always match by name, even in `Point(y, x)`. With a known result type you can also write `const origin: Point = {x, y}`. Other expressions need a field label. The compiler checks [unknown fields](../tests/ui/records/wrong-name.blast), [missing locals](../tests/ui/records/missing-local.blast) and [types](../tests/ui/records/wrong-local.blast).
+A local with the same name as a field supplies its value. `Player(name, score: 100)` means `Player(name: name, score: 100)`. Fields always match by name, even in `Point(y, x)`. With a known result type you can also write `const origin: Point = {x, y}`.
+
+A field path supplies its last name. This works in a constructor, a record literal, a case, a `with` update or an [inline JSON object](FILES.md#pass-an-inline-document).
+
+```blast
+type Point = { x: int; y: int; }
+
+const west = Point(x: 3, y: 5)
+const east = Point(x: 8, y: 13)
+const corner = Point(east.y, west.x)
+
+printJSON(corner)
+printJSON({corner.x, corner.y, width: east.x - west.x})
+```
+
+This prints `{"x":3,"y":13}` and `{"x":3,"y":13,"width":5}`. Use an explicit label to rename a field or pass a calculation, predicate or call. For example, use `{left: west.x, right: east.x}` when two paths end in the same name. Optional access such as `{owner?.name}` keeps the value optional.
+
+The compiler checks [missing locals](../tests/ui/records/missing-local.blast), [unknown fields](../tests/ui/records/path-target.blast), [duplicate names](../tests/ui/records/path-duplicate.blast), [visibility](../tests/ui/records/path-private.blast) and [types](../tests/ui/records/path-type.blast).
 
 Records, lists and tables have value semantics. Copies share storage until a write requires separation. Ordinary arguments observe their value at the call. In `move(mut p, p.x)` the old coordinate is saved before the change. Two independent writes can coexist in `swap(mut p.x, mut p.y)`. Passing both `mut p` and `mut p.x` to one call is an [overlapping write](../tests/ui/borrow/parent-and-field.blast).
 
@@ -2469,7 +2486,7 @@ try
 
   print(`${after - before} bytes`)
 catch error
-  printJSON({code: error.code, message: error.message, task: error.task})
+  printJSON({error.code, error.message, error.task})
 finally
   print("Finished")
 end
