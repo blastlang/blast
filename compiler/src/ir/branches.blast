@@ -67,7 +67,8 @@ end
 func candidate(steps: Instruction[], at: int): bool
   return at >= 4 && at + 2 < steps.length &&
     steps[at].op === "label" && steps[at + 1].op === "load" &&
-    steps[at + 2].op === "branch" && steps[at + 2].args[0] === steps[at + 1].result &&
+    ((steps[at + 2].op === "branch" && steps[at + 2].args[0] === steps[at + 1].result) ||
+      (steps[at + 2].op === "store" && steps[at + 2].args[1] === steps[at + 1].result)) &&
     steps[at - 1].op === "jump" && steps[at - 1].target === steps[at].target &&
     steps[at - 2].op === "store" && steps[at - 2].args[0] === steps[at + 1].args[0]
 end
@@ -87,16 +88,29 @@ test "redirect only a join that branches on its own load" do
   expect(candidate(steps, 3)).toEqual(false)
 end
 
+// Both rewrites replace a contiguous span with a single branch.
+// Positions refer to the input, even when a span consumes another edit.
+type Redirect
+  step: Instruction
+  stop: int
+  depth: int
+end
+
 func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
   let sites: int[] = []
+  let hasBranch = false
 
   for i in steps
     if candidate(steps, i)
       mut sites.push(i)
+
+      if steps[i + 2].op === "branch"
+        hasBranch = true
+      end
     end
   end
 
-  if sites.empty?
+  if !hasBranch
     return steps
   end
 
@@ -110,24 +124,49 @@ func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
 
   const info = usage(steps, joins: sites)
 
-  let remove: bool[by int] = []
-  let edits: Instruction[by int] = []
+  let edits: Redirect[by int] = []
 
-  for i of sites
+  // A join can feed the first or last store of a later condition.
+  // Visit that consumer first so its replacement is already known.
+  for (let pos = sites.length - 1; pos >= 0; pos -= 1)
+    const i = sites[pos]
     const done = steps[i].target
     const load = steps[i + 1]
     const slot = load.args[0]
     const start = info.firstStore[slot]
 
-    // Both stores and the load must be the only references to the slot.
-    // An escaped address or an additional predecessor makes it observable.
-    if !privateSlots.has?(slot) || info.reads[slot] !== 3 || info.reads[load.result] !== 1 ||
-      info.incoming[done] !== 2 || start + 1 >= i - 2
+    if !privateSlots.has?(slot) || info.reads[slot] !== 3 || info.incoming[done] !== 2 ||
+      start + 1 >= i - 2
       continue
     end
 
     let early = steps[start + 1]
     let final = steps[i + 2]
+    let stop = i + 3
+    let depth = 1
+    let reads = 1
+
+    if final.op === "store"
+      const next = edits.get(i + 2) ?? continue
+
+      if next.depth >= 16
+        continue
+      end
+
+      // The first store and its branch both used the input. The last
+      // store was followed by a jump and used it only once.
+      if steps[i + 3].op === "branch"
+        reads = 2
+      end
+
+      final = next.step
+      stop = next.stop
+      depth = next.depth + 1
+    end
+
+    if info.reads[load.result] !== reads
+      continue
+    end
 
     if early.op !== "branch" || early.args[0] !== steps[start].args[1]
       continue
@@ -143,13 +182,8 @@ func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
 
     final.args = [steps[i - 2].args[1]]
 
-    mut remove.setAt(start, true)
-    mut edits.setAt(start + 1, early)
-    mut remove.setAt(i - 2, true)
-    mut edits.setAt(i - 1, final)
-    mut remove.setAt(i, true)
-    mut remove.setAt(i + 1, true)
-    mut remove.setAt(i + 2, true)
+    mut edits.setAt(start, Redirect(step: early, stop: start + 2, depth))
+    mut edits.setAt(i - 2, Redirect(step: final, stop, depth))
   end
 
   if edits.empty?
@@ -157,11 +191,30 @@ func redirect(steps: Instruction[], storage: Slot[]): Instruction[]
   end
 
   let out: Instruction[] = []
+  let position = 0
 
-  for i in steps
-    if !remove.has?(i)
-      mut out.push(edits.getOr(i, steps[i]))
+  for start of edits.keys().sort
+    if start < position
+      continue
     end
+
+    const edit = edits[start]
+
+    while position < start
+      mut out.push(steps[position])
+
+      position += 1
+    end
+
+    mut out.push(edit.step)
+
+    position = edit.stop
+  end
+
+  while position < steps.length
+    mut out.push(steps[position])
+
+    position += 1
   end
 
   return out
@@ -205,6 +258,97 @@ test "both short circuit directions keep the other operand conditional" do
 
       expect(redirect(observed, storage)).toEqual(observed)
     end
+  end
+end
+
+test "a condition can use both the first and last store of another condition" do
+  // (a && b) || (c && d)
+  const storage = [
+    Slot(name: "ab", words: 1),
+    Slot(name: "cd", words: 1),
+    Slot(name: "result", words: 1)
+  ]
+
+  const b = Instruction(op: "label", args: [], target: "B")
+  const right = Instruction(op: "label", args: [], target: "right")
+  const d = Instruction(op: "label", args: [], target: "D")
+
+  const steps = [
+    Instruction(op: "store", args: ["ab", "a"]),
+    Instruction(op: "branch", args: ["a"], target: "B", otherwise: "leftJoin"),
+    b,
+    Instruction(op: "store", args: ["ab", "b"]),
+    Instruction(op: "jump", args: [], target: "leftJoin"),
+    Instruction(op: "label", args: [], target: "leftJoin"),
+    Instruction(op: "load", args: ["ab"], result: "left"),
+    Instruction(op: "store", args: ["result", "left"]),
+    Instruction(op: "branch", args: ["left"], target: "join", otherwise: "right"),
+    right,
+    Instruction(op: "store", args: ["cd", "c"]),
+    Instruction(op: "branch", args: ["c"], target: "D", otherwise: "rightJoin"),
+    d,
+    Instruction(op: "store", args: ["cd", "d"]),
+    Instruction(op: "jump", args: [], target: "rightJoin"),
+    Instruction(op: "label", args: [], target: "rightJoin"),
+    Instruction(op: "load", args: ["cd"], result: "rhs"),
+    Instruction(op: "store", args: ["result", "rhs"]),
+    Instruction(op: "jump", args: [], target: "join"),
+    Instruction(op: "label", args: [], target: "join"),
+    Instruction(op: "load", args: ["result"], result: "both"),
+    Instruction(op: "branch", args: ["both"], target: "yes", otherwise: "no")
+  ]
+
+  expect(directBranches(steps, storage)).toEqual([
+    Instruction(op: "branch", args: ["a"], target: "B", otherwise: "right"),
+    b,
+    Instruction(op: "branch", args: ["b"], target: "yes", otherwise: "right"),
+    right,
+    Instruction(op: "branch", args: ["c"], target: "D", otherwise: "no"),
+    d,
+    Instruction(op: "branch", args: ["d"], target: "yes", otherwise: "no")
+  ])
+
+  const observed = steps + [
+    Instruction(op: "label", args: [], target: "yes"),
+    Instruction(op: "call", args: ["left"], target: "inspect")
+  ]
+
+  expect(directBranches(observed, storage).select { |s| s.op === "load" }).toEqual([
+    Instruction(op: "load", args: ["ab"], result: "left")
+  ])
+end
+
+test "a chain stops after sixteen redirects from the final branch" do
+  for length, i of [15, 16, 17, 32]
+    let steps: Instruction[] = []
+    let storage: Slot[] = []
+    let value = "first"
+
+    for n of 0..<length
+      const slot = "slot" + text(n)
+      const next = "next" + text(n)
+      const join = "join" + text(n)
+
+      mut storage.push(Slot(name: slot, words: 1))
+      mut steps.push(Instruction(op: "store", args: [slot, value]))
+      mut steps.push(Instruction(op: "branch", args: [value], target: next, otherwise: join))
+      mut steps.push(Instruction(op: "label", args: [], target: next))
+      mut steps.push(Instruction(op: "store", args: [slot, "arg" + text(n)]))
+      mut steps.push(Instruction(op: "jump", args: [], target: join))
+      mut steps.push(Instruction(op: "label", args: [], target: join))
+
+      value = "test" + text(n)
+
+      mut steps.push(Instruction(op: "load", args: [slot], result: value))
+    end
+
+    mut steps.push(Instruction(op: "branch", args: [value], target: "yes", otherwise: "no"))
+
+    const result = directBranches(steps, storage)
+    const remaining = [0, 0, 1, 16]
+
+    expect(result.select { |s| s.op === "load" }.length).toEqual(remaining[i])
+    expect(result.select { |s| s.op === "branch" }.length).toEqual(length + 1)
   end
 end
 
@@ -260,21 +404,7 @@ func mergeLabels(steps: Instruction[]): Instruction[]
 end
 
 export func directBranches(input: Instruction[], storage: Slot[]): Instruction[]
-  let steps = input
-
-  // One pass can expose another condition in a chain. Bound the cost of
-  // simplifying an unusually long expression. Remaining slots work as usual.
-  for (let i = 0; i < 16; i += 1)
-    const next = redirect(steps, storage)
-
-    if next.length === steps.length
-      break
-    end
-
-    steps = next
-  end
-
-  return mergeLabels(steps)
+  return mergeLabels(redirect(input, storage))
 end
 
 // A choice can have one forwarding block per arm. In both spellings
