@@ -1,6 +1,8 @@
 import "../project/modules" { Binding, Source }
 import "../syntax/cursor" {
+  Cursor,
   advance,
+  fieldPath,
   followingFields,
   identifier,
   need,
@@ -14,7 +16,7 @@ import "./inference" { expected }
 import "./signatures" { Call, constructor }
 import "./symbols" { Decl, Variant, indexOf }
 
-export func availableFields(
+func availableFields(
   decl: Decl,
   shape: Variant,
   used: int[],
@@ -34,7 +36,7 @@ export func availableFields(
   return available
 end
 
-export func missingLabel(at: Token, available: text[])
+func missingLabel(at: Token, available: text[])
   if available.empty?
     complain(at, "BLAST_FIELD No more visible fields can take a value here.")
   end
@@ -52,20 +54,21 @@ export func missingLabel(at: Token, available: text[])
   )
 end
 
-// A constant can use an earlier name as both the field and its value.
-export func fieldIndex(
-  mut src: Source, decl: Decl, shape: Variant, fields: int[], target: text
+// A field path supplies its last name in the same way for a static
+// initializer and an executable expression. Keep the starting token
+// for fixes that add a label before the entire path.
+export func namedField(
+  start: Cursor, label: Cursor, close: text, decl: Decl, shape: Variant,
+  member: int, fields: int[], outside: bool
 ): int
-  const at = token(src.cursor)
-  const outside = decl.token.file !== src.file
+  if needsLabel?(start, label, close)
+    const later = followingFields(start, close)
 
-  if needsLabel?(src.cursor, src.cursor, ")")
-    const later = followingFields(src.cursor, ")")
-
-    missingLabel(at, availableFields(decl, shape, fields, outside, later))
+    missingLabel(token(start), availableFields(decl, shape, fields, outside, later))
   end
 
-  const field = identifier(src.cursor)
+  const at = token(label)
+  const field = identifier(label)
   const pos = indexOf(shape.names, field)
 
   if outside && decl.privateFields.contains?(field)
@@ -73,23 +76,54 @@ export func fieldIndex(
   end
 
   if pos < 0
-    const later = followingFields(src.cursor, ")")
-    const options = availableFields(decl, shape, fields, outside, later)
+    const target = member < 0 ? decl.name : decl.name + "." + decl.names[member]
     const message = "No field named " + field + " on " + target + "."
-    const suffix = shorthand?(src.cursor, ")") ? ": " + field : ""
+    const later = followingFields(start, close)
+    const available = availableFields(decl, shape, fields, outside, later)
 
-    misspelled(at, "BLAST_FIELD", message, options, suffix)
+    if label.pos !== start.pos
+      // Highlight the unknown last name but keep the entire receiver
+      // when supplying an explicit label.
+      if available.length === 1
+        const prefix = available[0] + ":"
+
+        propose(
+          at, "types", "BLAST_FIELD", message + " Add " + prefix + " before this path.",
+          prefix + " ", before: token(start)
+        )
+      end
+
+      complain(at, "BLAST_FIELD " + message + " Give this value an explicit field name.")
+    end
+
+    // A shorthand field also names a local. Repair only the label,
+    // even if a different local has the suggested spelling.
+    const suffix = shorthand?(label, close) ? ": " + field : ""
+
+    misspelled(at, "BLAST_FIELD", message, available, suffix)
   end
 
   if fields.contains?(pos)
     complain(at, "BLAST_FIELD Repeated field " + field + ".")
   end
 
-  if !shorthand?(src.cursor, ")")
+  return pos
+end
+
+export func fieldIndex(
+  mut src: Source, decl: Decl, shape: Variant, fields: int[], member: int, close: text
+): int
+  const label = fieldPath(src.cursor)
+  const outside = decl.token.file !== src.file
+  const pos = namedField(src.cursor, label, close, decl, shape, member, fields, outside)
+
+  if !shorthand?(label, close)
     if src.indexed && decl.role === "type"
+      const at = token(label)
+
       mut src.annotations.push(Binding(
         module: src.file,
-        name: field,
+        name: at.raw,
         key: decl.key,
         token: at,
         member: pos

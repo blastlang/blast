@@ -20,7 +20,7 @@ import "../check/inference" {
   withDefaults
 }
 import "../check/interfaces" { finishInference, inferInterfaces }
-import "../check/fields" { availableFields, missingLabel }
+import "../check/fields" { namedField }
 import "../check/instances" {
   inferredRecord,
   requireData,
@@ -200,7 +200,6 @@ import "../syntax/cursor" {
   fieldLabel,
   fieldPath,
   followingFields,
-  needsLabel?,
   shorthand?,
   assignmentOperator,
   blockOpening,
@@ -1778,52 +1777,8 @@ func fillRecord(
   // layout before any values are transferred into the record.
   while peek(s.src.cursor) !== close
     const label = fieldPath(s.src.cursor)
-
-    if needsLabel?(s.src.cursor, label, close)
-      const later = followingFields(s.src.cursor, close)
-
-      missingLabel(token(s.src.cursor), availableFields(patternDecl, shape, fields, outside, later))
-    end
-
     const at = token(label)
-    const field = identifier(label)
-    const pos = indexOf(shape.names, field)
-
-    if outside && patternDecl.privateFields.contains?(field)
-      complain(at, "BLAST_PRIVATE The field " + field + " is private to its module.")
-    end
-
-    if pos < 0
-      const target = member < 0 ? patternDecl.name : patternDecl.name + "." + patternDecl.names[member]
-      const message = "No field named " + field + " on " + target + "."
-      const later = followingFields(s.src.cursor, close)
-      const available = availableFields(patternDecl, shape, fields, outside, later)
-
-      if label.pos !== s.src.cursor.pos
-        // Highlight the unknown last name but keep the entire receiver
-        // when supplying an explicit label.
-        if available.length === 1
-          const prefix = available[0] + ":"
-
-          propose(
-            at, "types", "BLAST_FIELD", message + " Add " + prefix + " before this path.",
-            prefix + " ", before: token(s.src.cursor)
-          )
-        end
-
-        complain(at, "BLAST_FIELD " + message + " Give this value an explicit field name.")
-      end
-
-      // A shorthand field also names a local. Repair only the label,
-      // even if a different local has the suggested spelling.
-      const suffix = shorthand?(label, close) ? ": " + field : ""
-
-      misspelled(at, "BLAST_FIELD", message, available, suffix)
-    end
-
-    if fields.contains?(pos)
-      complain(at, "BLAST_FIELD Repeated field " + field + ".")
-    end
+    const pos = namedField(s.src.cursor, label, close, patternDecl, shape, member, fields, outside)
 
     if s.options.indexed && member < 0 && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === ":"
       const labels = original === nil ? nil : fieldsOf(s, original.code)

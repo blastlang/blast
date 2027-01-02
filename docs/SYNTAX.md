@@ -844,13 +844,14 @@ type Point = { x: int; y: int; }
 
 const west = Point(x: 3, y: 5)
 const east = Point(x: 8, y: 13)
-const corner = Point(east.y, west.x)
+
+export const corner = Point(east.y, west.x)
 
 printJSON(corner)
 printJSON({corner.x, corner.y, width: east.x - west.x})
 ```
 
-This prints `{"x":3,"y":13}` and `{"x":3,"y":13,"width":5}`. Use an explicit label to rename a field or pass a calculation, predicate or call. For example, use `{left: west.x, right: east.x}` when two paths end in the same name. Optional access such as `{owner?.name}` keeps the value optional.
+This works in [module constants](../tests/compiler/constant-updates.blast) as well as in functions. It prints `{"x":3,"y":13}` and `{"x":3,"y":13,"width":5}`. Use an explicit label to rename a field or pass a calculation, predicate or call. For example, use `{left: west.x, right: east.x}` when two paths end in the same name. Optional access such as `{owner?.name}` keeps the value optional.
 
 The compiler checks [missing locals](../tests/ui/records/missing-local.blast), [unknown fields](../tests/ui/records/path-target.blast), [duplicate names](../tests/ui/records/path-duplicate.blast), [visibility](../tests/ui/records/path-private.blast) and [types](../tests/ui/records/path-type.blast).
 
