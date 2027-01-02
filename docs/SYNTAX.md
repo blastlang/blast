@@ -42,6 +42,22 @@ Use `of` to walk values. Add a second name to get the index or table key, in the
 
 An index loop over a list or bytes reads the starting length once. Appending items inside the loop adds no iterations. If you shorten a list, an index can still refer to a removed item. Reading it raises `BLAST_INDEX`. Editing a list through its indexes can reuse its storage when no other value needs the old contents.
 
+The input can start with a call that changes a value. It runs once before the loop, including for a parallel loop. Here one batch leaves the queue even if the loop stops early.
+
+```blast
+import "std:collections" { queue }
+
+let orders = queue([["tea", "coffee"], ["water"]])
+
+for drink of mut orders.dequeue() ?? []
+  print(drink)
+end
+
+printJSON(orders.peek())
+```
+
+This prints `tea`, `coffee` and `["water"]` on separate lines. The fallback makes an empty queue take zero iterations. Use a local for a [second edit](../tests/ui/borrow/loop-two-sources.blast).
+
 Positions start at zero, including on a range like `-3..1`. Text positions count Unicode scalars. The second name is always read-only. With `for let value, key of stock` you can change a local copy. With `for mut value, key of stock` you change the stored value. See the [iteration tests](../tests/compiler/iteration.blast) and [range limits](../tests/compiler/ranges.blast).
 
 To see what a collection can do, ask for help offline. Look up a type to list its operations, or add a method name to see its signature. Use quotes around brackets and question marks so the shell passes them to Blast.

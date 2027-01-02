@@ -1,4 +1,5 @@
 import "std:bytes" { pack }
+import "std:collections" { queue }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 type Entry
@@ -305,6 +306,59 @@ test "replacing the input preserves scalar and byte positions" do
   expect(seen).toEqual([0, 1, 2, 3, 10, 11, 12])
   expect(word).toEqual("x")
   expect(data).toEqual(pack([9]))
+end
+
+func receive(mut calls: int[]): Entry[]
+  mut calls.push(7)
+
+  return entries()
+end
+
+test "an index loop evaluates a mutable input once" do
+  let calls: int[] = []
+
+  for i in receive(mut calls)
+    mut calls.push(i)
+  end
+
+  expect(calls).toEqual([7, 0, 1, 2])
+end
+
+test "a loop can consume a batch before the first iteration" do
+  let ready = queue([["tea", "coffee"], ["water"]])
+  let served: text[] = []
+
+  for drink of mut ready.dequeue() ?? []
+    mut served.push(drink)
+    mut ready.enqueue([drink + " refill"])
+  end
+
+  expect(served).toEqual(["tea", "coffee"])
+  expect(ready.values()).toEqual([["water"], ["tea refill"], ["coffee refill"]])
+
+  let empty = queue<int[]>()
+
+  for value of mut empty.dequeue() ?? []
+    throw text(value)
+  end
+end
+
+test "parallel workers receive a single batch and leave later work queued" do
+  let batches = queue([[4, 8, -7], [3, 1]])
+  let failed = ""
+
+  try
+    parallel for value, i of mut batches.dequeue() ?? []
+      if value < 0
+        throw text(i)
+      end
+    end
+  catch error
+    failed = error.message
+  end
+
+  expect(failed).toEqual("2")
+  expect(batches.values()).toEqual([[3, 1]])
 end
 
 test "a table keeps its keys alive while the body removes them" do
