@@ -184,7 +184,28 @@ For an independent HTTP client, `postJSON` sets the media type, encodes the body
 
 The client accepts plain HTTP on `127.0.0.1`. Other local processes can listen there. Keep sensitive data out of plain HTTP. Each call uses one connection. `timeoutMs` defaults to 5000 and accepts 1 through 60000. The same deadline covers connection, sending and receiving. Use [parallel tasks](SYNTAX.md#collect-every-result) for concurrent calls.
 
-Invalid options raise `http.request` or `http.limit` before connecting. A failed connection raises `BLAST_CONNECTION` and an expired deadline raises `BLAST_TIMEOUT`. The [client checks](../tests/runtime/fetch.blast) cover failed requests, independent responses and typed bodies.
+Invalid options raise `http.request` or `http.limit` before connecting. A failed connection raises `BLAST_CONNECTION` and reaching `timeoutMs` raises `BLAST_TIMEOUT`. The [client checks](../tests/runtime/fetch.blast) cover failed requests, independent responses and typed bodies.
+
+### Share a deadline across requests
+
+Pass local HTTP URLs as arguments. This program prints status codes in input order. All requests share two seconds, including time spent waiting for one of the four workers.
+
+```blast
+import "std:async" { deadline }
+import "std:http" { fetch }
+
+const stop = deadline(2.s)
+
+const statuses = await parallel(args, limit: 4, cancel: stop) do |url|
+  return fetch(url, cancel: stop).status
+end
+
+printJSON(statuses)
+```
+
+Pass `cancel: stop` to both `parallel` and `fetch`. The group can skip queued work and each running call can wake up while waiting for a connection, handshake, write or reply. The same option works on `postJSON`, the `std:https` functions and a shared HTTPS client. An operating system name lookup can still block until it returns.
+
+Calling `stop.cancel()` raises `BLAST_CANCELLED` in a pending call. Expiry raises `BLAST_DEADLINE`. A stopped handle prevents a new connection. Once a request has been sent, the server can still finish it. Check the outcome before retrying a write.
 
 ## Read an HTTP reply
 

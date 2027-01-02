@@ -60,3 +60,17 @@ finish_server() {
   wait "$server_pid" || { cat server.err >&2; exit 1; }
   server_pid=
 }
+
+check_client_stop() {
+  # Only the two shared requests and the live deadline reach /hold.
+  # A fourth worker handles the recovery request while all three wait.
+  BLAST_THREADS=3 "$1" "$address" cancel > cancelled
+  test "$(grep -cx waiting server.url)" -eq 3
+  printf '%s\n' BLAST_CANCELLED BLAST_CANCELLED BLAST_CANCELLED \
+    BLAST_DEADLINE BLAST_DEADLINE "$2" | cmp - cancelled
+  : > release
+  finish_server
+  rm release
+  test ! -s server.err || { cat server.err >&2; exit 1; }
+  printf '%s\n' 'Interrupted pending requests and completed a fresh request before releasing the server.'
+}

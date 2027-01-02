@@ -57,6 +57,9 @@ closed
 RESULT
   cmp expected actual
   printf '%s\n' 'Blast HTTP client checked typed bodies, statuses, timeouts and connection cleanup.'
+
+  BLAST_THREADS=4 start_server "$program" 4 4
+  check_client_stop "$client" '{"label":"tea","count":3}'
 fi
 if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2

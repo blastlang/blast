@@ -5,11 +5,11 @@ import "std:internal" {
   verifyResult, startTLS, verificationOptions, checkAddress, checkHost, setHostFlags, sessionOption
 }
 
-import "./cancellation" { rt_monotonicNanos }
+import "./cancellation" { bl_cancel_check, rt_monotonicNanos }
 import "./identities" { bl_identity_path }
-import "./peers" { descriptor, session, channel, peerLayout, handshake, receive, send, shutdown }
+import "./peers" { session, channel, peerLayout, handshake, receive, send, shutdown }
 import "./slots" { bl_get, bl_put }
-import "./sockets" { bl_local_read, bl_local_write }
+import "./sockets" { bl_local_read, bl_local_write, peerSignal }
 
 const wantRead = 2
 const wantWrite = 3
@@ -104,7 +104,7 @@ export func bl_send_records(peer: int, until: int): int
       return callerFailure(40)
     end
 
-    bl_local_write(bl_get(peer, descriptor), readWord(data, 0), size, until)
+    bl_local_write(peer, readWord(data, 0), size, until)
 
     if consumeTLS(network, data, size) !== size
       return callerFailure(40)
@@ -123,15 +123,20 @@ export func bl_receive_records(peer: int, until: int): int
     return callerFailure(40)
   end
 
-  const n = bl_local_read(bl_get(peer, descriptor), readWord(data, 0), size, until)
+  const n = bl_local_read(peer, readWord(data, 0), size, until)
 
   return n <= 0 || produceTLS(network, data, n) !== n ? callerFailure(40) : 0
 end
 
 export func bl_session_io(peer: int, op: int, data: int, size: int, until: int): int
   const client = bl_get(peer, session)
+  const signal = bl_get(peer, peerSignal)
 
   while true
+    if signal !== 0
+      bl_cancel_check(signal)
+    end
+
     if rt_monotonicNanos() >= until
       return callerFailure(41)
     end

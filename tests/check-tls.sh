@@ -222,6 +222,9 @@ if [ -x ./https ]; then
   finish_server
   test ! -s server.err
 
+  BLAST_THREADS=4 start_server "$program" service.pem service.key clients.pem 4 4
+  check_client_stop ./https ready
+
   leaf named servers serverAuth 6 DNS:localhost
   start_server "$program" named.pem named.key clients.pem 1
   ./https "$address" named

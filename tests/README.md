@@ -49,4 +49,6 @@ The [local app tests](check-board.sh) use temporary data. The [HTTP checks](chec
 
 The [TLS checks](check-tls.sh) use OpenSSL 3 or later. The standalone command requires the provider. The full suite reports a skip if it cannot find the optional installation or command. Confirm that the live check actually ran before reporting mutual TLS coverage. See [local trust and request limits](../docs/APPS.md#require-client-certificates).
 
+Both client suites [hold replies open](runtime/held-requests.blast) while two requests share a cancellation signal. A separate request expires on a deadline. A fresh request must finish before the server releases any held replies. The server counts the requests that reached a handler so an already stopped handle cannot silently send a request.
+
 The [lazy tests](check-lazy.sh) use exclusive file creation to detect a second load, including when the first load throws. The [workspace checks](check-workspace.sh) exercise default and named bindings, module visibility and verified import corrections.

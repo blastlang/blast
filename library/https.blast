@@ -1,3 +1,4 @@
+import "std:async" { Cancellation }
 import "std:bytes" { fromText }
 import "std:http" { Reply }
 import "std:internal" {
@@ -12,17 +13,19 @@ import "./http/wire" { checkLimit, readMessage }
 // Each resolver slot contains a four-byte header and up to 28 address bytes.
 const addressSize = 32
 
-func connect(addresses: bytes, index: int, until: int): HTTPPeer
+func connect(addresses: bytes, index: int, until: int, cancel: Cancellation?): HTTPPeer
+  cancel?.check()
+
   const peer = httpsDial(addresses, index, until)
 
-  httpConnected(peer, until)
+  httpConnected(peer, until, cancel)
 
   return peer
 end
 
 // Only a TCP connection attempt can move to another address. The last
 // attempt gets all the time remaining after resolution and earlier tries.
-func dial(addresses: bytes, until: int): HTTPPeer
+func dial(addresses: bytes, until: int, cancel: Cancellation? = nil): HTTPPeer
   const count = quotient(addresses.length, addressSize)
 
   let index = 0
@@ -37,13 +40,13 @@ func dial(addresses: bytes, until: int): HTTPPeer
     const attempt = now + quotient(until - now, count - index)
 
     try
-      return connect(addresses, index, attempt)
+      return connect(addresses, index, attempt, cancel)
     catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
       index += 1
     end
   end
 
-  return connect(addresses, index, until)
+  return connect(addresses, index, until, cancel)
 end
 
 test "no usable address is a resolution error" do
@@ -68,15 +71,16 @@ export type Client
 
   func fetch(
     url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
-    timeoutMs: int = 5000, maxBytes: int = 8388608
+    timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
   ): Reply
+    cancel?.check()
     checkLimit(maxBytes)
 
     const target = destination(url, secure: true)
     const data = requestText(target, method, headers, body, timeoutMs)
     const until = monotonicNanos() + timeoutMs * 1_000_000
     const addresses = httpsResolve(target.name, text(target.port), target.address)
-    const peer = dial(addresses, until)
+    const peer = dial(addresses, until, cancel)
 
     httpsConnect(peer, this.context, target.name, target.address, until)
     httpsWrite(peer, data, until)
@@ -96,9 +100,12 @@ export type Client
   end
 
   func postJSON<T: JSONData>(
-    url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608
+    url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+    cancel: Cancellation? = nil
   ): Reply
-    return this.fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes)
+    cancel?.check()
+
+    return this.fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes, cancel)
   end
 end
 
@@ -108,13 +115,18 @@ end
 
 export func fetch(
   url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
-  timeoutMs: int = 5000, maxBytes: int = 8388608
+  timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
 ): Reply
-  return client().fetch(url, method, headers, body, timeoutMs, maxBytes)
+  cancel?.check()
+
+  return client().fetch(url, method, headers, body, timeoutMs, maxBytes, cancel)
 end
 
 export func postJSON<T: JSONData>(
-  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608
+  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+  cancel: Cancellation? = nil
 ): Reply
-  return client().postJSON(url, value, headers, timeoutMs, maxBytes)
+  cancel?.check()
+
+  return client().postJSON(url, value, headers, timeoutMs, maxBytes, cancel)
 end

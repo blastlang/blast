@@ -1,5 +1,8 @@
+import "std:async" { cancellation }
 import "std:https" { Client, client, fetch, postJSON }
 import "std:perf" { liveObjects, managedBytes }
+
+import "./held-requests" { cancelRequests }
 
 type Sample
   city: text
@@ -131,6 +134,13 @@ func independent(url: text)
   end
 end
 
+func interrupted(url: text)
+  const api = client("servers.pem", "reader.pem", "reader.key")
+
+  cancelRequests { |stop| api.postJSON(url + "hold", {id: 1}, cancel: stop).text() }
+  print(api.fetch(url, cancel: cancellation()).text())
+end
+
 const url = args[0]
 const alias = url.replaceAll("127.0.0.1", "localhost")
 const count = liveObjects()
@@ -138,6 +148,8 @@ const size = managedBytes()
 
 if args.length === 2 && args[1] === "independent"
   independent(url)
+else if args.length === 2 && args[1] === "cancel"
+  interrupted(url)
 else if args.length === 2
   names(url, alias)
 else

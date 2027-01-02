@@ -1,0 +1,58 @@
+import "std:async" { Cancellation, cancellation, deadline }
+import "std:fs" { readTextIfPresent }
+import "std:time" { sleep }
+
+export func holdResponse(): text
+  print("waiting")
+
+  for attempt of 0..<1000
+    if readTextIfPresent("release") !== nil
+      return "released"
+    end
+
+    sleep(10.ms)
+  end
+
+  throw "The other requests did not finish."
+end
+
+func stopBoth(stop: Cancellation)
+  for attempt of 0..<500
+    const output = readTextIfPresent("server.url") ?? ""
+
+    if output.contains?("waiting\nwaiting\n")
+      stop.cancel()
+
+      return
+    end
+
+    sleep(10.ms)
+  end
+
+  throw "Both requests must reach the server before cancellation."
+end
+
+func outcome(stop: Cancellation, send: (Cancellation) => text): text
+  try
+    return send(stop)
+  catch error
+    return error.code
+  end
+end
+
+// The shell keeps the server's replies blocked until the client exits.
+export func cancelRequests(send: (Cancellation) => text)
+  const stop = cancellation()
+
+  parallel for i of 0..<3
+    if i === 2
+      stopBoth(stop)
+    else
+      print(outcome(stop, send))
+    end
+  end
+
+  print(outcome(stop, send))
+  print(outcome(deadline(0.ms), send))
+  print(outcome(deadline(1.s), send))
+end

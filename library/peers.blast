@@ -1,5 +1,5 @@
 import "std:internal" {
-  newBuffer, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow, releaseWord,
+  newBuffer, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow, retainWord, releaseWord,
   callerFailure, wordQuotient, wordProduct, scratchWords, readOctet, targetWord, copyBytes,
   clearBytes, resolveAddresses, releaseAddresses,
   openSession, sessionIO, closeDescriptor
@@ -8,6 +8,8 @@ import "std:internal" {
 import "./cancellation" { rt_monotonicNanos }
 import "./descriptors" { bl_filename }
 import "./sockets" {
+  peerDescriptor, peerSignal,
+  bl_cancel_watch, bl_cancel_unwatch,
   bl_accept_socket,
   bl_connect_address,
   bl_connect_socket,
@@ -22,10 +24,9 @@ import "./sockets" {
 }
 import "./slots" { bl_data, bl_len, bl_get, bl_put }
 
-// The peer owns its descriptor, both halves of the record channel and
-// any unfinished read. Only std:http and std:https can obtain it.
+// The peer owns its descriptor, the record channel, any unfinished
+// read and a watch on its client's signal. Accepted peers drain normally.
 export const peerLayout = -5
-export const descriptor = 0
 export const session = 1
 export const channel = 2
 export const handshake = 0
@@ -39,20 +40,28 @@ const maxAddresses = 32
 
 export func bl_close_peer(value: int): int
   if readWord(value, 3) === peerLayout
+    const signal = bl_get(value, peerSignal)
+
+    if signal !== 0
+      bl_cancel_unwatch(signal)
+      releaseWord(signal)
+    end
+
     releaseWord(bl_get(value, pending))
-    closeDescriptor(bl_get(value, descriptor))
+    closeDescriptor(bl_get(value, peerDescriptor))
   end
 
   return 0
 end
 
 export func bl_make_peer(fd: int): int
-  const peer = newBuffer(peerLayout, 32)
+  const peer = newBuffer(peerLayout, 40)
 
-  bl_put(peer, descriptor, fd)
+  bl_put(peer, peerDescriptor, fd)
   bl_put(peer, session, 0)
   bl_put(peer, channel, 0)
   bl_put(peer, pending, 0)
+  bl_put(peer, peerSignal, 0)
 
   return peer
 end
@@ -161,10 +170,19 @@ end
 
 // The caller owns the peer before waiting. A timeout unwinds that
 // reference, closing the descriptor just as a completed request would.
-export func bl_http_connected(peer: int, until: int): int
-  const fd = bl_get(peer, descriptor)
+export func bl_http_connected(peer: int, until: int, cancel: int): int
+  if cancel !== 0
+    const signal = bl_get(cancel, 0)
 
-  bl_socket_ready(fd, 4, until)
+    if bl_cancel_watch(signal) !== 0
+      return callerFailure(40)
+    end
+
+    retainWord(signal)
+    bl_put(peer, peerSignal, signal)
+  end
+
+  const fd = bl_socket_ready(peer, 4, until)
 
   if bl_socket_error(fd) !== 0
     return callerFailure(40)
@@ -215,7 +233,7 @@ export func bl_http_read(peer: int, limit: int, until: int): int
   const data = bl_data(bytes)
 
   const count = bl_get(peer, session) === 0 ?
-    bl_local_read(bl_get(peer, descriptor), data, size, until) :
+    bl_local_read(peer, data, size, until) :
     sessionIO(peer, receive, data, size, until)
 
   if wordBelow(size, count)
@@ -231,7 +249,7 @@ end
 
 export func bl_http_write(peer: int, data: int, until: int): int
   if bl_get(peer, session) === 0
-    return bl_local_write(bl_get(peer, descriptor), bl_data(data), bl_len(data), until)
+    return bl_local_write(peer, bl_data(data), bl_len(data), until)
   end
 
   bl_https_write(peer, data, until)

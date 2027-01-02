@@ -9,7 +9,8 @@ import "std:internal" {
 }
 
 import "./cancellation" {
-  rt_monotonicNanos, bl_cancel_reason, bl_wake_poll, cancelGate, cancelWaiters, cancelReader, cancelWriter
+  rt_monotonicNanos, bl_cancel_reason, bl_cancel_check, bl_wake_poll,
+  cancelGate, cancelWaiters, cancelReader, cancelWriter
 }
 import "./coordination" { bl_claim, bl_publish }
 import "./descriptors" { bl_errno }
@@ -33,6 +34,9 @@ const remaining = 1
 const stopSignal = 2
 const wakeRead = 3
 const wakeWrite = 4
+
+export const peerDescriptor = 0
+export const peerSignal = 4
 
 export func bl_socket_option(fd: int, option: int): int
   const enabled = scratchWords(1)
@@ -150,8 +154,8 @@ export func bl_wake_pair(target: int): int
   return 0
 end
 
-// Listeners sharing a signal share its wakeup pair. No descriptors
-// outlive the last listener, even when the caller keeps the signal.
+// All listeners and clients using one signal share its wakeup pair.
+// No descriptors outlive the last user, even if the signal stays live.
 export func bl_cancel_watch(signal: int): int
   const lock = bl_slot(signal, cancelGate)
 
@@ -397,21 +401,34 @@ end
 // Partial transfers and interrupted waits share one absolute deadline.
 // Round a fractional millisecond up for poll, then check the clock again
 // before returning a descriptor to the caller.
-export func bl_socket_ready(fd: int, events: int, until: int): int
-  const entry = scratchWords(1)
+export func bl_socket_ready(peer: int, events: int, until: int): int
+  const fd = bl_get(peer, peerDescriptor)
+  const signal = bl_get(peer, peerSignal)
+  const deadline = signal === 0 ? 0 : bl_get(signal, 1)
+  const bound = deadline !== 0 && deadline < until ? deadline : until
+  const entry = scratchWords(2)
 
   writeWord(entry, 0, fd)
   writeOctet(entry, 4, events)
 
+  if signal !== 0
+    writeWord(entry, 1, bl_get(signal, cancelReader))
+    writeOctet(entry, 12, readable)
+  end
+
   while true
+    if signal !== 0
+      bl_cancel_check(signal)
+    end
+
     const now = rt_monotonicNanos()
 
     if until <= now
       return callerFailure(timeout)
     end
 
-    const ms = bl_poll_millis(wordDifference(until, now))
-    const status = waitSocket(entry, 1, ms)
+    const ms = bl_poll_millis(wordDifference(bound, now))
+    const status = waitSocket(entry, signal === 0 ? 1 : 2, ms)
 
     if status < 0 && bl_errno() === interrupted
       continue
@@ -422,7 +439,11 @@ export func bl_socket_ready(fd: int, events: int, until: int): int
     end
 
     if status > 0
-      return rt_monotonicNanos() >= until ? callerFailure(timeout) : 0
+      if signal !== 0
+        bl_cancel_check(signal)
+      end
+
+      return rt_monotonicNanos() >= until ? callerFailure(timeout) : fd
     end
   end
 
@@ -433,10 +454,9 @@ export func bl_socket_retry(code: int): int
   return wordFlag(code === interrupted || code === targetWord(35, 11, 11))
 end
 
-export func bl_local_read(fd: int, data: int, size: int, until: int): int
+export func bl_local_read(peer: int, data: int, size: int, until: int): int
   while true
-    bl_socket_ready(fd, readable, until)
-
+    const fd = bl_socket_ready(peer, readable, until)
     const n = receiveSocket(fd, data, size, 0)
 
     if n >= 0
@@ -451,14 +471,13 @@ export func bl_local_read(fd: int, data: int, size: int, until: int): int
   return -1
 end
 
-export func bl_local_write(fd: int, data: int, size: int, until: int): int
+export func bl_local_write(peer: int, data: int, size: int, until: int): int
   const noSignal = targetWord(524288, 16384, 16384)
 
   let at = 0
 
   while at < size
-    bl_socket_ready(fd, writable, until)
-
+    const fd = bl_socket_ready(peer, writable, until)
     const remaining = wordDifference(size, at)
     const n = remaining > 1073741824 ? 1073741824 : remaining
     const sent = sendSocket(fd, wordSum(data, at), n, noSignal)
