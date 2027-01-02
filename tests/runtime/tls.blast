@@ -4,6 +4,7 @@ import "std:perf" { managedBytes }
 import "std:tls" { mutualTLS }
 
 import "./held-requests" { holdResponse, readings, stations, outgoing }
+import "./task-routes" { taskRouter }
 
 func reply(request: Request): Response
   if request.path === "/fail"
@@ -29,11 +30,13 @@ func reply(request: Request): Response
   return plain("ready")
 end
 
-func run(cert: text, key: text, issuers: text, requests: int, concurrency: int)
+func run(cert: text, key: text, issuers: text, requests: int, concurrency: int, routed: bool)
   const identity = mutualTLS(cert, key, issuers)
   const server = Server(port: 0, maxRequests: requests, timeoutMs: 2000, concurrency)
 
-  if requests === 0
+  if routed
+    taskRouter().serveTLS(server, identity)
+  else if requests === 0
     const stop = cancellation()
 
     server.serveTLS(identity, until: stop) do |request|
@@ -48,7 +51,14 @@ end
 
 const before = managedBytes()
 
-run(args[0], args[1], args[2], int(args[3]), args.length > 4 ? int(args[4]) : 1)
+run(
+  args[0],
+  args[1],
+  args[2],
+  int(args[3]),
+  args.length > 4 ? int(args[4]) : 1,
+  args.get(5) === "routes"
+)
 
 if managedBytes() !== before
   throw "A managed server resource is still live."

@@ -25,6 +25,12 @@ if [ "$#" = 0 ]; then
     done
   done
   ./blast test --mutate library/http_hosts_tests.blast
+  ./blast test --mutate=entry --json std:http/routes > "$work/routes"
+  for name in 'routePath?' 'parameterName?'; do
+    for value in true false; do
+      grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/routes"
+    done
+  done
   ./blast test --mutate=entry --json std:http > "$work/conditions"
   for name in 'Request.json?' 'Reply.ok?' 'Reply.json?' 'ReplyStream.ok?' 'ReplyStream.closed?' 'localPath?' exchange; do
     for value in true false; do
@@ -96,11 +102,28 @@ RESULT
 
   start_server "$program" 20
   check_outgoing "$client"
+
+  start_server "$program" routes 12
+  check_routes "$client"
 fi
 if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2
   exit 0
 fi
+start_server "$program" routes 11
+for method in PUT PATCH DELETE; do
+  request 403 /tasks/7 -X "$method"
+  request 403 /tasks/7 -X "$method" -H 'Origin: http://localhost'
+done
+request 411 /tasks/7 -X PATCH -H "Origin: $origin" -H 'Content-Length:'
+request 411 /tasks/7 -X PUT -H "Origin: $origin" -H 'Content-Length:'
+request 400 /tasks/7 -X DELETE -H "Origin: $origin" -d 'no'
+request 415 /tasks/7 -X PATCH -H "Origin: $origin" -d '{}'
+request 200 /tasks/7 -X PATCH -H "Origin: $origin" -H 'Content-Type: application/json' -d '{"title":"sun"}'
+printf '%s' '{"id":"7","card":{"title":"sun","done":true,"note":"save"}}' | cmp - reply
+finish_server
+test ! -s server.err
+
 start_server "$program" 19
 request 200 '/?name=%E2%98%95'
 printf 'Hi ☕!' | cmp - reply

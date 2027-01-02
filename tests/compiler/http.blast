@@ -8,6 +8,8 @@ import "std:http" {
   ReplyStream,
   Request,
   Response,
+  Router,
+  router,
   Server,
   html,
   plain,
@@ -832,4 +834,76 @@ test "generated request fields have one source of truth" do
   end
 
   expect(issue).toEqual("http.request")
+end
+
+func routeLabel(prefix: text, request: Request, params: text[by text]): Response
+  return plain(prefix + params["name"] + " " + request.query["name"])
+end
+
+func savedRoutes(prefix: text): Router
+  let app = router()
+
+  mut app.get("/users/:name") do |request, params|
+    return routeLabel(prefix, request, params)
+  end
+
+  return app
+end
+
+test "a router keeps captured values and separates path parameters from query data" do
+  const request = Request(
+    method: "GET", path: "/users/%E2%98%95+", query: ["name": "guest"], headers: [], body: ""
+  )
+
+  let app = savedRoutes("Hello ")
+
+  const original = app
+  const held = app.handle
+
+  mut app.put("/users/:name") { |input, params| plain(input.body) }
+  mut app.get("/users/new") { |input, params| plain("create") }
+
+  const form = request.with(path: "/users/new")
+  const update = request.with(method: "PUT", body: "menu")
+
+  expect(original.handle(request).body).toEqual("Hello ☕+ guest")
+  expect(app.handle(form).body).toEqual("create")
+  expect(held(form).body).toEqual("Hello new guest")
+  expect(held(update).status).toEqual(405)
+  expect(app.handle(update).body).toEqual("menu")
+  expect(app.handle(form.with(method: "PUT")).status).toEqual(405)
+  expect(app.handle(request.with(path: "/unknown")).status).toEqual(404)
+  expect(app.handle(request.with(path: "/users/%ee")).status).toEqual(400)
+end
+
+test "failed registration and throwing handlers leave the previous routes intact" do
+  let app = savedRoutes("Hi ")
+  let failures: text[] = []
+
+  for path of ["/users/:id", "/users/:name", "/users/:id/:id", "/user?name"]
+    try
+      mut app.get(path) { |request, params| plain("replacement") }
+    catch error
+      mut failures.push(error.code)
+    end
+  end
+
+  expect(failures).toEqual(["http.route", "http.route", "http.route", "http.route"])
+
+  mut app.patch("/users/:id") do |request, params|
+    throw Error("try again", code: "tasks.conflict")
+  end
+
+  const item = Request(
+    method: "PATCH", path: "/users/Sam", query: ["name": "guest"], headers: [], body: ""
+  )
+
+  expect { app.handle(item) }.toThrow(code: "tasks.conflict")
+  expect(app.handle(item.with(method: "GET")).body).toEqual("Hi Sam guest")
+  expect(app.handle(item.with(method: "OPTIONS")).status).toEqual(204)
+
+  const stop = cancellation()
+
+  stop.cancel()
+  app.serve(Server(port: 0), until: stop)
 end

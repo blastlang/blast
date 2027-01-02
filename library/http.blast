@@ -14,6 +14,7 @@ import "std:url" { decodeForm }
 
 import "./files/columns" { ColumnWriter, columnWriter }
 import "./http/requests" { destination, jsonHeaders, requestText }
+import "./http/routes" { Paths, paths }
 import "./http/wire" { Message, MessageReader, openMessage, readMessage, tokenByte?, checkLimit }
 
 func contentMedia(header: text?): text
@@ -495,6 +496,7 @@ export type Response
   private location: text?
   private data: bytes?
   private source: ResponseSource?
+  private allow: text?
 
   func withStatus(status: int): Response
     return this.with(status)
@@ -656,6 +658,7 @@ func reason(code: int): text
     429: "Too Many Requests",
     431: "Request Header Fields Too Large",
     500: "Internal Server Error",
+    501: "Not Implemented",
     503: "Service Unavailable",
     505: "HTTP Version Not Supported"
   ]
@@ -689,7 +692,9 @@ func render(response: Response, head: bool): Delivery
   result += "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; "
   result += "form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
 
-  if status === 405
+  if const allow = response.allow
+    result += "Allow: " + allow + "\r\n"
+  else if status === 405
     result += "Allow: GET, HEAD, POST\r\n"
   end
 
@@ -884,6 +889,7 @@ end
 type Endpoint
   host: text
   origin: text
+  routed: bool = false
 end
 
 func parseRequest(
@@ -916,10 +922,18 @@ func parseRequest(
   end
 
   if method !== "GET" && method !== "HEAD" && method !== "POST"
-    return Incoming.rejected(status: 405)
+    if !endpoint.routed
+      return Incoming.rejected(status: 405)
+    end
+
+    if method !== "PUT" && method !== "PATCH" && method !== "DELETE" && method !== "OPTIONS"
+      return Incoming.rejected(status: 501)
+    end
   end
 
-  if (method === "POST" || headers.has?("origin")) &&
+  const payload = method === "POST" || method === "PUT" || method === "PATCH"
+
+  if (payload || method === "DELETE" || headers.has?("origin")) &&
     headers.getOr("origin", "") !== endpoint.origin
     return Incoming.rejected(status: 403)
   end
@@ -928,7 +942,7 @@ func parseRequest(
     return Incoming.rejected(status: 417)
   end
 
-  if method === "POST" && !headers.has?("content-length")
+  if payload && !headers.has?("content-length")
     return Incoming.rejected(status: 411)
   end
 
@@ -938,7 +952,7 @@ func parseRequest(
     return Incoming.rejected(status: 413)
   end
 
-  if (method !== "POST" && length !== 0) || data.length - offset > length
+  if (!payload && length !== 0) || data.length - offset > length
     return Incoming.rejected(status: 400)
   end
 
@@ -953,7 +967,7 @@ end
 
 // Match across reads without rescanning the prefix or keeping every
 // fragment alive until the last byte of the header arrives.
-func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
+func receive(client: HTTPPeer, endpoint: Endpoint, until: int, mut head: bool): Incoming
   const separator = [13, 10, 13, 10]
 
   let header = fromText("")
@@ -973,6 +987,11 @@ func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
       appendBytes(mut header, data, 16384 - size - data.length)
     end
 
+    // Even a rejected HEAD request must end at the header terminator.
+    if size < 5 && header.length >= 5
+      head = header.startsWith?(fromText("HEAD "))
+    end
+
     for i of 0..<data.length
       if data[i] === separator[matched]
         matched += 1
@@ -989,9 +1008,9 @@ func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
   return Incoming.rejected(status: 431)
 end
 
-func readRequest(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
+func readRequest(client: HTTPPeer, endpoint: Endpoint, until: int, mut head: bool): Incoming
   try
-    return receive(client, endpoint, until)
+    return receive(client, endpoint, until, mut head)
   catch error when error.code === "BLAST_TIMEOUT"
     return Incoming.rejected(status: 408)
   catch error when error.code === "BLAST_CONNECTION"
@@ -1028,11 +1047,13 @@ func exchange(
 
     accepted = true
 
-    const incoming = readRequest(client, endpoint, until)
+    let head = false
+
+    const incoming = readRequest(client, endpoint, until, mut head)
 
     const response = match incoming
       closed => nil
-      rejected(status) => render(problem(status), false)
+      rejected(status) => render(problem(status), head)
       ready(request) => dispatch(request, handle)
     end
 
@@ -1082,7 +1103,9 @@ export type Server
     this.run(identity, handle, until)
   end
 
-  private func run(identity: TLSContext?, handle: (Request) => Response, until: Cancellation?)
+  private func run(
+    identity: TLSContext?, handle: (Request) => Response, until: Cancellation?, routed: bool = false
+  )
     if this.port < 0 || this.port > 65535
       throw "Choose a port from 0 to 65535."
     end
@@ -1106,7 +1129,7 @@ export type Server
     try
       const host = "127.0.0.1:" + text(httpPort(listener))
       const scheme = identity.nil? ? "http://" : "https://"
-      const endpoint = Endpoint(host, origin: scheme + host)
+      const endpoint = Endpoint(host, origin: scheme + host, routed)
       const timeout = this.timeoutMs * 1_000_000
 
       print(endpoint.origin + "/")
@@ -1126,6 +1149,69 @@ end
 
 export func serve(port: int, handle: (Request) => Response)
   Server(port).serve(handle)
+end
+
+type RouteHandler = (Request, text[by text]) => Response
+
+export type Router
+  private paths: Paths
+  private handlers: RouteHandler[]
+
+  private mut func add(method: text, path: text, handle: RouteHandler)
+    const index = this.handlers.length
+
+    mut this.paths.add(method, path, index)
+    mut this.handlers.push(handle)
+  end
+
+  mut func get(path: text, handle: RouteHandler)
+    mut this.add("GET", path, handle)
+  end
+
+  mut func post(path: text, handle: RouteHandler)
+    mut this.add("POST", path, handle)
+  end
+
+  mut func put(path: text, handle: RouteHandler)
+    mut this.add("PUT", path, handle)
+  end
+
+  mut func patch(path: text, handle: RouteHandler)
+    mut this.add("PATCH", path, handle)
+  end
+
+  mut func delete(path: text, handle: RouteHandler)
+    mut this.add("DELETE", path, handle)
+  end
+
+  private func invoke(index: int, request: Request, params: text[by text], allow: text): Response
+    const handle = this.handlers[index]
+    const response = handle(request, params)
+
+    return response.status === 405 ? response.with(allow) : response
+  end
+
+  func handle(request: Request): Response
+    return match this.paths.resolve(request.method, request.path)
+      invalid => problem(400)
+      missing => problem(404)
+      options(allow) => plain("").with(status: 204, allow)
+      refused(allow) => problem(405).with(allow)
+      selected(index, params, allow) => this.invoke(index, request, params, allow)
+    end
+  end
+
+  func serve(server: Server, until: Cancellation? = nil)
+    server.run(nil, this.handle, until, routed: true)
+  end
+
+  func serveTLS(server: Server, identity: TLSContext, until: Cancellation? = nil)
+    server.run(identity, this.handle, until, routed: true)
+  end
+end
+
+export func router(): Router
+  return Router(paths: paths(), handlers: [])
 end
 
 test "JSON Lines respects the count and stops at a record boundary after 16 KiB" do
@@ -1154,22 +1240,22 @@ test "JSON Lines respects the count and stops at a record boundary after 16 KiB"
 end
 
 test "table streams end batches at complete rows without repeating the header" do
-  const item = Endpoint(host: "x", origin: "z")
-  const read: () => Endpoint? = { || item }
+  const item = Line(number: 1, value: "x")
+  const read: () => Line? = { || item }
 
   expect { streamCSV(read, batchSize: 0) }.toThrow(code: "http.batch")
   expect { streamTSV(read, batchSize: -1) }.toThrow(code: "http.batch")
 
-  // The 12-byte header and 4093 four-byte rows fit exactly. The next
-  // batch holds three more rows because it has no header.
+  // The 13-byte header and 4093 four-byte rows reach 16 KiB at a
+  // record boundary. The next batch holds three more rows.
   const reply = streamCSV(read, batchSize: 1000000)
 
   if let source = reply.source
     const first = mut source.next()
     const second = mut source.next()
 
-    expect(first?.text()).toEqual("host,origin\n" + "x,z\n".repeat(4093))
-    expect(second?.text()).toEqual("x,z\n".repeat(4096))
+    expect(first?.text()).toEqual("number,value\n" + "1,x\n".repeat(4093))
+    expect(second?.text()).toEqual("1,x\n".repeat(4096))
   else
     throw "Expected a CSV source."
   end
@@ -1262,4 +1348,57 @@ test "an empty connection leaves its one request slot for a complete request" do
   finally
     httpClose(listener)
   end
+end
+
+test func requestBytes(method: text, extra: text): text
+  const listener = httpListen(0, 1, 1, nil)
+
+  try
+    const port = httpPort(listener)
+    const host = "127.0.0.1:" + text(port)
+    const endpoint = Endpoint(host, origin: "http://" + host)
+    const timeout = 2_000_000_000
+    const until = monotonicNanos() + timeout
+    const caller = httpDial(port)
+
+    httpConnected(caller, until, nil)
+    httpWrite(caller, method + " / HTTP/1.1\r\nHost: " + host + "\r\n" + extra + "\r\n", until)
+
+    if const client = httpAccept(listener, nil, true)
+      exchange(client, endpoint, timeout) { |request| plain("unexpected") }
+    else
+      throw "Expected a test connection."
+    end
+
+    let raw = ""
+
+    while true
+      const chunk = httpRead(caller, 512, until)
+
+      if chunk.empty?
+        break
+      end
+
+      raw += chunk.text()
+    end
+
+    return raw
+  finally
+    httpClose(listener)
+  end
+end
+
+test "a rejected HEAD sends the error headers and no content" do
+  const origin = "Origin: http://localhost\r\n"
+  const head = requestBytes("HEAD", origin)
+  const get = requestBytes("GET", origin)
+
+  expect(head.startsWith?("HTTP/1.1 403 Forbidden\r\n")).toEqual(true)
+  expect(head.endsWith?("Content-Length: 10\r\n\r\n")).toEqual(true)
+  expect(get).toEqual(head + "Forbidden\n")
+
+  const malformed = requestBytes("HEAD", "broken\r\n")
+
+  expect(malformed.startsWith?("HTTP/1.1 400 Bad Request\r\n")).toEqual(true)
+  expect(malformed.endsWith?("Content-Length: 12\r\n\r\n")).toEqual(true)
 end

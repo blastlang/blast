@@ -231,6 +231,9 @@ if [ -x ./https ]; then
   start_server "$program" service.pem service.key clients.pem 20
   check_outgoing ./https
 
+  start_server "$program" service.pem service.key clients.pem 12 4 routes
+  check_routes ./https
+
   leaf named servers serverAuth 6 DNS:localhost
   start_server "$program" named.pem named.key clients.pem 1
   ./https "$address" named

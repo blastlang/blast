@@ -1,0 +1,354 @@
+import "std:text" { sliceBytes }
+import "std:url" { decodeComponent }
+
+type Capture
+  name: text
+  position: int
+end
+
+type Target
+  index: int
+  captures: Capture[]
+end
+
+type Node
+  children: int[by text] = []
+  parameter: int?
+  targets: Target[by text] = []
+  allow: text = ""
+end
+
+func routeError(message: text): Error
+  return Error(message, code: "http.route")
+end
+
+func routePath?(path: text)
+  return path.startsWith?("/") &&
+    !path.startsWith?("//") &&
+    !path.contains?("?") &&
+    !path.contains?("#")
+end
+
+func parameterName?(name: text)
+  for c, i of name.codePoints()
+    if (c < 65 || c > 90) && (c < 97 || c > 122) && c !== 95 &&
+      (i === 0 || c < 48 || c > 57)
+      return false
+    end
+  end
+
+  return !name.empty?
+end
+
+// Split on the wire spelling first. A path parameter is a single
+// UTF-8 segment. A plus sign here is data, unlike a form separator.
+func segment(raw: text): text?
+  let part = raw
+
+  if raw.contains?("%")
+    try
+      part = decodeComponent(raw)
+    catch error when error.code === "BLAST_FAILURE" || error.code === "BLAST_UNICODE"
+      return nil
+    end
+  end
+
+  if part === "." || part === ".." || part.contains?("/") || part.contains?("\\")
+    return nil
+  end
+
+  for c of part.codePoints()
+    if c < 32 || c === 127
+      return nil
+    end
+  end
+
+  return part
+end
+
+func allowed(targets: Target[by text]): text
+  let names: text[] = []
+
+  for method of ["GET", "POST", "PUT", "PATCH", "DELETE"]
+    if targets.has?(method)
+      mut names.push(method)
+
+      if method === "GET"
+        mut names.push("HEAD")
+      end
+    end
+  end
+
+  mut names.push("OPTIONS")
+
+  return names.join(", ")
+end
+
+export enum Resolution
+  invalid
+  missing
+  options(allow: text)
+  refused(allow: text)
+  selected(index: int, params: text[by text], allow: text)
+end
+
+export type Paths
+  private nodes: Node[]
+
+  private mut func extend(parent: int, part: text?): int
+    if part === nil
+      if const child = this.nodes[parent].parameter
+        return child
+      end
+
+      this.nodes[parent].parameter = this.nodes.length
+    else
+      if const child = this.nodes[parent].children.get(part)
+        return child
+      end
+
+      const index = this.nodes.length
+
+      mut this.nodes[parent].children.setAt(part, index)
+    end
+
+    mut this.nodes.push(Node())
+
+    return this.nodes.length - 1
+  end
+
+  mut func add(method: text, path: text, index: int)
+    if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains?(method)
+      throw routeError("Use GET, POST, PUT, PATCH or DELETE.")
+    end
+
+    if !routePath?(path)
+      throw routeError("Use a path starting with one slash, without a query or fragment.")
+    end
+
+    let parts: text?[] = []
+    let captures: Capture[] = []
+
+    for raw, i of path.split("/")
+      if i === 0
+        continue
+      end
+
+      if raw.startsWith?(":")
+        const name = sliceBytes(raw, 1, raw.byteLength)
+
+        if !parameterName?(name) || captures.any? { |entry| entry.name === name }
+          throw routeError("Give each path parameter a unique name, as in /tasks/:id.")
+        end
+
+        mut captures.push(Capture(name, position: i))
+        mut parts.push(nil)
+      else
+        const literal = segment(raw) ?? throw routeError("Invalid path segment in " + path + ".")
+
+        mut parts.push(literal)
+      end
+    end
+
+    let at = 0
+
+    for part of parts
+      at = mut this.extend(at, part)
+    end
+
+    if this.nodes[at].targets.has?(method)
+      throw routeError("A " + method + " route already matches " + path + ".")
+    end
+
+    mut this.nodes[at].targets.setAt(method, Target(index, captures))
+
+    this.nodes[at].allow = allowed(this.nodes[at].targets)
+  end
+
+  // Follow the literal edge first at every fork. Retain the parameter
+  // path as a fallback until the complete path has matched. Only then
+  // choose the method, so DELETE /tasks/new cannot delete a task by ID.
+  func resolve(method: text, path: text): Resolution
+    if !routePath?(path)
+      return .invalid
+    end
+
+    let parts = path.split("/")
+    let candidates = [0]
+
+    for i of 1..<parts.length
+      const part = segment(parts[i])
+
+      if part === nil
+        return .invalid
+      end
+
+      parts[i] = part
+
+      let following: int[] = []
+
+      for at of candidates
+        const node = this.nodes[at]
+
+        if const literal = node.children.get(part)
+          mut following.push(literal)
+        end
+
+        if const capture = node.parameter when !part.empty?
+          mut following.push(capture)
+        end
+      end
+
+      candidates = following
+    end
+
+    for at of candidates
+      const node = this.nodes[at]
+
+      if node.targets.empty?
+        continue
+      end
+
+      if method === "OPTIONS"
+        return .options(node.allow)
+      end
+
+      const action = method === "HEAD" ? "GET" : method
+
+      if const target = node.targets.get(action)
+        let params: text[by text] = []
+
+        for { name, position } of target.captures
+          mut params.setAt(name, parts[position])
+        end
+
+        return .selected(target.index, params, node.allow)
+      end
+
+      return .refused(node.allow)
+    end
+
+    return .missing
+  end
+end
+
+export func paths(): Paths
+  return Paths(nodes: [Node()])
+end
+
+test "a registered route can use a name with digits after its first letter" do
+  let map = paths()
+
+  expect(register(mut map, "/:a0")).toEqual("registered")
+  expect(register(mut map, "/task/:9a")).toEqual("http.route")
+  expect(register(mut map, "relative")).toEqual("http.route")
+
+  expect(map.resolve("GET", "/100")).toEqual(Resolution.selected(
+    index: 88, params: ["a0": "100"], allow: "GET, HEAD, OPTIONS"
+  ))
+end
+
+test "literal paths win first and a longer literal prefix can still reach a dead end" do
+  let map = paths()
+
+  mut map.add("DELETE", "/users/:id", 0)
+  mut map.add("GET", "/users/new", 1)
+  mut map.add("PUT", "/users/:key/posts/:post", 2)
+  mut map.add("POST", "/users/new/settings", 3)
+  mut map.add("PATCH", "/users/:user/posts/:number", 4)
+  mut map.add("GET", "/users/:id/posts/last", 5)
+  mut map.add("POST", "/users/new/:section/last", 6)
+
+  expect(map.resolve("DELETE", "/users/new")).toEqual(Resolution.refused(allow: "GET, HEAD, OPTIONS"))
+
+  expect(map.resolve("GET", "/users/%6Eew")).toEqual(Resolution.selected(
+    index: 1, params: [], allow: "GET, HEAD, OPTIONS"
+  ))
+
+  expect(map.resolve("HEAD", "/users/new")).toEqual(Resolution.selected(
+    index: 1, params: [], allow: "GET, HEAD, OPTIONS"
+  ))
+
+  expect(map.resolve("DELETE", "/users/Nova")).toEqual(Resolution.selected(
+    index: 0, params: ["id": "Nova"], allow: "DELETE, OPTIONS"
+  ))
+
+  expect(map.resolve("PUT", "/users/new/posts/42")).toEqual(Resolution.selected(
+    index: 2, params: ["key": "new", "post": "42"], allow: "PUT, PATCH, OPTIONS"
+  ))
+
+  expect(map.resolve("PATCH", "/users/new/posts/42")).toEqual(Resolution.selected(
+    index: 4, params: ["user": "new", "number": "42"], allow: "PUT, PATCH, OPTIONS"
+  ))
+
+  expect(map.resolve("GET", "/users/new/posts/last")).toEqual(Resolution.refused(allow: "POST, OPTIONS"))
+
+  expect(map.resolve("POST", "/users/new/posts/last")).toEqual(Resolution.selected(
+    index: 6, params: ["section": "posts"], allow: "POST, OPTIONS"
+  ))
+
+  expect(map.resolve("OPTIONS", "/users/new/posts/42")).toEqual(Resolution.options(
+    allow: "PUT, PATCH, OPTIONS"
+  ))
+
+  expect(map.resolve("GET", "/users/new/")).toEqual(Resolution.missing)
+  expect(map.resolve("GET", "/users")).toEqual(Resolution.missing)
+end
+
+test "decode a segment once and keep path, form and query spellings distinct" do
+  let map = paths()
+
+  mut map.add("GET", "/", 5)
+  mut map.add("POST", "/:key/:value", 3)
+  mut map.add("GET", "/tea/", 1)
+  mut map.add("GET", "/%3Aid", 2)
+
+  expect(map.resolve("OPTIONS", "/")).toEqual(Resolution.options(allow: "GET, HEAD, OPTIONS"))
+  expect(map.resolve("GET", "/tea")).toEqual(Resolution.missing)
+
+  expect(map.resolve("GET", "/tea/")).toEqual(Resolution.selected(
+    index: 1, params: [], allow: "GET, HEAD, OPTIONS"
+  ))
+
+  expect(map.resolve("GET", "/:id")).toEqual(Resolution.selected(
+    index: 2, params: [], allow: "GET, HEAD, OPTIONS"
+  ))
+
+  expect(map.resolve("POST", "/A+B/%E2%98%95%20%252F")).toEqual(Resolution.selected(
+    index: 3, params: ["key": "A+B", "value": "☕ %2F"], allow: "POST, OPTIONS"
+  ))
+
+  for bad of ["", "name", "//host", "/x#y", "/x?", "/.", "/..", "/%2e.", "/%2f", "/%5C",
+    "/x/%00", "/x/%1f", "/%7F", "/%", "/%zz", "/%FF", "/x/%E2%98", "/x/y/%"]
+    expect(map.resolve("GET", bad)).toEqual(Resolution.invalid)
+  end
+end
+
+test func register(mut map: Paths, path: text): text
+  try
+    mut map.add("GET", path, 88)
+  catch error
+    return error.code
+  end
+
+  return "registered"
+end
+
+test "an ambiguous registration cannot replace or partly modify the earlier path" do
+  let map = paths()
+
+  mut map.add("GET", "/team/:_a9", 1)
+
+  for bad of [
+    "", "relative", "//host", "/bad?query", "/path#id", "/:", "/:first/:first", "/:first/:1id",
+    "/:a-b", "/:a.b", "/%2f", "/%E2", "/../x", "/team/:id", "/t%65am/:_a9"
+  ]
+    expect(register(mut map, bad)).toEqual("http.route")
+  end
+
+  expect(map.resolve("GET", "/team/4")).toEqual(Resolution.selected(
+    index: 1, params: ["_a9": "4"], allow: "GET, HEAD, OPTIONS"
+  ))
+
+  expect(register(mut map, "/:first/:id")).toEqual("registered")
+end

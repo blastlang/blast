@@ -1,0 +1,58 @@
+import "std:http" { Reply, Router, router, json, plain }
+
+type Card
+  title: text
+  done: bool
+  note: text?
+end
+
+export func taskRouter(): Router
+  const old = Card(title: "tea", done: true, note: "save")
+
+  let app = router()
+
+  mut app.delete("/tasks/:id") { |request, params| plain("delete " + params["id"]) }
+  mut app.post("/tasks") { |request, params| plain(request.body).withStatus(201) }
+  mut app.put("/tasks/:id") { |request, params| plain(params["id"] + ":" + request.body) }
+  mut app.get("/tasks/new") { |request, params| plain("new") }
+
+  mut app.patch("/tasks/:id") do |request, params|
+    return request.withJSON do |changes|
+      const card = changes.applyTo(old)
+
+      return json({id: params["id"], card})
+    end
+  end
+
+  mut app.get("/tasks/:id") do |request, params|
+    return plain(params["id"] + ":" + request.query.getOr("id", ""))
+  end
+
+  return app
+end
+
+func report(reply: Reply)
+  printJSON({
+    reply.status,
+    allow: reply.header("Allow"),
+    length: reply.header("Content-Length"),
+    body: reply.text()
+  })
+end
+
+export func checkRoutes(send: (text, text, text) => Reply)
+  const path = "tasks/3?id=9"
+
+  report(send("GET", "tasks/%E2%98%95+A?id=x+y", ""))
+  report(send("HEAD", path, ""))
+  report(send("OPTIONS", path, ""))
+  report(send("DELETE", "tasks/new", ""))
+  report(send("POST", "tasks", "🍵"))
+  report(send("PUT", path, "item"))
+  printJSON(send("PATCH", path, toJSON({done: false, note: null})).requireOK().json())
+  report(send("DELETE", path, ""))
+  report(send("GET", "tasks/new", ""))
+  report(send("HEAD", "tasks", ""))
+  report(send("HEAD", "missing", ""))
+  report(send("OPTIONS", "missing", ""))
+end

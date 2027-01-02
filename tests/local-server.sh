@@ -136,3 +136,25 @@ RESULT
   cmp expected delivered
   printf '%s\n' 'Binary output, JSON Lines, CSV, TSV, partial failures and incremental delivery passed.'
 }
+
+check_routes() {
+  BLAST_THREADS=4 "$1" "$address" routes > routed
+  finish_server
+  test ! -s server.err || { cat server.err >&2; exit 1; }
+  cat > expected <<'RESULT'
+{"status":200,"allow":null,"length":"9","body":"☕+A:x y"}
+{"status":200,"allow":null,"length":"3","body":""}
+{"status":204,"allow":"GET, HEAD, PUT, PATCH, DELETE, OPTIONS","length":null,"body":""}
+{"status":405,"allow":"GET, HEAD, OPTIONS","length":"19","body":"Method Not Allowed\u000a"}
+{"status":201,"allow":null,"length":"4","body":"🍵"}
+{"status":200,"allow":null,"length":"6","body":"3:item"}
+{"id":"3","card":{"title":"tea","done":false,"note":null}}
+{"status":200,"allow":null,"length":"8","body":"delete 3"}
+{"status":200,"allow":null,"length":"3","body":"new"}
+{"status":405,"allow":"POST, OPTIONS","length":"19","body":""}
+{"status":404,"allow":null,"length":"10","body":""}
+{"status":404,"allow":null,"length":"10","body":"Not Found\u000a"}
+RESULT
+  cmp expected routed
+  printf '%s\n' 'Route precedence, allowed methods, typed partial updates and empty HEAD bodies passed.'
+}

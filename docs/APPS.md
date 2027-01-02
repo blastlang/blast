@@ -125,9 +125,51 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 | `redirect("/path")` | Return a 303 redirect to a path on this server. |
 | `response.withStatus(404)` | Return a copy with another HTTP status. |
 
-The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) for local tools. It accepts GET, HEAD and POST, closes each connection after one request, limits headers to 16 KiB and the body to 64 KiB, and rejects transfer encodings and repeated headers. A POST requires a content length and an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) matching the printed address. The handler should keep GET and HEAD read-only. `std:url` supplies [URL components and form fields](../library/url.blast) with strict UTF-8 decoding.
+The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) for local tools. The basic handler accepts GET, HEAD and POST. The server closes each connection after one request, limits headers to 16 KiB and the body to 64 KiB, and rejects transfer encodings and repeated headers. A POST requires a content length and an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) matching the printed address. The handler should keep GET and HEAD read-only. `std:url` supplies [URL components and form fields](../library/url.blast) with strict UTF-8 decoding.
 
 Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
+
+### Route by method and path
+
+Use `router()` when different handlers own different paths. A parameter such as `:id` captures one nonempty segment. The handler gets the original request and a separate table of parameters.
+
+```blast
+import "std:http" { Server, json, router }
+
+type Reading
+  value: int
+end
+
+let app = router()
+
+mut app.get("/meters/:id") do |request, params|
+  return json({id: params["id"], unit: request.query.getOr("unit", "W")})
+end
+
+mut app.post("/meters/:id") do |request, params|
+  return request.withJSON<Reading> do |reading|
+    return json({id: params["id"], reading.value}).withStatus(201)
+  end
+end
+
+app.serve(Server(port: 0, concurrency: 4))
+```
+
+Visit `/meters/7?unit=kW&id=8` at the printed address. The result is `{"id":"7","unit":"kW"}`. The query's `id` cannot replace the path parameter. A JSON POST to `/meters/7` with `{"value":42}` returns `{"id":"7","value":42}` and status 201. This example echoes the reading without saving it.
+
+| Registration | Behavior |
+|---|---|
+| `mut app.get(path, handle)` | Serve GET and HEAD. The handler sees the original method. HEAD omits the response body. |
+| `mut app.post(path, handle)`, `mut app.put(path, handle)`, `mut app.patch(path, handle)` | Accept a UTF-8 body with a content length. |
+| `mut app.delete(path, handle)` | Accept DELETE without a body. |
+| `app.handle(request)` | Test routing directly. The server checks the host and origin on the wire. |
+| `app.serve(server, until: stop)`, `app.serveTLS(server, identity, until: stop)` | Use the same limits, cancellation and [mutual TLS](#require-client-certificates) as other handlers. |
+
+The first differing literal segment wins among complete matches. A GET for `/tasks/new` takes priority over `/tasks/:id` even if registered later. A DELETE for `/tasks/new` cannot fall through to a DELETE for `/tasks/:id`. An unknown path gives 404. An unavailable method gives 405 with the path's [Allow header](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.5.6). [OPTIONS](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.7) returns that list with status 204.
+
+Use a leading slash and omit the query and fragment when registering a path. A trailing slash is significant. Name each parameter once, using ASCII letters, digits or underscores, starting with a letter or underscore. Registering the same method and path twice raises `http.route`, even with different parameter names. The [matcher](../library/http_routes.blast) decodes each UTF-8 segment once. A plus stays a plus. It rejects malformed escapes, decoded slashes and backslashes, ASCII controls and the segments `.` and `..`.
+
+The server requires a matching origin for POST, PUT, PATCH and DELETE. Blast clients set it when calling the printed loopback address. Direct `Server.serve` and `Server.serveTLS` handlers keep their original GET, HEAD and POST contract. See the [working routes](../tests/runtime/task-routes.blast) and [handler tests](../tests/compiler/http.blast).
 
 ### Stream a response
 
