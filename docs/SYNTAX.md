@@ -4,7 +4,9 @@
 
 A Blast script can start with `print("Hello, World!")`. A newline ends a complete statement. Keep an opening index bracket beside the value it indexes. A list can then start the next line. Close a block with `end`. Use `const` for a binding you keep and `let` for a value you plan to update.
 
-Use `./blast fmt` to format a file or directory. Consecutive assignments can stay together. A blank line separates them from calls such as `require(...)`. The formatter keeps consecutive single-line `const` declarations together, and likewise for `let`. It leaves space around multiline statements, after a group of `expect` calls and before a final `return`, `throw`, `break` or `continue`. The first and last statements stay next to their block delimiters. See the [formatting examples](../compiler/src/syntax/format_tests.blast).
+Use `./blast fmt` to format a file or directory. It spaces assignments, arithmetic, arguments and block parameters. For example, `[3,7].each{|n,i|total+=n*i}` becomes `[3, 7].each { |n, i| total += n * i }`. It keeps signs beside negative numbers and type arguments beside the name they specialize.
+
+Consecutive assignments can stay together. A blank line separates them from calls such as `require(...)`. The formatter keeps consecutive single-line `const` declarations together, and likewise for `let`. It leaves space around multiline statements, after a group of `expect` calls and before a final `return`, `throw`, `break` or `continue`. The first and last statements stay next to their block delimiters. See the [formatting examples](../compiler/src/syntax/format_tests.blast).
 
 When the next statement starts with parentheses, put a blank line after a bare name. This keeps `total = previous` visually separate from `(1..3).each { |i| total += i }`. After a named function, an argument list on the very next line can still belong to that call. Keep a projection beside its query, as in `prices.sum(twice)`. Blast treats a function passed to `sum` as a projection even across blank lines. A grouped number in `(copies).times { ... }` starts a new loop.
 

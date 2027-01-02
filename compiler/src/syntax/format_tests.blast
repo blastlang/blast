@@ -125,6 +125,45 @@ save(retries ?? 0)
   )
 end
 
+test "compact loops separate the call, the bindings and the action" do
+  const before = `let total=0
+[3,7].each{|n,i|total+=n*i}
+(-2..0).each{|n|total+=n}
+2.times{total+=1}
+printJSON({total,net:total-1})`
+
+  const expected = `let total = 0
+
+[3, 7].each { |n, i| total += n * i }
+(-2..0).each { |n| total += n }
+2.times { total += 1 }
+printJSON({total, net: total - 1})
+`
+
+  expect(formatted(before)).toEqual(expected)
+  expect(formatted(expected)).toEqual(expected)
+  expect(formatted(replaceAll(before, "\n", "\r\n"))).toEqual(replaceAll(expected, "\n", "\r\n"))
+end
+
+test "compact expressions keep type arguments, unary signs and optional suffixes" do
+  expect(formatted("const recent=orders.select{|row|row.age<7&&row.id>min}")).toEqual(
+    "const recent = orders.select { |row| row.age < 7 && row.id > min }\n"
+  )
+
+  expect(formatted("const out=pair<int>(2,-3)")).toEqual("const out = pair<int>(2, -3)\n")
+  expect(formatted("let rows:int?[]=[1,nil]")).toEqual("let rows: int?[] = [1, nil]\n")
+  expect(formatted("x+=n*-2")).toEqual("x += n * -2\n")
+  expect(formatted("const label=x<y?1:-1")).toEqual("const label = x < y ? 1 : -1\n")
+  expect(formatted("const tag=x>2?{n:1}:{n:2}")).toEqual("const tag = x > 2 ? {n: 1} : {n: 2}\n")
+end
+
+test "spacing leaves template contents, text and comments byte identical" do
+  const before = "const line=`title=${n+1},b` // a+=b\nprintJSON([\"a+=b\",line])"
+  const expected = "const line = `title=${n+1},b` // a+=b\n\nprintJSON([\"a+=b\", line])\n"
+
+  expect(formatted(before)).toEqual(expected)
+end
+
 test "a grouped receiver starts a new statement after a complete value" do
   const input = `func tally()
 let total = 0
@@ -309,7 +348,7 @@ end
 
 test "a generic type can touch the assignment without changing comparisons" do
   const before = "let item: Box<Box<int>>=Box(value: Box(value: 4))\nprint(item.value.value>=3)"
-  const after = "let item: Box<Box<int>> = Box(value: Box(value: 4))\n\nprint(item.value.value>=3)\n"
+  const after = "let item: Box<Box<int>> = Box(value: Box(value: 4))\n\nprint(item.value.value >= 3)\n"
 
   expect(formatted(before)).toEqual(after)
   expect(formatted(after)).toEqual(after)

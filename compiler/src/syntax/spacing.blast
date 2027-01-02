@@ -1,0 +1,251 @@
+import "std:text" { sliceBytes, trim }
+
+import "./cursor" { assignmentOperator, precedence }
+import "./diagnostics" { Token }
+import "./lexer" { scan }
+
+func callback?(tokens: Token[], at: int)
+  const next = tokens[at + 1].raw
+
+  if next === "|" || next === "||"
+    return true
+  end
+
+  if at === 0 || tokens[at - 1].line !== tokens[at].line
+    return false
+  end
+
+  const before = tokens[at - 1]
+
+  return before.raw === ")" || before.raw === "lazy" || before.raw === "expect" ||
+    (before.kind === "name" && at > 1 && tokens[at - 2].raw === ".")
+end
+
+// Avoid splitting type arguments like Map<text, List<int>>.
+// A closing angle bracket on the next line may belong to a type.
+func comparison?(tokens: Token[], i: int)
+  const next = tokens[i + 1]
+
+  if next.kind === "number" || next.kind === "decimalLiteral" ||
+    next.kind === "floatLiteral" || next.kind === "string"
+    return true
+  end
+
+  if next.kind !== "name" || next.line !== tokens[i].line
+    return false
+  end
+
+  if tokens[i].raw === ">"
+    return next.raw !== "as" && next.raw !== "when" && next.raw !== "do"
+  end
+
+  const tail = tokens[i + 2].raw
+
+  if tail === "?"
+    return choice?(tokens, i + 2)
+  end
+
+  return tail !== ">" && tail !== "<" && tail !== "[" && tail !== "," &&
+    tail !== ":" && tail !== "="
+end
+
+// A type suffix may precede another list suffix, including [by Key].
+func choice?(tokens: Token[], i: int)
+  const next = tokens[i + 1]
+
+  if next.line !== tokens[i].line || next.kind === "eof"
+    return false
+  end
+
+  if next.raw === "["
+    if tokens[i + 2].raw === "]"
+      return tokens[i + 3].raw === ":"
+    end
+
+    return tokens[i + 2].raw !== "by"
+  end
+
+  return next.kind !== "operator" || next.raw === "(" || next.raw === "{" ||
+    next.raw === "-" || next.raw === "+" || next.raw === "!"
+end
+
+func infix?(tokens: Token[], i: int)
+  const token = tokens[i]
+
+  if token.kind !== "operator"
+    return false
+  end
+
+  const op = token.raw
+
+  if op === "+" || op === "-"
+    if i === 0 || tokens[i - 1].line !== token.line
+      return false
+    end
+
+    const left = tokens[i - 1]
+
+    if left.kind === "name"
+      return left.raw !== "return" && left.raw !== "throw" && left.raw !== "if" &&
+        left.raw !== "else" && left.raw !== "while" && left.raw !== "of" &&
+        left.raw !== "in" && left.raw !== "match" && left.raw !== "await"
+    end
+
+    return left.kind !== "operator" || left.raw === ")" || left.raw === "]" || left.raw === "}"
+  end
+
+  if op === "<" || op === ">"
+    return comparison?(tokens, i)
+  end
+
+  return assignmentOperator(op) || op === "=>" || op === "??" ||
+    (op !== ".." && op !== "..<" && precedence(op) > 0)
+end
+
+// Return nil for gaps that belong to another rule, such as the inside
+// of a record binding. A callback with a record result has both kinds
+// of braces on the same line.
+func gap(tokens: Token[], i: int, opens: bool, inside: bool, closes: bool, operator: bool): text?
+  const a = tokens[i - 1].raw
+  const b = tokens[i].raw
+
+  if (a === "if" || a === "return" || a === "throw" || a === "while") &&
+    (b === "!" || b === "-" || b === "+")
+    return " "
+  end
+
+  if b === ":" && operator
+    return " "
+  end
+
+  if b === ","
+    return ""
+  end
+
+  if a === "," || a === ":"
+    return b === ")" || b === "]" || b === "}" ? "" : " "
+  end
+
+  if b === "|"
+    return a === "do" || a === "{" || a === "|" ? " " : ""
+  else if a === "|"
+    const before = i >= 2 ? tokens[i - 2].raw : ""
+
+    return before === "{" || before === "do" ? "" : " "
+  end
+
+  if a === "{" && inside || b === "}" && closes
+    return a === "{" && b === "}" ? "" : " "
+  end
+
+  if operator || (opens && a !== "(" && a !== "[" && a !== "{")
+    return " "
+  end
+
+  return nil
+end
+
+export func spaceExpressions(input: text, tokens: Token[]): text
+  let out = ""
+  let from = 0
+  let templates = 0
+  let depth = 0
+  let choices: int[] = []
+  let blocks: bool[] = []
+  let previous = false
+
+  for i of 0..<(tokens.length - 1)
+    const item = tokens[i]
+
+    if templates > 0
+      if item.kind === "open"
+        templates += 1
+      else if item.kind === "close"
+        templates -= 1
+      end
+
+      previous = false
+
+      continue
+    end
+
+    if item.kind === "open"
+      templates = 1
+    end
+
+    const opens = item.raw === "{" && callback?(tokens, i)
+    const inside = blocks.last ?? false
+    const closes = item.raw === "}" && inside
+    const question = item.raw === "?" && choice?(tokens, i)
+    const answer = item.raw === ":" && choices.last === depth
+    const operator = question || answer || infix?(tokens, i)
+    const spaced = previous || operator
+
+    previous = operator
+
+    if question
+      mut choices.push(depth)
+    else if answer
+      mut choices.dropLast()
+    else if item.raw === "(" || item.raw === "[" || item.raw === "{"
+      depth += 1
+    else if item.raw === ")" || item.raw === "]" || item.raw === "}"
+      depth -= 1
+    end
+
+    if item.raw === "{"
+      mut blocks.push(opens)
+    else if item.raw === "}" && !blocks.empty?
+      mut blocks.dropLast()
+    end
+
+    if i === 0 || tokens[i - 1].line !== item.line
+      continue
+    end
+
+    if const space = gap(tokens, i, opens, inside, closes, spaced)
+      const before = tokens[i - 1]
+      const left = before.offset + before.raw.byteLength
+      const old = sliceBytes(input, left, item.offset)
+
+      if old !== space && trim(old).empty?
+        out += sliceBytes(input, from, left) + space
+        from = item.offset
+      end
+    end
+  end
+
+  return from === 0 ? input : out + sliceBytes(input, from, input.byteLength)
+end
+
+test "block delimiters are distinct from a record literal or pattern" do
+  expect(callback?(scan("each { |i| i }", "input"), 1)).toEqual(true)
+  expect(callback?(scan("lazy { run() }", "input"), 1)).toEqual(true)
+  expect(callback?(scan("row.each { run() }", "input"), 3)).toEqual(true)
+  expect(callback?(scan("return {id: 3}", "input"), 1)).toEqual(false)
+  expect(callback?(scan("if ready()\n{ok: true}", "input"), 4)).toEqual(false)
+end
+
+test "a signed value can be the right operand of an infix operator" do
+  const signed = scan("return -n * -2 + 1", "signed")
+
+  expect(infix?(signed, 1)).toEqual(false)
+  expect(infix?(signed, 3)).toEqual(true)
+  expect(infix?(signed, 4)).toEqual(false)
+  expect(infix?(signed, 6)).toEqual(true)
+  expect(infix?(scan("item += 3", "plus"), 1)).toEqual(true)
+  expect(infix?(scan("2..3", "range"), 1)).toEqual(false)
+end
+
+test "comparisons and choices keep type syntax intact" do
+  expect(comparison?(scan("left<right", "binary"), 1)).toEqual(true)
+  expect(comparison?(scan("left>3", "binary"), 1)).toEqual(true)
+  expect(comparison?(scan("Pair<int>", "type"), 1)).toEqual(false)
+  expect(comparison?(scan("Pair<int>", "type"), 3)).toEqual(false)
+
+  expect(choice?(scan("x?1:0", "choice"), 1)).toEqual(true)
+  expect(choice?(scan("x?[1]:[]", "choice"), 1)).toEqual(true)
+  expect(choice?(scan("text?[]", "type"), 1)).toEqual(false)
+  expect(choice?(scan("int?[by text]", "type"), 1)).toEqual(false)
+  expect(choice?(scan("int? = nil", "type"), 1)).toEqual(false)
+end

@@ -13,6 +13,7 @@ import "./cursor" {
 }
 import "./diagnostics" { Token, complain }
 import "./lexer" { scan }
+import "./spacing" { spaceExpressions }
 
 enum Group
   standardImport
@@ -1003,6 +1004,10 @@ func clean(source: text, tokens: Token[], file: text): text
 
   result += sliceBytes(source, before, byteLength(source))
 
+  if result === source
+    return source
+  end
+
   mut expected.push(tokens[tokens.length - 1])
   verifyTokens(expected, scan(result, file))
 
@@ -1206,8 +1211,10 @@ export func formatSource(input: text, file: text): text
   const original = scan(input, file)
   const migrated = migrateImports(input, original)
   const before = input === migrated ? original : scan(migrated, file)
-  const source = spaceFields(migrated, before)
-  const tokens = source === migrated ? before : scan(source, file)
+  const spaced = spaceExpressions(migrated, before)
+  const fields = spaced === migrated ? before : scan(spaced, file)
+  const source = spaceFields(spaced, fields)
+  const tokens = source === spaced ? fields : scan(source, file)
 
   if source !== migrated
     verifyTokens(before, tokens)
@@ -1316,6 +1323,10 @@ export func formatSource(input: text, file: text): text
 
   if byteAt(out, byteLength(out) - 1) !== 10 && byteAt(out, byteLength(out) - 1) !== 13
     out += nl
+  end
+
+  if out === source
+    return clean(source, tokens, file)
   end
 
   const formatted = scan(out, file)
