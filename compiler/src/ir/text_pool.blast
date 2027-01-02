@@ -1,38 +1,68 @@
+import "std:bits" { shiftRight }
+
 import "./program" { Data }
 
-// Each module interns its own expressions, but imports, defaults and
-// constant collections can still repeat the same immutable text. Use
-// the earliest buffer so every static reference continues to point back.
-export func shareText(mut data: Data[]): text[by text]
-  let first: text[by text] = []
+// The verifier permits only signed decimal words, symbol references
+// and layout names here. Spaces separate them without escaping. Limit
+// the key for a large vector and still compare every word on a hit.
+func bufferKey(item: Data, words: text[]): text
+  const layout = item.layout() ?? ""
+  const count = words.length
+
+  if count > 16
+    return `${item.kind} ${layout} #${count} ${words[0]} ${words[shiftRight(count, 1)]} ${words[count - 1]}`
+  end
+
+  return item.kind + " " + layout + " " + words.join(" ")
+end
+
+// Sharing a text literal can make two collections identical. Resolve
+// children before comparing their parents and keep the earliest buffer,
+// so every static reference continues to point back.
+export func shareConstants(mut data: Data[]): text[by text]
+  let strings: text[by text] = []
+  let buffers: int[by text] = []
   let aliases: text[by text] = []
 
   for item, i of data
     if item.kind === "text"
       const name = "&" + item.name
 
-      if const earlier = first.get(item.text)
+      if const earlier = strings.get(item.text)
         mut aliases.setAt(name, earlier)
       else
-        mut first.setAt(item.text, name)
+        mut strings.setAt(item.text, name)
       end
     else if item.kind === "site" || item.kind === "case"
       if const earlier = aliases.get(item.text)
         data[i].text = earlier
       end
-    else if (item.kind === "refs" || item.layout().present?) && !aliases.empty?
-      let words = item.words ?? []
-      let changed = false
+    else if const fields = item.words
+      let words = fields
 
-      for word, j of words
-        if const earlier = aliases.get(word)
-          words[j] = earlier
-          changed = true
+      if item.kind !== "words" && !aliases.empty?
+        let changed = false
+
+        for word, j of fields
+          if const earlier = aliases.get(word)
+            words[j] = earlier
+            changed = true
+          end
+        end
+
+        if changed
+          data[i].words = words
         end
       end
 
-      if changed
-        data[i].words = words
+      const key = bufferKey(item, words)
+
+      if const first = buffers.get(key)
+        if data[first].words === words
+          mut aliases.setAt("&" + item.name, "&" + data[first].name)
+        end
+      else
+        mut buffers.setAt(key, i)
       end
     end
   end

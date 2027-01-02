@@ -221,8 +221,13 @@ example=tests/compiler/formula-defaults.blast
 printf '%s\n' '[[1,2],[3,4],[4096]]' '[[4],[9,2]]' '[[],[]]' '[[],[]]' \
   '1.017 s' '16..<4096' '-3' | cmp - "$work/defaults"
 ./blast emit "$example" > "$work/defaults.ir"
-grep -Eq '^words user_[0-9]+_default_[0-9_]+ \[\]$' "$work/defaults.ir"
-grep -Eq '^refs user_[0-9]+_default_[0-9_]+ \[\]$' "$work/defaults.ir"
+# Generic defaults share one empty buffer per ownership mode. Each
+# outer list must point to the matching buffer in both positions.
+for kind in words refs; do
+  test "$(grep -Ec "^$kind [^ ]+ \[\]$" "$work/defaults.ir")" = 1
+  grep -Fxq "$kind user_empty_$kind []" "$work/defaults.ir"
+  grep -Eq "^refs [^ ]+ \[&user_empty_$kind, &user_empty_$kind\]$" "$work/defaults.ir"
+done
 ./blast build --emit asm "$example" -o "$work/defaults.s" > /dev/null
 cc -x assembler -c "$work/defaults.s" -o "$work/defaults.o"
 cc "$work/defaults.o" $blast_link -o "$work/assembled-defaults"

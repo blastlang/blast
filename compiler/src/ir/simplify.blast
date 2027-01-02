@@ -19,7 +19,7 @@ import "./optional_returns" { optionalReturns }
 import "./projections" { projectFields }
 import "./roots" { compactRoots }
 import "./temporaries" { localNumbers }
-import "./text_pool" { shareText }
+import "./text_pool" { shareConstants }
 import "./unused" { preservesMemory?, removeUnused }
 
 // Return and break leave a new block for checking the remaining source.
@@ -470,7 +470,7 @@ func referenced(
   mut routines: Routine[], mut data: Data[], mut pool: Fractions, required: text[]?, flags: text
 ): bool[by text]
   const plans = optionalReturns(mut routines, data)
-  const aliases = shareText(mut data)
+  const aliases = shareConstants(mut data)
 
   let used: bool[by text] = []
   let functions: int[by text] = []
@@ -748,4 +748,97 @@ test "an atomic update or acquire keeps the following read fresh" do
 
     expect(simplify(unit).routines[0].steps).toEqual(fn.steps)
   end
+end
+
+test "shared buffers keep their mode, layout and every word" do
+  let entry = routine("main", [])
+
+  entry.steps = [Instruction(op: "return", args: ["&all"])]
+
+  const data = [
+    Data(name: "a", kind: "layout", text: "1"),
+    Data(name: "b", kind: "layout", text: "1"),
+    Data(name: "one", kind: "text", text: "one"),
+    Data(name: "copy", kind: "text", text: "one"),
+    Data(name: "words", kind: "words", text: "", words: ["0"]),
+    Data(name: "refs", kind: "refs", text: "", words: ["0"]),
+    Data(name: "x", kind: "record", text: "&a", words: ["&one"]),
+    Data(name: "y", kind: "record", text: "&b", words: ["&one"]),
+    Data(name: "z", kind: "record", text: "&a", words: ["&copy"]),
+    Data(name: "base", kind: "refs", text: "", words: ["&x", "&y"]),
+    Data(name: "same", kind: "refs", text: "", words: ["&z", "&y"]),
+    Data(name: "swap", kind: "refs", text: "", words: ["&y", "&z"]),
+    Data(name: "left", kind: "words", text: "", words: ["1", "23"]),
+    Data(name: "right", kind: "words", text: "", words: ["12", "3"]),
+    Data(name: "pair", kind: "words", text: "", words: ["1", "23"]),
+    Data(
+      name: "all", kind: "refs", text: "",
+      words: ["&words", "&refs", "&base", "&same", "&swap", "&left", "&right", "&pair"]
+    )
+  ]
+
+  const out = simplify(Unit(data, routines: [entry]))
+
+  expect(out.data.map { |item| item.name }).toEqual([
+    "a", "b", "one", "words", "refs", "x", "y", "base", "swap", "left", "right", "all"
+  ])
+
+  expect(out.data[8].words).toEqual(["&y", "&x"])
+
+  expect(out.data[11].words).toEqual([
+    "&words", "&refs", "&base", "&base", "&swap", "&left", "&right", "&left"
+  ])
+
+  expect(data[15].words).toEqual([
+    "&words", "&refs", "&base", "&same", "&swap", "&left", "&right", "&pair"
+  ])
+end
+
+test "sampling long lists never replaces a full equality check" do
+  let entry = routine("main", [])
+
+  entry.steps = [Instruction(op: "return", args: ["&nested"])]
+
+  const words = [
+    "-9223372036854775808", "1", "2", "3", "4", "5", "6", "7", "8",
+    "9", "10", "11", "12", "13", "14", "15", "9223372036854775807"
+  ]
+
+  let other = words
+
+  other[6] = "-6"
+
+  const data = [
+    Data(name: "first", kind: "words", text: "", words),
+    Data(name: "second", kind: "words", text: "", words: other),
+    Data(name: "last", kind: "words", text: "", words),
+    Data(name: "nested", kind: "refs", text: "", words: ["&second", "&last"])
+  ]
+
+  const out = simplify(Unit(data, routines: [entry]))
+
+  expect(out.data.map { |item| item.name }).toEqual(["first", "second", "nested"])
+  expect(out.data[2].words).toEqual(["&second", "&first"])
+end
+
+test "a shared payload keeps the selected case and its tag" do
+  let entry = routine("main", [])
+
+  entry.steps = [Instruction(op: "return", args: ["&values"])]
+
+  const data = [
+    Data(name: "tag", kind: "layout", text: "00"),
+    Data(name: "left", kind: "text", text: "left"),
+    Data(name: "right", kind: "text", text: "right"),
+    Data(name: "name", kind: "text", text: "left"),
+    Data(name: "a", kind: "variant", text: "&tag", words: ["&left", "8"]),
+    Data(name: "b", kind: "variant", text: "&tag", words: ["&right", "8"]),
+    Data(name: "c", kind: "variant", text: "&tag", words: ["&name", "8"]),
+    Data(name: "values", kind: "refs", text: "", words: ["&c", "&b"])
+  ]
+
+  const out = simplify(Unit(data, routines: [entry]))
+
+  expect(out.data.map { |item| item.name }).toEqual(["tag", "left", "right", "a", "b", "values"])
+  expect(out.data[5].words).toEqual(["&a", "&b"])
 end
