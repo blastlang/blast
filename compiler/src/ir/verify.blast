@@ -93,7 +93,17 @@ func bind(mut names: int[by text], name: text, value: int)
   end
 end
 
-func arguments(fn: Routine, step: Instruction, locals: int[by text], symbols: int[by text])
+// Validate every argument. Only the instructions whose validity also
+// depends on another path need to be revisited after building the graph.
+func checkArguments(
+  fn: Routine,
+  step: Instruction,
+  locals: int[by text],
+  symbols: int[by text],
+  block: int
+): bool
+  let needed = fn.bounded && step.op === "stop"
+
   for i in step.args
     const arg = step.args[i]
 
@@ -107,14 +117,24 @@ func arguments(fn: Routine, step: Instruction, locals: int[by text], symbols: in
       if !canonical(arg)
         invalid(fn.name, "Noncanonical immediate " + arg + ".")
       end
-    else if !locals.has(arg)
-      invalid(fn.name, "Undefined operand " + arg + ".")
-    else if fn.bounded &&
-      locals[arg] > 0 &&
-      !(i === 0 && (step.op === "load" || step.op === "store"))
-      invalid(fn.name, "A bounded slot address cannot be used as a value.")
+    else
+      const origin = locals.getOr(arg, 0)
+
+      if origin === 0
+        invalid(fn.name, "Undefined operand " + arg + ".")
+      else if fn.bounded && origin > 0 && !(i === 0 && (step.op === "load" || step.op === "store"))
+        invalid(fn.name, "A bounded slot address cannot be used as a value.")
+      end
+
+      // Every reachable path crosses the entry. A result bound earlier
+      // in this block is also available on all paths to this use.
+      if origin === 1 || (origin < -1 && origin !== -block - 1)
+        needed = true
+      end
     end
   end
+
+  return needed
 end
 
 export func floatOperation(code: text): text
@@ -259,21 +279,23 @@ func signature(fn: Routine, step: Instruction, symbols: int[by text], runtime: i
   end
 end
 
-func destination(fn: Routine, labels: int[by text], name: text, index: int)
-  if !labels.has(name) || (fn.bounded && labels[name] <= index)
+func destination(fn: Routine, labels: int[by text], name: text, block: int)
+  const target = labels.getOr(name, -1)
+
+  if target < 0 || (fn.bounded && target <= block)
     invalid(fn.name, "Invalid branch to " + name + ".")
   end
 end
 
 // The output pointer can be tested at entry and written exactly at a
 // success exit. Keeping it out of expressions prevents address escapes.
-func boundedExits(fn: Routine, labels: int[by text])
+func boundedExits(fn: Routine, labels: int[by text], starts: int[])
   if fn.parameters.empty? || fn.parameters[fn.parameters.length - 1] !== "out" ||
     fn.steps[0].op !== "branch" || fn.steps[0].args[0] !== "out"
     invalid(fn.name, "Check the output address before the bounded calculation.")
   end
 
-  const failure = labels[fn.steps[0].otherwise] + 1
+  const failure = starts[labels[fn.steps[0].otherwise]] + 1
 
   if failure >= fn.steps.length ||
     fn.steps[failure].op !== "return" ||
@@ -336,9 +358,12 @@ end
 func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layouts: text[by text])
   let locals: int[by text] = []
   let labels: int[by text] = []
+  let starts = [0]
+  let pending: int[] = []
 
+  // Zero means unbound. Parameters share the entry block's tag.
   for name of fn.parameters
-    bind(mut locals, name, 0)
+    bind(mut locals, name, -1)
   end
 
   for slot of fn.slots
@@ -353,7 +378,8 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
     const step = fn.steps[i]
 
     if step.op === "label"
-      bind(mut labels, step.target, i)
+      bind(mut labels, step.target, starts.length)
+      mut starts.push(i)
     end
   end
 
@@ -370,7 +396,10 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
     end
 
     signature(fn, step, symbols, runtime)
-    arguments(fn, step, locals, symbols)
+
+    if checkArguments(fn, step, locals, symbols, block)
+      mut pending.push(i)
+    end
 
     if (op === "endLocal" || op === "retireLocal") && locals.getOr(step.args[0], 0) !== 1
       invalid(fn.name, "A debug scope needs a scalar slot.")
@@ -395,10 +424,10 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
     end
 
     if op === "jump" || op === "branch"
-      destination(fn, labels, step.target, i)
+      destination(fn, labels, step.target, block)
 
       if op === "branch"
-        destination(fn, labels, step.otherwise, i)
+        destination(fn, labels, step.otherwise, block)
       end
     end
 
@@ -422,10 +451,12 @@ func verifyBody(fn: Routine, symbols: int[by text], runtime: int[by text], layou
   end
 
   if fn.bounded
-    boundedExits(fn, labels)
+    boundedExits(fn, labels, starts)
   end
 
-  verifyFlow(fn, locals)
+  if !pending.empty?
+    verifyFlow(fn, locals, pending, labels, starts)
+  end
 end
 
 export func verify(unit: Unit)

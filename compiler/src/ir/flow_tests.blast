@@ -1,6 +1,62 @@
-import "./program" { Slot, routine }
+import "./program" { Instruction, Slot, routine }
 import "./flow" { reachableEnds, guardedStores }
 import "./verify_tests" { problem, label, edge, define, finish, write, read, badRead, badValue }
+
+test "a bounded stop still needs a reachability check without operands" do
+  let fn = routine("answer", ["flag", "out"])
+
+  fn.bounded = true
+
+  fn.steps = [
+    Instruction(op: "branch", args: ["out"], target: "start", otherwise: "empty"),
+    label("empty"), Instruction(op: "return", args: ["1"]),
+    label("start"), edge(["last"]),
+    label("abandoned"), Instruction(op: "stop", args: []),
+    label("last"), Instruction(op: "return", args: ["4"])
+  ]
+
+  expect(problem(fn)).toEqual("")
+
+  fn.steps[4] = edge(["last", "abandoned"])
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in answer. Reachable bounded path has no result.")
+
+  for target of ["start", "empty", "absent"]
+    fn.steps[4] = edge([target])
+
+    expect(problem(fn)).toEqual(`BLAST_IR Invalid instruction stream in answer. Invalid branch to ${target}.`)
+  end
+
+  fn.bounded = false
+  fn.steps[4] = edge(["start", "last"])
+
+  expect(problem(fn)).toEqual("")
+end
+
+test "a cross-block operand can follow a local result and several skipped blocks" do
+  let fn = routine("example", ["flag"])
+
+  const join = Instruction(op: "select", args: ["flag", "base", "partial"], result: "merged")
+
+  fn.steps = [
+    edge(["create", "other"]),
+    label("create"), define(), edge(["next"]),
+    label("other"), edge(["next"]),
+    label("unused"), edge([]),
+    label("next"), define().with(result: "base"), join,
+    Instruction(op: "return", args: ["merged"])
+  ]
+
+  expect(problem(fn)).toEqual(badValue())
+
+  fn.steps[0] = edge(["create"])
+
+  expect(problem(fn)).toEqual("")
+
+  fn.steps[10] = join.with(args: ["flag", "base", "merged"])
+
+  expect(problem(fn)).toEqual("BLAST_IR Invalid instruction stream in example. Undefined operand merged.")
+end
 
 test "every path to a use must pass through the definition" do
   // In this graph a path avoiding 'write' reaches 'use' directly or

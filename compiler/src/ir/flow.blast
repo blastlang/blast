@@ -31,6 +31,12 @@ func graph(fn: Routine): Block[]
     end
   end
 
+  destinations(fn, mut blocks, labels)
+
+  return blocks
+end
+
+func destinations(fn: Routine, mut blocks: Block[], labels: int[by text])
   for i in blocks
     const endStep = fn.steps[blocks[i].stop - 1]
 
@@ -48,8 +54,6 @@ func graph(fn: Routine): Block[]
       end
     end
   end
-
-  return blocks
 end
 
 // A long function can have more blocks than the compiler's call depth.
@@ -311,8 +315,26 @@ func noteAccess(mut uses: Access, id: int, operation: text)
   end
 end
 
-export func verifyFlow(fn: Routine, locals: int[by text])
-  let blocks = graph(fn)
+// The verifier supplies ordered instructions that mention a scalar slot,
+// reference another block's result or require a bounded return.
+export func verifyFlow(
+  fn: Routine,
+  locals: int[by text],
+  pending: int[],
+  labels: int[by text],
+  starts: int[]
+)
+  let blocks: Block[] = []
+
+  // The verifier already matched every label to a terminator and
+  // assigned its block number. Use the same numbering for dominance.
+  for first, i of starts
+    const stop = i + 1 < starts.length ? starts[i + 1] : fn.steps.length
+
+    mut blocks.push(Block(first, stop, incoming: [], outgoing: []))
+  end
+
+  destinations(fn, mut blocks, labels)
 
   dominators(mut blocks)
 
@@ -324,33 +346,37 @@ export func verifyFlow(fn: Routine, locals: int[by text])
     end
   end
 
-  for id in blocks
+  let id = 0
+
+  for i of pending
+    while i >= blocks[id].stop
+      id += 1
+    end
+
     if !blocks[id].visited
       continue
     end
 
-    for i of blocks[id].first..<blocks[id].stop
-      const step = fn.steps[i]
+    const step = fn.steps[i]
 
-      if fn.bounded && step.op === "stop"
-        fail(`BLAST_IR Invalid instruction stream in ${fn.name}. Reachable bounded path has no result.`)
-      end
+    if fn.bounded && step.op === "stop"
+      fail(`BLAST_IR Invalid instruction stream in ${fn.name}. Reachable bounded path has no result.`)
+    end
 
-      for j in step.args
-        const arg = step.args[j]
-        const origin = locals.getOr(arg, 0)
+    for j in step.args
+      const arg = step.args[j]
+      const origin = locals.getOr(arg, 0)
 
-        if origin < 0
-          if !dominates?(blocks, -origin - 1, id)
-            fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${arg} is unavailable on an incoming path.`)
-          end
-        else if origin === 1
-          if j === 0 && (step.op === "store" || step.op === "load")
-            noteAccess(mut access[arg], id, step.op)
-          else
-            // A callee or an indirect store can initialize this address.
-            access[arg].escaped = true
-          end
+      if origin < -1 && origin !== -id - 1
+        if !dominates?(blocks, -origin - 1, id)
+          fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${arg} is unavailable on an incoming path.`)
+        end
+      else if origin === 1
+        if j === 0 && (step.op === "store" || step.op === "load")
+          noteAccess(mut access[arg], id, step.op)
+        else
+          // A callee or an indirect store can initialize this address.
+          access[arg].escaped = true
         end
       end
     end
