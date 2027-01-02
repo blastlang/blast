@@ -890,6 +890,71 @@ test "streamed records keep one ordered header across batches" do
   expect(readText("reordered.csv")).toEqual("name,id\n\"tea, ☕\",007\na\tb,008\n\"x\"\"y\",009\n")
 end
 
+test "typed JSON Lines can supply a table with no format switch" do
+  writeText("payments.NdJson",
+    `{"posted":{"year":2024,"month":2,"day":29}}` + "\r\n" +
+    `{"posted":{"year":1,"month":1,"day":1},"cleared":{"year":2026,"month":3,"day":2}}`
+  )
+
+  const payments = records<Payment>("payments.NdJson")
+
+  expect(writeRecords("journal.csv", payments.next, batchSize: 1)).toEqual(2)
+  expect(readText("journal.csv")).toEqual("posted,cleared\n2024-02-29,\n0001-01-01,2026-03-02\n")
+  expect(payments.next()).toEqual(nil)
+  expect(payments.closed?).toEqual(false)
+
+  payments.close()
+
+  expect(payments.closed?).toEqual(true)
+  expect { payments.next() }.toThrow(code: "BLAST_CLOSED")
+end
+
+test "JSON row limits share a cursor and null stays a value" do
+  writeText("limits.JSONL", "null\r\n0\nfalse\n12")
+
+  expect { records<JSON>("missing.jsonl", rowLimit: 0) }.toThrow(code: "BLAST_CHUNK")
+  expect { records<JSON>("missing.json") }.toThrow(code: "stream.format")
+
+  const input = records<JSON>("limits.JSONL", rowLimit: 4)
+  const small = input.withRowLimit(1)
+
+  expect(input.next()?.null?).toEqual(true)
+  expect(small.next()?.int()).toEqual(0)
+  expect(small.nextWithin(5)?.bool()).toEqual(false)
+  expect { small.next() }.toThrow(code: "BLAST_LINE_LIMIT")
+  expect(input.closed?).toEqual(true)
+
+  const again = records<JSON>("limits.JSONL", rowLimit: 3)
+
+  expect { again.next() }.toThrow(code: "BLAST_LINE_LIMIT")
+  expect(again.closed?).toEqual(true)
+end
+
+test "a bad JSON date discards earlier output and consumes only the bad row" do
+  createDir("receipts")
+
+  writeText("invalid-date.jsonl",
+    `{"posted":{"year":2000,"month":2,"day":29}}` + "\n" +
+    `{"posted":{"year":1900,"month":2,"day":29}}` + "\n" +
+    `{"posted":{"year":2026,"month":1,"day":3}}`
+  )
+
+  const rows = records<Payment>("invalid-date.jsonl")
+
+  let message = ""
+
+  try
+    writeRecords("receipts/paid.tsv", rows.next, batchSize: 1)
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("JSON Lines row 2. Expected a Gregorian date at $.posted.")
+  expect(listDir("receipts")).toEqual([])
+  expect(rows.next()?.posted.iso()).toEqual("2026-01-03")
+  expect(rows.next()).toEqual(nil)
+end
+
 test "JSON null is a row, while an empty input creates an empty file" do
   writeText("events.jsonl", "null\r\nfalse\r\n420\r\n\"☕\"")
 

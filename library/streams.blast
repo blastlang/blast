@@ -241,6 +241,8 @@ export type Rows
   end
 
   func records<T: JSONData>(): Records<T>
+    let names: text[] = []
+
     if const header = this.read(this.input.lineBytes)
       try
         checkHeader(header.cells, header.width)
@@ -250,10 +252,12 @@ export type Rows
         throw Error(`Delimited row ${header.number}. ${error.message}`, code: "stream.header")
       end
 
-      return Records<T>(rows: this, layout: streamLayout<T>(header.cells))
+      names = header.cells
     end
 
-    return Records<T>(rows: this, layout: streamLayout<T>([]))
+    const table = Delimited<T>(rows: this, layout: streamLayout<T>(names))
+
+    return Records<T>(input: this.input, read: table.nextWithin)
   end
 
   func closed?
@@ -314,13 +318,9 @@ func columns(names: text[], fields: text[]?, order: int[]): Columns
   return Columns(names, sources)
 end
 
-export type Records<T: JSONData>
-  private rows: Rows
-  private layout: Columns
-
-  func withRowLimit(limit: int): Records<T>
-    return this.with(rows: this.rows.withRowLimit(limit))
-  end
+type Delimited<T: JSONData>
+  rows: Rows
+  layout: Columns
 
   func nextWithin(limit: int): T?
     if const row = this.rows.read(limit)
@@ -339,29 +339,64 @@ export type Records<T: JSONData>
 
     return nil
   end
+end
+
+export type Records<T: JSONData>
+  private input: Lines
+  private read: (int) => T?
+
+  func withRowLimit(limit: int): Records<T>
+    return this.with(input: this.input.withLineLimit(limit))
+  end
+
+  func nextWithin(limit: int): T?
+    return this.read(limit)
+  end
 
   func next(): T?
-    return this.nextWithin(this.rows.input.lineBytes)
+    return this.read(this.input.lineBytes)
   end
 
   func closed?
-    return this.rows.closed?
+    return this.input.closed?
   end
 
   func close()
-    this.rows.close()
+    this.input.close()
   end
 end
 
-export func records<T: JSONData>(path: text, rowLimit: int = 1_048_576): Records<T>
+enum RecordFormat
+  csv
+  tsv
+  lines
+end
+
+func recordFormat(path: text, role: text): RecordFormat
   const name = path.lowerASCII()
 
-  if !name.endsWith?(".csv") && !name.endsWith?(".tsv")
-    throw Error("Use a CSV or TSV file with a header row.", code: "stream.format")
+  if name.endsWith?(".csv")
+    return RecordFormat.csv
+  else if name.endsWith?(".tsv")
+    return RecordFormat.tsv
+  else if name.endsWith?(".jsonl") || name.endsWith?(".ndjson")
+    return RecordFormat.lines
   end
 
+  throw Error(`Use a CSV, TSV or JSON Lines ${role}.`, code: "stream.format")
+end
+
+export func records<T: JSONData>(path: text, rowLimit: int = 1_048_576): Records<T>
+  const format = recordFormat(path, "source")
   const limit = streamLimit(rowLimit)
-  const input = name.endsWith?(".csv") ? csvRows(path) : tsvRows(path)
+
+  if format === RecordFormat.lines
+    const input = reader(path).lines(limit)
+
+    return Records<T>(input, read: input.jsonLines<T>().nextWithin)
+  end
+
+  const input = format === RecordFormat.csv ? csvRows(path) : tsvRows(path)
 
   return input.withRowLimit(limit).records<T>()
 end
@@ -403,26 +438,20 @@ export func writeChunks(path: text, read: () => bytes?): int
 end
 
 export func writeRecords<T: JSONData>(path: text, read: () => T?, batchSize: int = 256): int
-  const name = path.lowerASCII()
-  const csv = name.endsWith?(".csv")
-  const lines = name.endsWith?(".jsonl") || name.endsWith?(".ndjson")
-
-  if !csv && !lines && !name.endsWith?(".tsv")
-    throw Error("Use a CSV, TSV or JSON Lines destination.", code: "stream.format")
-  end
+  const format = recordFormat(path, "destination")
 
   if batchSize < 1
     throw Error("Choose a positive row batch size.", code: "stream.batch")
   end
 
   return publish(path) do |output|
-    let writer = columnWriter(csv ? "," : "\t")
+    let writer = columnWriter(format === RecordFormat.csv ? "," : "\t")
     let pending = ""
     let count = 0
     let rows = 0
 
     while const row = read()
-      if lines
+      if format === RecordFormat.lines
         pending += toJSON(row)
         pending += "\n"
       else

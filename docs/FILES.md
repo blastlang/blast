@@ -103,7 +103,7 @@ The [writers](../library/writers.blast) build the output in memory and publish i
 
 ### Write a stream
 
-Use `writeRecords` from `std:streams` when the rows arrive one at a time. This converter reads [typed CSV or TSV](#stream-csv-and-tsv) and writes a new file. Save it as `convert.blast`.
+Use `writeRecords` from `std:streams` when the rows arrive one at a time. This converter reads [typed CSV or TSV](#stream-csv-and-tsv) or [JSON Lines](#read-a-stream) and writes a new file. Save it as `convert.blast`.
 
 ```blast
 import "std:streams" { records, writeRecords }
@@ -124,9 +124,13 @@ work="$(mktemp -d)"
 printf 'count,sku\n3,007\n2,008\n' > "$work/items.csv"
 ./blast convert.blast "$work/items.csv" "$work/stock.jsonl"
 cat "$work/stock.jsonl"
+./blast convert.blast "$work/stock.jsonl" "$work/stock.tsv"
+cat "$work/stock.tsv"
 ```
 
-The program prints `2`. The first line in the output file is `{"sku":"007","count":3}`. Use `.csv` or `.tsv` for a table, or `.jsonl` or `.ndjson` for one JSON value per line. CSV and TSV follow the same column rules as `writeData` across the entire stream.
+Each run prints `2`. The first JSON line is `{"sku":"007","count":3}`. The TSV starts with `sku` and `count` separated by a tab. Both `records` and `writeRecords` recognize `.csv`, `.tsv`, `.jsonl` and `.ndjson` in any letter case. CSV and TSV follow the same column rules as `writeData` across the entire stream.
+
+For JSON Lines, `records<Item>(path)` reads the first line as data. Its row limit applies to each line. A decoding error consumes that line and reports its number, so you can catch the error and keep reading. Use `records<JSON>` if a row can be `null`. Use `jsonLines<Item>` to choose the format explicitly for a path without a recognized extension.
 
 The callback returns one row or `nil` at the end. To write a JSON null, return `JSON(null)`. An empty input produces an empty file. A batch ends after 256 rows or when a complete row brings it to 64 KiB, whichever comes first. Use `batchSize: 32` to change the row count. A single large row still has to fit in memory.
 
