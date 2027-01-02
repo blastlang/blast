@@ -5,13 +5,13 @@ import "../syntax/cursor" {
 }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded, scan }
-import "./collections" { checkContainer, element, spreadItem }
+import "./collections" { checkContainer, element, keyType, spreadItem, tableType }
 import "./constant_values" { Literal, calculate }
 import "./numbers" {
   Fraction, literalFloat, literalRatio, numericKind, product, scale, unitScale
 }
 import "./optional" { optional, payload }
-import "./parameters" { label }
+import "./parameters" { checkKey, label }
 
 export type Earlier
   index: int
@@ -19,6 +19,7 @@ export type Earlier
   number: int
   denominator: int
   items: int[] = []
+  content: text = ""
 end
 
 // In the ambiguous group before a test, + can also concatenate data at
@@ -129,7 +130,7 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
         if rhs
           // A call or subscript belongs to the executable script.
           literal = literal &&
-            (["[", "(", ",", "=", "..."].contains?(previous.raw) || precedence(previous.raw) >= 5)
+            (["[", "(", ",", "=", "...", ":"].contains?(previous.raw) || precedence(previous.raw) >= 5)
         end
 
         depth += 1
@@ -145,7 +146,8 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
         else if at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
-            at.kind !== "string" && at.raw !== "," && at.raw !== "..." && precedence(at.raw) < 5)
+            at.kind !== "string" && at.raw !== "," && at.raw !== "..." &&
+            (at.raw !== ":" || depth === 0) && precedence(at.raw) < 5)
           literal = false
         end
       end
@@ -242,7 +244,7 @@ func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
     end
 
     return Literal(
-      kind: prior.kind, items: prior.items, reference: prior.index,
+      kind: prior.kind, items: prior.items, reference: prior.index, content: prior.content,
       number: prior.number, denominator: prior.denominator
     )
   end
@@ -252,7 +254,7 @@ func atom(mut src: Source, known: Earlier[by text], negative: bool): Literal
   return Literal(kind: "", items: [])
 end
 
-func list(
+func collectionLiteral(
   mut src: Source, known: Earlier[by text], mut parts: Literal[], hint: text, depth: int
 ): Literal
   const at = token(src.cursor)
@@ -261,7 +263,9 @@ func list(
     complain(at, "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
   end
 
-  if hint !== "" && !hint.endsWith?("[]")
+  let key = keyType(hint)
+
+  if hint !== "" && !hint.endsWith?("[]") && key.empty?
     complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
   end
 
@@ -269,11 +273,21 @@ func list(
 
   let kind = element(hint)
   let items: int[] = []
+  let keys: int[] = []
+  let numbers: bool[by int] = []
+  let names: bool[by text] = []
+  let spread = false
 
   while peek(src.cursor) !== "]"
     const start = token(src.cursor)
 
     if start.raw === "..."
+      if !key.empty?
+        complain(start, "BLAST_TYPE Use ...items in a list. A table needs key and value pairs.")
+      end
+
+      spread = true
+
       if const input = spreadSource(mut src.cursor)
         const context = kind === "" ? "" : kind + "[]"
         const entry = calculation(mut src, known, mut parts, context, depth + 1, 5)
@@ -299,10 +313,50 @@ func list(
         end
       end
     else
-      const entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
+      const context = key.empty? ? kind : key
+
+      let entry = calculation(mut src, known, mut parts, context, depth + 1, 5)
+      let value = start
+
+      if key.empty? && peek(src.cursor) === ":"
+        if !kind.empty? || spread
+          complain(
+            start,
+            "BLAST_TYPE A list cannot contain keyed entries. Use a table for key and value pairs."
+          )
+        end
+
+        key = entry.kind
+
+        checkKey(start, key)
+      end
+
+      if !key.empty?
+        need(mut src.cursor, ":")
+
+        let added = false
+
+        if key === "int"
+          added = mut numbers.add(entry.number, true)
+        else
+          added = mut names.add(entry.content, true)
+        end
+
+        if !added
+          complain(start, "BLAST_DUPLICATE_KEY A key appears twice in the table literal.")
+        end
+
+        mut keys.push(parts.length)
+        mut parts.push(entry)
+
+        value = token(src.cursor)
+        entry = calculation(mut src, known, mut parts, kind, depth + 1, 5)
+      end
 
       if entry.kind === "nil"
-        complain(start, "BLAST_OPTIONAL Give the collection a type such as int?[].")
+        const example = key.empty? ? "int?[]" : tableType("int?", key)
+
+        complain(value, "BLAST_OPTIONAL Give the collection a type such as " + example + ".")
       end
 
       kind = entry.kind
@@ -321,10 +375,19 @@ func list(
   need(mut src.cursor, "]")
 
   if kind === ""
-    complain(at, "BLAST_INITIALIZER Give an empty constant a list type such as int[].")
+    complain(at, "BLAST_INITIALIZER Give an empty constant a type such as int[] or int[by text].")
   end
 
   checkContainer(at, kind)
+
+  if !key.empty?
+    const columns = parts.length
+
+    mut parts.push(Literal(kind: key + "[]", items: keys))
+    mut parts.push(Literal(kind: kind + "[]", items))
+
+    return Literal(kind: tableType(kind, key), items: [columns, columns + 1])
+  end
 
   return Literal(kind: kind + "[]", items)
 end
@@ -357,15 +420,15 @@ func primary(
   const at = token(src.cursor)
 
   if at.raw === "["
-    return list(mut src, known, mut parts, payload(hint), depth)
+    return collectionLiteral(mut src, known, mut parts, payload(hint), depth)
   end
 
   if at.raw === "("
     advance(mut src.cursor)
 
-    // A suffix or operator after the group can change its type. Only
-    // an empty list needs its element type before the group is closed.
-    const context = payload(hint).endsWith?("[]") ? hint : ""
+    // Operators after the group can change its type. Only collections
+    // need an element type inside the group, for example ([]) or ([nil]).
+    const context = element(payload(hint)).empty? ? "" : hint
     const item = calculation(mut src, known, mut parts, context, depth + 1, 5)
 
     need(mut src.cursor, ")")

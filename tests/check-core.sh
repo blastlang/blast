@@ -648,6 +648,7 @@ for program in "$work/lines" "$work/short"; do
 done
 
 ./blast test tests/compiler/constants.blast
+./blast test tests/compiler/table-constants.blast
 ./blast test tests/compiler/shared-ranges.blast
 ./blast test tests/compiler/constant-math.blast
 ./blast test tests/compiler/formula-defaults.blast

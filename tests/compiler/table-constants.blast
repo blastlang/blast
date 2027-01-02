@@ -1,0 +1,107 @@
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+import "./table-constants-data" { captions as names, intervals, byGroup, saved, rate }
+
+const copy = names
+const available: int?[by text] = ["old": nil, saved: 8]
+const empty: int[by text] = ([])
+const grades: int[by int][by text] = ["first": ([]), "last": [2: 7]]
+const backups = [copy]
+const catalog = [...backups, [saved: "yes"]]
+const books: text[by text]?[] = [nil, copy, []]
+
+type Score
+  values: int[by text] = ["yes": 1, "no": 0]
+end
+
+test func edit()
+  let labels = copy
+  let groups = byGroup
+  let rows = empty
+
+  labels["x"] = "cancel"
+
+  mut labels.remove("abc")
+  mut labels.setAt("abc", "new")
+  mut labels.add("fresh", "extra")
+  mut groups["west"]["a"].push(55)
+  mut rows.add("begin", 3)
+
+  expect(labels["x"]).toEqual("cancel")
+  expect(labels["abc"]).toEqual("new")
+  expect(labels["fresh"]).toEqual("extra")
+  expect(labels.length).toEqual(11)
+  expect(labels.keys().last).toEqual("fresh")
+  expect(groups["west"]["a"]).toEqual([2, 8, 55])
+  expect(groups["east"]["a"]).toEqual([2, 8])
+  expect(rows["begin"]).toEqual(3)
+end
+
+test "static lookups use the compiled index without allocating" do
+  const before = heapAllocs()
+  const city = copy["東京"]
+  const zero = names["a\u0000b"]
+  const last = intervals[9223372036854775807]
+  const first = intervals[-9223372036854775808]
+  const missing = copy.getOr("other", "missing")
+  const selected = rate("high")
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(city).toEqual("city")
+  expect(zero).toEqual("zero")
+  expect(first).toEqual(-3)
+  expect(last).toEqual(29)
+  expect(selected).toEqual(7)
+  expect(missing).toEqual("missing")
+  expect(intervals[-7]).toEqual(14)
+  expect(intervals[0]).toEqual(3)
+  expect(intervals[8]).toEqual(9)
+  expect(intervals.keys()).toEqual([-9223372036854775808, -7, 0, 8, 9223372036854775807])
+  expect(copy[""]).toEqual("none")
+  expect(copy["ab"]).toEqual("short")
+  expect(copy["abcd"]).toEqual("four")
+  expect(copy["abcdefgh"]).toEqual("word")
+  expect(copy["abcdefghi"]).toEqual("overlap")
+  expect(copy["instrumentation 🌍"]).toEqual("ok")
+end
+
+test "changing a static table detaches its index and the edited path" do
+  const objects = liveObjects()
+  const bytes = managedBytes()
+
+  edit()
+
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+  expect(names["x"]).toEqual("close")
+  expect(names["abc"]).toEqual("three")
+  expect(names.has?("fresh")).toEqual(false)
+  expect(byGroup["west"]["a"]).toEqual([2, 8])
+  expect(empty.length).toEqual(0)
+end
+
+test "optional rows stay distinct from absent keys and absent tables" do
+  expect(available.has?("old")).toEqual(true)
+  expect(available["old"]).toEqual(nil)
+  expect(available["ok"]).toEqual(8)
+  expect(available.has?("unknown")).toEqual(false)
+  expect(books[0]).toEqual(nil)
+  expect(books[1]?.length).toEqual(10)
+  expect(books[2]?.length).toEqual(0)
+  expect(catalog[0]["x"]).toEqual("close")
+  expect(catalog[1]["ok"]).toEqual("yes")
+  expect(grades["first"].length).toEqual(0)
+  expect(grades["last"][2]).toEqual(7)
+end
+
+test "a table default is independent between calls" do
+  let one = Score()
+
+  one.values["yes"] = 5
+
+  expect(one.values["yes"]).toEqual(5)
+  expect(Score().values["yes"]).toEqual(1)
+  expect(rate("low", ["low": 8])).toEqual(8)
+  expect(rate("low")).toEqual(2)
+end

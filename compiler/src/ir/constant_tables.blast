@@ -1,0 +1,75 @@
+import "std:bits" { bitAnd, bitOr, bitXor, shiftLeft, shiftRight, wrappingMultiply }
+import "std:bytes" { fromText }
+
+import "../check/constant_values" { Literal }
+
+// Follow the byte layout used by library/tables.blast. The compiler
+// reads ordinary bytes so an embedded zero is part of a key.
+func textBits(key: text): int
+  const bytes = fromText(key)
+  const size = bytes.length
+
+  let bits = wrappingMultiply(size, -7046029254386353131)
+
+  if size >= 8
+    let offset = 0
+
+    while offset < size - 8
+      bits = wrappingMultiply(bitXor(bits, bytes.i64LE(offset)), -2960836687051489901)
+      offset += 8
+    end
+
+    return bitXor(bits, bytes.i64LE(size - 8))
+  end
+
+  if size >= 4
+    return bitXor(bits, bitOr(bytes.u32LE(0), shiftLeft(bytes.u32LE(size - 4), 32)))
+  end
+
+  if size > 0
+    const start = bitOr(bytes[0], shiftLeft(bytes[shiftRight(size, 1)], 8))
+
+    return bitXor(bits, bitOr(start, shiftLeft(bytes[size - 1], 16)))
+  end
+
+  return bits
+end
+
+// Positions in the packed index are one-based. The static data size
+// limit is below the point where the runtime needs full-width buckets.
+export func tableIndex(parts: Literal[], keys: int[]): text[]
+  let capacity = 2
+
+  while capacity < keys.length * 2
+    capacity *= 2
+  end
+
+  const mask = capacity - 1
+
+  let slots: int[] = []
+  let words: text[] = []
+
+  while slots.length < capacity
+    mut slots.push(0)
+  end
+
+  for part, i of keys
+    const key = parts[part]
+    const bits = key.kind === "text" ? textBits(key.content) : key.number
+    const product = wrappingMultiply(bitXor(bits, shiftRight(bits, 29)), -7046029254386353131)
+
+    let pos = bitAnd(bitXor(product, shiftRight(product, 29)), mask)
+
+    while slots[pos] !== 0
+      pos = bitAnd(pos + 1, mask)
+    end
+
+    slots[pos] = i + 1
+  end
+
+  for (let i = 0; i < capacity; i += 2)
+    mut words.push(text(bitOr(slots[i], shiftLeft(slots[i + 1], 32))))
+  end
+
+  return words
+end

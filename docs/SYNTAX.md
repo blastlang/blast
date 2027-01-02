@@ -358,7 +358,7 @@ A misspelled or repeated label points to the label. A wrong argument type points
 
 Only an explicit default lets a call omit a parameter. Use `title: text?` to require a choice between text and `nil`, or `title: text? = nil` to allow omission. A `mut` parameter always needs an argument.
 
-Defaults on parameters and record fields accept the same numbers, units, lists, ranges and arithmetic as [module constants](#module-constants). You can also use `nil` for an optional, `[]` for an empty table or an enum case without fields.
+Defaults on parameters and record fields accept the same numbers, units, lists, tables, ranges and arithmetic as [module constants](#module-constants). You can also use `nil` for an optional or an enum case without fields.
 
 ```blast
 const KiB = 1_024
@@ -2717,7 +2717,20 @@ end
 
 After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts with `[5, 2]`. Reading the list uses no heap allocation. The first write copies the outer list and the edited row. Other rows stay shared.
 
-Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list of matching values, or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
+Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
+
+A [constant table](../tests/compiler/table-constants.blast) keeps its keys in source order. The compiler builds the lookup index and checks that each key occurs once. Keys must all be text or all be integers. For an empty table, declare both types.
+
+```blast
+export const prices = ["tea": 4, "coffee": 6]
+export const discounts: int[by text] = []
+
+export func price(item: text, menu: int[by text] = prices): int
+  return menu.getOr(item, 0)
+end
+```
+
+Reading `price("coffee")` gives `6` without building a table at runtime. To edit a copy, start with `let menu = prices`. A duplicate key in a module constant is a compile error, even if two different formulas produce the same key. Inside a function, a duplicate literal still raises the catchable error `BLAST_DUPLICATE_KEY`.
 
 You can write a formula once and reuse the result across modules. Blast checks `+`, `-`, `*`, `/` and `%` on numbers and quantities at compile time. Parentheses work as they do inside a function. An earlier constant can also supply the number in `size.ms` or a bound in `0..<size`.
 
