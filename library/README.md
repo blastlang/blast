@@ -42,7 +42,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:linalg` | `solve`, `leastSquares`, `qr`, `QR` | [Solve equations and fit data](../docs/TENSORS.md#solve-equations-and-fit-data) with a reusable factorization. |
 | `std:tensor` | `Tensor<T>`, `tensor`, `add`, `subtract`, `multiply`, `sum`, `mean`, `minimum`, `maximum`, `argmin`, `argmax`, `softmax`, `logSoftmax`, `crossEntropy`, `crossEntropyGradient`, `dot`, `matmul`, `Activation`, `Dense`, `dense`, `Network`, `network`, `InferencePlan` | [Reduce tensors, multiply matrices and run batched predictions](../docs/TENSORS.md) with an explicit budget for inference. |
 | `std:bits` | [Word operations](#word-operations) | Combine, shift, rotate, reverse or count bits in a 64-bit word. |
-| `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, [`firstDifference`](../docs/FILES.md#find-the-first-byte-that-changed), `slice`, `pack`, `joinBytes` and [binary reads](../docs/FILES.md#binary-data) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. `firstDifference` returns `nil` for equal buffers. |
+| `std:bytes` | `fromText`, `toText`, `validUtf8`, `findByte`, [`firstDifference`](../docs/FILES.md#find-the-first-byte-that-changed), `slice`, `pack`, `joinBytes`, [binary reads](../docs/FILES.md#binary-data) and [packed fields](../docs/FILES.md#read-packed-fields) | Bytes range from 0 to 255. `findByte` returns −1 on a miss. `firstDifference` returns `nil` for equal buffers. |
 | `std:io` | `readText`, `readBytes`, `readStdin`, `readStdinBytes`, `readChunk`, `writeText`, `writeBytes`, `write`, `warn`, `fail` | File writes require a new path. `write` omits the newline. `warn` writes to stderr. `fail` raises a catchable error. |
 | `std:path` | `Path`, `path` | [Join paths, list children and read typed files](../docs/FILES.md#work-with-paths). |
 | `std:fs` | `pathKind`, `canonicalPath`, `createDir`, `listDir`, `replaceTextFile`, `rewriteTextFile`, `readTextIfPresent`, `commitText`, `readRange`, `fileContains`, `loadFiles`, `loadTextFiles`, `hasFile`, `hasTextFile` | `rewriteTextFile` requires an existing regular file and preserves permission bits. A range takes a byte offset and count. Snapshot keys use the exact path spelling. |
@@ -560,7 +560,7 @@ The [stock example](../examples/restock.blast) simulates 1,000 weeks by drawing 
 
 ## Word operations
 
-Every `int` has 64 bits. Bit operations use all of them, including the sign bit. The result is still a signed integer.
+Every `int` has 64 bits. Bit operations use all of them, including the sign bit. The result is still a signed integer. To extract a field from a buffer, use [`bitsBE` or `bitsLE`](../docs/FILES.md#read-packed-fields) with a bit offset and width.
 
 ```blast
 import "std:bits" { bitAnd, countOnes, trailingZeros, rotateLeft }

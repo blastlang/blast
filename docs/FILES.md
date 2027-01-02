@@ -546,6 +546,8 @@ This prints `0` and `2`. Matches may overlap. `contains?` tests for a match anyw
 
 For a search starting partway through the input, `frame.findBytes(marker, 1)` returns `2`. Like `findByte`, this accepts a start from zero through the length, returns an absolute byte offset and uses `-1` for a miss. Use `fromText` for a UTF-8 pattern. A byte search can match inside a character.
 
+### Read numbers at byte offsets
+
 | Width | Little-endian | Big-endian |
 |---|---|---|
 | 8-bit signed integer | `i8(offset)` | `i8(offset)` |
@@ -560,6 +562,25 @@ For a search starting partway through the input, `frame.findBytes(marker, 1)` re
 Choose the width and sign from the file format. For `pack([255, 254])`, `data.i8(0)` returns `-1`, `data.i16BE(0)` returns `-2` and `data.u16BE(0)` returns `65534`. The ordinary index `data[0]` gives `255`. Signed reads use two’s complement.
 
 Reads check bounds, including unaligned offsets. Non-finite bit patterns fail. `std:fs` provides `readRange(path, offset, count)` when you need a small section of a large file.
+
+### Read packed fields
+
+A camera can store two 12-bit samples in three bytes. Count the offset in **bits** from zero. For big-endian fields, read the high bit of each byte first. For little-endian fields, start at the low bit.
+
+```blast
+import "std:bytes" { pack }
+
+const pixels = pack([0xab, 0xcd, 0xef])
+const first = pixels.bitsBE(0, width: 12)
+const second = pixels.bitsBE(12, width: 12)
+
+printJSON([first, second])
+printJSON([pixels.bitsLE(0, 12), pixels.bitsLE(12, 12)])
+```
+
+The big-endian pair is `[2748,3567]` and the little-endian pair is `[3499,3836]`. Use `signedBitsBE` or `signedBitsLE` for two’s complement values. The first sample becomes `-1348` with `pixels.signedBitsBE(0, 12)`.
+
+Each field can span 1 through 64 bits. A raw read preserves every bit in an `int`. At width 64, the high bit is the sign bit of the result. An invalid width raises `BLAST_RANGE`. A negative offset or a field that runs past the last bit raises `BLAST_INDEX`.
 
 ## Compressed data
 

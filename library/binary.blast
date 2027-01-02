@@ -1,6 +1,6 @@
-import "std:bits" { bitOr, floatFromBits, shiftLeft }
+import "std:bits" { bitAnd, bitOr, bitXor, floatFromBits, shiftLeft, shiftRight }
 import "std:bytes" { findBytes }
-import "std:internal" { float32 }
+import "std:internal" { callerFailure, float32 }
 
 export func rt_bytesContains(input: bytes, needle: bytes): bool
   return findBytes(input, needle, 0) >= 0
@@ -139,6 +139,61 @@ export func rt_byteGet(data: bytes, index: int): int?
   end
 
   return data[index]
+end
+
+// Walk from the least significant part of the field. An unaligned
+// 64-bit value can touch nine bytes, but every shift stays below 64.
+export func bl_read_bits(data: bytes, offset: int, width: int, big: bool, signed: bool): int
+  if width < 1 || width > 64
+    return callerFailure(64)
+  end
+
+  const first = shiftRight(offset, 3)
+  const skip = bitAnd(offset, 7)
+  const span = shiftRight(skip + width + 7, 3)
+
+  if offset < 0 || first > data.length - span
+    return callerFailure(1)
+  end
+
+  const discard = big ? span * 8 - skip - width : skip
+  const step = big ? -1 : 1
+
+  let pos = big ? first + span - 1 : first
+  let result = shiftRight(data[pos], discard)
+  let used = 8 - discard
+
+  while used < width
+    pos += step
+    result = bitOr(result, shiftLeft(data[pos], used))
+    used += 8
+  end
+
+  result = bitAnd(result, shiftRight(-1, 64 - width))
+
+  if signed && width < 64
+    const sign = shiftLeft(1, width - 1)
+
+    return bitXor(result, sign) - sign
+  end
+
+  return result
+end
+
+export func rt_bitsBE(data: bytes, offset: int, width: int): int
+  return bl_read_bits(data, offset, width, true, false)
+end
+
+export func rt_bitsLE(data: bytes, offset: int, width: int): int
+  return bl_read_bits(data, offset, width, false, false)
+end
+
+export func rt_signedBitsBE(data: bytes, offset: int, width: int): int
+  return bl_read_bits(data, offset, width, true, true)
+end
+
+export func rt_signedBitsLE(data: bytes, offset: int, width: int): int
+  return bl_read_bits(data, offset, width, false, true)
 end
 
 // Read individual bytes even at unaligned offsets. Start with the first

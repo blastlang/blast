@@ -1,8 +1,9 @@
 import "std:bits" { floatBits, floatFromBits, shiftLeft, shiftRight }
 import "std:bytes" {
-  contains, endsWith, findByte, findBytes, firstDifference, fromText, indexOf, joinBytes, lastIndexOf, pack,
-  slice, startsWith
+  bitsBE, bitsLE, contains, endsWith, findByte, findBytes, firstDifference, fromText, indexOf, joinBytes, lastIndexOf,
+  pack, signedBitsBE, signedBitsLE, slice, startsWith
 }
+import "std:math" { quotient }
 
 func framed?(data: bytes, marker: bytes)
   return data.startsWith?(marker) && data.endsWith?(marker)
@@ -378,4 +379,82 @@ test "every signed width checks the whole span before calculating offsets" do
       end
     end
   end
+end
+
+test "read flags and adjacent samples at bit offsets" do
+  const data = pack([0xab, 0xcd, 0xef])
+
+  expect(data.bitsBE(offset: 0, width: 1)).toEqual(1)
+  expect(data.signedBitsLE(0, 1)).toEqual(-1)
+  expect(data.bitsBE(2, 2)).toEqual(2)
+  expect(data.signedBitsLE(5, 4)).toEqual(-3)
+  expect(data.bitsBE(7, 6)).toEqual(57)
+  expect(data.signedBitsBE(7, 6)).toEqual(-7)
+  expect(data.bitsLE(4, 10)).toEqual(218)
+  expect(data.signedBitsBE(4, 10)).toEqual(-269)
+  expect(data.bitsBE(0, 12)).toEqual(0xabc)
+  expect(bitsBE(data, 12, 12)).toEqual(0xdef)
+  expect(bitsLE(data, 0, 12)).toEqual(0xdab)
+  expect(data.bitsLE(12, 12)).toEqual(0xefc)
+  expect(signedBitsBE(data, 12, 12)).toEqual(-529)
+  expect(signedBitsLE(data, 12, 12)).toEqual(-260)
+end
+
+// Read one bit at a time from most to least significant. Starting at
+// minus one for a negative field extends the sign as each bit arrives.
+func readOneByOne(data: bytes, at: int, width: int, big: bool, signed: bool): int
+  const powers = [1, 2, 4, 8, 16, 32, 64, 128]
+
+  let word = 0
+
+  for i of 0..<width
+    const pos = big ? at + i : at + width - 1 - i
+    const octet = data[quotient(pos, 8)]
+    const place = big ? 7 - pos % 8 : pos % 8
+    const digit = quotient(octet, powers[place]) % 2
+
+    if i === 0 && signed && digit === 1
+      word = -1
+    end
+
+    word = shiftLeft(word, 1) + digit
+  end
+
+  return word
+end
+
+test "every field width works at each alignment including nine-byte spans" do
+  const data = pack([0x81, 0x36, 0xe2, 0x7f, 0x00, 0xa9, 0x23, 0x5c, 0xfd])
+
+  for width of 1..64
+    for at of 0..7
+      expect(data.bitsBE(at, width)).toEqual(readOneByOne(data, at, width, true, false))
+      expect(data.bitsLE(at, width)).toEqual(readOneByOne(data, at, width, false, false))
+      expect(data.signedBitsBE(at, width)).toEqual(readOneByOne(data, at, width, true, true))
+      expect(data.signedBitsLE(at, width)).toEqual(readOneByOne(data, at, width, false, true))
+    end
+  end
+end
+
+test "validate the width first and require the last bit to be present" do
+  const data = pack([255, 255, 255, 255, 255, 255, 255, 255])
+
+  expect(data.bitsBE(1, 63)).toEqual(9223372036854775807)
+  expect(data.bitsLE(0, 64)).toEqual(-1)
+  expect(data.signedBitsBE(63, 1)).toEqual(-1)
+  expect(data.bitsLE(63, 1)).toEqual(1)
+
+  for width of [-9223372036854775808, -1, 0, 65, 9223372036854775807]
+    expect { data.bitsLE(0, width) }.toThrow(code: "BLAST_RANGE")
+    expect { data.signedBitsBE(-1, width) }.toThrow(code: "BLAST_RANGE")
+  end
+
+  for width of 1..64
+    for at of [-9223372036854775808, -1, 65 - width, 9223372036854775807]
+      expect { data.bitsBE(at, width) }.toThrow(code: "BLAST_INDEX")
+      expect { data.signedBitsLE(at, width) }.toThrow(code: "BLAST_INDEX")
+    end
+  end
+
+  expect { pack([]).bitsBE(0, 1) }.toThrow(code: "BLAST_INDEX")
 end
