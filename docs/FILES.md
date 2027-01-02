@@ -580,7 +580,9 @@ printJSON([pixels.bitsLE(0, 12), pixels.bitsLE(12, 12)])
 
 The big-endian pair is `[2748,3567]` and the little-endian pair is `[3499,3836]`. Use `signedBitsBE` or `signedBitsLE` for two’s complement values. The first sample becomes `-1348` with `pixels.signedBitsBE(0, 12)`.
 
-Each field can span 1 through 64 bits. A raw read preserves every bit in an `int`. At width 64, the high bit is the sign bit of the result. An invalid width raises `BLAST_RANGE`. A negative offset or a field that runs past the last bit raises `BLAST_INDEX`.
+Each field can span 1 through 64 bits. A raw read preserves every bit in an `int`. At width 64, the high bit is the sign bit of the result. For the full nonnegative value, pass the word to [`unsigned`](../library/README.md#large-integers) from `std:bigint`, as in `unsigned(packet.bitsBE(0, 64))`.
+
+An invalid width raises `BLAST_RANGE`. A negative offset or a field that runs past the last bit raises `BLAST_INDEX`.
 
 ## Compressed data
 

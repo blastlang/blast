@@ -1,10 +1,19 @@
-import "std:bits" { floatBits, floatFromBits, leadingZeros, shiftLeft, trailingZeros }
+import "std:bits" {
+  bitAnd,
+  floatBits,
+  floatFromBits,
+  leadingZeros,
+  shiftLeft,
+  shiftRight,
+  trailingZeros
+}
 import "std:math" { quotient }
 import "std:text" { byteAt }
 
 // Least significant group first. Each word holds nine decimal digits.
 // A product, a carry and an existing word sum to at most base² - 1.
 const base = 1000000000
+const halfBase = 500000000
 const width = 9
 const largest = 9223372036854775807
 
@@ -134,6 +143,28 @@ export type BigInt
     return this.sign * value
   end
 
+  func toWord(): int?
+    if this.negative? || this.words.length > 3
+      return nil
+    else if this.words.length < 3
+      return this.toInt()
+    end
+
+    // The upper 63 bits must fit in a nonnegative int. Check both
+    // parts before multiplying, then restore the low bit.
+    const upper = this.words[2] * base + this.words[1]
+    const lower = quotient(this.words[0], 2)
+    const limit = quotient(largest, halfBase)
+
+    if upper > limit || (upper === limit && lower > largest % halfBase)
+      return nil
+    end
+
+    const half = upper * halfBase + lower
+
+    return shiftLeft(half, 1) + this.words[0] % 2
+  end
+
   func toFloat(): float?
     if this.zero?
       return 0f
@@ -211,6 +242,20 @@ export func bigInt(value: int): BigInt
   end
 
   return {sign: value < 0 ? -1 : 1, words}
+end
+
+export func unsigned(word: int): BigInt
+  if word >= 0
+    return bigInt(word)
+  end
+
+  // A set high bit always needs exactly three groups. Divide the
+  // upper 63 bits by half the base to recover the first group.
+  const half = shiftRight(word, 1)
+  const upper = quotient(half, halfBase)
+  const lower = (half % halfBase) * 2 + bitAnd(word, 1)
+
+  return {sign: 1, words: [lower, upper % base, quotient(upper, base)]}
 end
 
 export func parseBigInt(input: text): BigInt?

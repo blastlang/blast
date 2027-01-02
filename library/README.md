@@ -36,7 +36,7 @@ Lists, tables and ranges have [stable sorting](../docs/SYNTAX.md#stable-sorting)
 | `std:math` | [Numeric operations](#numbers) | Checked integers, finite floats and explicit rounding. |
 | `std:signal` | `fft`, `ifft`, `spectrum`, `fourier`, `Fourier`, `Spectrum`, `Peak` | Analyze [sampled signals](#sampled-signals) with frequency units. |
 | `std:complex` | `Complex`, `complex`, `polar` | Work with [complex numbers](#complex-numbers) in Cartesian or polar coordinates. |
-| `std:bigint` | `BigInt`, `Division`, `bigInt`, `parseBigInt` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
+| `std:bigint` | `BigInt`, `Division`, `bigInt`, `parseBigInt`, `unsigned` | Count [beyond 64 bits](#large-integers) with exact whole numbers. |
 | `std:combinatorics` | `choose`, `permutations`, `factorial` | Count [selections and arrangements](#selections-and-arrangements) without enumerating them. |
 | `std:statistics` | `mean`, `median`, `quantile`, `distribution`, `stridedMean`, `sampleDeviation`, `Observation`, `fitLine`, `LinearFit` | [Query a sample](../docs/STATISTICS.md#query-a-sample) or [estimate a line and its standard errors](../docs/STATISTICS.md). |
 | `std:linalg` | `solve`, `leastSquares`, `qr`, `QR` | [Solve equations and fit data](../docs/TENSORS.md#solve-equations-and-fit-data) with a reusable factorization. |
@@ -474,6 +474,22 @@ This prints `51090942171709440000` followed by `true` twice. `int` arithmetic ke
 - Use `+`, `-`, `*`, `%` and comparisons with another `BigInt` or an `int`. Either side can be the big integer. Mixed arithmetic yields a `BigInt`, so `ways *= n` keeps every digit. Both operands run in source order. A calculation on two ordinary integers still has to fit before it can be combined with a big integer.
 - `a.add(b)`, `a.subtract(b)`, `a.multiply(b)` and `a.remainder(b)` take two big integers and return a new value. `a.compare(b)` returns `-1`, `0` or `1`. Equality compares values even if the original spellings differ. `print`, `text` and interpolation display the full decimal value.
 - Use `negated()` and `abs()` to change the sign. The predicates `zero?`, `negative?`, `positive?`, `even?` and `odd?` have the same meaning as for `int`.
+
+Use `unsigned(word)` to read a 64-bit pattern as a nonnegative `BigInt`. The inverse, `n.toWord()`, gives you the same bits in an `int`. It returns `nil` for a negative number or a value above `18446744073709551615`.
+
+```blast
+import "std:bigint" { unsigned }
+import "std:bytes" { pack }
+
+const raw = pack([255, 255, 255, 255, 255, 255, 255, 255])
+const counter = unsigned(raw.i64BE(0))
+
+print(counter.toText())
+printJSON(counter.toWord())
+printJSON((counter + 1).toWord())
+```
+
+This prints `18446744073709551615`, `-1` and `null`. The counter can increase as a `BigInt`, but the next value needs 65 bits.
 
 Use `sum`, `min`, `max` and `sort` on collections of large integers. The sum of an empty list is `bigInt(0)`. Its minimum and maximum are `nil`.
 
