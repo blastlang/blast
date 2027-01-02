@@ -2748,6 +2748,19 @@ end
 
 Reading `price("coffee")` gives `6` without building a table at runtime. To edit a copy, start with `let menu = prices`. A duplicate key in a module constant is a compile error, even if two different formulas produce the same key. Inside a function, a duplicate literal still raises the catchable error `BLAST_DUPLICATE_KEY`.
 
+Use `.sort` in a module constant or default to [order a list, table or range](../tests/compiler/constant-orders.blast) once at compile time. The original stays in source order. Equal values keep their relative order, even when sorting in reverse.
+
+```blast
+const scores = ["Jo": 2, "Ada": 7, "Bea": 7]
+
+export const ranking = scores.sort(descending: true)
+
+printJSON(ranking.keys())
+printJSON(scores.keys())
+```
+
+This prints `["Ada","Bea","Jo"]` and `["Jo","Ada","Bea"]`. Sorting a constant range materializes an integer list of at most 65,536 items. Use a function for larger ranges, custom keys with `.sortBy` or a direction decided at runtime.
+
 You can write a formula once and reuse the result across modules. Blast checks `+`, `-`, `*`, `/` and `%` on numbers and quantities at compile time. Parentheses work as they do inside a function. An earlier constant can also supply the number in `size.ms` or a bound in `0..<size`.
 
 ```blast

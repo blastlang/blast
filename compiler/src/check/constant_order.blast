@@ -1,0 +1,220 @@
+import "std:bigint" { bigInt }
+import "std:bits" { floatFromBits }
+import "std:math" { min }
+
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType }
+import "./constant_values" { Literal }
+import "./optional" { optional }
+import "./parameters" { label, ordered }
+import "./symbols" { Decl }
+
+// Mixed scales and repeating fractions can differ below float precision.
+// Compare their products exactly, even near the signed endpoints.
+func less(left: Literal, right: Literal): bool
+  if left.kind === "text"
+    return left.content < right.content
+  else if left.kind === "float"
+    return floatFromBits(left.number) < floatFromBits(right.number)
+  else if left.denominator === right.denominator
+    return left.number < right.number
+  end
+
+  return bigInt(left.number) * bigInt(right.denominator) <
+    bigInt(right.number) * bigInt(left.denominator)
+end
+
+// Sort positions. Leave ties on the left in both directions and apply
+// the same permutation to the keys of a table.
+func positions(rows: Literal[], descending: bool): int[]
+  let order: int[] = []
+
+  for i in rows
+    mut order.push(i)
+  end
+
+  let scratch = order
+  let width = 1
+
+  while width < rows.length
+    for (let start = 0; start < rows.length; start += width * 2)
+      const middle = min(start + width, rows.length)
+      const stop = min(middle + width, rows.length)
+
+      let left = start
+      let right = middle
+
+      for slot of start..<stop
+        let takeRight = left === middle
+
+        if !takeRight && right < stop
+          const a = rows[order[left]]
+          const b = rows[order[right]]
+
+          takeRight = descending ? less(a, b) : less(b, a)
+        end
+
+        if takeRight
+          scratch[slot] = order[right]
+          right += 1
+        else
+          scratch[slot] = order[left]
+          left += 1
+        end
+      end
+    end
+
+    const previous = order
+
+    order = scratch
+    scratch = previous
+    width *= 2
+  end
+
+  return order
+end
+
+test "a strict comparison preserves ties and separates close rational values" do
+  const a = Literal(kind: "text", content: "a", items: [])
+  const b = a.with(content: "b")
+
+  expect(less(a, b)).toEqual(true)
+  expect(less(b, a)).toEqual(false)
+  expect(less(a, a)).toEqual(false)
+
+  // Both values round to one in floating point.
+  const high = 9223372036854775807
+  const first = Literal(kind: "Duration", number: high - 2, denominator: high - 1, items: [])
+  const second = first.with(number: high - 1, denominator: high)
+
+  expect(less(first, second)).toEqual(true)
+  expect(less(second, first)).toEqual(false)
+  expect(positions([second, first, second], false)).toEqual([1, 0, 2])
+  expect(positions([second, first, second], true)).toEqual([0, 2, 1])
+end
+
+func rangeItems(
+  at: Token,
+  value: Literal,
+  source: Literal[],
+  mut parts: Literal[],
+  descending: bool
+): Literal
+  const bounds = value.items
+  const start = source[bounds[0]].number
+  const stop = source[bounds[1]].number
+  const inclusive = source[bounds[2]].number === 1
+
+  let items: int[] = []
+
+  if start > stop || (start === stop && !inclusive)
+    return Literal(kind: "int[]", items)
+  end
+
+  const last = inclusive ? stop : stop - 1
+  const limit = descending ? start : last
+
+  let n = descending ? last : start
+
+  while true
+    if items.length === 65_536
+      complain(at, "BLAST_LAYOUT Sorting this constant range exceeds 65536 items. Use a function.")
+    end
+
+    mut items.push(parts.length)
+    mut parts.push(Literal(kind: "int", items: [], number: n))
+
+    if n === limit
+      break
+    end
+
+    n = descending ? n - 1 : n + 1
+  end
+
+  return Literal(kind: "int[]", items)
+end
+
+// A spread can point into an earlier list or another spread.
+func scalar(value: Literal, decls: Decl[]): Literal
+  let item = value
+
+  while item.part >= 0
+    const parts = decls[item.reference].literals ?? []
+
+    item = parts[item.part]
+  end
+
+  return item
+end
+
+func column(
+  value: Literal, order: int[], owner: int, decls: Decl[], mut parts: Literal[]
+): Literal
+  let items: int[] = []
+
+  for row of order
+    const part = value.items[row]
+
+    if owner < 0
+      mut items.push(part)
+    else
+      const source = decls[owner].literals ?? []
+      const child = scalar(source[part], decls)
+
+      mut items.push(parts.length)
+      mut parts.push(child.with(reference: owner, part))
+    end
+  end
+
+  return Literal(kind: value.kind, items)
+end
+
+export func sortedConstant(
+  at: Token, value: Literal, decls: Decl[], mut parts: Literal[], descending: bool
+): Literal
+  const owner = value.reference
+  const source = owner < 0 ? parts : decls[owner].literals ?? []
+
+  if value.kind === "Range"
+    return rangeItems(at, value, source, mut parts, descending)
+  end
+
+  const kind = element(value.kind)
+
+  if optional(value.kind)
+    complain(at, "BLAST_OPTIONAL Unwrap the optional value in a function before sorting.")
+  else if kind.empty?
+    complain(at, "BLAST_QUERY Sort a list, table or range.")
+  end
+
+  if !ordered(kind)
+    complain(
+      at,
+      "BLAST_QUERY Cannot order " + label(kind) + " values. Use sortBy in a function to choose a key."
+    )
+  end
+
+  const table = !keyType(value.kind).empty?
+  const values = table ? source[value.items[1]] : value
+
+  let rows: Literal[] = []
+
+  for child of values.items
+    mut rows.push(scalar(source[child], decls))
+  end
+
+  const order = positions(rows, descending)
+  const sorted = column(values, order, owner, decls, mut parts)
+
+  if !table
+    return sorted
+  end
+
+  const keys = column(source[value.items[0]], order, owner, decls, mut parts)
+  const offset = parts.length
+
+  mut parts.push(keys)
+  mut parts.push(sorted)
+
+  return Literal(kind: value.kind, items: [offset, offset + 1])
+end

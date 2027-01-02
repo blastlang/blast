@@ -649,6 +649,7 @@ done
 
 ./blast test tests/compiler/constants.blast
 ./blast test tests/compiler/table-constants.blast
+./blast test tests/compiler/constant-orders.blast
 ./blast test tests/compiler/shared-ranges.blast
 ./blast test tests/compiler/constant-math.blast
 ./blast test tests/compiler/formula-defaults.blast

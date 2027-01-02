@@ -91,7 +91,7 @@ for sanitizer in address thread; do
   for program in \
     tests/compiler/nested.blast tests/compiler/recursive.blast tests/compiler/ownership.blast \
     tests/compiler/actions.blast tests/compiler/constants.blast tests/compiler/shared-ranges.blast \
-    tests/compiler/table-constants.blast \
+    tests/compiler/table-constants.blast tests/compiler/constant-orders.blast \
     tests/compiler/constant-math.blast tests/compiler/formula-defaults.blast \
     tests/compiler/optional-constants.blast tests/compiler/strings.blast \
     tests/compiler/guards.blast tests/compiler/sorting.blast \
