@@ -1,7 +1,9 @@
 import "std:async" { Cancellation, cancellation, deadline }
 import "std:bytes" { fromText, joinBytes, pack }
 import "std:fs" { readTextIfPresent }
-import "std:http" { ReplyStream, Response, streamReply, binary, streamBytes, streamText, jsonLines }
+import "std:http" {
+  ReplyStream, Response, streamReply, binary, streamBytes, streamText, jsonLines, streamCSV, streamTSV
+}
 import "std:io" { writeText }
 import "std:perf" { peakManagedBytes }
 import "std:streams" { reader }
@@ -237,6 +239,32 @@ export func outgoing(path: text): Response
     const rows = reader("rows.jsonl").jsonLines<Sample>()
 
     return jsonLines(rows.next, batchSize: 2)
+  else if path === "/out/csv" || path === "/out/tsv"
+    const rows = reader("rows.jsonl").jsonLines<Sample>()
+
+    if path === "/out/csv"
+      return streamCSV(rows.next, batchSize: 2)
+    end
+
+    return streamTSV(rows.next, batchSize: 2)
+  else if path === "/out/csv-empty"
+    return streamCSV<Sample> { nil }
+  else if path === "/out/csv-head"
+    return streamCSV(broken)
+  else if path === "/out/csv-early" || path === "/out/csv-late"
+    const rows = reader("mismatch.jsonl").jsonLines()
+
+    return streamCSV(rows.next, batchSize: path === "/out/csv-early" ? 2 : 1)
+  else if path === "/out/tsv-many"
+    const numbers = reader("numbers.jsonl").jsonLines<int>()
+
+    return streamTSV<Sample>(batchSize: 64) do
+      if const value = numbers.next()
+        return Sample(site: "a\tb", delta: value)
+      end
+
+      return nil
+    end
   else if path === "/out/batched"
     const numbers = reader("numbers.jsonl").jsonLines<int>()
 
@@ -296,6 +324,47 @@ func readAll(reply: ReplyStream): bytes
   return joinBytes(pieces)
 end
 
+func checkTables(get: (text, text) => ReplyStream)
+  const csv = get("csv", "GET").requireOK()
+  const tsv = get("tsv", "GET").requireOK()
+
+  print(csv.header("content-type") ?? "missing")
+  printJSON(csv.records<Sample>().batches(2))
+  print(tsv.header("content-type") ?? "missing")
+  printJSON(tsv.records<Sample>().batches(2))
+  print(readAll(get("csv-empty", "GET").requireOK()).length)
+  print(readAll(get("csv-head", "HEAD").requireOK()).length)
+
+  const failed = get("csv-early", "GET")
+
+  print(failed.status)
+  printJSON(readAll(failed).text())
+
+  const incomplete = get("csv-late", "GET").requireOK().records<Sample>()
+
+  printJSON(incomplete.next())
+
+  try
+    printJSON(incomplete.next())
+  catch error
+    print(error.code)
+  end
+
+  print(incomplete.closed?)
+
+  let count = 0
+
+  for item of get("tsv-many", "GET").requireOK().records<Sample>()
+    if item.site !== "a\tb" || item.delta !== count
+      throw "A table batch changed a field or repeated a header."
+    end
+
+    count += 1
+  end
+
+  print(count)
+end
+
 export func checkOutgoing(get: (text, text) => ReplyStream)
   const file = get("binary", "GET").requireOK()
 
@@ -336,6 +405,7 @@ export func checkOutgoing(get: (text, text) => ReplyStream)
   print(response.header("content-type") ?? "missing")
   printJSON(response.jsonLines<Sample>().batches(2))
   printJSON(get("nullable", "GET").requireOK().jsonLines().batches(2))
+  checkTables(get)
 
   let count = 0
 

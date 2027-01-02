@@ -2,7 +2,7 @@ import "std:bigint" { BigInt, bigInt }
 import "std:calendar" { Date as Day }
 import "std:files" {
   readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
-  toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
+  toCSV, toTSV, toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
 import "std:io" { writeText }
@@ -20,6 +20,28 @@ end
 type Code
   name: text
   id: text
+end
+
+test "CSV and TSV strings keep field order, optional cells, Unicode and exact endings" do
+  const first = Reading(name: "☕, \"a\"", count: -4, active: false, price: 3.25)
+  const rows = [first, first.with(name: "line\r\n\t2", count: 0, active: true, price: nil)]
+  const none: Reading[] = []
+
+  expect(toCSV(rows)).toEqual("name,count,active,price\n\"☕, \"\"a\"\"\",-4,false,3.25\n\"line\r\n\t2\",0,true,\n")
+
+  expect(toTSV([[
+    "\ufeffx",
+    "a,b",
+    "\u0000",
+    "x\ty",
+    "\""
+  ]])).toEqual("\"\ufeffx\"\ta,b\t\u0000\t\"x\ty\"\t\"\"\"\"\n")
+
+  expect(toCSV([[""]])).toEqual("\n")
+  expect(toCSV(none)).toEqual("")
+  expect(toTSV(none)).toEqual("")
+  expect { toCSV([["a"], ["b", "c"]]) }.toThrow(code: "BLAST_FAILURE")
+  expect { toTSV([JSON(2)]) }.toThrow(code: "BLAST_FAILURE")
 end
 
 test "typed and inline data use compact JSON with a final line feed" do
@@ -181,6 +203,7 @@ test "typed dates use ISO cells only in delimited output" do
   expect(readText("typed.CSV")).toEqual("posted,cleared\n0001-01-01,\n2000-02-29,9999-12-31\n")
   expect(readText("typed.tsv")).toEqual("posted\tcleared\n0001-01-01\t\n2000-02-29\t9999-12-31\n")
   expect(readText("no-dates.csv")).toEqual("")
+  expect(toCSV(rows)).toEqual("posted,cleared\n0001-01-01,\n2000-02-29,9999-12-31\n")
 
   expect(readText("typed.json")).toEqual(
     `[{"posted":{"year":1,"month":1,"day":1},"cleared":null},` +

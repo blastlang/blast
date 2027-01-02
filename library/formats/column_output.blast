@@ -1,0 +1,180 @@
+import "std:internal" { appendColumn, columnText }
+
+func quoted(value: text, separator: text): text
+  if value.contains?("\"")
+    return "\"" + value.replaceAll("\"", "\"\"") + "\""
+  end
+
+  if value.contains?(separator) ||
+    value.contains?("\n") ||
+    value.contains?("\r") ||
+    value.startsWith?("\ufeff")
+    return "\"" + value + "\""
+  end
+
+  return value
+end
+
+func cell(value: JSON, separator: text, row: int, column: int): text
+  if value.text?
+    return quoted(value.text(), separator)
+  else if value.bool? || value.number?
+    return toJSON(value)
+  end
+
+  throw `Row ${row}, column ${column} needs text, a number or a Boolean.`
+end
+
+// A stream keeps its header and width across batches. A row number
+// counts data rows only, just as in the whole-document writer.
+export type ColumnWriter
+  separator: text
+  private headers: text[] = []
+  private width: int = 0
+  private number: int = 0
+
+  mut func append<T: JSONData>(mut contents: text, row: T)
+    const number = this.number + 1
+    const written = appendColumn(mut contents, row, this.separator, number)
+
+    if written
+      this.number = number
+    else
+      mut this.appendValue(mut contents, JSON(row))
+    end
+  end
+
+  private mut func appendValue(mut contents: text, row: JSON)
+    const i = this.number
+    const separator = this.separator
+
+    if i === 0 && row.object?
+      const names = row.keys()
+
+      if names.empty? || names.contains?("")
+        throw "A record needs nonempty column names."
+      end
+
+      this.headers = names
+      contents += names.map { |key| quoted(key, separator) }.join(separator)
+      contents += "\n"
+    end
+
+    const headers = this.headers
+
+    let values: JSON[] = []
+
+    if !headers.empty?
+      if !row.object?
+        throw `Expected a record at row ${i + 1}.`
+      end
+
+      const fields = row.fields()
+
+      if fields.length !== headers.length || !headers.all? { |key| fields.has?(key) }
+        throw `Row ${i + 1} needs the same columns as the first record.`
+      end
+
+      values = headers.map { |key| fields[key] }
+    else
+      if !row.array?
+        throw `Expected a list of cells at row ${i + 1}.`
+      end
+
+      values = row.values()
+    end
+
+    if i === 0
+      this.width = values.length
+
+      if this.width === 0
+        throw "A row needs at least one cell."
+      end
+    else if values.length !== this.width
+      throw `Row ${i + 1} needs ${this.width} cells.`
+    end
+
+    for j in values
+      if j > 0
+        contents += separator
+      end
+
+      contents += cell(values[j], separator, i + 1, j + 1)
+    end
+
+    contents += "\n"
+    this.number += 1
+  end
+end
+
+export func columnWriter(separator: text): ColumnWriter
+  return ColumnWriter(separator)
+end
+
+export func tableText<T: JSONData>(value: T, separator: text): text
+  if const rows = columnText(value, separator)
+    return rows
+  end
+
+  const document = JSON(value)
+
+  if !document.array?
+    throw "Delimited text needs a list of rows or records."
+  end
+
+  let contents = ""
+  let writer = ColumnWriter(separator)
+
+  for row of document.values()
+    mut writer.appendValue(mut contents, row)
+  end
+
+  return contents
+end
+
+type Sample
+  site: text
+  delta: int
+  active: bool?
+end
+
+test "a typed writer can move to a new batch and leave the first one untouched" do
+  let writer = columnWriter(",")
+  let output = ""
+
+  mut writer.append(mut output, Sample(site: "a,b", delta: 5, active: false))
+
+  const saved = output
+
+  mut writer.append(mut output, Sample(site: "a\"b", delta: -1, active: nil))
+  expect(saved).toEqual("site,delta,active\n\"a,b\",5,false\n")
+  expect(output).toEqual("site,delta,active\n\"a,b\",5,false\n\"a\"\"b\",-1,\n")
+
+  output = ""
+
+  mut writer.append(mut output, Sample(site: "☕", delta: 0, active: true))
+  expect(output).toEqual("☕,0,true\n")
+end
+
+test "dynamic rows retain the first header order across batches" do
+  let writer = columnWriter("\t")
+  let output = ""
+
+  mut writer.append(mut output, JSON({a: "x", b: 3}))
+  expect(output).toEqual("a\tb\nx\t3\n")
+
+  output = ""
+
+  mut writer.append(mut output, JSON({b: -1, a: "y\tz"}))
+  expect(output).toEqual("\"y\tz\"\t-1\n")
+
+  let message = ""
+
+  try
+    mut writer.append(mut output, JSON({a: 2, b: [3]}))
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("Row 3, column 2 needs text, a number or a Boolean.")
+end

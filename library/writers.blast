@@ -1,6 +1,6 @@
 import "std:fs" { commitText }
-import "std:internal" { columnText }
 
+import "./files/columns" { tableText }
 import "./files/toml" { encodeTOML }
 import "./files/xml" { encodeXML }
 import "./files/yaml" { encodeYAML }
@@ -52,92 +52,12 @@ export func writeJSONLines<T: JSONData>(path: text, rows: T[])
   publish(path, contents)
 end
 
-func quoted(value: text, separator: text): text
-  if value.contains?("\"")
-    return "\"" + value.replaceAll("\"", "\"\"") + "\""
-  end
-
-  if value.contains?(separator) ||
-    value.contains?("\n") ||
-    value.contains?("\r") ||
-    value.startsWith?("\ufeff")
-    return "\"" + value + "\""
-  end
-
-  return value
+export func toCSV<T: JSONData>(rows: T[]): text
+  return tableText(rows, ",")
 end
 
-func cell(value: JSON, separator: text, row: int, column: int): text
-  if value.text?
-    return quoted(value.text(), separator)
-  else if value.bool? || value.number?
-    return toJSON(value)
-  end
-
-  throw `Row ${row}, column ${column} needs text, a number or a Boolean.`
-end
-
-func delimited(rows: JSON[], separator: text): text
-  let contents = ""
-  let headers: text[] = []
-  let width = 0
-
-  rows.each do |row, i|
-    if i === 0 && row.object?
-      headers = row.keys()
-
-      if headers.empty? || headers.contains?("")
-        throw "A record needs nonempty column names."
-      end
-
-      contents += headers.map { |key| quoted(key, separator) }.join(separator)
-      contents += "\n"
-    end
-
-    let values: JSON[] = []
-
-    if !headers.empty?
-      if !row.object?
-        throw `Expected a record at row ${i + 1}.`
-      end
-
-      const fields = row.fields()
-
-      if fields.length !== headers.length || !headers.all? { |key| fields.has?(key) }
-        throw `Row ${i + 1} needs the same columns as the first record.`
-      end
-
-      values = headers.map { |key| fields[key] }
-    else
-      if !row.array?
-        throw `Expected a list of cells at row ${i + 1}.`
-      end
-
-      values = row.values()
-    end
-
-    if i === 0
-      width = values.length
-
-      if width === 0
-        throw "A row needs at least one cell."
-      end
-    else if values.length !== width
-      throw `Row ${i + 1} needs ${width} cells.`
-    end
-
-    for j in values
-      if j > 0
-        contents += separator
-      end
-
-      contents += cell(values[j], separator, i + 1, j + 1)
-    end
-
-    contents += "\n"
-  end
-
-  return contents
+export func toTSV<T: JSONData>(rows: T[]): text
+  return tableText(rows, "\t")
 end
 
 func writeEncoded(path: text, name: text, document: JSON)
@@ -172,19 +92,7 @@ export func writeData<T: JSONData>(path: text, value: T)
   if name.endsWith?(".csv") || name.endsWith?(".tsv")
     const separator = name.endsWith?(".csv") ? "," : "\t"
 
-    if const rows = columnText(value, separator)
-      publish(path, rows)
-
-      return
-    end
-
-    const document = JSON(value)
-
-    if !document.array?
-      throw "Delimited text needs a list of rows or records."
-    end
-
-    publish(path, delimited(document.values(), separator))
+    publish(path, tableText(value, separator))
   else
     writeEncoded(path, name, JSON(value))
   end

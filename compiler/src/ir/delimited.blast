@@ -1,11 +1,12 @@
 import "../check/collections" { element }
 import "../check/optional" { optional }
+import "../check/symbols" { Decl }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, value, take, drop, op, invoke, effect, slot, store, branchTo, jump, mark,
   libraryTarget, target, display, stringConstant, site
 }
-import "./decoding" { blankCell?, calendarDate, columnList?, parsedCells }
+import "./decoding" { blankCell?, calendarDate, columnList?, columnRecord?, parsedCells }
 import "./json" {
   beginJSON as startText, finishJSON as finishText, jsonText as literal, encodeValue
 }
@@ -29,13 +30,20 @@ func appendCell(
   else if parsedCells.contains?(item.kind)
     display(mut s, at, item)
   else if item.kind === "text"
-    const quote = libraryTarget(s, at, "std:files::quoted", ["text", "text"], "text", "file")
+    const quote = libraryTarget(
+      s,
+      at,
+      "std:files/columns::quoted",
+      ["text", "text"],
+      "text",
+      "file"
+    )
 
     invoke(mut s, target(s, quote), ["frame", s.location, item.code, separator])
     take(mut s, "text", s.reg)
   else
     const types = ["JSON", "text", "int", "int"]
-    const cell = libraryTarget(s, at, "std:files::cell", types, "text", "file")
+    const cell = libraryTarget(s, at, "std:files/columns::cell", types, "text", "file")
 
     s.result = item
 
@@ -88,6 +96,58 @@ func field(
   mark(mut s, "nextField" + tag)
 end
 
+func header(mut s: State, buffer: text, decl: Decl, separator: text)
+  for i in decl.names
+    if i > 0
+      effect(mut s, "bl_append", [buffer, separator])
+    end
+
+    literal(mut s, buffer, decl.names[i])
+  end
+
+  literal(mut s, buffer, "\n")
+end
+
+func writeRow(
+  mut s: State, at: Token, buffer: text, decl: Decl, record: text, separator: text, number: text
+)
+  for i in decl.names
+    if i > 0
+      effect(mut s, "bl_append", [buffer, separator])
+    end
+
+    invoke(mut s, "bl_get", [record, text(i)])
+    field(mut s, at, buffer, value(decl.types[i], s.reg), separator, number, i + 1)
+  end
+
+  literal(mut s, buffer, "\n")
+end
+
+// A response batch already owns its text buffer. Share the file
+// encoder and write its header only on the first record of the stream.
+export func appendColumn(
+  mut s: State, at: Token, buffer: text, row: Value, separator: text, number: text
+)
+  if !columnRecord?(s, row.kind) || s.decls[s.lookup(row.kind)].names.empty?
+    s.result = value("bool", "0")
+
+    return
+  end
+
+  const decl = s.decls[s.lookup(row.kind)]
+  const tag = text(s.serial)
+
+  op(mut s, "eq", [number, "1"])
+  branchTo(mut s, s.reg, "header" + tag, "row" + tag)
+  mark(mut s, "header" + tag)
+  header(mut s, buffer, decl, separator)
+  jump(mut s, "row" + tag)
+  mark(mut s, "row" + tag)
+  writeRow(mut s, at, buffer, decl, row.code, separator, number)
+
+  s.result = value("bool", "1")
+end
+
 // Only a declared record list has a fixed layout. Return nil for other
 // shapes so the library can inspect the first dynamic row or matrix.
 export func columnText(mut s: State, at: Token, rows: Value, separator: text)
@@ -120,15 +180,7 @@ export func columnText(mut s: State, at: Token, rows: Value, separator: text)
   branchTo(mut s, count, "header" + tag, "done" + tag)
   mark(mut s, "header" + tag)
 
-  for i in decl.names
-    if i > 0
-      effect(mut s, "bl_append", [buffer, separator])
-    end
-
-    literal(mut s, buffer, decl.names[i])
-  end
-
-  literal(mut s, buffer, "\n")
+  header(mut s, buffer, decl, separator)
   jump(mut s, "row" + tag)
   mark(mut s, "row" + tag)
   op(mut s, "load", [cursor])
@@ -143,16 +195,7 @@ export func columnText(mut s: State, at: Token, rows: Value, separator: text)
 
   const number = s.reg
 
-  for i in decl.names
-    if i > 0
-      effect(mut s, "bl_append", [buffer, separator])
-    end
-
-    invoke(mut s, "bl_get", [record, text(i)])
-    field(mut s, at, buffer, value(decl.types[i], s.reg), separator, number, i + 1)
-  end
-
-  literal(mut s, buffer, "\n")
+  writeRow(mut s, at, buffer, decl, record, separator, number)
   store(mut s, cursor, number)
   op(mut s, "eq", [number, count])
   branchTo(mut s, s.reg, "done" + tag, "row" + tag)

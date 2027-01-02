@@ -101,6 +101,27 @@ For CSV and TSV, each row needs at least one cell. Record fields must have nonem
 
 The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
 
+### Format a table in memory
+
+Use `toCSV` or `toTSV` from `std:files` to get a string. A nonempty list of records starts with one header in field order. A list of cell lists starts with the first row you supply.
+
+```blast
+import "std:files" { toCSV, toTSV }
+
+type Sale
+  item: text
+  units: int
+end
+
+const sales = [Sale(item: "Tea, mint", units: 4)]
+const csv = toCSV(sales)
+const tsv = toTSV(sales)
+
+printJSON({csv, tsv})
+```
+
+The comma in `Tea, mint` needs quotes in CSV and can stay unquoted in TSV. Both strings end with one LF per row. For a large response, [stream the table](APPS.md#export-a-table) a batch at a time.
+
 ### Dates and empty cells
 
 Pass a list of typed records directly to `writeData` to keep the field types available. For CSV and TSV, a [Date](CALENDAR.md) field becomes `YYYY-MM-DD`. The same record written to JSON keeps its year, month and day fields.

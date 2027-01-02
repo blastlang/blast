@@ -121,6 +121,7 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 | `binary(data)` | Send a fixed sequence of bytes as `application/octet-stream`. |
 | `streamText { ... }`, `streamBytes { ... }` | Send successive text or binary fragments. Return `nil` at the end. |
 | `jsonLines { ... }` | Encode each returned value as a JSON record with a line ending. |
+| `streamCSV(rows.next)`, `streamTSV(rows.next)` | Write complete rows, with a single header for records. |
 | `redirect("/path")` | Return a 303 redirect to a path on this server. |
 | `response.withStatus(404)` | Return a copy with another HTTP status. |
 
@@ -157,6 +158,30 @@ The [client](#read-records-as-they-arrive) can decode these records as they arri
 For a file that should arrive byte for byte, open a reader and return `streamBytes { input.chunk(8192) }`. Use `streamText` for text fragments. It adds no separators. Both skip empty fragments and stop at `nil`. To send a JSON null, return a `JSON` value containing `null`. The response's `body` field holds only fixed text. Binary and streamed responses leave it empty.
 
 The server uses [HTTP/1.1 chunks](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) over plain HTTP and TLS. It never calls the producer for HEAD or status 204, [205](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.6) or 304. A failure before the first nonempty chunk yields a generic 500. Later failures end the connection without the final chunk. Finish reading to detect an incomplete transfer. All writes share one timeout. A producer must bound any blocking work it does itself.
+
+### Export a table
+
+This server converts a JSON Lines file into a CSV download. Each block of up to 64 rows goes to the client before the next block is read.
+
+```blast
+import "std:http" { Server, streamCSV }
+import "std:streams" { reader }
+
+type Sale
+  item: text
+  units: int
+end
+
+Server(port: 0, maxRequests: 1).serve do |request|
+  const sales = reader("sales.jsonl").jsonLines<Sale>()
+
+  return streamCSV(sales.next, batchSize: 64)
+end
+```
+
+Run the server beside `sales.jsonl` containing a row such as `{"item":"Tea, mint","units":4}`. Open the printed address to read the CSV. Use `streamTSV` to separate fields with tabs. Both use the [same quoting and field rules as file output](FILES.md#write-a-new-file).
+
+The first record supplies the header. A list of cells supplies one row without a header. Each following row must match the first row's columns or width. An empty source produces an empty body. Batches default to one row and stop after the first complete row that reaches or crosses 16 KiB. A producer returning `nil` ends the stream.
 
 ### Handle overlapping requests
 

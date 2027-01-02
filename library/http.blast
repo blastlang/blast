@@ -12,6 +12,7 @@ import "std:text" { byteAt, findText, sliceBytes }
 import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
 
+import "./files/columns" { ColumnWriter, columnWriter }
 import "./http/requests" { destination, jsonHeaders, requestText }
 import "./http/wire" { Message, MessageReader, openMessage, readMessage, tokenByte?, checkLimit }
 
@@ -440,38 +441,50 @@ export func postJSON<T: JSONData>(
   return fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes, cancel)
 end
 
-type ResponseSource
-  read: () => bytes?
-  batchSize: int = 1
-  ended: bool = false
+type ColumnBatch
+  writer: ColumnWriter
+  data: bytes
+  ended: bool
+end
+
+enum ResponseSource
+  blocks(read: () => bytes?, batchSize: int)
+  columns(encode: (ColumnWriter) => ColumnBatch, writer: ColumnWriter)
+  ended
 
   mut func next(): bytes?
-    if this.ended
-      return nil
-    end
+    if const .columns(encode, writer) = this
+      const batch = encode(writer)
 
-    if this.batchSize === 1
-      return this.read()
-    end
+      this = batch.ended ? ResponseSource.ended : ResponseSource.columns(encode, batch.writer)
 
-    // A batch of JSON Lines ends at a record boundary. Stop collecting
-    // once it reaches 16 KiB, even if the requested count is larger.
-    let rows: bytes[] = []
-    let size = 0
-
-    while rows.length < this.batchSize && size < 16_384
-      if const row = this.read()
-        mut rows.push(row)
-
-        size += row.length
-      else
-        this.ended = true
-
-        break
+      return batch.data.empty? ? nil : batch.data
+    else if const .blocks(read, batchSize) = this
+      if batchSize === 1
+        return read()
       end
+
+      // A batch of JSON Lines ends at a record boundary. Stop collecting
+      // once it reaches 16 KiB, even if the requested count is larger.
+      let rows: bytes[] = []
+      let size = 0
+
+      while rows.length < batchSize && size < 16_384
+        if const row = read()
+          mut rows.push(row)
+
+          size += row.length
+        else
+          this = ResponseSource.ended
+
+          break
+        end
+      end
+
+      return rows.empty? ? nil : joinBytes(rows)
     end
 
-    return rows.empty? ? nil : joinBytes(rows)
+    return nil
   end
 end
 
@@ -505,7 +518,11 @@ export func binary(data: bytes): Response
 end
 
 export func streamBytes(read: () => bytes?): Response
-  return Response(body: "", media: "application/octet-stream", source: ResponseSource(read))
+  return Response(
+    body: "",
+    media: "application/octet-stream",
+    source: ResponseSource.blocks(read, batchSize: 1)
+  )
 end
 
 export func streamText(read: () => text?): Response
@@ -517,7 +534,11 @@ export func streamText(read: () => text?): Response
     return nil
   end
 
-  return Response(body: "", media: "text/plain", source: ResponseSource(read: next))
+  return Response(
+    body: "",
+    media: "text/plain",
+    source: ResponseSource.blocks(read: next, batchSize: 1)
+  )
 end
 
 export func jsonLines<T: JSONData>(read: () => T?, batchSize: int = 1): Response
@@ -536,8 +557,48 @@ export func jsonLines<T: JSONData>(read: () => T?, batchSize: int = 1): Response
   return Response(
     body: "",
     media: "application/x-ndjson",
-    source: ResponseSource(read: next, batchSize)
+    source: ResponseSource.blocks(read: next, batchSize)
   )
+end
+
+func delimited<T: JSONData>(read: () => T?, batchSize: int, media: text, separator: text): Response
+  if batchSize < 1
+    throw Error("Choose a positive row batch size.", code: "http.batch")
+  end
+
+  const encode: (ColumnWriter) => ColumnBatch = do |previous|
+    let writer = previous
+    let output = ""
+    let ended = false
+
+    for i of 0..<batchSize
+      if const row = read()
+        mut writer.append(mut output, row)
+
+        if output.byteLength >= 16_384
+          break
+        end
+      else
+        ended = true
+
+        break
+      end
+    end
+
+    return ColumnBatch(writer, data: fromText(output), ended)
+  end
+
+  const source = ResponseSource.columns(encode, writer: columnWriter(separator))
+
+  return Response(body: "", media, source)
+end
+
+export func streamCSV<T: JSONData>(read: () => T?, batchSize: int = 1): Response
+  return delimited(read, batchSize, "text/csv", ",")
+end
+
+export func streamTSV<T: JSONData>(read: () => T?, batchSize: int = 1): Response
+  return delimited(read, batchSize, "text/tab-separated-values", "\t")
 end
 
 export func escapeHTML(value: text): text
@@ -1090,6 +1151,39 @@ test "JSON Lines respects the count and stops at a record boundary after 16 KiB"
   expect(chunkSize(15)).toEqual("f\r\n")
   expect(chunkSize(16)).toEqual("10\r\n")
   expect(chunkSize(32769)).toEqual("8001\r\n")
+end
+
+test "table streams end batches at complete rows without repeating the header" do
+  const item = Endpoint(host: "x", origin: "z")
+  const read: () => Endpoint? = { || item }
+
+  expect { streamCSV(read, batchSize: 0) }.toThrow(code: "http.batch")
+  expect { streamTSV(read, batchSize: -1) }.toThrow(code: "http.batch")
+
+  // The 12-byte header and 4093 four-byte rows fit exactly. The next
+  // batch holds three more rows because it has no header.
+  const reply = streamCSV(read, batchSize: 1000000)
+
+  if let source = reply.source
+    const first = mut source.next()
+    const second = mut source.next()
+
+    expect(first?.text()).toEqual("host,origin\n" + "x,z\n".repeat(4093))
+    expect(second?.text()).toEqual("x,z\n".repeat(4096))
+  else
+    throw "Expected a CSV source."
+  end
+
+  const long = "x".repeat(17000)
+  const table = streamTSV<text[]>(batchSize: 4) { [long, "a\tb"] }
+
+  if let source = table.source
+    const batch = mut source.next()
+
+    expect(batch?.text()).toEqual(long + "\t\"a\tb\"\n")
+  else
+    throw "Expected a TSV source."
+  end
 end
 
 test "HTTP status boundaries are independent of stream position" do

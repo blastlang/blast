@@ -87,12 +87,14 @@ check_outgoing() {
   LC_ALL=C awk 'BEGIN {for (i=0;i<131079;++i) printf "%c",i%256}' > blocks.bin
   printf '%s\n' '{"delta":-4,"site":"☕"}' '{"site":"oak","delta":0}' '{"site":"a\"b","delta":9}' > rows.jsonl
   printf '%s\n' null 41 > null.jsonl
+  printf '%s\n' '{"site":"ridge","delta":42}' '{"unexpected":true}' > mismatch.jsonl
   awk 'BEGIN {for (i=0;i<32769;++i) print i}' > numbers.jsonl
   : > empty
   "$1" "$address" out > delivered
   finish_server
-  rm release blocks.bin rows.jsonl null.jsonl numbers.jsonl empty
-  printf '%s\n' 'Request handler failed (feed.failed).' 'Response source failed (feed.failed).' | cmp - server.err
+  rm release blocks.bin rows.jsonl null.jsonl mismatch.jsonl numbers.jsonl empty
+  printf '%s\n' 'Request handler failed (BLAST_FAILURE).' 'Response source failed (BLAST_FAILURE).' \
+    'Request handler failed (feed.failed).' 'Response source failed (feed.failed).' | cmp - server.err
   cat > expected <<'RESULT'
 ["application/octet-stream","6",null]
 ["application/octet-stream",null,"chunked"]
@@ -100,6 +102,18 @@ check_outgoing() {
 application/x-ndjson; charset=utf-8
 [[{"site":"☕","delta":-4},{"site":"oak","delta":0}],[{"site":"a\"b","delta":9}]]
 [[null,41]]
+text/csv; charset=utf-8
+[[{"site":"☕","delta":-4},{"site":"oak","delta":0}],[{"site":"a\"b","delta":9}]]
+text/tab-separated-values; charset=utf-8
+[[{"site":"☕","delta":-4},{"site":"oak","delta":0}],[{"site":"a\"b","delta":9}]]
+0
+0
+500
+"Internal Server Error\u000a"
+{"site":"ridge","delta":42}
+http.incomplete
+true
+32769
 32769
 500
 "Internal Server Error\u000a"
@@ -120,5 +134,5 @@ released
 null
 RESULT
   cmp expected delivered
-  printf '%s\n' 'Binary output, typed JSON Lines, partial failures and incremental delivery passed.'
+  printf '%s\n' 'Binary output, JSON Lines, CSV, TSV, partial failures and incremental delivery passed.'
 }
