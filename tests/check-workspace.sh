@@ -70,6 +70,41 @@ cp "examples/workspace/$award" "$ws/$award"
 cmp "$work/clean" "$work/restored"
 diff -r examples/workspace "$ws"
 
+# Creating a member uses the workspace lock. Never overwrite stale data.
+fresh="$work/new workspace"
+mkdir -p "$fresh/packages" "$fresh/tools"
+printf '[workspace]\nmembers = ["packages/*", "tools/*"]\n' > "$fresh/dependencies.toml"
+reject BLAST_INPUT new "$fresh/missing/app"
+reject BLAST_BOUNDARY new "$fresh/other"
+test ! -e "$fresh/other" && test ! -e "$fresh/dependencies.lock"
+./blast new "$fresh/packages/first"
+cp "$fresh/dependencies.lock" "$work/one-member"
+./blast new "$fresh/packages/second"
+test ! -e "$fresh/packages/first/dependencies.lock"
+test ! -e "$fresh/packages/second/dependencies.lock"
+test "$(grep -c '^\[\[package\]\]$' "$fresh/dependencies.lock")" = 2
+test "$(./blast run --frozen "$fresh/packages/second" Nova)" = 'Hello, Nova!'
+reject BLAST_MANIFEST new "$fresh/tools/first"
+test ! -e "$fresh/tools/first"
+cp "$work/one-member" "$fresh/dependencies.lock"
+./blast new --json "$fresh/tools/third" > "$work/out"
+grep -qF '"lockPending":true' "$work/out"
+cmp "$work/one-member" "$fresh/dependencies.lock"
+reject BLAST_LOCK check --workspace --frozen "$fresh"
+./blast lock "$fresh"
+test "$(./blast check --workspace --frozen "$fresh")" = 'Checked 3 packages.'
+
+# Two explicitly named members can be created in either order.
+pair="$work/new pair"
+mkdir "$pair"
+printf '[workspace]\nmembers = ["core", "app"]\n' > "$pair/dependencies.toml"
+./blast new --json "$pair/app" > "$work/out"
+grep -qF '"lockPending":true' "$work/out"
+test ! -e "$pair/dependencies.lock"
+reject BLAST_MANIFEST check --workspace "$pair"
+./blast new "$pair/core"
+test "$(./blast check --workspace --frozen "$pair")" = 'Checked 2 packages.'
+
 # A nested manifest cannot select another member with the same name.
 team="$work/selection"
 mkdir -p "$team/members/east" "$team/members/west" "$team/draft"

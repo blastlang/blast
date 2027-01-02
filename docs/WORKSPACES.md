@@ -17,6 +17,14 @@ work="$(mktemp -d)"
 
 A package nested inside a workspace must appear in `workspace.members`, either by directory or through a pattern such as `packages/*`. Two packages need different names even when their folders differ. If Blast reports `BLAST_BOUNDARY` for an unlisted package, check its folder against the member patterns. Changing the default package only changes what runs at the workspace root.
 
+### Add a package
+
+With `members = ["packages/*"]`, run `./blast new packages/reports` from the workspace root. The parent directory must exist. Blast checks the name and membership before creating the package. Members share the root lockfile.
+
+You can also list `members = ["app", "core"]` first and create those packages in either order. The last one completes the workspace. Until then, `new --json` reports `lockPending: true` and explains the missing step.
+
+If the previous resolution still matches, Blast adds the new member to the lock. When the lock is stale or vendor contents need review, Blast creates the package and leaves the lock alone. Review the changes and run `./blast lock .` before a frozen build.
+
 ## Follow a dependency
 
 ```sh

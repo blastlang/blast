@@ -73,6 +73,25 @@ end
 BLAST
 printf 'Review this file too.\n' > "$ws/vendor/rounding/NOTICE"
 
+# Adding a local package must never approve changed vendor contents.
+team="$work/new member"
+cp -R "$ws" "$team"
+mkdir "$team/tools"
+printf '\n[workspace]\nmembers = ["tools/*"]\n' >> "$team/dependencies.toml"
+./blast new --json "$team/tools/first" > "$work/out"
+grep -qF '"lockPending":true' "$work/out"
+test ! -e "$team/dependencies.lock"
+./blast lock "$team"
+./blast new "$team/tools/second"
+./blast check --workspace --frozen "$team"
+cp "$team/dependencies.lock" "$work/current"
+printf 'Review the new terms.\n' >> "$team/vendor/rounding/NOTICE"
+./blast new --json "$team/tools/third" > "$work/out"
+grep -qF '"lockPending":true' "$work/out"
+cmp "$work/current" "$team/dependencies.lock"
+reject BLAST_LOCK check "$team"
+cmp "$work/current" "$team/dependencies.lock"
+
 reject BLAST_LOCK check "$ws"
 reject BLAST_LOCK check --workspace "$ws"
 reject BLAST_LOCK lock --frozen "$ws"

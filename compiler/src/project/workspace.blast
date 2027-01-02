@@ -1,4 +1,12 @@
-import "std:fs" { canonicalPath, pathKind, listDir, replaceTextFile, createDir }
+import "std:fs" {
+  canonicalPath,
+  pathKind,
+  listDir,
+  replaceTextFile,
+  createDir,
+  commitText,
+  readTextIfPresent
+}
 import "std:io" { readText, writeText }
 import "std:process" { envOr }
 import "std:text" {
@@ -22,6 +30,7 @@ import "./manifest" {
   insert,
   packageName,
   problem,
+  parseManifest,
   readManifest
 }
 
@@ -32,6 +41,7 @@ export type Project
   owner: int
   hash: text
   buffers: text[by text]?
+  pendingMembers: bool = false
 end
 
 export func parent(path: text): text
@@ -187,8 +197,14 @@ export func resolve(project: Project, file: text, request: text): text
   return result
 end
 
-func directories(workspace: Manifest): text[]
+type MemberPaths
+  folders: text[]
+  incomplete: bool
+end
+
+func directories(workspace: Manifest, pending: text): MemberPaths
   let dirs: text[] = []
+  let incomplete = false
 
   for pattern of workspace.members
     const parts = split(pattern, "/")
@@ -199,6 +215,10 @@ func directories(workspace: Manifest): text[]
       const part = parts[i]
 
       if i === parts.length - 1 && part === "*"
+        if pending !== "" && parent(pending) === folder && position(dirs, pending) < 0
+          insert(mut dirs, pending)
+        end
+
         for name of listDir(folder)
           const dir = child(folder, name)
 
@@ -217,7 +237,17 @@ func directories(workspace: Manifest): text[]
 
         folder = child(folder, part)
 
-        if pathKind(folder) !== "directory" || canonicalPath(folder) !== folder
+        const planned = folder === pending && i === parts.length - 1
+
+        // A workspace can name two packages before either exists. Only
+        // new may defer a missing peer. Checks and locks stay strict.
+        if !planned && pending !== "" && i === parts.length - 1 && pathKind(folder) === "missing"
+          incomplete = true
+
+          break
+        end
+
+        if !planned && (pathKind(folder) !== "directory" || canonicalPath(folder) !== folder)
           problem(folder, "BLAST_MANIFEST", "Missing or linked workspace folder.")
         end
 
@@ -228,21 +258,29 @@ func directories(workspace: Manifest): text[]
     end
   end
 
+  if pending !== "" && !dirs.contains?(pending)
+    unlisted(pending, quoted(relative(workspace.folder, pending)))
+  end
+
   if dirs.length === 0
     problem(workspace.folder, "BLAST_MANIFEST", "No package manifests matched workspace.members.")
   end
 
-  return dirs
+  return MemberPaths(folders: dirs, incomplete)
 end
 
-func add(mut packages: Manifest[], info: Manifest, buffers: text[by text]?)
+func add(mut packages: Manifest[], info: Manifest, buffers: text[by text]?, pending: text = "")
   if !info.hasPackage || member(packages, info.name) >= 0
     problem(info.folder, "BLAST_MANIFEST", "Missing or duplicate package " + info.name + ".")
   end
 
   let package = info
 
-  package.entry = entryAt(package.folder, package.folder, package.entry, buffers)
+  if package.folder === pending
+    package.entry = child(pending, package.entry)
+  else
+    package.entry = entryAt(package.folder, package.folder, package.entry, buffers)
+  end
 
   let i = packages.length
 
@@ -345,6 +383,14 @@ export func bufferedProject(entry: text, buffers: text[by text]): Project
   return locate(entry, "", false, buffers)
 end
 
+func unlisted(input: text, location: text)
+  problem(
+    input,
+    "BLAST_BOUNDARY",
+    "The package in " + location + " is outside workspace.members. Include it or move it out of the workspace."
+  )
+end
+
 func localNames(packages: Manifest[], localCount: int): text
   let names: text[] = []
 
@@ -364,7 +410,8 @@ func localNames(packages: Manifest[], localCount: int): text
 end
 
 func locate(
-  input: text, requested: text, locking: bool, buffers: text[by text]?, whole: bool = false
+  input: text, requested: text, locking: bool, buffers: text[by text]?, whole: bool = false,
+  adding: Manifest? = nil
 ): Project
   if input === "-"
     if requested !== "" || locking || whole
@@ -376,12 +423,16 @@ func locate(
 
   const missing = pathKind(input) === "missing"
 
-  if missing && !(buffers?.has?(input) ?? false)
+  if adding !== nil && !missing
+    problem(input, "BLAST_EXISTS", "Choose a new package directory.")
+  end
+
+  if missing && adding === nil && !(buffers?.has?(input) ?? false)
     problem(input, "BLAST_INPUT", "Cannot find this path.")
   end
 
   const file = missing ? input : canonicalPath(input)
-  const dir = pathKind(file) === "directory"
+  const dir = adding !== nil || pathKind(file) === "directory"
   const explicit = !dir && !endsWith(file, "/dependencies.toml")
 
   if explicit && whole
@@ -390,6 +441,12 @@ func locate(
 
   let folder = dir ? file : parent(file)
   let infos: Manifest[] = []
+
+  if adding !== nil
+    mut infos.push(adding)
+
+    folder = parent(folder)
+  end
 
   while true
     const path = child(folder, "dependencies.toml")
@@ -436,21 +493,28 @@ func locate(
     root = nearest
   end
 
+  const pending = adding?.folder ?? ""
+
   let packages: Manifest[] = []
+  let pendingMembers = false
 
   if root.hasPackage
-    add(mut packages, root, buffers)
+    add(mut packages, root, buffers, pending)
   end
 
   if root.workspace
-    for location of directories(root)
-      const pkg = readManifest(location)
+    const members = directories(root, pending)
+
+    pendingMembers = members.incomplete
+
+    for location of members.folders
+      const pkg = adding !== nil && location === pending ? adding : readManifest(location)
 
       if pkg.workspace
         problem(location, "BLAST_MANIFEST", "A workspace member must be a package.")
       end
 
-      add(mut packages, pkg, buffers)
+      add(mut packages, pkg, buffers, pending)
     end
   end
 
@@ -489,11 +553,7 @@ func locate(
       )
     end
 
-    problem(
-      input,
-      "BLAST_BOUNDARY",
-      "The package in " + location + " is outside workspace.members. Include it or move it out of the workspace."
-    )
+    unlisted(input, location)
   end
 
   if owner < 0
@@ -530,7 +590,8 @@ func locate(
     manifests: packages,
     owner: owner,
     hash: root.hash,
-    buffers
+    buffers,
+    pendingMembers
   )
 
   if ownerOf(result, entry) !== owner
@@ -611,7 +672,43 @@ export func lock(project: Project, frozen: bool): bool
   return true
 end
 
-export func newProject(path: text)
+// The package is ready when creation returns. A message explains any
+// remaining action needed before the workspace can build with --frozen.
+export func newProject(path: text): text?
+  try
+    return createPackage(path)
+  catch error when error.code === "BLAST_IO"
+    problem(path, error.code, error.message)
+
+    throw error
+  end
+end
+
+func createRoot(root: text): bool
+  // Another creator can win the name between resolution and mkdir.
+  try
+    createDir(root)
+  catch error when error.code === "BLAST_IO" && pathKind(root) !== "missing"
+    return false
+  end
+
+  return true
+end
+
+test "only the creator can claim a new package directory" do
+  const dir = envOr("BLAST_TEST_DIR", "")
+
+  expect(dir.empty?).toEqual(false)
+
+  const path = child(dir, "draft")
+
+  expect(createRoot(path)).toEqual(true)
+  expect(pathKind(path)).toEqual("directory")
+  expect(createRoot(path)).toEqual(false)
+  expect(pathKind(path)).toEqual("directory")
+end
+
+func createPackage(path: text): text?
   if pathKind(path) !== "missing"
     problem(path, "BLAST_EXISTS", "Choose a new package directory.")
   end
@@ -623,42 +720,78 @@ export func newProject(path: text)
     problem(path, "BLAST_MANIFEST", "Use a package name starting with a letter.")
   end
 
-  createDir(path)
-  createDir(child(path, "src"))
-
   const info = "[package]\nname = " + quoted(name) + "\nentry = \"src/main.blast\"\nprivate = true\n"
+  const prefix = path === name ? "." : sliceBytes(path, 0, byteLength(path) - byteLength(name))
 
-  writeText(child(path, "dependencies.toml"), info)
+  if pathKind(prefix) !== "directory"
+    problem(path, "BLAST_INPUT", "Create the parent directory first.")
+  end
+
+  const root = child(canonicalPath(prefix), name)
+  const planned = parseManifest(root, info)
+
+  // Resolve membership, dependencies and duplicate names before creating
+  // anything. The generated entry has a known path, even before it exists.
+  const project = locate(root, "", true, nil, adding: planned)
+  const file = child(project.root, "dependencies.lock")
+  const previous = project.root === root ? nil : readTextIfPresent(file)
+
+  if !createRoot(root)
+    problem(path, "BLAST_EXISTS", "Choose a new package directory.")
+  end
+
+  createDir(child(root, "src"))
 
   writeText(
-    child(path, "src/greet.blast"),
+    child(root, "src/greet.blast"),
     "export default func greet(name: text): text\n  return `Hello, ${name}!`\nend\n\ntest \"greet someone by name\" do\n  expect(greet(\"Nova\")).toEqual(\"Hello, Nova!\")\nend\n"
   )
 
   writeText(
-    child(path, "src/main.blast"),
+    child(root, "src/main.blast"),
     "import \"./greet\" greet\n\nconst name = args.first ?? \"Blast\"\n\nprint(greet(name))\n"
   )
 
-  writeText(child(path, ".gitignore"), "/out/\n/.blast/\n")
+  writeText(child(root, ".gitignore"), "/out/\n/.blast/\n")
 
-  const root = canonicalPath(path)
+  // Make a wildcard member visible only once its sources are ready.
+  writeText(child(root, "dependencies.toml"), info)
 
-  let packages: Manifest[] = []
+  return lockNewPackage(project, root, file, previous)
+end
 
-  const package = readManifest(root)
+func lockNewPackage(project: Project, root: text, file: text, previous: text?): text?
+  if project.pendingMembers
+    return "Create the remaining workspace members before running blast lock."
+  end
 
-  add(mut packages, package, nil)
+  const review = "Review workspace changes and run blast lock before building with --frozen."
 
-  const project = Project(
-    root: root,
-    entry: packages[0].entry,
-    manifests: packages,
-    owner: 0,
-    hash: package.hash
-  )
+  // Creating a member can add one package to a current resolution. It
+  // must not accept unrelated manifest edits or new vendor contents.
+  if project.root !== root
+    const prior = project.manifests.select { |pkg| pkg.folder !== root }
 
-  lock(project, false)
+    if previous === nil
+      if prior.any? { |pkg| pkg.pin.present? }
+        return review
+      end
+    else if previous !== lockText(project.with(manifests: prior))
+      return review
+    end
+  end
+
+  const next = lockText(project)
+
+  if project.root !== root && lockText(projectAt(root, "", true)) !== next
+    return review
+  end
+
+  if !commitText(file, previous, next)
+    return review
+  end
+
+  return nil
 end
 
 test "an import stays in its package when siblings share a prefix" do
