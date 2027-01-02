@@ -1445,6 +1445,21 @@ We compared the C reader in `985d7fb` with the [Blast cursor](../library/cursors
 
 Plain lines no longer allocate a row wrapper. A line straddling two refills may still need to grow. After a full buffer, a whole block can go directly into the result. The extra allocation probes for EOF. In an earlier ten-pair comparison under the same conditions, copying each block out of the buffer averaged 105,800 ns with a slowest scan of 149,000 ns. The corresponding C runs averaged 102,955 ns with a slowest scan of 310,958 ns. These counts describe the fixed fixtures. Short device reads can change how many allocations occur.
 
+### Reading a fragmented HTTP line
+
+An HTTP reply can deliver a single line across thousands of packets. The reader now keeps one growing prefix. The remaining line and response limits bound spare capacity. A large declared body takes space as its bytes arrive.
+
+The [fragment checks](../tests/check-http.sh) construct one unterminated line from repetitions of `A`, a zero byte and `☕xyZ!@`. They compare every printed byte, including the final newline. The [client](../tests/runtime/held-requests.blast) checks the length, end of stream and peak managed storage. Its input cursor uses a 64 KiB buffer.
+
+An Apple M4 Max running macOS 27.2.1 Arm64 ran 12 alternating pairs of fresh native processes per input with the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. Both builds used the default line and body limits. The probe measured peak managed bytes after reading the line and counted allocations during the read. The mean and maximum were identical in every group. These are storage counters, independent of clock resolution. They exclude OS buffers and allocator bookkeeping.
+
+| Body bytes | Read size | Peak bytes at `cc36a55` | Peak bytes with one prefix | Allocations before | Allocations after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 60,000 | 1 | 2,691,245 | 127,022 | 60,016 | 60,014 |
+| 32,768 | 8,192 | 132,789 | 116,084 | 9 | 9 |
+
+The one-byte source still produces one allocation per packet. Releasing each packet as the prefix grows accounts for most of the difference in peak memory.
+
 ### Native file measurements
 
 Four runs per build on the same M4 Max, OS, compiler flags and 42 ns clock produced 204 samples per input per build. Each pair alternated the two executables. The [reader](../library/input.blast) checks all the bytes with a [UTF-8 validator](../library/validation.blast) that skips complete ASCII blocks and uses 16-byte comparisons where available. Both paths have tests for [truncated and invalid input](../tests/compiler/utf8.blast).

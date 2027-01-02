@@ -2,7 +2,7 @@ import "std:async" { Cancellation, attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
   httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite, httpPart,
-  httpStop, httpClose, httpBody, httpTakeBody, httpReturnBody, httpBodyClosed, httpLineEnd
+  httpStop, httpClose, httpBody, httpTakeBody, httpReturnBody, httpBodyClosed, httpLineEnd, appendBytes
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
@@ -185,7 +185,7 @@ type ReadState
   end
 
   mut func line(limit: int): Line?
-    let pieces: bytes[] = []
+    let prefix = fromText("")
     let left = limit
 
     while const part = mut this.load()
@@ -197,9 +197,15 @@ type ReadState
       const piece = start === 0 && i === part.length ? part : part.slice(start, i)
 
       if i === part.length
-        mut pieces.push(piece)
-
         left -= i - start
+
+        if prefix.empty?
+          prefix = piece
+        else
+          const spare = left < this.reader.remaining ? left : this.reader.remaining
+
+          appendBytes(mut prefix, piece, spare)
+        end
 
         continue
       end
@@ -220,22 +226,22 @@ type ReadState
 
       this.number += 1
 
-      if pieces.empty?
-        return Line(number: this.number, value: piece.text())
+      if prefix.empty?
+        return Line(this.number, value: piece.text())
       end
 
-      mut pieces.push(piece)
+      appendBytes(mut prefix, piece, 0)
 
-      return Line(number: this.number, value: joinBytes(pieces).text())
+      return Line(this.number, value: prefix.text())
     end
 
-    if pieces.empty?
+    if prefix.empty?
       return nil
     end
 
     this.number += 1
 
-    return Line(number: this.number, value: joinBytes(pieces).text())
+    return Line(this.number, value: prefix.text())
   end
 
   func release(cursor: HTTPBody, success: bool)
@@ -762,22 +768,19 @@ func contentLength(value: text): int
 end
 
 func readBody(client: HTTPPeer, start: bytes, length: int, until: int): text
-  let chunks = [start]
-  let remaining = length - start.length
+  let body = start
 
-  while remaining > 0
-    const chunk = httpRead(client, remaining, until)
+  while body.length < length
+    const chunk = httpRead(client, length - body.length, until)
 
     if chunk.length === 0
       throw "The request body ended early."
     end
 
-    mut chunks.push(chunk)
-
-    remaining -= chunk.length
+    appendBytes(mut body, chunk, length - body.length - chunk.length)
   end
 
-  return joinBytes(chunks).text()
+  return body.text()
 end
 
 type Endpoint
@@ -850,23 +853,27 @@ func parseRequest(
   return Incoming.ready(request: Request(method, path, query, headers, body))
 end
 
-// Keep the partial delimiter across reads. Join each byte only once even
-// when the request arrives in fragments or a scalar crosses a read.
+// Match across reads without rescanning the prefix or keeping every
+// fragment alive until the last byte of the header arrives.
 func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
   const separator = [13, 10, 13, 10]
 
-  let chunks: bytes[] = []
-  let size = 0
+  let header = fromText("")
   let matched = 0
 
-  while size < 16384
+  while header.length < 16384
+    const size = header.length
     const data = httpRead(client, 16384 - size, until)
 
     if data.length === 0
       return size === 0 ? Incoming.closed : Incoming.rejected(status: 400)
     end
 
-    mut chunks.push(data)
+    if size === 0
+      header = data
+    else
+      appendBytes(mut header, data, 16384 - size - data.length)
+    end
 
     for i of 0..<data.length
       if data[i] === separator[matched]
@@ -876,11 +883,9 @@ func receive(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
       end
 
       if matched === 4
-        return parseRequest(client, endpoint, until, joinBytes(chunks), size + i + 1)
+        return parseRequest(client, endpoint, until, header, size + i + 1)
       end
     end
-
-    size += data.length
   end
 
   return Incoming.rejected(status: 431)

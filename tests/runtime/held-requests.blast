@@ -103,6 +103,25 @@ func observeRead()
   print(response.closed?)
 end
 
+export func checkFragments(path: text, length: int, width: int)
+  const file = reader(path)
+  const response = streamReply { file.chunk(width) ?? fromText("") }
+  const line = response.lines().next() ?? throw "Missing response body."
+  const peak = peakManagedBytes()
+
+  if line.byteLength !== length || !response.closed?
+    throw "Expected one complete, unterminated line."
+  end
+
+  // Allow the file cursor, parser state and two incoming blocks
+  // alongside one copy of the body, independent of packet count.
+  if peak <= 0 || peak > 77_824 + length + width * 2
+    throw "Unexpected peak memory while assembling a fragmented line."
+  end
+
+  print(line)
+end
+
 export func checkStream(response: ReplyStream)
   const expected = [0, 65, 90, 240, 159, 166, 128, 10]
   const alias = response.requireOK()

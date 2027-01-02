@@ -265,7 +265,7 @@ Use `reply.body` for binary data, `reply.text()` for UTF-8 and `reply.json<T>()`
 
 Blast reads [fixed lengths, chunks and bodies ending at the connection close](https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3). For a response to HEAD, pass `head: true`. The parser skips up to eight informational replies, validates chunk trailers separately and accepts ASCII header fields. It rejects protocol switches, conflicting lengths, repeated length fields and unsupported transfer encodings with `http.protocol`. An incomplete length or chunk raises `http.incomplete`.
 
-`maxBytes` defaults to 8 MiB and accepts 0 through 64 MiB. The limit counts body bytes after removing chunk framing. Metadata has a separate 64 KiB budget with up to 128 fields per section and 8 KiB per line. Exceeding a limit raises `http.limit`. See the [reply checks](../tests/compiler/http.blast) and [split message tests](../library/http_wire_tests.blast).
+`maxBytes` defaults to 8 MiB and accepts 0 through 64 MiB. The limit counts body bytes after removing chunk framing. Metadata has a separate 64 KiB budget with up to 128 fields per section and 8 KiB per line. Exceeding a limit raises `http.limit`. See the [reply checks](../tests/compiler/http.blast) and [split message tests](../library/http_wire.blast).
 
 ### Stream a reply
 

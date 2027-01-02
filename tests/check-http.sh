@@ -18,7 +18,12 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM HUP
 
 if [ "$#" = 0 ]; then
-  ./blast test --mutate library/http_wire_tests.blast
+  ./blast test --mutate=entry --json std:http/wire > "$work/wire"
+  for name in 'Input.ready?' 'tokenByte?'; do
+    for value in true false; do
+      grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/wire"
+    done
+  done
   ./blast test --mutate library/http_hosts_tests.blast
   ./blast test --mutate=entry --json std:http > "$work/conditions"
   for name in 'Request.json?' 'Reply.ok?' 'Reply.json?' 'ReplyStream.ok?' 'ReplyStream.closed?' 'localPath?' exchange; do
@@ -45,6 +50,25 @@ if [ -x ./welcome ]; then
   printf '%s\n' 'Hello, Tea & ☕!' | cmp - actual
 fi
 if [ -n "$client" ]; then
+  # Include NULs and split a three-byte scalar across reads. In the second
+  # case the HTTP header makes the first body fragment a short block.
+  {
+    i=0
+    while [ "$i" -lt 6000 ]; do
+      printf 'A\000☕xyZ!@'
+      i=$((i + 1))
+    done
+  } > payload
+  for length in 60000 32768; do
+    width=1
+    if [ "$length" = 32768 ]; then width=8192; fi
+    dd if=payload of=expected bs="$length" count=1 2>/dev/null
+    printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n' "$length" > packet
+    cat expected >> packet
+    printf '\n' >> expected
+    "$client" packet fragments "$length" "$width" > actual
+    cmp expected actual
+  done
   start_server "$program" 140
   (ulimit -n 64; "$client" "$address") > actual
   finish_server

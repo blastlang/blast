@@ -1,6 +1,6 @@
 import "std:internal" {
   readWord, writeWord, wordAddress, nextWord, wordBelow, wordSum, wordDifference,
-  readOctet, writeOctet, copyBytes, clearBytes, newBuffer, reserveWords, retainWord, releaseWord, callerFailure
+  readOctet, writeOctet, copyBytes, clearBytes, newBuffer, reserveSpare, retainWord, releaseWord, callerFailure
 }
 
 import "./owners" { bl_adjust_children }
@@ -108,7 +108,9 @@ export func bl_place_list(result: int, first: int, input: int): int
   return wordSum(first, length)
 end
 
-export func bl_append_span(address: int, tail: int, first: int, length: int): int
+// The caller has checked the span. Spare bounds any extra capacity
+// after it, so a declared size never forces a large initial allocation.
+export func bl_append_span(address: int, tail: int, first: int, length: int, spare: int): int
   if length === 0
     return 0
   end
@@ -116,7 +118,7 @@ export func bl_append_span(address: int, tail: int, first: int, length: int): in
   // Reservation may move the original buffer. A self-append reads the
   // source from its new location, before the incoming span.
   const same = readWord(address, 0) === tail
-  const result = reserveWords(address, length)
+  const result = reserveSpare(address, length, spare)
   const data = bl_data(result)
   const size = bl_len(result)
   const source = same ? data : bl_data(tail)
@@ -142,7 +144,11 @@ export func bl_append_span(address: int, tail: int, first: int, length: int): in
 end
 
 export func bl_append(address: int, tail: int): int
-  return bl_append_span(address, tail, 0, bl_len(tail))
+  return bl_append_span(address, tail, 0, bl_len(tail), -1)
+end
+
+export func bl_append_bytes(address: int, tail: int, spare: int): int
+  return bl_append_span(address, tail, 0, bl_len(tail), spare)
 end
 
 export func rt_joinBytes(pieces: int): int
@@ -239,5 +245,5 @@ export func bl_append_slice(address: int, input: int, first: int, stop: int): in
     return callerFailure(6)
   end
 
-  return bl_append_span(address, input, first, wordDifference(stop, first))
+  return bl_append_span(address, input, first, wordDifference(stop, first), -1)
 end

@@ -1,4 +1,5 @@
-import "std:bytes" { joinBytes, pack }
+import "std:bytes" { fromText, pack }
+import "std:internal" { appendBytes }
 import "std:text" { byteAt, findText, sliceBytes }
 
 export type Message
@@ -412,7 +413,9 @@ export func openMessage(
       throw limited("The HTTP body exceeds maxBytes.")
     end
 
-    let reader = MessageReader(status, headers, input, chunked, left, remaining: limit)
+    const remaining = !chunked && left >= 0 ? left : limit
+
+    let reader = MessageReader(status, headers, input, chunked, left, remaining)
 
     if empty || (!chunked && left === 0)
       mut reader.finish()
@@ -428,11 +431,71 @@ export func readMessage(
   initial: bytes, receive: () => bytes, head: bool, limit: int
 ): Message
   let reader = openMessage(initial, receive, head, limit)
-  let parts: bytes[] = []
+  let body = fromText("")
 
   while const part = mut reader.next()
-    mut parts.push(part)
+    if body.empty?
+      body = part
+    else
+      appendBytes(mut body, part, reader.remaining)
+    end
   end
 
-  return Message(status: reader.status, headers: reader.headers, body: joinBytes(parts))
+  return Message(status: reader.status, headers: reader.headers, body)
+end
+
+test "ready checks unread bytes and reports end of input" do
+  let input = Input(buffer: fromText("a"), receive: { fromText("") })
+
+  const available = mut input.ready?()
+
+  expect(available).toEqual(true)
+
+  input.at = 1
+
+  const ended = mut input.ready?()
+
+  expect(ended).toEqual(false)
+end
+
+test "token characters include both cases and exclude field separators" do
+  const permitted = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~"
+
+  for c of 0..<256
+    expect(tokenByte?(c)).toEqual(fromText(permitted).findByte(c, 0) >= 0)
+  end
+end
+
+test "an HTTP reply reads the same at every boundary between two packets" do
+  const fixed = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n🌍"
+
+  const chunked = "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\n" +
+    "Transfer-Encoding: chunked\r\n\r\n4;x=a\r\n🌍\r\n0\r\n\r\n"
+
+  for raw of [fixed, chunked]
+    const data = fromText(raw)
+
+    for i of 0..data.length
+      const start = data.slice(0, i)
+      const tail = data.slice(i, data.length)
+      const result = readMessage(start, { tail }, false, 4)
+
+      expect(result.status).toEqual(200)
+      expect(result.body.text()).toEqual("🌍")
+    end
+  end
+end
+
+test "reusing a packet preserves aliases and reads exactly the declared length" do
+  const header = fromText("HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\n")
+  const repeated = pack([0, 255, 127, 1])
+  const message = readMessage(header, { repeated }, false, 64)
+
+  expect(message.body).toEqual(pack([0, 255, 127, 1, 0, 255, 127, 1, 0, 255, 127, 1]))
+  expect(repeated).toEqual(pack([0, 255, 127, 1]))
+  expect { readMessage(header, { repeated }, false, 11) }.toThrow(code: "http.limit")
+
+  const trailing = fromText("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n")
+
+  expect { readMessage(trailing, { repeated }, false, 64) }.toThrow(code: "http.protocol")
 end
