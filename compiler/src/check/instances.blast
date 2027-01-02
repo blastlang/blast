@@ -4,6 +4,7 @@ import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./cli" { optionSchema }
 import "./collections" { checkContainer, element }
+import "./constant_values" { Literal }
 import "./constraints" {
   jsonParameter, jsonRecordParameter, keyParameter, numberParameter, opaque, orderedParameter
 }
@@ -529,6 +530,19 @@ export func resolveArguments(mut decls: Decl[], at: Token, mut args: text[], sit
   validateApplications(mut decls, checks)
 end
 
+// An explicit type in a constant can pass through an alias that
+// erases an argument. Validate its original applications as well.
+func validateLiterals(mut decls: Decl[], parts: Literal[])
+  for item of parts
+    if const written = item.written
+      const at = written.site.at
+      const kind = resolved(mut decls, written.kind, at, written.site)
+
+      validateType(mut decls, kind, at, written.site)
+    end
+  end
+end
+
 export func validateDecls(
   mut decls: Decl[], entry: text = "", memberOffset: int = -1
 )
@@ -574,8 +588,16 @@ export func validateDecls(
       end
     end
 
+    if const parts = decl.literals
+      validateLiterals(mut decls, parts)
+    end
+
     for i in decl.defaults
       if const initial = decl.defaults[i]
+        if const parts = initial.literals
+          validateLiterals(mut decls, parts)
+        end
+
         if initial.token.kind === "case"
           const probing = initial.token.offset === memberOffset && initial.token.file === entry
 

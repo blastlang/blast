@@ -1,0 +1,80 @@
+import "std:perf" { heapAllocs }
+
+import "./constant-cases-data" { Phase as Step, Result, first, history, empty, skipped, fallback }
+
+type Mode = Step
+type Count<T: Number> = Result<int>
+
+const active = Step.running
+const finished = Mode.done
+const journey = [...history, .queued, active]
+const rows: Step?[] = [nil, .queued, active, finished]
+const names: Step[by text] = ["new": .queued, "running": active, "closed": finished]
+const initial: Result<int> = Result.waiting
+const statuses = [initial, .cancelled, Count<decimal>.waiting]
+const byID: Result<text>[by int] = [0: .waiting, 9: skipped]
+
+type Queue<T>
+  attempts: Result<T>[] = [Result<T>.waiting, .cancelled]
+  stages: Step[] = [.queued, .running]
+  current: Mode = Mode.running
+end
+
+func missing(result: Result<text> = Result<text>.waiting): Result<text>
+  return result
+end
+
+func waiting?(state: Result<int>?)
+  return match state
+    waiting => true
+    cancelled, ready, nil => false
+  end
+end
+
+test "imported cases use the declaring enum and share storage" do
+  const before = heapAllocs()
+  const current = names["running"]
+  const last = byID[9]
+  const pending = waiting?(statuses[0])
+  const defaulted = missing()
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(current).toEqual(Step.running)
+  expect(last).toEqual(skipped)
+  expect(pending).toEqual(true)
+  expect(defaulted).toEqual(.waiting)
+  expect(first).toEqual(.queued)
+  expect(finished).toEqual(Step.done)
+end
+
+test "optional values and aliases preserve member identity across copies" do
+  expect(toJSON(rows)).toEqual(`[null,"queued","running","done"]`)
+  expect(toJSON(journey)).toEqual(`["queued","running","done","queued","running"]`)
+  expect(toJSON(names)).toEqual(`{"new":"queued","running":"running","closed":"done"}`)
+  expect(toJSON(statuses)).toEqual(`["waiting","cancelled","waiting"]`)
+  expect(waiting?(empty)).toEqual(true)
+  expect(waiting?(nil)).toEqual(false)
+  expect(waiting?(Result.ready(value: 3))).toEqual(false)
+  expect(waiting?(statuses[1])).toEqual(false)
+
+  let copy = statuses
+
+  copy[0] = Result.ready(value: 41)
+
+  expect(waiting?(copy[0])).toEqual(false)
+  expect(waiting?(initial)).toEqual(true)
+  expect(waiting?(statuses[0])).toEqual(true)
+end
+
+test "generic defaults select the case of the instantiated enum" do
+  const jobs = Queue<text>()
+  const other = Queue<int>()
+
+  expect(jobs.current).toEqual(active)
+  expect(jobs.stages).toEqual([Step.queued, Step.running])
+  expect(jobs.attempts[1]).toEqual(skipped)
+  expect(other.attempts[0]).toEqual(initial)
+  expect(fallback(12)[1]).toEqual(.cancelled)
+  expect(fallback("item")[0]).toEqual(.waiting)
+end

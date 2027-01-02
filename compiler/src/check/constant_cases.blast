@@ -1,0 +1,108 @@
+import "../project/modules" { Binding, Source, qualify }
+import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/diagnostics" { complain, misspelled }
+import "./constant_values" { Literal, WrittenType }
+import "./defaults" { preview }
+import "./members" { enumMembers }
+import "./optional" { payload }
+import "./parameters" { TypeSite, applied, baseName }
+import "./symbols" { Decl, enumIndex, findDecl, indexOf, readTypeArguments }
+
+export func caseOwner(decls: Decl[], name: text): int
+  const index = findDecl(decls, name)
+
+  if index >= 0 && (decls[index].role === "enum" || decls[index].role === "alias")
+    return index
+  end
+
+  return -1
+end
+
+// Keep the type with the value. A spelling like .ready can only be
+// resolved from a declaration or a preceding entry in the collection.
+export func constantCase(mut src: Source, decls: Decl[], hint: text): Literal?
+  const head = token(src.cursor)
+  const implicit = head.raw === "."
+  const target = payload(hint)
+  const name = implicit ? baseName(target) : qualify(src, head.raw)
+
+  if caseOwner(decls, name) < 0
+    if implicit
+      complain(head, "BLAST_ENUM Give the case an enum type or qualify its name.")
+    end
+
+    return nil
+  end
+
+  let written: WrittenType? = nil
+  let kind = target
+
+  if !implicit
+    if src.indexed
+      mut src.annotations.push(Binding(module: src.file, name: head.raw, key: name, token: head))
+    end
+
+    advance(mut src.cursor)
+
+    if peek(src.cursor) === "<"
+      let args: text[] = []
+
+      const inputs = readTypeArguments(mut src, mut args)
+      const raw = applied(name, args)
+      const site = TypeSite(at: head, owner: name, inputs)
+
+      written = WrittenType(kind: raw, site)
+      kind = preview(decls, raw, head)
+    else if baseName(target) !== name
+      kind = preview(decls, name, head)
+    end
+  end
+
+  const owner = enumIndex(decls, baseName(kind))
+
+  if owner < 0 || kind.endsWith?("]") || kind.endsWith?("?")
+    complain(head, "BLAST_ENUM Give the case an enum type or qualify its name.")
+  end
+
+  const decl = decls[owner]
+
+  if token(src.cursor).offset + 1 === src.memberOffset
+    throw toJSON({members: enumMembers(decl, false, defaults: true)})
+  end
+
+  need(mut src.cursor, ".")
+
+  const at = token(src.cursor)
+  const label = identifier(src.cursor)
+  const member = indexOf(decl.names, label)
+
+  if member < 0
+    misspelled(at, "BLAST_ENUM", "Unknown case " + decl.name + "." + label + ".", decl.names)
+  end
+
+  if !decl.variants[member].names.empty?
+    complain(at, "BLAST_ENUM Construct a case with fields inside a function.")
+  end
+
+  if decl.params.present? && kind === decl.key
+    complain(head, "BLAST_GENERIC Give the constant a concrete " + decl.name + " type.")
+  end
+
+  if src.indexed
+    mut src.annotations.push(Binding(
+      module: src.file,
+      name: label,
+      key: decl.key,
+      token: at,
+      member
+    ))
+  end
+
+  advance(mut src.cursor)
+
+  if peek(src.cursor) === "(" && token(src.cursor).line === at.line
+    complain(at, "BLAST_ENUM Omit the parentheses on a case with no fields.")
+  end
+
+  return Literal(kind, member, written, items: [])
+end

@@ -1,11 +1,12 @@
 import "../project/modules" { Binding, Source, qualify }
 import "../syntax/cursor" {
   Cursor, advance, endsStatement, fileDeclaration, need, peek, precedence,
-  separateValue, spreadSource, startsInterface, startsTestHelper, token
+  separateValue, spreadSource, startsInterface, startsTestHelper, token, typeEnd
 }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element, keyType, spreadItem, tableType }
+import "./constant_cases" { caseOwner, constantCase }
 import "./constant_order" { sortedConstant }
 import "./constant_values" { Literal, calculate }
 import "./numbers" {
@@ -101,7 +102,12 @@ end
 // A script can end its declarations with executable statements, including
 // ordinary local const bindings. Look ahead once per group. Only recognize
 // constant expressions before a test, which can also follow a script.
-export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text]): int
+export func beforeDeclaration(
+  src: Source,
+  primary: text,
+  known: Earlier[by text],
+  decls: Decl[]
+): int
   const c = src.cursor
   const tokens = c.tokens
 
@@ -148,11 +154,21 @@ export func beforeDeclaration(src: Source, primary: text, known: Earlier[by text
       else if at.raw === "="
         rhs = true
       else if rhs
-        if at.raw === "+"
+        const after = tokens[i + 1].raw
+
+        if at.kind === "name" && (after === "<" || after === ".") &&
+          caseOwner(decls, qualify(src, at.raw)) >= 0
+          const last = after === "<" ? typeEnd(tokens, i + 1) : i
+
+          if tokens[last + 1].raw === "."
+            i = last + 1
+          end
+        else if at.raw === "+"
           addition = true
         else if at.raw === "."
           literal = literal &&
-            (tokens[i + 1].raw === "sort" || unitScale(tokens[i + 1].raw).present?)
+            (tokens[i + 1].raw === "sort" || unitScale(tokens[i + 1].raw).present? ||
+              ["=", "[", ",", "(", ":"].contains?(previous.raw))
         else if at.raw === "null" ||
           (at.kind !== "name" && at.kind !== "number" &&
             at.kind !== "decimalLiteral" && at.kind !== "floatLiteral" &&
@@ -428,6 +444,13 @@ func primary(
   mut src: Source, scope: Scope, mut parts: Literal[], hint: text, depth: int
 ): Literal
   const at = token(src.cursor)
+
+  if at.raw === "." ||
+    (at.kind === "name" && [".", "<"].contains?(src.cursor.tokens[src.cursor.pos + 1].raw))
+    if const value = constantCase(mut src, scope.decls, hint)
+      return value
+    end
+  end
 
   if at.raw === "["
     return collectionLiteral(mut src, scope, mut parts, payload(hint), depth)

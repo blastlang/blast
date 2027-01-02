@@ -2,19 +2,27 @@ import "../check/collections" { element, keyType }
 import "../check/constant_values" { Literal }
 import "../check/numbers" { exact }
 import "../check/optional" { payload }
-import "../check/symbols" { Decl, managed }
+import "../check/symbols" { Decl, enumIndex, managed, tagged }
 import "../syntax/diagnostics" { Token }
 import "./builder" { State, Value, stringConstant, value }
 import "./constant_tables" { tableIndex }
+import "./enums" { caseSymbol }
 import "./program" { Data, Unit }
 
 func prefix(index: int, core: bool): text
   return (core ? "core_const_" : "user_const_") + text(index) + "_"
 end
 
-func operand(item: Literal, name: text, part: int): text
+func operand(item: Literal, name: text, part: int, decls: Decl[], core: bool): text
   if item.missing
     return "0"
+  end
+
+  if item.member >= 0
+    const index = enumIndex(decls, payload(item.kind))
+    const tag = caseSymbol(core, index, item.member)
+
+    return "&" + tag + (tagged(decls[index]) ? "_value" : "")
   end
 
   if managed(item.kind)
@@ -37,7 +45,7 @@ export func constant(decls: Decl[], index: int, core: bool): Value
     item = parts[parts.length - 1]
   end
 
-  let result = resultOf(item, prefix(id, core), parts.length - 1)
+  let result = resultOf(item, prefix(id, core), parts.length - 1, decls, core)
 
   // A managed alias can add optionality without changing the pointer.
   result.kind = decls[index].result
@@ -45,8 +53,8 @@ export func constant(decls: Decl[], index: int, core: bool): Value
   return result
 end
 
-func resultOf(item: Literal, name: text, part: int): Value
-  let result = value(item.kind, operand(item, name, part))
+func resultOf(item: Literal, name: text, part: int, decls: Decl[], core: bool): Value
+  let result = value(item.kind, operand(item, name, part, decls, core))
 
   if item.kind === "int" || item.kind === "decimal"
     result.numerator = item.number
@@ -68,8 +76,8 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
 
   if item.reference >= 0
     s.result = constant(s.decls, item.reference, s.options.core)
-  else if !managed(item.kind)
-    s.result = resultOf(item, "", last)
+  else if item.member >= 0 || !managed(item.kind)
+    s.result = resultOf(item, "", last, s.decls, s.options.core)
   else if item.kind === "text"
     stringConstant(mut s, item.content)
 
@@ -87,7 +95,7 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
 
     emitData(mut s.unit, s.decls, parts, name, s.options.core)
 
-    s.result = resultOf(item, name, last)
+    s.result = resultOf(item, name, last, s.decls, s.options.core)
 
     mut s.initializers.setAt(key, s.result)
   end
@@ -106,7 +114,7 @@ func reference(decls: Decl[], input: Literal, core: bool): text
     item = parts[part]
 
     if item.reference < 0
-      return operand(item, prefix(id, core), part)
+      return operand(item, prefix(id, core), part, decls, core)
     end
   end
 
@@ -125,9 +133,9 @@ func emitData(mut unit: Unit, decls: Decl[], parts: Literal[], base: text, core:
       continue
     end
 
-    mut values.push(operand(item, base, i))
+    mut values.push(operand(item, base, i, decls, core))
 
-    if item.missing || !managed(item.kind)
+    if item.missing || item.member >= 0 || !managed(item.kind)
       continue
     end
 

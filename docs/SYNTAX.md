@@ -2735,6 +2735,24 @@ After `adjusted(0)`, the result starts with `[0, 2]` and `weights` still starts 
 
 Use a `bool`, `int`, `float`, `decimal`, `text` or quantity literal, an integer range, a list, a table or an earlier constant in scope. For an empty list, give the element type with `export const labels: text[] = []`. Imported modules never run initializer code. Put calls inside functions.
 
+An [enum case without fields](../tests/compiler/constant-cases.blast) can appear in a constant. Declare the enum first. Write the name once, then use the short form where the type is clear.
+
+```blast
+enum Phase
+  queued
+  running
+  done
+end
+
+export const first = Phase.queued
+export const order = [first, .running, .done]
+export const shortcuts: Phase[by text] = ["start": .running, "finish": .done]
+
+printJSON(order)
+```
+
+This prints `["queued","running","done"]`. For a generic enum, give the type with `const start = Result<int>.waiting` or `const start: Result<int> = .waiting`. Cases with the same name in different enums stay distinct.
+
 A [constant table](../tests/compiler/table-constants.blast) keeps its keys in source order. The compiler builds the lookup index and checks that each key occurs once. Keys must all be text or all be integers. For an empty table, declare both types.
 
 ```blast

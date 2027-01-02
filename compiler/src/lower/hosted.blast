@@ -632,9 +632,7 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
   emitEmptyCollections(mut output.unit, options.core)
 
   for i in decls
-    if decls[i].role === "enum" && !template(decls[i])
-      emitCases(mut output.unit, decls[i], options.core, i)
-    else if decls[i].role === "const"
+    if decls[i].role === "const"
       emitConstant(mut output.unit, decls, i, options.core)
     else if decls[i].role === "func" || decls[i].role === "test"
       mut bodies.push(i)
@@ -690,12 +688,20 @@ export func generate(files: Source[], decls: Decl[], options: Options): Output
     validateLayouts(registered)
   end
 
+  // Constant collections and defaults can refer to enum instances
+  // specialized while checking bodies. Emit all their buffers first.
+  let cases = emptyUnit()
+
   for i in registered
     if registered[i].role === "type" && !template(registered[i])
       mut output.unit.data.push(layout(registered[i], i, options.core))
-    else if i >= decls.length && registered[i].role === "enum"
-      emitCases(mut output.unit, registered[i], options.core, i)
+    else if registered[i].role === "enum" && !template(registered[i])
+      emitCases(mut cases, registered[i], options.core, i)
     end
+  end
+
+  if !cases.data.empty?
+    output.unit.data = cases.data + output.unit.data
   end
 
   if !options.core
