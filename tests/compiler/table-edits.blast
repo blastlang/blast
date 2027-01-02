@@ -147,10 +147,79 @@ test "full tables keep one key, one value and two four-byte buckets per row" do
   end
 end
 
+test "empty tables share immutable columns and an index until the first insertion" do
+  const none: int[] = []
+  const held = managedBytes()
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let scores = index(none)
+  let labels: text[by int] = []
+  let counts: int[by text] = []
+  let groups: text[by text] = []
+
+  const prior = scores
+  const keys = groups.keys()
+  const values = labels.values()
+
+  mut groups.remove("absent")
+
+  const miss = counts.getOr("absent", -1)
+  const allocated = heapAllocs() - before
+  const retained = managedBytes() - held
+
+  mut scores.setAt(-1, 20)
+  mut labels.setAt(0, "first")
+  mut counts.setAt("☕", 0)
+  mut groups.setAt("", "empty")
+
+  const created = heapAllocs() - before
+  const detached = bufferCopies() - copies
+
+  expect(allocated).toEqual(0)
+  expect(retained).toEqual(0)
+  expect(miss).toEqual(-1)
+  expect(created).toEqual(16)
+  expect(detached).toEqual(0)
+  expect(prior.length).toEqual(0)
+  expect(matches?(prior, none, 0)).toEqual(true)
+  expect(keys).toEqual([])
+  expect(values).toEqual([])
+  expect(scores[-1]).toEqual(20)
+  expect(labels[0]).toEqual("first")
+  expect(counts["☕"]).toEqual(0)
+  expect(groups[""]).toEqual("empty")
+end
+
+test "workers can fill distinct tables from the same empty snapshot" do
+  const source: text[][by text] = []
+  const live = liveObjects()
+
+  for size of [1, 64, 257]
+    let rows = (0..<size).map { |_| source }
+
+    parallel for mut row, i of rows
+      const name = "key" + text(i)
+
+      mut row.setAt(name, [text(i)])
+      mut row[name].push("ok")
+    end
+
+    for row, i of rows
+      expect(row.length).toEqual(1)
+      expect(row["key" + text(i)]).toEqual([text(i), "ok"])
+    end
+
+    expect(source.empty?).toEqual(true)
+  end
+
+  expect(liveObjects()).toEqual(live)
+end
+
 test "index growth preserves adjacent buckets and uses half as many words as buckets" do
-  const sizes = [0, 1, 2, 3, 4, 5, 9, 17, 257, 32_769, 65_537]
-  const buckets = [2, 2, 4, 8, 8, 16, 32, 64, 1024, 131_072, 262_144]
-  const columns = [0, 8, 8, 8, 8, 8, 16, 32, 512, 65_536, 131_072]
+  const sizes = [1, 2, 3, 4, 5, 9, 17, 257, 32_769, 65_537]
+  const buckets = [2, 4, 8, 8, 16, 32, 64, 1024, 131_072, 262_144]
+  const columns = [8, 8, 8, 8, 8, 16, 32, 512, 65_536, 131_072]
 
   for size, i of sizes
     const keys = (0..<size).map { |j| j * 131_071 - 43 }

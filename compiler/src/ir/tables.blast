@@ -22,14 +22,34 @@ func emptyName(core: bool, references: bool): text
   return (core ? "core_empty_" : "user_empty_") + (references ? "refs" : "words")
 end
 
+func emptyTable(core: bool, keys: bool, values: bool): text
+  return (core ? "core_empty_table_" : "user_empty_table_") +
+    (keys ? "refs_" : "words_") + (values ? "refs" : "words")
+end
+
 // All empty lists share one of two immutable headers. Even when no
 // elements exist yet, the first append needs the right ownership rule.
-export func emitEmptyLists(mut unit: Unit, core: bool)
+export func emitEmptyCollections(mut unit: Unit, core: bool)
   for references of [false, true]
     const name = emptyName(core, references)
     const kind = references ? "refs" : "words"
 
     mut unit.data.push(Data(name, kind, words: [], text: ""))
+  end
+
+  // An empty table needs two vacant 32-bit buckets. The two columns
+  // refer to the list headers above and have independent layouts.
+  const index = core ? "core_empty_index" : "user_empty_index"
+
+  mut unit.data.push(Data(name: index, kind: "words", words: ["0"], text: ""))
+
+  for keys of [false, true]
+    for values of [false, true]
+      const name = emptyTable(core, keys, values)
+      const words = ["&" + emptyName(core, keys), "&" + emptyName(core, values), "&" + index]
+
+      mut unit.data.push(Data(name, kind: "refs", words, text: ""))
+    end
   end
 end
 
@@ -47,19 +67,13 @@ export func emptyCollection(mut s: State, at: Token, hint: text)
   if key === ""
     s.result = value(kind, "&" + emptyName(s.options.core, managed(item)))
   else
-    invoke(mut s, "bl_table_new", [managed(key) ? "1" : "0", managed(item) ? "1" : "0"])
-    take(mut s, kind, s.reg)
+    s.result = value(kind, "&" + emptyTable(s.options.core, managed(key), managed(item)))
   end
 end
 
 // Keys and values are ordinary lists, each with its own ownership layout.
 export func newTable(mut s: State, key: text, item: text)
-  const keys = managed(key) ? "1" : "0"
-  const values = managed(item) ? "1" : "0"
-
-  invoke(mut s, "bl_table_new", [keys, values])
-
-  const table = s.reg
+  const table = "&" + emptyTable(s.options.core, managed(key), managed(item))
 
   slot(mut s)
   store(mut s, s.reg, table)

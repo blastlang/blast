@@ -919,6 +919,17 @@ The [empty-list test](../tests/compiler/formula-defaults.blast) creates `int[]`,
 
 In the emitted instructions, `user_empty_words` and `user_empty_refs` hold the two layouts. The [runtime](../library/storage.blast) uses the layout to decide whether a later write must retain an element. The empty list stays distinct from a missing optional list.
 
+### Starting with an empty table
+
+The [table tests](../tests/compiler/table-edits.blast) start four tables with integer and text keys and values in all four combinations. Keeping snapshots, looking up a missing key and removing a missing key require no managed storage. Before sharing empty tables, construction alone used 16 allocations for those four tables. After one insertion per table the total fell from 24 to 16. Each table needs a header, two columns and a bucket index. No existing rows need copying.
+
+```sh
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/table-edits.blast
+./blast emit tests/compiler/table-edits.blast
+```
+
+The [growth checks](../tests/compiler/table-edits.blast) also verify retained bytes for populated tables at capacity boundaries, including 65,537 rows. A table that becomes empty after removal can still own allocated storage.
+
 ### Reading one field from a returned record
 
 In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.
