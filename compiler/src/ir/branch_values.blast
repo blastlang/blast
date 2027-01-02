@@ -1,4 +1,4 @@
-import "../check/optional" { payload }
+import "../check/optional" { payload, maybe }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, value, take, keep, op, mark, jump, store, requireType, stringConstant
@@ -12,27 +12,47 @@ export type Arm
   finish: text
 end
 
+export func branchShape(s: State, data: text): text
+  return data === "" && s.jsonDepth === s.depth - s.grouped ? "JSON" : data
+end
+
+export func emptyBranch(mut s: State, at: Token, kind: text)
+  if payload(kind) === "JSON"
+    stringConstant(mut s, "[]")
+
+    s.result = value("JSON", s.reg)
+  else
+    emptyCollection(mut s, at, kind)
+  end
+end
+
 // Delay boxing until the last arm is known. A trailing nil can change
 // the representation of every preceding integer or Boolean result.
 export func finishBranches(
   mut s: State,
   arms: Arm[],
-  kind: text,
+  inferred: text,
   place: text,
   done: text,
-  data: text = ""
+  data: text
 )
+  let kind = inferred
+
+  // Prefer a concrete sibling. If only [] and nil remain, a JSONData
+  // input can still supply the shape, including a keyed table.
+  const shape = branchShape(s, data)
+
+  if shape !== "" && (kind === "" || kind === "nil") && arms.any? { |arm| arm.result.kind === "" }
+    kind = kind === "nil" ? maybe(shape) : payload(shape)
+  end
+
   for arm of arms
     mark(mut s, arm.finish)
 
     if arm.result.kind !== ""
       s.result = arm.result
-    else if payload(kind) === "JSON" && data !== ""
-      stringConstant(mut s, "[]")
-
-      s.result = value("JSON", s.reg)
     else
-      emptyCollection(mut s, arm.at, kind)
+      emptyBranch(mut s, arm.at, kind)
     end
 
     promote(mut s, kind)

@@ -91,7 +91,7 @@ import "../check/symbols" {
   errorNames,
   errorTypes
 }
-import "../ir/branch_values" { Arm, finishBranches }
+import "../ir/branch_values" { Arm, branchShape, emptyBranch, finishBranches }
 import "../ir/enums" { caseAddress, enumValues, matchTag, newCase, parseCase }
 import "../ir/ordering" { compareWords, orderedCall }
 import "../ir/patterns" { literalCase }
@@ -1982,7 +1982,15 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
   const object = at.raw === "{" && !projectedField(s.src.cursor, true)
 
   if at.raw !== "null" && !object && !(at.raw === "[" && jsonArray(s.src.cursor))
+    // An otherwise untyped [] can stand for a JSON array at this
+    // boundary. Keep ordinary argument and record inference intact.
+    const enclosing = s.jsonDepth
+
+    s.jsonDepth = s.depth - s.grouped + 1
+
     parseExpression(mut s, 1, "", direct: s.mutableDepth === s.depth)
+
+    s.jsonDepth = enclosing
 
     if checked
       requireData(s.decls, s.result.kind, at)
@@ -6712,6 +6720,44 @@ func writeArm(mut s: State, at: Token)
   end
 end
 
+// Only a bare [] can wait for a sibling's type. In [] + other or a
+// member chain the whole expression may have a different result type.
+func emptyArm?(s: State, hint: text, separator: text)
+  if hint !== "" || peek(s.src.cursor) !== "["
+    return false
+  end
+
+  const tokens = s.src.cursor.tokens
+  const pos = s.src.cursor.pos
+
+  if tokens[pos + 1].raw !== "]"
+    return false
+  end
+
+  const next = tokens[pos + 2]
+
+  if next.raw === separator
+    return true
+  else if separator === ":"
+    return false
+  else if next.raw === "end"
+    return true
+  end
+
+  // A match arm may end at a newline. A leading sign on the next
+  // line can start a pattern or continue the current expression.
+  return separator === ";" && next.line > tokens[pos + 1].line &&
+    (next.kind === "name" || next.kind === "number" || next.kind === "string" ||
+      next.raw === "[" || next.raw === "{" || signedArm(tokens, pos + 2))
+end
+
+func deferEmpty(mut s: State)
+  advance(mut s.src.cursor)
+  advance(mut s.src.cursor)
+
+  s.result = value("", "0")
+end
+
 func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions: bool)
   const start = token(s.src.cursor)
   const enclosing = s.matching
@@ -6875,7 +6921,7 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
         complain(at, "BLAST_MATCH Use " + at.raw + " in a standalone match.")
       end
 
-      if kind !== "" && kind !== "void"
+      if !arms.empty?
         complain(at, "BLAST_MATCH A match cannot mix actions and values.")
       end
 
@@ -6884,15 +6930,19 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
       leave(mut s, at, arm: true)
       discardBindings(mut s, depth)
     else
-      const context = caseHint(s, hint, kind)
+      const deferred = emptyArm?(s, hint, ";")
 
       if actions
         s.exits = false
       end
 
-      if actions && at.raw === "mut"
+      if deferred
+        deferEmpty(mut s)
+      else if actions && at.raw === "mut"
         writeArm(mut s, at)
       else
+        const context = caseHint(s, hint, kind)
+
         // Only the selected result runs. Its siblings keep the same
         // permission to edit, while the subject and guards stay read-only.
         parseExpression(mut s, 1, context, data, direct: direct || actions, actions: actions)
@@ -6912,11 +6962,11 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
         complain(at, "BLAST_MATCH Every case must produce a value.")
       end
 
-      if kind !== "" && action !== (kind === "void")
+      if (action && !arms.empty?) || (!action && kind === "void")
         complain(at, "BLAST_MATCH A match cannot mix actions and values.")
       end
 
-      if owns && !action
+      if owns && !action && !deferred
         const saved = snapshot(mut s, s.result)
 
         s.result = saved
@@ -6936,7 +6986,9 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
 
         jump(mut s, done)
       else
-        kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+        if !deferred
+          kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
+        end
 
         mut arms.push(Arm(at: at, result: s.result, finish: finish))
         jump(mut s, finish)
@@ -6973,7 +7025,7 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
     )
   end
 
-  if kind === "" && !actions
+  if arms.empty? && !actions
     complain(start, "BLAST_MATCH At least one case must produce a value.")
   end
 
@@ -7007,7 +7059,7 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
       place = s.reg
     end
 
-    finishBranches(mut s, arms, kind, place, done)
+    finishBranches(mut s, arms, kind, place, done, data)
     drop(mut s, subject)
   end
 
@@ -7295,16 +7347,10 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
         complain(at, "BLAST_SYNTAX Give each branch of this if a value or throw.")
       end
 
-      const tokens = s.src.cursor.tokens
-      const pos = s.src.cursor.pos
+      const deferred = emptyArm?(s, hint, "else")
 
-      // An empty literal can learn its type from any other branch.
-      if hint === "" && at.raw === "[" && tokens[pos + 1].raw === "]" &&
-        (tokens[pos + 2].raw === "else" || tokens[pos + 2].raw === "end")
-        advance(mut s.src.cursor)
-        advance(mut s.src.cursor)
-
-        s.result = value("", "0")
+      if deferred
+        deferEmpty(mut s)
       else
         const context = caseHint(s, hint, kind)
 
@@ -7317,7 +7363,7 @@ func conditional(mut s: State, hint: text, data: text, direct: bool)
         kind = kind === "" ? s.result.kind : branchType(kind, s.result.kind, hint)
       end
 
-      if s.locals.length > depth
+      if !deferred && s.locals.length > depth
         const saved = snapshot(mut s, s.result)
 
         s.result = saved
@@ -7396,16 +7442,10 @@ func choose(mut s: State, hint: text, data: text, direct: bool)
   // literal so the selected arm alone allocates a list or a table.
   const first = token(s.src.cursor)
   const tokens = s.src.cursor.tokens
-  const pos = s.src.cursor.pos
-
-  const deferred = hint === "" && first.raw === "[" &&
-    tokens[pos + 1].raw === "]" && tokens[pos + 2].raw === ":"
+  const deferred = emptyArm?(s, hint, ":")
 
   if deferred
-    advance(mut s.src.cursor)
-    advance(mut s.src.cursor)
-
-    s.result = value("", "0")
+    deferEmpty(mut s)
   else
     parseExpression(mut s, 1, hint, data, direct: direct)
   end
@@ -7421,12 +7461,16 @@ func choose(mut s: State, hint: text, data: text, direct: bool)
   s.known = given(before, proof, false)
 
   const noStart = s.body.steps.length
+  const shape = branchShape(s, data)
 
   let context = caseHint(s, hint, left.kind)
 
-  if hint === "" && peek(s.src.cursor) === "[" &&
-    tokens[s.src.cursor.pos + 1].raw === "]" && element(payload(left.kind)) !== ""
-    context = left.kind
+  if hint === "" && peek(s.src.cursor) === "[" && tokens[s.src.cursor.pos + 1].raw === "]"
+    if element(payload(left.kind)) !== "" || payload(left.kind) === "JSON"
+      context = left.kind
+    else if deferred || left.kind === "nil"
+      context = payload(shape)
+    end
   end
 
   parseExpression(mut s, 1, context, data, direct: direct)
@@ -7440,7 +7484,13 @@ func choose(mut s: State, hint: text, data: text, direct: bool)
     complain(t, "Both branches must produce a value.")
   end
 
-  const kind = deferred ? right.kind : branchType(left.kind, right.kind, hint)
+  const kind = if !deferred
+    branchType(left.kind, right.kind, hint)
+  else if right.kind === "nil" && shape !== ""
+    maybe(shape)
+  else
+    right.kind
+  end
 
   // With no work in either arm, both values are already available.
   // Replace the branch, two labels and jump with a single word choice.
@@ -7472,12 +7522,8 @@ func choose(mut s: State, hint: text, data: text, direct: bool)
   jump(mut s, done)
   mark(mut s, "keepYes" + tag)
 
-  if deferred && payload(kind) === "JSON" && data !== ""
-    stringConstant(mut s, "[]")
-
-    s.result = value("JSON", s.reg)
-  else if deferred
-    emptyCollection(mut s, first, kind)
+  if deferred
+    emptyBranch(mut s, first, kind)
   else
     s.result = left
   end

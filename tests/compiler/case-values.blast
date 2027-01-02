@@ -1,5 +1,5 @@
 import "std:collections" { queue }
-import "std:perf" { liveObjects, managedBytes }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
 
 enum Reply
   data(code: int, body: text, cached: bool, note: text?)
@@ -145,6 +145,71 @@ test "a later mismatch cannot retain an earlier field and a writable binding is 
 
   expect(liveObjects() - objects).toEqual(0)
   expect(managedBytes() - bytes).toEqual(0)
+end
+
+func page(n: int): int[]?
+  const items = match n
+    0 => []
+    -2..-1 => nil
+    +1 => [n, 2]
+    +2 => []
+    _ => [] + [n]
+  end
+
+  return items
+end
+
+test "a later arm supplies the list type across nil and signed patterns" do
+  expect(page(-2)).toEqual(nil)
+  expect(page(-1)).toEqual(nil)
+  expect(page(0)).toEqual([])
+  expect(page(1)).toEqual([1, 2])
+  expect(page(2)).toEqual([])
+  expect(page(3)).toEqual([3])
+end
+
+func skip(row: text[]): text[]
+  const result = match row
+    [first, ...rest] if first === "skip" => []
+    [_, ...rest] => rest
+    [] => []
+  end
+
+  return result
+end
+
+test "a deferred empty result does not retain a rest binding" do
+  const before = liveObjects()
+
+  for i of 0..<64
+    expect(skip(["skip", text(i)])).toEqual([])
+    expect(skip(["take", text(i)])).toEqual([text(i)])
+    expect(skip([])).toEqual([])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+func stock(shelf: text, prices: int[by text]): int[by text]
+  const selected = match shelf
+    "empty" => []
+    "open" => prices
+    _ => []
+  end
+
+  return selected
+end
+
+test "an unselected empty table needs no allocation" do
+  const prices = ["tea": 4, "rice": 9]
+  const before = heapAllocs()
+  const open = stock("open", prices)
+  const after = heapAllocs()
+
+  expect(after - before).toEqual(0)
+  expect(open["rice"]).toEqual(9)
+  expect(stock("empty", prices).has?("tea")).toEqual(false)
+  expect(stock("closed", prices).length).toEqual(0)
 end
 
 const fresh = Reply.data(code: 201, body: "created", cached: false)

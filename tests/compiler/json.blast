@@ -101,6 +101,57 @@ test "an empty arm borrows the other collection type before falling back to JSON
   expect(echo(false ? [] : []).array?).toEqual(true)
 end
 
+test "empty branches keep the concrete shape before using the JSON default" do
+  const first = echo(match 0
+    0 => []
+    _ => ["tea": 2]
+  end)
+
+  const last = echo(match true
+    false => [3]
+    true => []
+  end)
+
+  const options = index(if true
+    []
+  else
+    []
+  end)
+
+  expect(first.has?("tea")).toEqual(false)
+  expect(toJSON(first)).toEqual("{}")
+  expect(last.sum).toEqual(0)
+  expect(toJSON(options)).toEqual("{}")
+  expect(toJSON(echo(true ? [] : []))).toEqual("[]")
+end
+
+test "direct JSON output distinguishes a missing branch from an empty array" do
+  for active of [true, false]
+    const expected = active ? "[]" : "null"
+
+    expect(toJSON(active ? [] : nil)).toEqual(expected)
+    expect(toJSON(!active ? nil : [])).toEqual(expected)
+    expect(toJSON(active ? [] : [])).toEqual("[]")
+
+    expect(toJSON(match active
+      false => nil
+      true => []
+    end)).toEqual(expected)
+
+    expect(toJSON(if active
+      []
+    else
+      []
+    end)).toEqual("[]")
+  end
+
+  const a = false ? JSON({ok: true}) : []
+  const b = true ? [] : JSON({ok: true})
+
+  expect(a.array?).toEqual(true)
+  expect(b.array?).toEqual(true)
+end
+
 test "a JSON view allocates no buffers and survives a later edit" do
   const original = JSON({message: "Oak", values: [1, 2]})
   const bytes = managedBytes()
