@@ -1588,7 +1588,30 @@ for parts of [["set", "color", "blue"], ["set", "", "red"], ["get", "size"]]
 end
 ```
 
-This prints `{"key":"color","value":"blue"}`. A missing item, a different command or a blank key skips the body. You can also use [these tests](../tests/compiler/list-literals.blast) in an `if` expression or a `while` binding. A plain list declaration takes names only.
+This prints `{"key":"color","value":"blue"}`. A missing item, a different command or a blank key skips the body. You can also use [these tests](../tests/compiler/list-literals.blast) in an `if` expression or a `while` binding. Use a [record pattern](../tests/compiler/list-fields.blast) at any fixed position to read fields from that item.
+
+```blast
+type Task
+  title: text
+  done: bool
+end
+
+func next(tasks: Task[]): text
+  return match tasks
+    [] => "empty"
+    [{ title, done: false }, ..._] => title
+    _ => "already done"
+  end
+end
+
+const tasks = [Task(title: "Pack", done: false), Task(title: "Ship", done: false)]
+const [{ title: first }, { title: last }] = tasks
+
+print(next(tasks))
+print(first + " then " + last)
+```
+
+This prints `Pack` and `Pack then Ship`. The second arm checks only the first task. A field pattern on an optional item skips `nil`. Use `[nil, ..._]` to handle a missing first task separately. A plain declaration can bind and rename fields on a required item. Use `match`, `if const` or `while const` when a field test or a missing record can change the outcome.
 
 Give each pattern its own arm. The names are [local to that arm](../tests/compiler/list-patterns.blast) and read-only. To cover a length in a `match`, include an unguarded pattern for it without value tests, or use `_` for a fallback. Blast reports the [first missing length](../tests/ui/list-patterns/gap.blast) and rejects a pattern already covered by a broader unguarded arm such as [an earlier suffix check](../tests/ui/list-literals/covered-suffix.blast).
 
@@ -2150,7 +2173,7 @@ print(file)
 
 This prints `app`, `lib.io` and `read`. Two items would give an empty `dirs`. Use `[first, ...tail]` or `[...start, last]` for an open end. Use `if const [first, ..._, last] = path` to read the ends without creating a list for the middle.
 
-Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks the number of results and their individual types from the calls. A pattern with `...` collects the results as a list, so the tasks must return the same type.
+Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks each result against its own binding, so `const [{ title }, { name }] = await parallel(readTask(), readOwner())` can take fields from two different record types. A pattern with `...` collects the results as a list, so the tasks must return the same type.
 
 ### Sliding windows
 

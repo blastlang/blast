@@ -53,7 +53,14 @@ import "../check/parameters" {
 }
 import "../check/hints" { note }
 import "../check/optional" { optional, maybe, payload }
-import "../check/patterns" { Coverage, listPattern, patterns, checkCoverage, coverFields }
+import "../check/patterns" {
+  Coverage,
+  listPattern,
+  readChoices,
+  coverChoices,
+  checkCoverage,
+  coverFields
+}
 import "../check/presence" {
   Presence,
   Subject,
@@ -6945,13 +6952,20 @@ func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions
 
       next = continuation
     else
-      const group = patterns(mut s.src.cursor, subject.kind, mut covered)
+      let group = readChoices(mut s.src.cursor, subject.kind, covered)
 
-      if const list = group.items[0].list
-        const continuation = listCase(mut s, subject, list, body)
+      const guarded = peek(s.src.cursor) === "if"
 
+      if let list = group.items[0].list
+        const continuation = listCase(mut s, subject, mut list, body)
+
+        group.items[0].list = list
         next = continuation
-      else
+      end
+
+      coverChoices(mut covered, subject.kind, mut group, guarded)
+
+      if group.items[0].list === nil
         const continuation = literalCase(mut s, subject, group, body)
 
         next = continuation
@@ -7189,7 +7203,7 @@ export func binding(mut s: State, direct: bool = true, standalone: bool = false)
 
       awaitedGroup(mut s, true, mut results)
       need(mut s.src.cursor, ";")
-      bindGroup(mut s, at, pattern.names, results, editable)
+      bindGroup(mut s, at, pattern, results, editable)
     else
       parseExpression(mut s, 1, "", direct: direct, canLeave: standalone)
       need(mut s.src.cursor, ";")

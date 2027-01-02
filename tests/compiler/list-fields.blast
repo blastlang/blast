@@ -1,0 +1,230 @@
+import "std:collections" { queue }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Owner
+  name: text
+  rank: int?
+end
+
+type Task
+  title: text
+  done: bool
+  owner: Owner?
+  tags: text[]
+end
+
+func task(title: text, done: bool = false, rank: int? = nil): Task
+  return Task(title, done, owner: Owner(name: "Lin", rank), tags: [title])
+end
+
+func nextTitle(tasks: Task?[]?): text
+  return match tasks
+    nil => "offline"
+    [] => "empty"
+    [nil, ..._] => "missing"
+
+    [
+      { title, owner: { rank: 1..3 } },
+      ..._,
+      { done: false, title: last }
+    ] if !last.blank? => title + "/" + last
+
+    [{ owner: nil }, ..._] => "unassigned"
+    [{ title, owner: { rank: nil } }, ..._] => "new " + title
+    [{ title }, ..._] => title
+    _ => "skip"
+  end
+end
+
+test "record constraints on either end leave unmatched items for later arms" do
+  const high = task("read", rank: 2)
+  const low = task("ship", rank: 4)
+
+  expect(nextTitle(nil)).toEqual("offline")
+  expect(nextTitle([])).toEqual("empty")
+  expect(nextTitle([nil])).toEqual("missing")
+  expect(nextTitle([high])).toEqual("read")
+  expect(nextTitle([high, low])).toEqual("read/ship")
+  expect(nextTitle([high, nil, nil, low])).toEqual("read/ship")
+  expect(nextTitle([high, nil])).toEqual("read")
+  expect(nextTitle([high, task(" ")])).toEqual("read")
+  expect(nextTitle([high, task("done", true)])).toEqual("read")
+  expect(nextTitle([low, high])).toEqual("ship")
+  expect(nextTitle([task("review")])).toEqual("new review")
+  expect(nextTitle([high.with(owner: nil)])).toEqual("unassigned")
+end
+
+func names(tasks: Task[]): text
+  return match tasks
+    [] => "none"
+    [{ title }] => title
+    [{ title: left }, ...middle, { title: right }] => left + text(middle.length) + right
+  end
+end
+
+test "nonoptional records without tests cover each length" do
+  expect(names([])).toEqual("none")
+  expect(names([task("a")])).toEqual("a")
+  expect(names([task("a"), task("c")])).toEqual("a0c")
+  expect(names([task("a"), task("b"), task("c")])).toEqual("a1c")
+end
+
+type Pair<T>
+  left: T
+  right: T
+end
+
+func cross<T>(pairs: Pair<T>[]): T[]
+  const [{ left }, ..._, { right }] = pairs
+
+  return [left, right]
+end
+
+func bounds(pairs: Pair<text>[]): text
+  try
+    return cross(pairs).join(":")
+  catch error
+    return error.code
+  end
+end
+
+test "the length check precedes every access to a generic record" do
+  const first = Pair(left: "A", right: "B")
+  const last = Pair(left: "C", right: "D")
+
+  expect(bounds([])).toEqual("BLAST_LENGTH")
+  expect(bounds([first])).toEqual("BLAST_LENGTH")
+  expect(bounds([first, last])).toEqual("A:D")
+  expect(cross([Pair(left: 1, right: 2), Pair(left: 3, right: 4)])).toEqual([1, 4])
+end
+
+func capture(mut tasks: Task[]): () => text
+  if let [{ tags }, ...rest, { title, done: true }] = tasks
+    mut tags.push("local")
+    mut tasks[0].tags.push("source")
+
+    tasks[1].title = "changed"
+
+    return { tags.join("/") + ":" + rest[0].title + ":" + title }
+  end
+
+  return { "skip" }
+end
+
+test "direct and guarded bindings keep snapshots after edits and closures" do
+  let tasks = [task("a"), task("b"), task("c", true)]
+  let [{ tags: first }, _, { title: last }] = tasks
+
+  const saved = capture(mut tasks)
+
+  mut first.push("only")
+
+  last = "d"
+
+  expect(tasks[0].tags).toEqual(["a", "source"])
+  expect(tasks[1].title).toEqual("changed")
+  expect(tasks[2].title).toEqual("c")
+
+  tasks = []
+
+  expect(first).toEqual(["a", "only"])
+  expect(last).toEqual("d")
+  expect(saved()).toEqual("a/local:b:c")
+end
+
+func ready?(tasks: Task?[]?)
+  if const [nil, { owner: { rank: -2..<3 }, title }, ..._] = tasks when !title.blank?
+    return true
+  end
+
+  return false
+end
+
+test "a missing record is distinct from a missing field, missing list or short list" do
+  const ok = task("ok", rank: -2)
+
+  expect(ready?(nil)).toEqual(false)
+  expect(ready?([])).toEqual(false)
+  expect(ready?([nil])).toEqual(false)
+  expect(ready?([nil, nil])).toEqual(false)
+  expect(ready?([ok, ok])).toEqual(false)
+  expect(ready?([nil, ok])).toEqual(true)
+  expect(ready?([nil, ok, nil])).toEqual(true)
+  expect(ready?([nil, ok.with(owner: nil)])).toEqual(false)
+  expect(ready?([nil, task("later")])).toEqual(false)
+  expect(ready?([nil, task(" ", rank: 0)])).toEqual(false)
+  expect(ready?([nil, task("late", rank: 3)])).toEqual(false)
+end
+
+func batch(mut count: int): Task[]
+  count += 1
+
+  return [task("a"), task("b"), task("c", count === 3)]
+end
+
+func earlyStop(tasks: Task[]): int
+  return match tasks
+    [{ tags }, ...middle, { done: true }] => tags.length + middle.length
+    _ => 0
+  end
+end
+
+test "a failed suffix skips the slice and drops temporary input exactly once" do
+  const tasks = [task("a"), task("b"), task("c")]
+  const allocated = heapAllocs()
+  const result = earlyStop(tasks)
+  const delta = heapAllocs() - allocated
+
+  expect(result).toEqual(0)
+  expect(delta).toEqual(0)
+
+  const count = liveObjects()
+  const bytes = managedBytes()
+
+  let calls = 0
+  let hits = 0
+
+  50.times do
+    if const [{ tags }, ...rest, { done: true }] = batch(mut calls)
+      hits += tags.length + rest.length
+    end
+  end
+
+  expect(calls).toEqual(50)
+  expect(hits).toEqual(2)
+  expect(liveObjects()).toEqual(count)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a loop checks each batch before creating mutable names" do
+  const batches = [[task("a")], [task("b")], [task("stop", true)], [task("c")]]
+
+  let pending = queue(batches)
+  let lines: text[] = []
+
+  while let [{ title, tags, done: false }] = mut pending.dequeue()
+    mut tags.push("ok")
+    mut lines.push(title + ":" + tags.join("-"))
+  end
+
+  expect(lines).toEqual(["a:a-ok", "b:b-ok"])
+  expect(batches[1][0].tags).toEqual(["b"])
+  expect(mut pending.dequeue()).toEqual([task("c")])
+end
+
+async func lookup(title: text): Task
+  return task(title)
+end
+
+async func assigned(): Owner
+  return Owner(name: "Mo", rank: 3)
+end
+
+test "separate task results use their own record types" do
+  const [{ title, tags }, { name, rank }] = await parallel(lookup("first"), assigned())
+
+  expect(title).toEqual("first")
+  expect(tags).toEqual(["first"])
+  expect(name).toEqual("Mo")
+  expect(rank).toEqual(3)
+end

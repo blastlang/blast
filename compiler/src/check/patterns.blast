@@ -10,13 +10,14 @@ export type ListPattern
   names: Token[]
   rest: int = -1
   conditions: Pattern[by int] = []
+  fields: Fields[by int] = []
 
   func minimum(): int
     return this.rest < 0 ? this.names.length : this.names.length - 1
   end
 end
 
-export func literalItem?(at: Token)
+func literalItem?(at: Token)
   return at.kind === "string" || at.kind === "number" ||
     at.kind === "decimalLiteral" || at.kind === "floatLiteral" ||
     at.raw === "+" || at.raw === "-" || at.raw === "true" || at.raw === "false" || at.raw === "nil"
@@ -24,7 +25,7 @@ end
 
 // A conditional binding precedes its subject. Parse each literal first
 // and check its type once the input is known.
-export func itemPattern(mut c: Cursor): Pattern
+func itemPattern(mut c: Cursor): Pattern
   const at = token(c)
 
   if at.kind === "string"
@@ -40,12 +41,85 @@ export func itemPattern(mut c: Cursor): Pattern
   return readPattern(mut c, "int")
 end
 
+export type Field
+  name: Token
+  binding: Token
+  test: Pattern? = nil
+  nested: Fields? = nil
+end
+
+export type Fields
+  at: Token
+  items: Field[]
+end
+
+// Both record and case patterns precede their subject. Resolve field
+// names after evaluating the subject once, before its scope can change.
+export func fieldList(mut c: Cursor, close: text, conditional: bool, depth: int = 0): Fields
+  const at = token(c)
+
+  if depth > 64
+    complain(at, "BLAST_DEPTH This pattern is nested too deeply. Bind an inner record first.")
+  end
+
+  let items: Field[] = []
+
+  advance(mut c)
+
+  while peek(c) !== close
+    const name = token(c)
+
+    identifier(c)
+    advance(mut c)
+
+    let item = Field(name, binding: name)
+
+    if peek(c) === ":"
+      advance(mut c)
+
+      const binding = token(c)
+
+      if binding.raw === "{"
+        item.nested = fieldList(mut c, "}", conditional, depth + 1)
+      else if literalItem?(binding)
+        if !conditional
+          complain(binding, "BLAST_MATCH A field test can fail. Use if const or while const.")
+        end
+
+        item.test = itemPattern(mut c)
+      else
+        identifier(c)
+        advance(mut c)
+
+        item.binding = binding
+      end
+    else if close === "}" && peek(c) === "as"
+      complain(token(c), "BLAST_FIELD Rename a field with " + name.raw + ": localName.")
+    end
+
+    mut items.push(item)
+
+    if peek(c) !== close
+      need(mut c, ",")
+    end
+  end
+
+  advance(mut c)
+
+  if close === "}" && items.empty?
+    complain(at, "BLAST_FIELD Name at least one record field.")
+  end
+
+  return Fields(at, items)
+end
+
 export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
   need(mut c, "[")
 
   let names: Token[] = []
   let rest = -1
   let conditions: Pattern[by int] = []
+  let fields: Fields[by int] = []
 
   while peek(c) !== "]"
     const at = token(c)
@@ -66,7 +140,12 @@ export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
       complain(at, "BLAST_MATCH Use three dots to bind the remaining list items.")
     end
 
-    if literalItem?(at)
+    if at.raw === "{"
+      const record = fieldList(mut c, "}", conditional)
+
+      mut fields.setAt(names.length, record)
+      mut names.push(at)
+    else if literalItem?(at)
       if !conditional
         complain(at, "BLAST_MATCH Check a list item with match, if const or while const.")
       end
@@ -90,7 +169,7 @@ export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
 
   advance(mut c)
 
-  return ListPattern(names, rest, conditions)
+  return ListPattern(names, rest, conditions, fields)
 end
 
 export type Pattern
@@ -100,6 +179,7 @@ export type Pattern
   first: int = 0
   last: int = 0
   list: ListPattern?
+  requirements: Pattern[by text] = []
 end
 
 type Span
@@ -327,6 +407,10 @@ func position(pattern: ListPattern, index: int, exact: int): int
 end
 
 func coversLiteral?(prior: Pattern, candidate: Pattern)
+  if prior.kind === "record" && candidate.kind === "record"
+    return coversFields?(prior.requirements, candidate.requirements)
+  end
+
   return prior.kind === candidate.kind && prior.word === candidate.word &&
     prior.first <= candidate.first && prior.last >= candidate.last
 end
@@ -437,7 +521,7 @@ func include(mut seen: Coverage, group: Pattern[])
   end
 end
 
-export func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
+export func readChoices(mut c: Cursor, kind: text, seen: Coverage): Choices
   if seen.complete
     complain(token(c), "BLAST_MATCH Every value is already handled.")
   end
@@ -467,9 +551,17 @@ export func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
     advance(mut c)
   end
 
+  return Choices(items: group, handledNil, present, unconditional: false)
+end
+
+// A list containing record items needs its field types before we can
+// decide whether a pattern covers every item at a particular position.
+export func coverChoices(mut seen: Coverage, kind: text, mut choices: Choices, guarded: bool)
+  const group = choices.items
+
   // Check duplicates inside guarded groups as well. Only a group that
   // cannot fall through can remove values from subsequent arms.
-  if peek(c) === "if"
+  if guarded
     let temporary = seen
 
     include(mut temporary, group)
@@ -481,12 +573,15 @@ export func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
     end
   end
 
-  return Choices(
-    items: group,
-    handledNil,
-    present,
-    unconditional: seen.complete || group[0].kind === "_"
-  )
+  choices.unconditional = seen.complete || group[0].kind === "_"
+end
+
+test func patterns(mut c: Cursor, kind: text, mut seen: Coverage): Choices
+  let choices = readChoices(mut c, kind, seen)
+
+  coverChoices(mut seen, kind, mut choices, peek(c) === "if")
+
+  return choices
 end
 
 export func checkCoverage(at: Token, kind: text, seen: Coverage)
@@ -604,6 +699,23 @@ test func list(source: text): ListPattern
   let cursor = Cursor(tokens: scan(source, "list"), pos: 0)
 
   return listPattern(mut cursor, conditional: true)
+end
+
+test "a record in a list can require presence or a narrower set of field values" do
+  const count = list("[2..5]").conditions[0]
+  const one = list("[3]").conditions[0]
+  const many = list("[9]").conditions[0]
+  const missing = list("[nil]").conditions[0]
+  const item = Pattern(at: count.at, kind: "record")
+  const range = item.with(requirements: ["owner.id": count])
+  const exact = item.with(requirements: ["owner.id": one, "rank": many])
+
+  expect(coversLiteral?(item, exact)).toEqual(true)
+  expect(coversLiteral?(item, missing)).toEqual(false)
+  expect(coversLiteral?(range, exact)).toEqual(true)
+  expect(coversLiteral?(exact, range)).toEqual(false)
+  expect(coversLiteral?(range, item.with(requirements: ["owner.id": many]))).toEqual(false)
+  expect(coversLiteral?(range, item.with(requirements: ["id": one]))).toEqual(false)
 end
 
 test "field constraints compare names and values in any order" do

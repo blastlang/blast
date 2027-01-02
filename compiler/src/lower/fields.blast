@@ -1,7 +1,7 @@
 import "../check/members" { emptyMethod? }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName, label }
-import "../check/patterns" { Coverage, Pattern, coverFields, itemPattern, literalItem? }
+import "../check/patterns" { Coverage, Field, Fields, Pattern, coverFields, fieldList }
 import "../check/presence" { Presence, combined, given, proofOf }
 import "../check/references" { member as propertyUse }
 import "../check/symbols" { Decl, indexOf, tagged }
@@ -21,87 +21,15 @@ import "../ir/builder" {
   value
 }
 import "../ir/patterns" { testLiteral }
-import "../syntax/cursor" { advance, identifier, need, peek, token }
+import "../syntax/cursor" { peek, token }
 import "../syntax/diagnostics" { Token, complain, misspelled, propose }
-
-type Field
-  name: Token
-  binding: Token
-  test: Pattern? = nil
-  nested: Fields? = nil
-end
-
-export type Fields
-  at: Token
-  items: Field[]
-end
-
-// Both record and case patterns precede their subject. Resolve field
-// names after evaluating the subject once, before its scope can change.
-func fieldList(mut s: State, close: text, conditional: bool, depth: int = 0): Fields
-  const at = token(s.src.cursor)
-
-  if depth > 64
-    complain(at, "BLAST_DEPTH This pattern is nested too deeply. Bind an inner record first.")
-  end
-
-  let items: Field[] = []
-
-  advance(mut s.src.cursor)
-
-  while peek(s.src.cursor) !== close
-    const name = token(s.src.cursor)
-
-    identifier(s.src.cursor)
-    advance(mut s.src.cursor)
-
-    let item = Field(name, binding: name)
-
-    if peek(s.src.cursor) === ":"
-      advance(mut s.src.cursor)
-
-      const binding = token(s.src.cursor)
-
-      if binding.raw === "{"
-        item.nested = fieldList(mut s, "}", conditional, depth + 1)
-      else if literalItem?(binding)
-        if !conditional
-          complain(binding, "BLAST_MATCH A field test can fail. Use if const or while const.")
-        end
-
-        item.test = itemPattern(mut s.src.cursor)
-      else
-        identifier(s.src.cursor)
-        advance(mut s.src.cursor)
-
-        item.binding = binding
-      end
-    else if close === "}" && peek(s.src.cursor) === "as"
-      complain(token(s.src.cursor), "BLAST_FIELD Rename a field with " + name.raw + ": localName.")
-    end
-
-    mut items.push(item)
-
-    if peek(s.src.cursor) !== close
-      need(mut s.src.cursor, ",")
-    end
-  end
-
-  advance(mut s.src.cursor)
-
-  if close === "}" && items.empty?
-    complain(at, "BLAST_FIELD Name at least one record field.")
-  end
-
-  return Fields(at, items)
-end
 
 export func readFields(mut s: State): Fields?
   if peek(s.src.cursor) !== "("
     return nil
   end
 
-  return fieldList(mut s, ")", conditional: true)
+  return fieldList(mut s.src.cursor, ")", conditional: true)
 end
 
 func testField(
@@ -128,7 +56,7 @@ func testField(
 end
 
 export func recordFields(mut s: State, conditional: bool = false): Fields
-  return fieldList(mut s, "}", conditional)
+  return fieldList(mut s.src.cursor, "}", conditional)
 end
 
 // A missing field can be a method read without its parentheses. Only
@@ -195,7 +123,7 @@ type Binding
   position: int
 end
 
-type Selection
+export type Selection
   bindings: Binding[] = []
   conditions: Pattern[by text] = []
   proof: Presence? = nil
@@ -277,7 +205,32 @@ func selectFields(
   end
 end
 
-func bindSelected(mut s: State, selected: Selection, editable: bool, release: bool)
+// A list owns the records until all positions match. Keep these paths
+// borrowed until the list can install every binding together.
+export func selectItem(mut s: State, fields: Fields, input: Value, miss: text): Selection
+  if optional(input.kind)
+    if miss === ""
+      complain(
+        fields.at, "BLAST_OPTIONAL Use if const or if let to bind fields of an optional list item."
+      )
+    end
+
+    const present = "itemPresent" + text(s.serial)
+
+    s.serial += 1
+
+    branchTo(mut s, input.code, present, miss)
+    mark(mut s, present)
+  end
+
+  let selected = Selection()
+
+  selectFields(mut s, mut selected, fields, input.with(kind: payload(input.kind)), miss, "")
+
+  return selected
+end
+
+export func bindSelected(mut s: State, selected: Selection, editable: bool, release: bool)
   for { item, kind, owner, position } of selected.bindings
     slot(mut s)
 
