@@ -660,3 +660,48 @@ test "the completed date or time must still exist after a partial update" do
     "Expected a time from 00:00:00 through 23:59:59 at $[0]."
   )
 end
+
+type Fare
+  total: decimal
+  label: text?
+  paid: bool? = true
+end
+
+test "a decimal field stops at its delimiter and explicit null clears a default" do
+  const row = `{"label":null,"paid":null,"total":12.50}`
+  const data = "[" + (row + ",").repeat(511) + row + "]"
+  const before = heapAllocs()
+  const fares = parseJSON<Fare[]>(data)
+  const allocations = heapAllocs() - before
+
+  expect(fares.length).toEqual(512)
+  expect(fares[0].paid).toEqual(nil)
+  expect(fares[511].label).toEqual(nil)
+  expect(fares.sum { |fare| fare.total }).toEqual(6400.0)
+
+  // One record and one exact number per row, plus shared metadata.
+  expect(allocations <= 512 * 2 + 32).toEqual(true)
+end
+
+test "mixed record fields use their own byte ranges in any order" do
+  const first = `{"label":"🚋","total":12300e-4,"paid":false}`
+  const next = `{"total":-0.25,"label":null}`
+  const last = `{"label":"x,y","total":0.000000000000000001}`
+  const rows = parseJSON<Fare[]>(`[${first},${next},${last}]`)
+
+  expect(rows[0]).toEqual(Fare(total: 1.23, label: "🚋", paid: false))
+  expect(rows[1]).toEqual(Fare(total: -0.25, paid: true))
+  expect(rows[2].total).toEqual(0.000000000000000001)
+  expect(rows[2].label).toEqual("x,y")
+
+  const change = parseJSON(`{"paid":null,"total":75e-1}`)
+
+  expect(change.applyTo(rows[0])).toEqual(Fare(total: 7.5, label: "🚋", paid: nil))
+
+  for value of ["1e19", "1e-19", "null", "true", "\"1.25\"", "[]", "{}"]
+    expect(issue<Fare[]>(`[${first},{"total":${value}}]`)).toEqual("Expected decimal at $[1].total.")
+  end
+
+  expect(issue<Fare>(`{"paid":0,"total":1}`)).toEqual("Expected bool at $.paid.")
+  expect(issue<Fare>(`{"total":false,"other":7}`)).toEqual(`Unexpected field "other" at $.`)
+end

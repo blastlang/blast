@@ -208,23 +208,27 @@ func columnValue(
   end
 end
 
-func directFields?(types: text[])
-  return !types.empty? && types.all? { |kind| kind === "int" || kind === "text" || kind === "bool" }
+const startFields = ["int", "text", "bool"]
+
+func startsOnly?(types: text[])
+  return !types.empty? && types.all? { |kind| startFields.contains?(payload(kind)) }
 end
 
-test "only fields that can read a scalar at its byte offset use the compact document" do
-  expect(directFields?(["text", "bool", "int"])).toEqual(true)
-  expect(directFields?(["int"])).toEqual(true)
-  expect(directFields?([])).toEqual(false)
+test "the start alone covers integral, text and Boolean fields including nulls" do
+  expect(startsOnly?(["text", "bool", "int"])).toEqual(true)
+  expect(startsOnly?(["int?", "text?", "bool?"])).toEqual(true)
+  expect(startsOnly?([])).toEqual(false)
 
-  for kind of ["int?", "decimal", "float", "JSON", "Event", "int[]"]
-    expect(directFields?(["int", kind, "text"])).toEqual(false)
+  for kind of ["decimal", "decimal?", "float", "JSON", "Event", "int[]"]
+    expect(startsOnly?(["int", kind, "text"])).toEqual(false)
   end
 end
 
 // The array reader reuses one owned index for every object. Keep the
 // slot live across all calls so a failed conversion also releases it.
-func beginOffsets(mut s: State, count: int)
+func beginOffsets(mut s: State, types: text[])
+  const count = startsOnly?(types) ? types.length : types.length * 2
+
   stack(mut s, "offsets", 1)
   invoke(mut s, "bl_new", ["0", text(count)])
   store(mut s, "offsets", s.reg)
@@ -234,6 +238,49 @@ end
 func endOffsets(mut s: State)
   forget(mut s, "offsets")
   releaseAt(mut s, "offsets")
+end
+
+func offsetValue(
+  mut s: State, at: Token, kind: text, input: text, start: text, offsets: text,
+  endSlot: int, path: text, position: text, field: text
+)
+  const item = payload(kind)
+
+  if startFields.contains?(item)
+    stringConstant(mut s, field)
+    invoke(mut s, "bl_field_" + item, ["frame", "from", input, start, path, position, s.reg])
+    take(mut s, item, s.reg)
+  else
+    invoke(mut s, "bl_get", [offsets, text(endSlot)])
+
+    const stop = s.reg
+
+    if item === "decimal"
+      stringConstant(mut s, field)
+
+      invoke(
+        mut s,
+        "bl_field_decimal",
+        ["frame", "from", input, start, stop, path, position, s.reg]
+      )
+
+      take(mut s, item, s.reg)
+    else
+      invoke(mut s, "bl_fragment", ["frame", "from", input, start, stop])
+      take(mut s, "JSON", s.reg)
+
+      if item !== "JSON"
+        const raw = s.result
+
+        read(mut s, at, item, raw.code, path, position, field)
+        drop(mut s, raw)
+      end
+    end
+  end
+
+  if optional(kind)
+    present(mut s, s.result)
+  end
 end
 
 func fields(
@@ -254,6 +301,7 @@ func fields(
   const mapped = format === RowFormat.mapped
 
   let data = value("text?[]", input)
+  let location = ""
 
   if !columns
     const names = schemaNames(mut s, shape.names)
@@ -331,9 +379,26 @@ func fields(
     end
 
     if !cursor.empty?
-      stringConstant(mut s, "." + name)
-      invoke(mut s, "bl_field_" + kind, ["frame", "from", input, field, path, position, s.reg])
-      take(mut s, kind, s.reg)
+      if optional(kind)
+        // The only validated JSON value beginning with n is null.
+        if location.empty?
+          site(mut s, at)
+
+          location = s.location
+        end
+
+        invoke(mut s, "rt_byteAt", ["frame", location, input, field])
+        op(mut s, "eq", [s.reg, "110"])
+        branchTo(mut s, s.reg, "null" + tag, "value" + tag)
+        mark(mut s, "null" + tag)
+        effect(mut s, "bl_put", [target, dest, "0"])
+        jump(mut s, "stored" + tag)
+        mark(mut s, "value" + tag)
+      end
+
+      offsetValue(
+        mut s, at, kind, input, field, data.code, shape.names.length + i, path, position, "." + name
+      )
     else if columns
       if blankCell?(kind)
         invoke(mut s, "bl_len", [field])
@@ -398,10 +463,10 @@ end
 
 func recordBody(mut s: State, at: Token, index: int, format: RowFormat)
   const json = format === RowFormat.json || format === RowFormat.update
-  const direct = json && directFields?(s.decls[index].types)
+  const direct = json && !s.decls[index].types.empty?
 
   if direct
-    beginOffsets(mut s, s.decls[index].types.length)
+    beginOffsets(mut s, s.decls[index].types)
     stack(mut s, "cursor", 1)
     store(mut s, "cursor", "0")
   end
@@ -461,9 +526,7 @@ end
 func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = element(kind)
   const record = s.lookup(item)
-
-  const direct = !cells && record >= 0 && s.decls[record].role === "type" &&
-    directFields?(s.decls[record].types)
+  const direct = !cells && declaredRow?(s, item) && !s.decls[record].types.empty?
 
   invoke(mut s, "bl_array_bytes", ["frame", "from", "input", "path"])
 
@@ -474,7 +537,7 @@ func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   const endAt = s.reg
 
   if direct
-    beginOffsets(mut s, s.decls[record].types.length)
+    beginOffsets(mut s, s.decls[record].types)
   end
 
   stack(mut s, "cursor", 1)
@@ -538,9 +601,7 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   const table = key !== ""
   const reuse = !table && managed(item)
   const record = s.lookup(item)
-
-  const direct = !table && !cells && record >= 0 && s.decls[record].role === "type" &&
-    directFields?(s.decls[record].types)
+  const direct = !table && !cells && declaredRow?(s, item) && !s.decls[record].types.empty?
 
   let keys = ""
   let data = value("JSON[]", "input")
@@ -583,7 +644,7 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   end
 
   if direct
-    beginOffsets(mut s, s.decls[record].types.length)
+    beginOffsets(mut s, s.decls[record].types)
     stack(mut s, "cursor", 1)
   end
 

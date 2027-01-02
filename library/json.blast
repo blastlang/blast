@@ -5,7 +5,7 @@ import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes }
 
 import "./core" { bl_json }
-import "./decimal_input" { bl_parse_decimal }
+import "./decimal_input" { bl_parse_decimal, decimalSpan }
 import "./decoding" {
   bl_value_text, bl_value_bool, bl_value_int, bl_value_decimal, bl_value_float, bl_child_path,
   bl_cell_int, bl_cell_bool, bl_cell_float, bl_cell_decimal,
@@ -204,7 +204,7 @@ func fieldSlot(names: text[], order: int[], input: text, start: int): int
   return -1
 end
 
-func fragment(input: text, start: int, stop: int): text
+export func bl_fragment(input: text, start: int, stop: int): text
   const lead = byteAt(input, start)
 
   if lead === 116
@@ -241,8 +241,9 @@ func recordField(
   return found
 end
 
-// For scalar records keep offsets into the validated document. Check
-// all names first so an unexpected field still precedes a bad value.
+// The first half of a span index holds starts, the second holds ends.
+// Readers for text, integers and Booleans need only the starts. Check
+// names first so an unexpected field still precedes a bad value.
 export func bl_record_offsets(
   input: text, path: text, position: int, names: text[], order: int[], mut cursor: int, mut offsets: int[]
 )
@@ -250,7 +251,9 @@ export func bl_record_offsets(
     throw `Expected an object at ${bl_index_path(path, position)}.`
   end
 
-  for i of 0..<offsets.length
+  const spans = offsets.length > names.length
+
+  for i of 0..<names.length
     mut offsets.setAt(i, 0)
   end
 
@@ -265,6 +268,10 @@ export func bl_record_offsets(
 
     next = field + 1
     pos = jsonNext(input, start)
+
+    if spans
+      mut offsets.setAt(names.length + field, pos)
+    end
 
     if byteAt(input, pos) === 44
       pos += 1
@@ -299,7 +306,7 @@ export func bl_record_slots(
     const start = pos + names[field].byteLength + 3
     const stop = jsonNext(input, start)
 
-    mut values.setAt(field, fragment(input, start, stop))
+    mut values.setAt(field, bl_fragment(input, start, stop))
 
     next = field + 1
     pos = stop + 1
@@ -387,7 +394,7 @@ func indexStart(input: text, index: int): int
 end
 
 func itemAt(input: text, pos: int): text
-  return fragment(input, pos, jsonNext(input, pos))
+  return bl_fragment(input, pos, jsonNext(input, pos))
 end
 
 export func rt_json_has(input: text, field: text): bool
@@ -417,7 +424,7 @@ export func rt_json_fields(input: text): text[by text]
     const start = pos + 1
     const stop = jsonNext(input, start)
 
-    mut result.setAt(key, fragment(input, start, stop))
+    mut result.setAt(key, bl_fragment(input, start, stop))
 
     pos = stop + 1
   end
@@ -522,6 +529,16 @@ export func bl_array_text(input: text, path: text, index: int, mut pos: int): te
   return item
 end
 
+export func bl_field_decimal(
+  input: text, start: int, stop: int, path: text, index: int, field: text
+): decimal
+  if const value = decimalSpan(input, start, stop)
+    return value
+  end
+
+  throw `Expected decimal at ${bl_index_path(path, index)}${field}.`
+end
+
 export func bl_field_bool(input: text, start: int, path: text, index: int, field: text): bool
   const c = byteAt(input, start)
 
@@ -599,7 +616,7 @@ export func bl_array_next(input: text, path: text, mut pos: int): text?
 
   pos = stop + 1
 
-  return fragment(input, start, stop)
+  return bl_fragment(input, start, stop)
 end
 
 export func rt_json_values(input: text): text[]
@@ -617,7 +634,7 @@ export func rt_json_values(input: text): text[]
 
     const stop = jsonNext(input, pos)
 
-    mut result.push(fragment(input, pos, stop))
+    mut result.push(bl_fragment(input, pos, stop))
 
     pos = stop + 1
   end
