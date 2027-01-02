@@ -1326,6 +1326,39 @@ Run [the payment example](../examples/payment.blast). Its last line is `{"input"
 
 `match` evaluates its subject once and runs only the selected expression. Cover every case, including `nil` for an optional subject. Group cases that share a result with a comma, as in `pending, refunded => false`. Every arm must agree on a result type. Including `nil` as a result makes that type optional. Adding a case produces a [compile error](../tests/ui/enums/unhandled.blast) at each incomplete decision.
 
+### Taking a value
+
+A result arm can start with a mutating call. Here the first call takes the job and resets it to `waiting`. The second finds no work.
+
+```blast
+enum State
+  waiting
+  pending(label: text)
+end
+
+func claim(mut job: State, label: text): text
+  job = State.waiting
+
+  return label
+end
+
+func take(mut job: State): text?
+  return match job
+    pending(label) => claim(mut job, label)
+    waiting => nil
+  end
+end
+
+let current = State.pending(label: "review")
+
+const first = take(mut current)
+const second = take(mut current)
+
+printJSON([first, second])
+```
+
+This prints `["review",null]`. Pattern names keep [the original values](../tests/compiler/variants.blast) even when the chosen arm replaces their owner. Keep the [subject](../tests/ui/borrow/match-subject.blast) and [guards](../tests/ui/borrow/action-decision.blast) read-only. Save the result first if the edit can change the [assignment destination](../tests/ui/borrow/match-outer.blast).
+
 ### Choosing an action
 
 A standalone `match` chooses one action. An arm can assign a value, update a collection or call a function that returns `void`.

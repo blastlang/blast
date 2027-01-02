@@ -150,6 +150,96 @@ test "a failing arm unwinds the subject and a partially constructed case" do
   expect(liveObjects() - before).toEqual(0)
 end
 
+func clear(mut session: Session, error: text? = nil): text
+  session = Session()
+
+  if error !== nil
+    throw error
+  end
+
+  return "saw "
+end
+
+func consume(mut session: Session): text?
+  return match session.current
+    named(title, labels) if !labels.empty? => clear(mut session) + title + ": " + labels.join(",")
+    named(title) => clear(mut session) + title
+    moved(x, y) => clear(mut session) + text(x + y)
+    idle, paused, changed => nil
+  end
+end
+
+test "a match can replace the owner of borrowed fields before reading them" do
+  const before = liveObjects()
+
+  for n of 0..<128
+    let current = Session(current: Event.named(title: "case" + text(n), labels: ["tag" + text(n)]))
+
+    const first = consume(mut current)
+    const second = consume(mut current)
+
+    expect(first).toEqual("saw case" + text(n) + ": tag" + text(n))
+    expect(second).toEqual(nil)
+    expect(current.current).toEqual(Event.idle)
+  end
+
+  expect(liveObjects()).toEqual(before)
+
+  let empty = Session(current: Event.named(title: "empty", labels: []))
+  let step = Session(current: Event.moved(x: 4, y: 5))
+
+  expect(consume(mut empty)).toEqual("saw empty")
+  expect(consume(mut step)).toEqual("saw 9")
+end
+
+func replace(mut words: text[], next: text[]): text
+  words = next
+
+  return "old "
+end
+
+test "an arm can take a rest slice and keep a borrowed endpoint" do
+  const before = liveObjects()
+
+  for n of 0..<128
+    let words = ["row" + text(n), "next", "last"]
+
+    const start = match words
+      [first, ...rest] if first === "skip" => replace(mut words, [])
+      [first, ...rest] => replace(mut words, rest) + first
+      [] => "empty"
+    end
+
+    expect(start).toEqual("old row" + text(n))
+    expect(words).toEqual(["next", "last"])
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+test "throwing after a replacement releases the original pattern subject" do
+  const before = liveObjects()
+
+  for n of 0..<128
+    let session = Session(current: Event.named(title: "stop" + text(n), labels: ["x"]))
+    let result = "unchanged"
+
+    try
+      result = match session.current
+        named(title) => clear(mut session, title)
+        idle, paused, moved, changed => "other"
+      end
+    catch error
+      expect(error.message).toEqual("stop" + text(n))
+    end
+
+    expect(result).toEqual("unchanged")
+    expect(session.current).toEqual(Event.idle)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
 enum Download<T>
   queued
   finished(file: T)
@@ -173,6 +263,30 @@ enum Download<T>
   mut func complete(item: T)
     this = Download.finished(file: item)
   end
+
+  private mut func claim(value: T): T
+    this = Download.queued
+
+    return value
+  end
+
+  mut func take(): T?
+    return match this
+      finished(file) => mut this.claim(file)
+      queued, failed => nil
+    end
+  end
+end
+
+test "an arm can call a mutating method on its own generic enum" do
+  let task = Download<text[]>.finished(file: ["ready", "☕"])
+
+  const data = mut task.take()
+  const empty = mut task.take()
+
+  expect(data).toEqual(["ready", "☕"])
+  expect(empty).toEqual(nil)
+  expect(task).toEqual(Download<text[]>.queued)
 end
 
 test "generic methods can replace a case while preserving a snapshot" do

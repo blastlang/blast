@@ -126,7 +126,7 @@ for sanitizer in address thread; do
     tests/compiler/interfaces.blast tests/compiler/method-types.blast tests/compiler/async-methods.blast \
     tests/compiler/concat.blast tests/compiler/list-spread.blast tests/compiler/number-parameters.blast \
     tests/compiler/case-bindings.blast tests/compiler/list-bindings.blast tests/compiler/list-patterns.blast \
-    tests/compiler/list-literals.blast tests/compiler/case-values.blast \
+    tests/compiler/list-literals.blast tests/compiler/case-values.blast tests/compiler/variants.blast \
     tests/compiler/record-values.blast tests/compiler/record-match.blast \
     tests/compiler/conditional-values.blast tests/compiler/branch-locals.blast \
     tests/compiler/fractions.blast tests/compiler/fraction-order.blast \

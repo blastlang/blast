@@ -3824,7 +3824,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   end
 
   if t.raw === "match" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos, s.matching)
-    matchExpression(mut s, hint, data, actions)
+    matchExpression(mut s, hint, data, direct, actions)
 
     return
   end
@@ -6712,7 +6712,7 @@ func writeArm(mut s: State, at: Token)
   end
 end
 
-func matchExpression(mut s: State, hint: text, data: text, actions: bool)
+func matchExpression(mut s: State, hint: text, data: text, direct: bool, actions: bool)
   const start = token(s.src.cursor)
   const enclosing = s.matching
 
@@ -6722,6 +6722,8 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   expression(mut s, 1, "")
 
   const outer = s.locals.length
+  const evaluated = s.body.steps.length
+  const calls = s.mutatingCalls
 
   let subject = s.result
 
@@ -6891,7 +6893,9 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
       if actions && at.raw === "mut"
         writeArm(mut s, at)
       else
-        parseExpression(mut s, 1, context, data, direct: actions, actions: actions)
+        // Only the selected result runs. Its siblings keep the same
+        // permission to edit, while the subject and guards stay read-only.
+        parseExpression(mut s, 1, context, data, direct: direct || actions, actions: actions)
 
         if assignmentOperator(peek(s.src.cursor))
           if !actions
@@ -6920,9 +6924,9 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
 
       restore(mut s, depth)
 
-      // A statement can start with a match whose result becomes a
-      // receiver. Include updates on those paths too.
-      if actions && !s.exits
+      // A returning arm can invalidate a refinement. Paths that
+      // leave the scope never reach the code following this match.
+      if !actions || !s.exits
         joined = reaches ? common(joined, s.known) : s.known
         reaches = true
       end
@@ -6974,6 +6978,21 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
   end
 
   need(mut s.src.cursor, "end")
+
+  // A pattern may borrow a field, then replace its owner and read
+  // the original field again. Pin the subject at evaluation only
+  // when a value arm edits storage. The unwind root moves with it.
+  const edited = calls !== s.mutatingCalls
+
+  if !actions && edited && !subject.owned && managed(subject.kind)
+    const stop = s.body.steps.length
+    const pinned = snapshot(mut s, subject)
+
+    subject = pinned
+
+    insertSteps(mut s, evaluated, stop)
+  end
+
   unreachable(mut s)
 
   if arms.empty?
@@ -6992,8 +7011,11 @@ func matchExpression(mut s: State, hint: text, data: text, actions: bool)
     drop(mut s, subject)
   end
 
-  if actions
+  if actions || edited
     s.known = joined
+  end
+
+  if actions
     s.exits = !reaches
   end
 
