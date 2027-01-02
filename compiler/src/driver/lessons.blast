@@ -1,0 +1,332 @@
+import "../check/collections" { element, keyType }
+import "../check/members" { members }
+import "../check/queries" { queryName }
+import "../check/signatures" { Call, batches, callback, collection, indexed, pairing, windowCall }
+
+export type Lesson
+  lines: text[]
+  example: text[] = []
+end
+
+func receiver(topic: text): text?
+  const kind = match topic
+    "list" => "int[]"
+    "table" => "int[by text]"
+    "range", "Range" => "Range"
+    _ => topic
+  end
+
+  if kind === "Range"
+    return kind
+  end
+
+  const item = element(kind)
+  const base = item.stripSuffix("?") ?? item
+
+  if ["int", "float", "decimal", "bool", "text", "bytes", "JSON"].contains?(base)
+    return kind
+  end
+
+  return nil
+end
+
+func names(kind: text, writing: bool): text[]
+  return members(kind, false, "", [], writing, false).map { |item| item.name }.unique.sort
+end
+
+func menu(mut lines: text[], header: text, items: text[])
+  if items.empty?
+    return
+  end
+
+  mut lines.push("")
+  mut lines.push(header)
+
+  let row = ""
+
+  for name of items
+    if row.length + name.length > 74
+      mut lines.push(row)
+
+      row = ""
+    end
+
+    row += "  " + name
+  end
+
+  mut lines.push(row)
+end
+
+func index(kind: text): Lesson
+  const table = !keyType(kind).empty?
+
+  const note = table ?
+    "A second block parameter receives the key. Traversal follows insertion order." :
+    "A second block parameter receives the position, starting at zero."
+
+  let lines = ["Operations on " + kind, note]
+
+  menu(mut lines, "Read or transform", names(kind, false))
+  menu(mut lines, "Change with mut", names(kind, true))
+
+  mut lines.push("")
+  mut lines.push("Try blast help '" + kind + ".map' or blast help each.")
+
+  return Lesson(lines)
+end
+
+func signature(kind: text, name: text, item: text): Call?
+  if name === "batches" || name === "eachBatch"
+    return batches(name, kind)
+  else if name === "get" && keyType(kind).empty?
+    return indexed(kind)
+  else if name === "windows"
+    const key = keyType(kind)
+
+    return windowCall(key.empty? ? item : "Entry<" + key + "," + item + ">")
+  else if name === "zip" || name === "zipExact"
+    return pairing(name)
+  else if ["get", "getOr", "add", "remove", "setAt", "push", "dropLast", "keys", "values",
+    "has?", "contains?", "indexOf", "lastIndexOf", "keyOf", "lastKeyOf"].contains?(name)
+    return collection(name, kind === "Range" ? "int[]" : kind)
+  else if queryName(name) && !["min", "max", "compact", "tally", "unique"].contains?(name)
+    return callback(name, kind)
+  end
+
+  return nil
+end
+
+func meaning(name: text, kind: text): text
+  const table = !keyType(kind).empty?
+
+  return match name
+    "each" => "Run one action for each value. Use map when you need a result list."
+    "eachBatch" => "Run an action for each group. The last group can be shorter."
+    "batches" => "Keep the groups in a list. Use eachBatch to process one group at a time."
+
+    "map" => table ?
+      "Transform each value into a list item. Use mapValues to keep the keys." :
+      "Build a list by transforming each value in order."
+
+    "length" => "Read the number of items."
+    "empty?" => "Check whether the collection has no items."
+    "any?" => "Stop at the first match. An empty input gives false."
+    "all?" => "Stop at the first failure. An empty input gives true."
+    "none?" => "Check that no item matches. An empty input gives true."
+    "one?" => "Check that exactly one item matches."
+    "first", "last" => "Read an endpoint, or nil for an empty input."
+    "min", "max" => "Read an extreme value, or nil for an empty input."
+    "minBy", "maxBy" => "Choose an item by the score returned from the block."
+    "indexBy" => "Build a table keyed by the block. A repeated key raises BLAST_DUPLICATE_KEY."
+    "unique", "uniqueBy" => "Keep the first item for each distinct key, in traversal order."
+    "tally", "tallyBy" => "Count how often each key occurs."
+    "sort" => "Order values from low to high. Pass descending: true to reverse the order."
+
+    "take", "drop" => kind === "Range" ?
+      "Keep or skip the first items. The result is another range." :
+      "Keep or skip the first items. A count beyond the end is allowed."
+
+    "zip" => "Pair inputs in order, stopping with the shorter one."
+    "zipExact" => "Pair inputs in order and report unequal lengths."
+    "start", "stop" => "Read the written endpoint. Check inclusive? to see whether stop belongs."
+    "inclusive?" => "Check whether the range includes its upper endpoint."
+    "keys", "values" => "Return a list in the insertion order of the table."
+    "getOr" => "Use the fallback when the key is absent."
+    "has?" => "Check whether a key exists, including one holding nil."
+    "contains?" => "Check whether the input contains a value."
+    "indexOf", "lastIndexOf" => "Find the position of a value, or nil when absent."
+    "keyOf", "lastKeyOf" => "Find the key for a value, or nil when absent."
+    "setAt" => table ? "Insert or replace a value by key." : "Replace a value at an existing position."
+    "dropLast" => "Remove the last item from a writable list."
+    "join" => "Join the items into one text with an optional separator."
+    "mapValues" => "Transform the values and keep the original keys."
+    "flatMap" => "Join the lists returned by the block in traversal order."
+    "filterMap" => "Keep each result except nil. False and zero are values."
+    "select" => "Keep the values that pass the test."
+    "reject" => "Keep the values that fail the test."
+    "partition" => "Split the input into matched and rest with one pass."
+    "find", "findLast" => "Return the first or last match, or nil when there is none."
+    "findMap" => "Stop at the first result that is present."
+    "findIndex", "findLastIndex" => "Return the matching position or nil."
+    "findKey", "findLastKey" => "Return the matching key or nil."
+    "reduce" => "Start with an initial value and return the final accumulator."
+    "scan" => "Keep each running result after incorporating an item."
+    "sum" => "Add numbers directly or give a block that returns a number."
+    "count" => "Count the items that pass a test. Use length for the size."
+    "compact" => "Remove nil and keep the remaining values in order."
+    "groupBy" => "Collect all values with the same key into a list."
+    "sortBy" => "Compute a key for each item and sort by those keys."
+    "windows" => "Read overlapping groups. Set step to change the distance between starts."
+    "get" => "Read an optional value. A missing item gives nil."
+    "lazy" => "Read items as needed. Call toList() to collect the results."
+    "push" => "Append a value to a writable list."
+    "add" => "Insert a key only when absent. A key holding nil is present."
+    "remove" => "Remove the key and report whether it was present."
+    _ => ""
+  end
+end
+
+func sample(kind: text): text
+  return match kind
+    "int[]" => "[2, 5, 8]"
+    "text[]" => "[\"oak\", \"pine\", \"elm\"]"
+    "int[by text]" => "[\"oak\": 2, \"pine\": 5, \"elm\": 8]"
+    "int[by int]" => "[10: 2, 20: 5, 30: 8]"
+    "Range" => "2..4"
+    _ => ""
+  end
+end
+
+func lessonCode(kind: text, name: text): text[]
+  if kind === "int?[]" && name === "compact"
+    return ["const values: int?[] = [2, nil, 0]", "", "printJSON(values.compact)"]
+  end
+
+  const input = sample(kind)
+
+  if input.empty?
+    return []
+  end
+
+  const word = kind === "text[]"
+  const table = !keyType(kind).empty?
+  const position = table ? "key" : "i"
+  const select = word ? "item.length > 3" : "item > 3"
+  const change = word ? "item.length" : "item * 2"
+  const number = word ? "item.length" : "item"
+  const value = word ? "\"fir\"" : "12"
+  const key = keyType(kind) === "text" ? "\"pine\"" : table ? "20" : "1"
+  const missing = keyType(kind) === "text" ? "\"ash\"" : "40"
+  const needle = word ? "\"pine\"" : kind === "Range" ? "3" : "5"
+
+  let use = match name
+    "each" => "items.each { |item, " + position + "| printJSON({item, " + position + "}) }"
+    "eachBatch" => "items.eachBatch(2) { |page| printJSON(page) }"
+    "map", "mapValues" => "printJSON(items." + name + " { |item| " + change + " })"
+    "reduce", "scan" => "printJSON(items." + name + "(0) { |total, item| total + " + number + " })"
+    "sum" => word ? "print(items.sum { |item| item.length })" : "print(items.sum)"
+    "partition" => "printJSON(items.partition { |item| " + select + " }.matched)"
+    "groupBy" => "printJSON(items.groupBy { |item| " + number + " % 2 })"
+    "sortBy" => "printJSON(items.sortBy { |item| -" + number + " })"
+    "zip", "zipExact" => "printJSON(items." + name + "([1, 2, 3]))"
+    "flatMap" => "printJSON(items.flatMap { |item| [item, item] })"
+    "indexBy" => "printJSON(items.indexBy { |item| item })"
+
+    "findMap", "filterMap" =>
+      "printJSON(items." + name + " { |item| " + select + " ? item : nil })"
+
+    "minBy", "maxBy" => "printJSON(items." + name + " { |item| -" + number + " })"
+
+    "tallyBy", "uniqueBy" =>
+      "printJSON(items." + name + " { |item| " + number + " % 2 })"
+
+    "contains?", "indexOf", "lastIndexOf", "keyOf", "lastKeyOf" =>
+      "printJSON(items." + name + "(" + needle + "))"
+
+    "start", "stop", "inclusive?" => "printJSON(items." + name + ")"
+    "join" => "print(items.join(\", \"))"
+    "getOr" => "printJSON(items.getOr(" + missing + ", 0))"
+    "add" => "mut items.add(" + missing + ", " + value + ")"
+    "remove" => "mut items.remove(" + key + ")"
+    "batches", "take", "drop", "windows" => "printJSON(items." + name + "(2))"
+    "get", "has?" => "printJSON(items." + name + "(" + key + "))"
+
+    "length", "empty?", "first", "last", "min", "max", "unique", "sort", "tally" =>
+      "printJSON(items." + name + ")"
+
+    "keys", "values" => "printJSON(items." + name + "())"
+    "lazy" => "printJSON(items.lazy.take(2))"
+    "push" => "mut items.push(" + value + ")"
+    "setAt" => "mut items.setAt(" + key + ", " + value + ")"
+    "dropLast" => "mut items.dropLast()"
+    _ => ""
+  end
+
+  if ["select", "reject", "find", "findLast", "findKey", "findLastKey", "findIndex",
+    "findLastIndex", "count", "any?", "all?", "none?", "one?"].contains?(name)
+    use = "printJSON(items." + name + " { |item| " + select + " })"
+  end
+
+  if use.empty?
+    return []
+  end
+
+  if use.startsWith?("mut ")
+    return ["let items = " + input, "", use, "", "printJSON(items)"]
+  end
+
+  return ["const items = " + input, "", use]
+end
+
+func detail(kind: text, name: text): Lesson?
+  const editing = names(kind, true).contains?(name)
+
+  if !editing && !names(kind, false).contains?(name)
+    return nil
+  end
+
+  const key = keyType(kind)
+  const item = kind === "Range" ? "int" : element(kind)
+  const explanation = meaning(name, kind)
+
+  let lines = [kind + "." + name]
+
+  if !explanation.empty?
+    mut lines.push(explanation)
+  end
+
+  if name === "eachBatch"
+    const page = kind === "Range" ? "int[]" : kind
+
+    mut lines.push("Block parameters are page: " + page + " and optionally index: int.")
+  end
+
+  if name === "each"
+    const index = key.empty? ? "index: int" : "key: " + key
+
+    mut lines.push("Block parameters are item: " + item + " and optionally " + index + ".")
+  else if const call = signature(kind, name, item)
+    const prefix = editing ? "  mut " : "  "
+
+    mut lines.push("")
+    mut lines.push(prefix + call.label)
+
+    if const other = call.alternate
+      mut lines.push(prefix + other.label)
+    end
+  end
+
+  return Lesson(lines, example: lessonCode(kind, name))
+end
+
+export func lesson(topic: text): Lesson?
+  if topic === "times" || topic === "int.times"
+    return Lesson(
+      lines: ["int.times", "Repeat an action with positions starting at zero."],
+      example: ["3.times { |i| print(i) }"]
+    )
+  end
+
+  if const kind = receiver(topic)
+    return index(kind)
+  end
+
+  if const [base, name] = topic.splitOnce("."), kind = receiver(base)
+    return detail(kind, name)
+  end
+
+  if ["mapValues", "findKey", "findLastKey", "keyOf", "lastKeyOf", "keys", "values", "add",
+    "getOr", "has?", "remove"].contains?(topic)
+    return detail("int[by text]", topic)
+  end
+
+  if topic === "join"
+    return detail("text[]", topic)
+  end
+
+  if topic === "compact"
+    return detail("int?[]", topic)
+  end
+
+  return detail("int[]", topic)
+end

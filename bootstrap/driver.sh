@@ -11,7 +11,7 @@ usage() {
   cat <<'USAGE'
 Blast · native development toolchain
 
-  blast help [topic]   Try blast help '?' or blast help 'missing value'
+  blast help [topic]   Try blast help list, blast help map or blast help '?'
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
   blast check [--workspace | --profile bounded] [path]

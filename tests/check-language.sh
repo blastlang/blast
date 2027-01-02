@@ -47,8 +47,34 @@ help_example '??' 0 5
 help_example '??=' 0 5
 help_example 'present?' true false true
 help_example '?:' free
+help_example each '{"item":2,"i":0}' '{"item":5,"i":1}' '{"item":8,"i":2}'
+help_example times 0 1 2
+help_example eachBatch '[2,5]' '[8]'
+help_example map '[4,10,16]'
+help_example 'text[].map' '[3,4,3]'
+help_example 'table.mapValues' '{"oak":4,"pine":10,"elm":16}'
+help_example 'int[by text].findKey' '"pine"'
+help_example 'int[by int].remove' '{"10":2,"30":8}'
+help_example 'Range.take' '{"start":2,"stop":4,"inclusive":false}'
+help_example 'range.drop' '{"start":4,"stop":4,"inclusive":true}'
+help_example 'list.lazy' '[2,5]'
+help_example 'table.windows' '[[{"key":"oak","value":2},{"key":"pine","value":5}],[{"key":"pine","value":5},{"key":"elm","value":8}]]'
+help_example compact '[2,0]'
+help_example 'list.scan' '[2,7,15]'
+help_example join 'oak, pine, elm'
 
-for bad in '???' '9?[]' '!' '[]??' '???[]' 'a b?' 'missing value extra'; do
+./blast help list > "$work/lesson"
+grep -Fq 'Operations on int[]' "$work/lesson"
+grep -Fq 'Change with mut' "$work/lesson"
+grep -Fq 'dropLast  push  setAt' "$work/lesson"
+./blast help 'int[by text].map' > "$work/lesson"
+grep -Fq 'func map((int, text) => T): T[]' "$work/lesson"
+./blast help 'text[].map' > "$work/lesson"
+grep -Fq 'func map((text, int) => T): T[]' "$work/lesson"
+./blast help 'int[by text].windows' > "$work/lesson"
+grep -Fq 'Entry<text, int>[][]' "$work/lesson"
+
+for bad in 'list.findKey' 'int[].keys' 'table.push' 'Range.mapValues' 'int[by bool]' '???' '9?[]' '!' '[]??' '???[]' 'a b?' 'missing value extra'; do
   result=0
   ./blast help "$bad" > "$work/out" 2> "$work/error" || result=$?
   test "$result" = 2 && test ! -s "$work/out" || exit 1

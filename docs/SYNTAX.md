@@ -42,6 +42,18 @@ Use `of` to walk values. Add a second name to get the index or table key, in the
 
 Positions start at zero, including on a range like `-3..1`. Text positions count Unicode scalars. The second name is always read-only. With `for let value, key of stock` you can change a local copy. With `for mut value, key of stock` you change the stored value. See the [iteration tests](../tests/compiler/iteration.blast) and [range limits](../tests/compiler/ranges.blast).
 
+To see what a collection can do, ask for help offline. Look up a type to list its operations, or add a method name to see its signature. Use quotes around brackets and question marks so the shell passes them to Blast.
+
+```sh
+./blast help list
+./blast help each
+./blast help 'text[].map'
+./blast help 'int[by text].map'
+./blast help table.mapValues
+```
+
+The second input to `text[].map` is an integer position. For `int[by text].map` it is a text key. Both calls produce lists. Choose `mapValues` to keep the table keys. Short topics such as `list`, `table` and `range` use `int[]`, `int[by text]` and `Range` for examples. `./blast help 'Range.take'` shows that taking part of a range gives you another range.
+
 For one call or assignment, use braces. With `each`, the second name gives you the position or table key. With [`eachBatch`](#batches), it gives you the batch number. Batch numbers and the index in `times` start at zero.
 
 ```blast
