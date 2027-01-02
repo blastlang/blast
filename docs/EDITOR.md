@@ -218,6 +218,14 @@ comment-token = "//"
 indent = { tab-width = 2, unit = "  " }
 ```
 
+## Pick up external edits
+
+Open the [race CLI](../examples/workspace/apps/race-cli/src/main.blast) and leave the [racing package](../examples/workspace/packages/racing/src/lib.blast) closed. Add a blank line above `Lap` in the package from a second editor. Go to Definition on the CLI constructor should land on the new line.
+
+Blast asks clients with [dynamic file watching](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#workspace_didChangeWatchedFiles) to report changes to `*.blast`, `dependencies.toml` and `dependencies.lock`. A batch of changes refreshes each affected open file once. A deleted import gets a diagnostic. Restoring the file clears the diagnostic when the import checks again.
+
+Unsaved buffers take precedence over files on disk. If your editor cannot report external changes, save the caller or reopen it to refresh its imports.
+
 ## Behavior and limits
 
 - The server reports the first compiler error in each open document. Opening, editing, saving or closing a file also refreshes affected open importers. Close an unsaved dependency to return to its version on disk.
@@ -225,6 +233,6 @@ indent = { tab-width = 2, unit = "  " }
 - If the remaining code fails to check, navigation clears until the next edit. The server never falls back to positions from an older buffer. Completion can still work at a trailing dot if the compiler can resolve the receiver.
 - The client can send full text or incremental edits. Positions count UTF-16 code units. A character like 🚀 occupies two units. The server ignores out-of-date edits.
 - The [transport](../compiler/src/driver/protocol.blast) uses [JSON-RPC](https://www.jsonrpc.org/specification) with [Language Server Protocol framing](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/). `Content-Length` counts UTF-8 bytes. The input limits are 8 KiB for the header and 16 MiB for the body.
-- Debugging and background filesystem watching are outside this server's current capabilities. Save a dependent file or reopen it to pick up external edits.
+- File notifications come from the editor. The server does not poll the filesystem or provide a debugger.
 
 Run `/bin/sh tests/check-editor.sh` to exercise a complete session without installing an editor.

@@ -1,0 +1,130 @@
+import "../project/workspace" { parent }
+import "./documents" { Document, watchedPath }
+import "./review" { Review }
+
+const watchID = "blast.watch"
+
+export func registration(): JSON
+  const watchers: JSON[] = [
+    {globPattern: "**/*.blast"},
+    {globPattern: "**/dependencies.toml"},
+    {globPattern: "**/dependencies.lock"}
+  ]
+
+  const item: JSON = {
+    id: watchID,
+    method: "workspace/didChangeWatchedFiles",
+    registerOptions: {watchers}
+  }
+
+  return {
+    jsonrpc: "2.0",
+    id: watchID,
+    method: "client/registerCapability",
+    params: {registrations: [item]}
+  }
+end
+
+export func watchReply?(message: JSON)
+  return message.object? && message.get("jsonrpc") === JSON("2.0") &&
+    message.get("id") === JSON(watchID) && message.get("method").nil? &&
+    (message.get("result").present? || message.get("error").present?)
+end
+
+export type Changes
+  paths: bool[by text] = []
+  packages: bool[by text] = []
+
+  func affects?(doc: Document, prior: Review)
+    if doc.path.empty? || (this.paths.empty? && this.packages.empty?)
+      return false
+    end
+
+    // A failed import can leave the dependency graph incomplete.
+    if prior.dependencies.empty? || prior.dependencies.any? { |path| this.paths.has?(path) }
+      return true
+    end
+
+    if this.packages.empty?
+      return false
+    end
+
+    const root = prior.index?.root ?? return true
+
+    for folder in this.packages
+      if folder === root || folder.startsWith?(root + "/") || root.startsWith?(folder + "/")
+        return true
+      end
+    end
+
+    return false
+  end
+end
+
+// The editor owns open buffers. A filesystem notification never supplies
+// their contents, even when an external tool saves the same file.
+export func changes(params: JSON, open: Document[by text]): Changes
+  let batch = Changes()
+
+  if !params.object? || !params.get("changes").array?
+    return batch
+  end
+
+  let buffers: bool[by text] = []
+  let seen: bool[by text] = []
+
+  for doc of open.values()
+    mut buffers.setAt(doc.path, true)
+  end
+
+  for event of params.changes.values()
+    if !event.object? || !event.get("uri").text?
+      continue
+    end
+
+    const kind = event.get("type")
+
+    if kind !== JSON(1) && kind !== JSON(2) && kind !== JSON(3)
+      continue
+    end
+
+    const uri = event.uri.text()
+
+    if !mut seen.add(uri, true)
+      continue
+    end
+
+    const path = watchedPath(uri) ?? continue
+
+    if !path.endsWith?(".blast")
+      mut batch.packages.setAt(parent(path), true)
+    else if !buffers.has?(path)
+      mut batch.paths.setAt(path, true)
+    end
+  end
+
+  return batch
+end
+
+test "registration responses are distinct from requests with the same id" do
+  expect(watchReply?({jsonrpc: "2.0", id: "blast.watch", result: null})).toEqual(true)
+  expect(watchReply?({jsonrpc: "2.0", id: "blast.watch", error: {code: -32601}})).toEqual(true)
+  expect(watchReply?({jsonrpc: "2.0", id: "blast.watch", method: "shutdown"})).toEqual(false)
+  expect(watchReply?({jsonrpc: "2.0", id: 1, result: null})).toEqual(false)
+  expect(watchReply?({jsonrpc: "2.0", id: "blast.watch"})).toEqual(false)
+  expect(watchReply?(null)).toEqual(false)
+end
+
+test "a closed import invalidates its caller, even if resolution failed earlier" do
+  const main = "/project/main.blast"
+  const other = "/project/stats.blast"
+  const doc = Document(uri: "file://" + main, path: main, version: 1, source: "")
+  const batch = Changes(paths: [other: true])
+  const caller = Review(dependencies: [main, other], diagnostics: [])
+
+  expect(batch.affects?(doc, caller)).toEqual(true)
+  expect(batch.affects?(doc, caller.with(dependencies: [main]))).toEqual(false)
+  expect(batch.affects?(doc, caller.with(dependencies: []))).toEqual(true)
+  expect(batch.affects?(doc.with(path: ""), caller)).toEqual(false)
+  expect(Changes().affects?(doc, caller)).toEqual(false)
+end

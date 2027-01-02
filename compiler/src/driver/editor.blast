@@ -10,6 +10,7 @@ import "./occurrences" { occurrences }
 import "./protocol" { Stream, answer, reject, send }
 import "./rename" { prepare, rename }
 import "./review" { Review, actions, formatting, review }
+import "./watch" { changes, registration, watchReply? }
 
 func publish(doc: Document, diagnostics: JSON[])
   const params: JSON = {uri: doc.uri, version: doc.version, diagnostics}
@@ -44,6 +45,15 @@ type Editor
   versioned: bool = false
   labelOffsets: bool = false
   related: bool = false
+  registerWatch: bool = false
+  waitingForWatch: bool = false
+
+  mut func recheck(doc: Document)
+    const result = review(doc, this.open, this.related)
+
+    mut this.results.setAt(doc.uri, result)
+    publish(doc, result.diagnostics)
+  end
 
   mut func refresh(changed: Document)
     for uri in this.open
@@ -55,10 +65,7 @@ type Editor
         continue
       end
 
-      const result = review(doc, this.open, this.related)
-
-      mut this.results.setAt(uri, result)
-      publish(doc, result.diagnostics)
+      mut this.recheck(doc)
     end
   end
 
@@ -68,7 +75,22 @@ type Editor
   end
 
   mut func notify(method: text, params: JSON)
-    if method === "textDocument/didOpen"
+    if method === "initialized" && this.registerWatch
+      this.registerWatch = false
+      this.waitingForWatch = true
+
+      send(registration())
+    else if method === "workspace/didChangeWatchedFiles"
+      const batch = changes(params, this.open)
+
+      for uri in this.open
+        const doc = this.open[uri]
+
+        if batch.affects?(doc, this.results[uri])
+          mut this.recheck(doc)
+        end
+      end
+    else if method === "textDocument/didOpen"
       const doc = document(params.textDocument)
 
       mut this.accept(doc)
@@ -103,7 +125,9 @@ type Editor
 
   mut func initialize(id: JSON, params: JSON)
     const caps = params.get("capabilities") ?? JSON({})
-    const edits = caps.get("workspace")?.get("workspaceEdit")
+    const workspace = caps.get("workspace")
+    const edits = workspace?.get("workspaceEdit")
+    const watching = workspace?.get("didChangeWatchedFiles")
     const help = caps.get("textDocument")?.get("signatureHelp")?.get("signatureInformation")
     const parameters = help?.get("parameterInformation")
     const diagnostics = caps.get("textDocument")?.get("publishDiagnostics")
@@ -128,6 +152,7 @@ type Editor
       codeActionProvider: true
     }
 
+    this.registerWatch = watching?.get("dynamicRegistration")?.bool() ?? false
     this.versioned = edits?.get("documentChanges")?.bool() ?? false
     this.labelOffsets = parameters?.get("labelOffsetSupport")?.bool() ?? false
     this.related = diagnostics?.get("relatedInformation")?.bool() ?? false
@@ -192,6 +217,21 @@ type Editor
   end
 
   mut func handle(message: JSON): bool
+    if this.waitingForWatch && watchReply?(message)
+      this.waitingForWatch = false
+
+      if message.get("error").present?
+        const params: JSON = {
+          type: 2,
+          message: "File watching unavailable. Save to refresh imports."
+        }
+
+        send({jsonrpc: "2.0", method: "window/logMessage", params})
+      end
+
+      return true
+    end
+
     if !request?(message)
       reject(null, -32600, "Invalid JSON-RPC request.")
 

@@ -1591,6 +1591,79 @@ print(Flag.ready)`
   errorCode(invalid, JSON(12), -32803)
 end
 
+func watchedFiles(folder: text, sending: bool, denied: bool)
+  const root = "file://" + folder.split("/").map(encodeComponent).join("/")
+  const app = root + "/app.blast"
+  const people = root + "/people.blast"
+
+  if sending
+    const capabilities: JSON = {workspace: {didChangeWatchedFiles: {dynamicRegistration: true}}}
+
+    request(1, "initialize", {capabilities})
+    notify("initialized", {})
+
+    if denied
+      const error: JSON = {code: -32601, message: "No watchers"}
+
+      packet(toJSON({jsonrpc: "2.0", id: "blast.watch", error}))
+    else
+      packet(toJSON({jsonrpc: "2.0", id: "blast.watch", result: null}))
+    end
+
+    notify("initialized", {})
+    open(app, "import \"./people\" { User }\n\nprint(User(name: \"Nova\").name)\n")
+
+    const method = "workspace/didChangeWatchedFiles"
+    const source: JSON = {uri: people, type: 2}
+
+    notify(method, {changes: [{uri: app, type: 2}, {uri: root + "/parts/p3.blast", type: 2}]})
+    notify(method, {changes: [{uri: people, type: 4}, {uri: root + "/notes.txt", type: 1}]})
+    notify(method, {changes: [source, source, {uri: people, type: 1}]})
+    notify(method, {changes: [{uri: root + "/dependencies.toml", type: 2}]})
+    notify(method, {changes: [{uri: root + "/dependencies.lock", type: 3}]})
+
+    open(people, readText(folder + "/people.blast"))
+    notify(method, {changes: [source]})
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const first = denied ? 3 : 2
+
+  initialized(rows[0])
+
+  const request = rows[1]
+  const watches = request.params.registrations
+
+  const patterns: JSON = [
+    {globPattern: "**/*.blast"},
+    {globPattern: "**/dependencies.toml"},
+    {globPattern: "**/dependencies.lock"}
+  ]
+
+  require(request.method.text() === "client/registerCapability", "Expected registration.")
+  require(request.id.text() === "blast.watch", "Missing registration id.")
+  require(watches.length === 1, "Expected one watcher registration.")
+  require(watches[0].method.text() === "workspace/didChangeWatchedFiles", "Wrong method.")
+  require(watches[0].registerOptions.watchers === patterns, "Unexpected files watched.")
+
+  if denied
+    require(rows[2].method.text() === "window/logMessage", "Expected a file watcher warning.")
+    require(rows[2].params.type.int() === 2, "Expected warning severity.")
+  end
+
+  require(rows.length === first + 7, `Unexpected watcher reply count ${rows.length}.`)
+
+  for i of 0..<5
+    diagnostics(rows[first + i], app, 1, 0)
+  end
+
+  diagnostics(rows[first + 5], people, 1, 0)
+  finished(rows[first + 6])
+end
+
 func workspaceRename(folder: text, sending: bool, versioned: bool)
   const root = "file://" + folder.split("/").map(encodeComponent).join("/")
   const racing = "/packages/racing/src/lib.blast"
@@ -3372,6 +3445,8 @@ if args[0] === "chunks"
   checkChunks()
 else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
+else if args[1] === "watch" || args[1] === "watch-denied"
+  watchedFiles(args[2], args[0] === "send", args[1] === "watch-denied")
 else if args[1] === "workspace-uses"
   workspaceUses(args[2], args[0] === "send")
 else if args[1] === "constant-rename"

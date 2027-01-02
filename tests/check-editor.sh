@@ -22,6 +22,12 @@ for name in 'Navigation.exportedFunction?' 'Navigation.namedExport?' 'Navigation
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/navigation"
   done
 done
+./blast test --mutate=entry --json compiler/src/driver/watch.blast > "$work/watch"
+for name in 'Changes.affects?' 'watchReply?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/watch"
+  done
+done
 ./blast build tests/oracles/editor.blast -o "$work/client" >/dev/null
 printf abc | "$work/client" chunks > "$work/out"
 test ! -s "$work/out"
@@ -108,7 +114,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
+for mode in watch watch-denied versioned fallback project uses rename simple-rename predicate-rename type-rename constant-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

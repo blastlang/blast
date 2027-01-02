@@ -6,7 +6,7 @@ import "../project/manifest" { child }
 import "../project/workspace" { Project, bufferedProject, parent }
 import "../syntax/diagnostics" { Token, character, endpoint }
 
-func clientPath(uri: text): text
+func localPath(uri: text): text
   if uri.startsWith?("untitled:")
     return ""
   end
@@ -18,16 +18,24 @@ func clientPath(uri: text): text
   const start = uri.startsWith?("file:///") ? 7 : 16
   const path = decodeComponent(sliceBytes(uri, start, uri.byteLength))
 
-  if !path.endsWith?(".blast") || path.contains?("\u0000")
+  if path.contains?("\u0000")
+    throw "Expected a local file URI."
+  end
+
+  return path
+end
+
+func clientPath(uri: text): text
+  const path = localPath(uri)
+
+  if !path.empty? && !path.endsWith?(".blast")
     throw "Expected a Blast source file."
   end
 
   return path
 end
 
-func filePath(uri: text): text
-  const path = clientPath(uri)
-
+func resolved(path: text): text
   if path.empty?
     return ""
   end
@@ -56,6 +64,25 @@ func filePath(uri: text): text
   end
 
   return result
+end
+
+export func watchedPath(uri: text): text?
+  try
+    const path = localPath(uri)
+
+    if !path.endsWith?(".blast") && !path.endsWith?("/dependencies.toml") &&
+      !path.endsWith?("/dependencies.lock")
+      return nil
+    end
+
+    if pathKind(path) === "missing" && pathKind(parent(path)) === "missing"
+      return path
+    end
+
+    return resolved(path)
+  catch
+    return nil
+  end
 end
 
 export func fileURI(path: text): text
@@ -190,7 +217,12 @@ end
 export func document(item: JSON): Document
   const uri = item.uri.text()
 
-  return Document(uri, path: filePath(uri), version: item.version.int(), source: item.text.text())
+  return Document(
+    uri,
+    path: resolved(clientPath(uri)),
+    version: item.version.int(),
+    source: item.text.text()
+  )
 end
 
 export func projectFor(doc: Document, open: Document[by text]): Project
