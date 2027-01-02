@@ -1,5 +1,5 @@
 import "../check/instances" { resolved, validateType }
-import "../check/patterns" { ListPattern }
+import "../check/patterns" { Fields, ListPattern, listPattern }
 import "../check/presence" { Presence, written }
 import "../check/symbols" { readType }
 import "../ir/builder" {
@@ -7,7 +7,7 @@ import "../ir/builder" {
 }
 import "../syntax/cursor" { advance, identifier, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
-import "./fields" { bindRecord, bindSelected, prepareList }
+import "./fields" { bindRecord, bindSelected, prepareList, recordFields }
 import "./test_terms" { testTerm }
 import "./test_values" { savedResult }
 
@@ -26,7 +26,9 @@ export func listCase(mut s: State, subject: Value, mut pattern: ListPattern, bod
   return next
 end
 
-export func bindList(mut s: State, pattern: ListPattern, input: Value, editable: bool)
+export func bindList(
+  mut s: State, pattern: ListPattern, input: Value, editable: bool, stable: bool = false
+)
   let list = pattern
 
   const selected = prepareList(mut s, mut list, input, "")
@@ -35,8 +37,36 @@ export func bindList(mut s: State, pattern: ListPattern, input: Value, editable:
     complain(pattern.at, "BLAST_MATCH Name at least one list item or check the size with if const.")
   end
 
-  bindSelected(mut s, selected, editable, true)
+  bindSelected(mut s, selected, editable, !stable || editable || input.owned)
   drop(mut s, input)
+end
+
+// A loop item or block argument occupies one position even when
+// several locals are bound to parts of it.
+export enum InputPattern
+  record(fields: Fields)
+  list(items: ListPattern)
+end
+
+export func inputPattern(mut s: State): InputPattern
+  if peek(s.src.cursor) === "["
+    const items = listPattern(mut s.src.cursor)
+
+    return .list(items)
+  end
+
+  const fields = recordFields(mut s)
+
+  return .record(fields)
+end
+
+export func bindPattern(
+  mut s: State, pattern: InputPattern, input: Value, editable: bool, stable: bool = false
+)
+  match pattern
+    record(fields) => bindRecord(mut s, fields, input, editable, stable)
+    list(items) => bindList(mut s, items, input, editable, stable)
+  end
 end
 
 // An empty list matches [], while a missing list takes the other branch

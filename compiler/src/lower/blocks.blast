@@ -1,18 +1,17 @@
 import "../check/collections" { element, keyType }
 import "../check/instances" { resolved, validateType }
 import "../check/optional" { optional, payload }
-import "../check/patterns" { Fields }
 import "../check/parameters" { callable, signature, typeInputs }
 import "../check/symbols" { readType }
 import "../ir/builder" { State, Value, bind, op, requireType, value }
 import "../ir/queries" { Query, openQuery }
 import "../syntax/cursor" { advance, identifier, need, peek, token }
 import "../syntax/diagnostics" { Token, complain }
-import "./fields" { bindRecord, recordFields }
+import "./bindings" { InputPattern, bindPattern, inputPattern }
 
 export type BlockInputs
   names: Token[]
-  fields: Fields[by int]
+  patterns: InputPattern[by int]
   types: text[]
   result: text
 end
@@ -26,7 +25,7 @@ export func blockInputs(
 
   let types = typeInputs(inferred ? kind : "")
   let names: Token[] = []
-  let fields: Fields[by int] = []
+  let patterns: InputPattern[by int] = []
   let result = ""
 
   if inferred
@@ -68,10 +67,10 @@ export func blockInputs(
         mut types.push(extra)
       end
 
-      if input.raw === "{"
-        const pattern = recordFields(mut s)
+      if input.raw === "{" || input.raw === "["
+        const pattern = inputPattern(mut s)
 
-        mut fields.setAt(names.length, pattern)
+        mut patterns.setAt(names.length, pattern)
       else
         identifier(s.src.cursor)
         advance(mut s.src.cursor)
@@ -94,7 +93,12 @@ export func blockInputs(
           requireType(input, declared, types[names.length])
         end
       else if !inferred
-        if input.raw === "{"
+        if input.raw === "["
+          complain(
+            input,
+            "BLAST_FUNCTION Give this pattern a list type or provide a function type."
+          )
+        else if input.raw === "{"
           complain(
             input,
             "BLAST_FUNCTION Give this pattern a record type or provide a function type."
@@ -153,7 +157,7 @@ export func blockInputs(
     complain(at, "BLAST_FUNCTION This block needs " + text(types.length) + suffix)
   end
 
-  return BlockInputs(names, fields, types, result)
+  return BlockInputs(names, patterns, types, result)
 end
 
 // A pattern consumes one parameter regardless of the number of fields.
@@ -163,8 +167,15 @@ func bindInput(mut s: State, inputs: BlockInputs, i: int, address: text)
   const name = inputs.names[i]
   const kind = inputs.types[i]
 
-  if const pattern = inputs.fields.get(i)
+  if const pattern = inputs.patterns.get(i)
     if optional(kind)
+      if name.raw === "["
+        complain(
+          name,
+          "BLAST_OPTIONAL Name the optional input and use if const to check it before binding items."
+        )
+      end
+
       complain(
         name,
         "BLAST_OPTIONAL Name the optional input and use if const to check it before binding fields."
@@ -172,7 +183,7 @@ func bindInput(mut s: State, inputs: BlockInputs, i: int, address: text)
     end
 
     op(mut s, "load", [address])
-    bindRecord(mut s, pattern, value(kind, s.reg), false, true)
+    bindPattern(mut s, pattern, value(kind, s.reg), false, stable: true)
   else
     bind(mut s, name, name.raw, kind, false, false, address, binding: true)
   end

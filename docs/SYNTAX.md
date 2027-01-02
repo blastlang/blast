@@ -2205,13 +2205,32 @@ This prints `app`, `lib.io` and `read`. Two items would give an empty `dirs`. Us
 
 Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks each result against its own binding, so `const [{ title }, { name }] = await parallel(readTask(), readOwner())` can take fields from two different record types. In `const [[x, y], { title }] = await parallel(location(), readTask())`, only the first result must be a list. A `...` in the outer brackets collects the results as a list, so the tasks must return the same type.
 
+A pattern takes one argument in a loop or a block. The index or table key still comes after that argument.
+
+```blast
+const points = [[2, 3], [4, 7]]
+
+for [x, y], i of points
+  print(i + x * y)
+end
+
+const area = { |[width, height]: int[]| width * height }
+
+printJSON(points.map(area))
+print(points.reduce(0) { |total, [x, y]| total + x * y })
+```
+
+This prints `6`, `29`, `[6,28]` and `34`. The same rule works with `each`, [batches](#batches), lazy sequences and parallel workers. Write `for let [x, y] of points` to edit local copies. To change the source, name the whole item with `for mut point of points` and edit `point`.
+
+A wrong length raises `BLAST_LENGTH` before the body runs for that input. If a row can be missing or have a different shape, take it by name and use `if const [x, y] = row` inside. See the [loop and callback tests](../tests/compiler/list-inputs.blast).
+
 ### Sliding windows
 
 Use `windows` to compare adjacent readings or move a fixed distance between groups. The size tells you how many items belong to a group. The step tells you how far to move its starting position.
 
 ```blast
 const readings = [3, 7, 11, 8, 2, 5]
-const changes = readings.windows(2).map { |pair| pair[1] - pair[0] }
+const changes = readings.windows(2).map { |[before, after]| after - before }
 
 printJSON(changes)
 printJSON(readings.windows(3, step: 2))

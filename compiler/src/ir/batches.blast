@@ -145,7 +145,7 @@ end
 
 // A cursor has no known length. Pull exactly one item at a time and
 // allocate a list only for a successful read with no spare buffer.
-func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
+func cursorBatches(mut s: State, mut b: Batches, numbered: bool)
   const tag = b.tag
   const cursor = openCursor(mut s, b.at, b.source, tag)
   const layout = managed(element(b.chunkType)) ? "1" : "0"
@@ -175,13 +175,12 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
 
   b.boundary = s.locals.length
 
-  if number !== ""
+  if numbered
     slot(mut s)
 
     b.number = s.reg
 
     store(mut s, b.number, "-1")
-    bind(mut s, b.at, number, "int", false, false, b.number)
   end
 
   slot(mut s)
@@ -189,7 +188,6 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   b.exhausted = s.reg
 
   store(mut s, b.exhausted, "0")
-  bind(mut s, b.at, name, b.chunkType, false, false, b.chunk)
   jump(mut s, "batchHead" + tag)
   mark(mut s, "batchHead" + tag)
 
@@ -248,12 +246,12 @@ func cursorBatches(mut s: State, mut b: Batches, name: text, number: text)
   mark(mut s, "yieldBatch" + tag)
   checkpoint(mut s, b)
 
-  if number !== ""
+  if numbered
     advancePosition(mut s, b.at, b.number)
   end
 end
 
-export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
+export func beginBatches(mut s: State, mut b: Batches, numbered: bool)
   const source = b.source
   const tag = b.tag
 
@@ -269,7 +267,7 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   end
 
   if b.streamed?
-    cursorBatches(mut s, mut b, name, number)
+    cursorBatches(mut s, mut b, numbered)
 
     return
   end
@@ -307,13 +305,12 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
 
   b.boundary = s.locals.length
 
-  if number !== ""
+  if numbered
     slot(mut s)
 
     b.number = s.reg
 
     store(mut s, b.number, "0")
-    bind(mut s, b.at, number, "int", false, false, b.number)
   end
 
   slot(mut s)
@@ -359,14 +356,14 @@ export func beginBatches(mut s: State, mut b: Batches, name: text, number: text)
   b.chunk = s.reg
 
   store(mut s, b.chunk, "0")
-  bind(mut s, b.at, name, b.chunkType, false, true, b.chunk)
+  bind(mut s, b.at, "#chunk" + tag, b.chunkType, false, true, b.chunk)
   fill(mut s, b, data, keys, first, count, stop)
 end
 
 // The batch size is a power of two. If the first position fits,
 // adding any index in this batch cannot overflow a signed word.
 export func startParallelBatch(mut s: State, mut b: Batches): text
-  beginBatches(mut s, mut b, "#items" + b.tag, "#batch" + b.tag)
+  beginBatches(mut s, mut b, true)
   site(mut s, b.at)
   op(mut s, "load", [b.number])
   invoke(mut s, "bl_mul", ["frame", s.location, s.reg, b.size])
@@ -417,7 +414,7 @@ export func collectBatches(mut s: State, mut b: Batches)
 
   store(mut s, target, list)
   watchSlot(mut s, target)
-  beginBatches(mut s, mut b, "#batch" + b.tag, "")
+  beginBatches(mut s, mut b, false)
   op(mut s, "load", [b.chunk])
   effect(mut s, "bl_push", ["frame", s.location, target, s.reg])
   endBatches(mut s, b)

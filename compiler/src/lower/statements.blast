@@ -5,7 +5,6 @@ import "../check/collections" { concatenate?, element, keyType }
 import "../check/constraints" { numberParameter }
 import "../check/numbers" { exact }
 import "../check/optional" { optional, payload }
-import "../check/patterns" { Fields }
 import "../check/parameters" { baseName }
 import "../check/presence" { Subject, common, either, given, replaces?, written }
 import "../check/signatures" { collection as collectionCall, requested }
@@ -77,7 +76,7 @@ import "../syntax/cursor" {
 }
 import "../syntax/diagnostics" { Token, complain }
 import "./control" { returnSite?, suggestReturn }
-import "./fields" { bindRecord, recordFields }
+import "./bindings" { InputPattern, bindPattern, inputPattern }
 import "./expressions" {
   guard,
   headerEnd,
@@ -677,7 +676,7 @@ type LoopNames
   at: Token
   first: text
   second: Token? = nil
-  fields: Fields? = nil
+  pattern: InputPattern? = nil
 end
 
 func loopNames(mut s: State, mode: text, form: text): LoopNames
@@ -685,15 +684,23 @@ func loopNames(mut s: State, mode: text, form: text): LoopNames
 
   let names = LoopNames(at, first: at.raw)
 
-  if at.raw === "{" && (form === "for" || form === "each")
+  if (at.raw === "{" && (form === "for" || form === "each")) ||
+    (at.raw === "[" && form !== "times")
     if mode === "mut"
+      if at.raw === "["
+        complain(
+          at,
+          "BLAST_MUT Use one name for a mut item. A list binding would only edit a copy."
+        )
+      end
+
       complain(at, "BLAST_MUT Use one name for a mut item. A field binding would only edit a copy.")
     end
 
-    const fields = recordFields(mut s)
+    const pattern = inputPattern(mut s)
 
-    names.fields = fields
-    names.first = "record"
+    names.pattern = pattern
+    names.first = at.raw === "[" ? "list" : "record"
   else
     identifier(s.src.cursor)
     advance(mut s.src.cursor)
@@ -739,7 +746,14 @@ func forLoop(mut s: State, tag: text)
     complain(names.at, "BLAST_MUT Use of when changing items in place.")
   end
 
-  if direction === "in" && (names.fields.present? || names.second.present?)
+  if direction === "in" && names.at.raw === "["
+    complain(
+      token(s.src.cursor),
+      "BLAST_SYNTAX Use of to bind list items, as in for [x, y] of points."
+    )
+  end
+
+  if direction === "in" && (names.pattern.present? || names.second.present?)
     complain(token(s.src.cursor), "BLAST_SYNTAX Write for item, index of items to bind both names.")
   end
 
@@ -791,9 +805,27 @@ func iterationBlock(mut s: State, start: Token)
   end
 
   if let batches = plan
-    const first = names.first.empty? ? "#batch" + tag : names.first
+    beginBatches(mut s, mut batches, names.second.present?)
 
-    beginBatches(mut s, mut batches, first, names.second?.raw ?? "")
+    if const pattern = names.pattern
+      instruction(mut s, "load", [batches.chunk])
+      bindPattern(mut s, pattern, value(batches.chunkType, s.reg), false, stable: true)
+    else if !names.first.empty?
+      bind(
+        mut s,
+        names.at,
+        names.first,
+        batches.chunkType,
+        false,
+        false,
+        batches.chunk,
+        binding: true
+      )
+    end
+
+    if const marker = names.second
+      bind(mut s, marker, marker.raw, "int", false, false, batches.number, binding: true)
+    end
 
     mut s.loops.push(Loop(
       isBlock: true,
@@ -921,8 +953,8 @@ func iterateCursor(
     slot(mut s)
     store(mut s, s.reg, index)
     bind(mut s, names.at, names.first, "int", mode === "let", false, s.reg, binding: true)
-  else if const fields = names.fields
-    bindRecord(mut s, fields, item, mode === "let")
+  else if const pattern = names.pattern
+    bindPattern(mut s, pattern, item, mode === "let")
   else if names.first !== ""
     bindItem(mut s, names.at, names.first, mode === "let")
   else
@@ -964,7 +996,11 @@ func iterate(
       end
     end
 
-    if names.fields.present?
+    if names.at.raw === "["
+      complain(names.at, "BLAST_MATCH A list pattern needs a list, table or cursor of lists.")
+    end
+
+    if names.pattern.present?
       complain(names.at, "BLAST_FIELD A field pattern needs a list, table or cursor of records.")
     end
   end
@@ -1105,10 +1141,10 @@ func iterate(
   if mode === "mut"
     instruction(mut s, "offset", [buffer, i])
     bind(mut s, names.at, first, kind, true, false, s.reg, binding: true)
-  else if const fields = names.fields
+  else if const pattern = names.pattern
     instruction(mut s, "offset", [buffer, i])
     instruction(mut s, "load", [s.reg])
-    bindRecord(mut s, fields, value(kind, s.reg), mode === "let", stable: true)
+    bindPattern(mut s, pattern, value(kind, s.reg), mode === "let", stable: true)
   else if first !== ""
     slot(mut s)
 
@@ -1216,7 +1252,11 @@ func parallelLoop(mut s: State)
 
   const kind = range ? "int" : element(batches.chunkType)
 
-  if (range || octets || sequence.kind === "text") && names.fields.present?
+  if (range || octets || sequence.kind === "text") && names.pattern.present?
+    if item.raw === "["
+      complain(item, "BLAST_MATCH A list pattern needs a list, table or cursor of lists.")
+    end
+
     complain(item, "BLAST_FIELD A field pattern needs a list, table or cursor of records.")
   end
 
@@ -1303,9 +1343,9 @@ func parallelLoop(mut s: State)
     slot(mut worker)
     store(mut worker, worker.reg, current)
     bind(mut worker, item, item.raw, "int", false, false, worker.reg, binding: true)
-  else if const fields = names.fields
+  else if const pattern = names.pattern
     instruction(mut worker, "load", ["item"])
-    bindRecord(mut worker, fields, value(kind, worker.reg), false, stable: true)
+    bindPattern(mut worker, pattern, value(kind, worker.reg), false, stable: true)
   else
     bind(mut worker, item, item.raw, kind, mode === "mut", false, "item", binding: true)
   end

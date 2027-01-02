@@ -1,0 +1,222 @@
+import "std:async" { Outcome }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func separated?(points: int[][])
+  return points.all? { |[x, ..._, y]| x !== y }
+end
+
+test "a list parameter consumes one input even with an index or an accumulator" do
+  const points = [[2, 3], [4, 7], [-3, 8]]
+
+  let products: int[] = []
+
+  for [x, y], i of points
+    mut products.push(x * y + i)
+  end
+
+  expect(products).toEqual([6, 29, -22])
+  expect(points.map { |[x, y]| x * y }).toEqual([6, 28, -24])
+  expect(points.lazy.map { |[x, y]| x + y }.toList()).toEqual([5, 11, 5])
+  expect(points.reduce(0) { |total, [x, y], i| total + x * y + i }).toEqual(13)
+  expect(points.reduce([0, 0]) { |[a, b], [x, y]| [a + x, b + y] }).toEqual([3, 18])
+  expect(separated?(points)).toEqual(true)
+  expect(separated?([[2, 6, 2]])).toEqual(false)
+end
+
+type Point
+  id: text
+end
+
+test "loop snapshots survive replacing the input and using mutable local copies" do
+  let groups = ["x": [["a", "b", "c"], ["d"]], "y": [["m"], ["n"]]]
+  let saved: text[] = []
+
+  for let [[first, ...tail], [last]], key of groups
+    mut tail.push(key)
+
+    first += "!"
+    groups[key][1][0] = "changed"
+
+    mut saved.push(first + tail.join() + last)
+  end
+
+  expect(saved).toEqual(["a!bcxd", "m!yn"])
+  expect(groups["x"]).toEqual([["a", "b", "c"], ["changed"]])
+  expect(groups["y"]).toEqual([["m"], ["changed"]])
+
+  const rows = [[Point(id: "left"), Point(id: "right")], [Point(id: "up"), Point(id: "down")]]
+
+  rows.each do |[{ id }, ..._, { id: endId }], i|
+    mut saved.push(id + "/" + endId + text(i))
+  end
+
+  expect(saved).toEqual(["a!bcxd", "m!yn", "left/right0", "up/down1"])
+end
+
+func apply<T = text>(callback: (T[]) => T, values: T[]): T
+  return callback(values)
+end
+
+test "explicit and contextual list parameters work in saved and generic callbacks" do
+  const multiply = { |[x, y]: int[]| x * y }
+  const join: (text[], text[]) => text = { |[x], [a, ...ys]| x + a + ys.join("/") }
+
+  expect(multiply([4, 5])).toEqual(20)
+  expect(join(["a"], ["b", "c", "d"])).toEqual("abc/d")
+  expect(apply({ |[x, ..._]: int[]| x }, [3, 7])).toEqual(3)
+  expect(apply({ |[_, last]| last }, ["a", "b"])).toEqual("b")
+end
+
+func collect(): (() => text)[]
+  let names: (() => text)[] = []
+
+  ["a", "b", "c", "d", "e"].lazy.eachBatch(2) do |[x, ...ys], i|
+    const read = { || x + ys.join() + text(i) }
+
+    mut names.push(read)
+  end
+
+  return names
+end
+
+test "streamed batch buffers can be reused after a captured head and tail" do
+  const names = collect()
+
+  expect(names.map { |read| read() }).toEqual(["ab0", "cd1", "e2"])
+
+  let totals: int[] = []
+
+  (1..5).eachBatch(2) do |[first, ...tail], index|
+    mut totals.push(first + tail.sum + index)
+  end
+
+  expect(totals).toEqual([3, 8, 7])
+end
+
+func failAt(rows: text[][], branch: int): text
+  let kept = ""
+
+  try
+    if branch === 0
+      for [x, y] of rows
+        kept += x + y
+      end
+    else if branch === 1
+      rows.each do |[x, y]|
+        kept += x + y
+      end
+    else if branch === 2
+      for [x, y] of rows.lazy
+        kept += x + y
+      end
+    else
+      return rows.map { |[x, y]| x + y }.join()
+    end
+  catch error
+    return error.code + "/" + kept
+  end
+
+  return kept
+end
+
+func fullBatches(values: int[]): text
+  let n = 0
+
+  try
+    values.eachBatch(2) do |[x, y]|
+      n += x + y
+    end
+  catch error
+    return error.code + "/" + text(n)
+  end
+
+  return text(n)
+end
+
+test "a malformed row or short last batch fails before its body can run" do
+  for mode of 0..3
+    const expected = mode === 3 ? "BLAST_LENGTH/" : "BLAST_LENGTH/ab"
+
+    expect(failAt([["a", "b"], ["c"]], mode)).toEqual(expected)
+    expect(failAt([["a", "b"], ["c", "d", "e"]], mode)).toEqual(expected)
+    expect(failAt([["a", "b"], ["c", "d"]], mode)).toEqual("abcd")
+    expect(failAt([], mode)).toEqual("")
+  end
+
+  expect(fullBatches([1, 2, 3])).toEqual("BLAST_LENGTH/3")
+  expect(fullBatches([1, 2, 3, 4])).toEqual("10")
+  expect(fullBatches([])).toEqual("0")
+end
+
+func loop(rows: int[][]): text
+  try
+    parallel for [x, y], i of rows.lazy
+      if x !== i || y !== i + 1
+        throw "Wrong position"
+      end
+    end
+  catch error
+    return error.code + "/" + text(error.task ?? -1)
+  end
+
+  return "ok"
+end
+
+async func number(n: int): int
+  return n
+end
+
+func display(result: Outcome<int>): text
+  return match result
+    success(value) => text(value)
+    failure(error) => error.code + "@" + text(error.task ?? -1)
+  end
+end
+
+test "parallel workers keep the source position on shape failures" do
+  let values = (0..<140).map { |i| [i, i + 1] }
+
+  expect(loop(values)).toEqual("ok")
+
+  values[129] = [129]
+
+  expect(loop(values)).toEqual("BLAST_LENGTH/129")
+
+  values[64] = []
+
+  expect(loop(values)).toEqual("BLAST_LENGTH/64")
+
+  const rows = [[1, 2], [1], [2, 4], [1, 2, 3], [], [7, 8]]
+
+  for limit of [1, 2, 7]
+    const results = await parallel.settled(rows, limit: limit) { |[x, y], i| number(x * y + i) }
+
+    expect(results.map(display)).toEqual([
+      "2", "BLAST_LENGTH@1", "10", "BLAST_LENGTH@3", "BLAST_LENGTH@4", "61"
+    ])
+  end
+end
+
+func widths(rows: text[][]): int
+  let result = 0
+
+  for [first, ...middle, last] of rows
+    result += first.length + middle.length + last.length
+  end
+
+  return result
+end
+
+test "fixed items can borrow from the loop and measuring a rest needs no buffer" do
+  const rows = [["a", "b", "c", "yz"], ["abc", "xy"]]
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const start = heapAllocs()
+  const result = widths(rows)
+  const allocated = heapAllocs() - start
+
+  expect(result).toEqual(10)
+  expect(allocated).toEqual(0)
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
