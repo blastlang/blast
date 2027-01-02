@@ -72,6 +72,7 @@ import "../syntax/cursor" {
   missingSemicolon
 }
 import "../syntax/diagnostics" { Token, complain }
+import "./control" { returnSite?, suggestReturn }
 import "./fields" { Fields, bindRecord, recordFields }
 import "./expressions" {
   guard,
@@ -372,7 +373,8 @@ export func writeAction(input: State, start: Token): State
   return s
 end
 
-func effect(mut s: State, terminator: text): bool
+func effect(mut s: State, terminator: text, outer: bool = false, done: bool = false): bool
+  const first = s.src.cursor.pos
   const start = token(s.src.cursor)
   const dispatch = terminator === ";" && startsMatch(s.src.cursor.tokens, s.src.cursor.pos)
 
@@ -413,7 +415,25 @@ func effect(mut s: State, terminator: text): bool
       )
     end
 
-    if (!isCall && last !== ")" && !blockCall && !actions) || target.place !== ""
+    const unused = (!isCall && last !== ")" && !blockCall && !actions) || target.place !== ""
+
+    // A return leaves the entire loop and can replace a pending result
+    // in finally. Neither is a safe correction for a discarded value.
+    if (unused || outer) && !done && !s.inFinally && s.loops.empty?
+      const next = s.src.cursor.pos + (op === ";" ? 1 : 0)
+
+      if returnSite?(s.returns, target.kind, s.src.cursor.tokens[next].raw)
+        if unused
+          suggestReturn(start)
+        end
+
+        // A call may intentionally discard a result. Wait until the
+        // enclosing body actually fails its return check.
+        s.returnCandidate = first
+      end
+    end
+
+    if unused
       complain(start, "Expected a call or assignment.")
     end
 
@@ -1492,9 +1512,14 @@ func tryStatement(mut s: State, at: Token)
   end
 
   if peek(s.src.cursor) === "finally"
+    const previous = s.inFinally
+
+    s.inFinally = true
+
     advance(mut s.src.cursor)
     block(mut s)
 
+    s.inFinally = previous
     exits = exits || s.exits
   else if !catches
     complain(at, "BLAST_TRY A try block needs catch or finally.")
@@ -1535,8 +1560,10 @@ end
 // Calls, nested blocks and expressions can share the same parser stack.
 // Report an exhausted stack at the user's current token, once per body.
 export func lowerBody(mut s: State)
+  s.returnCandidate = -1
+
   try
-    block(mut s)
+    block(mut s, true)
   catch error when error.code === "BLAST_DEPTH"
     complain(
       token(s.src.cursor),
@@ -1545,7 +1572,7 @@ export func lowerBody(mut s: State)
   end
 end
 
-func block(mut s: State)
+func block(mut s: State, outer: bool = false)
   const start = s.locals.length
 
   let done = false
@@ -1608,7 +1635,7 @@ func block(mut s: State)
 
       complain(t, "BLAST_SYNTAX Put this declaration at the top level of the file.")
     else
-      const exits = effect(mut s, ";")
+      const exits = effect(mut s, ";", outer, done)
 
       done = done || exits
     end

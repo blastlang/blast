@@ -89,6 +89,10 @@ EXPECTED
 ./blast test tests/compiler/records.blast
 ./blast test tests/compiler/visibility.blast
 ./blast test --mutate tests/compiler/grouping.blast
+./blast test --mutate=entry --json compiler/src/lower/control.blast > "$work/control.json"
+for value in true false; do
+  grep -Fq '"name":"returnSite?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/control.json"
+done
 ./blast test --mutate=entry --json compiler/src/lower/test_terms.blast > "$work/terms.json"
 for name in 'scalarSyntax?' proven 'sameTerm?'; do
   for value in true false; do

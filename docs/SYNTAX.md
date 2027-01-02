@@ -444,7 +444,7 @@ const inputs = ["12", "oops", "0", "-1"]
 printJSON(inputs.filterMap(int.parse))
 ```
 
-This prints `[12,0,-1]`. Use `do` and `end` for a callback that needs local variables, branches, loops or error handling. A `return` delivers the result of this call to the block. The surrounding function keeps running.
+This prints `[12,0,-1]`. Use `do` and `end` for a callback that needs local variables, branches, loops or error handling. Write `return` to deliver a value from a statement block. The surrounding function keeps running. If the last expression needs a `return`, the [editor can suggest an edit](EDITOR.md#return-the-result-of-a-block).
 
 ```blast
 const inputs = ["12", "oops", "0", "-1"]

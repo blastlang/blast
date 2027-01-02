@@ -42,6 +42,20 @@ printJSON([1, 2].select { |n| n === 1 })
 
 The result is `[1]`. If you also change `1` on the right to `"1"`, replacing the operator would compare an integer with text. The editor keeps the diagnostic and withholds the quick fix.
 
+### Return the result of a block
+
+A [block with statements](SYNTAX.md#blocks-with-statements) uses `return` to supply a value. This one produces `[2,4]`.
+
+```blast
+const scores = [1, 2].map do |n|
+  return n * 2
+end
+
+printJSON(scores)
+```
+
+Remove `return`. The editor points to `n` and offers to put the keyword back. It checks the whole edited program first. If you also misspell `scores` in the last line, the diagnostic stays and the edit is withheld. The same check can catch a missing return in a function. The editor skips loops and `finally` clauses, where adding a return could change which work runs.
+
 ### Tell a property from a method
 
 ```blast

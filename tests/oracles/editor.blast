@@ -121,6 +121,16 @@ print(stack(["🧰"]).length)`
   change(uri, 14, [{range: span(0, 11, 13), text: "!=="}])
   change(uri, 15, [{text: `print("🪐" == 2)`}])
   request(15, "textDocument/codeAction", {textDocument, range: span(0, 11, 11), context})
+
+  const missing = `const rows = [1, 2].map do |n|
+  print("🪐"); n * 2 // keep
+end`
+
+  change(uri, 16, [{text: missing}])
+  request(16, "textDocument/codeAction", {textDocument, range: span(1, 15, 15), context})
+  change(uri, 17, [{range: span(1, 15, 16), text: "return n"}])
+  change(uri, 18, [{text: missing + "\nprint(unknown)"}])
+  request(17, "textDocument/codeAction", {textDocument, range: span(1, 15, 15), context})
   close(uri)
   request(9, "textDocument/formatting", {textDocument})
   done()
@@ -416,7 +426,7 @@ end
 func checkEdits(rows: JSON[], versioned: bool)
   const uri = "untitled:🪐"
 
-  require(rows.length === 37, `Unexpected reply count ${rows.length}.`)
+  require(rows.length === 42, `Unexpected reply count ${rows.length}.`)
   errorCode(rows[0], null, -32700)
   errorCode(rows[1], null, -32600)
   errorCode(rows[2], null, -32600)
@@ -533,9 +543,35 @@ func checkEdits(rows: JSON[], versioned: bool)
   diagnostics(rows[31], uri, 14, 0)
   diagnostics(rows[32], uri, 15, 1)
   require(result(rows[33], 15).length === 0, "A replacement would compare text with an integer.")
-  diagnostics(rows[34], uri, 15, 0)
-  errorCode(rows[35], JSON(9), -32602)
-  finished(rows[36])
+  diagnostics(rows[34], uri, 16, 1)
+
+  const missing = rows[34].params.diagnostics[0]
+  const returns = result(rows[35], 16)
+
+  require(missing.code.text() === "BLAST_RETURN", "Expected a missing return.")
+  require(missing.range === span(1, 15, 16), "Expected the first token after the emoji.")
+  require(returns.length === 1, "Expected one verified return fix.")
+
+  const repair = returns[0].edit
+  const insertions = versioned ? repair.documentChanges[0].edits : repair.changes[uri]
+
+  if versioned
+    require(repair.documentChanges[0].textDocument.version.int() === 16, "Stale return fix.")
+  end
+
+  require(insertions.length === 1 && insertions[0].range === missing.range, "Bad return span.")
+
+  require(
+    insertions[0].newText.text() === "return n",
+    "Preserve the expression and trailing comment."
+  )
+
+  diagnostics(rows[36], uri, 17, 0)
+  diagnostics(rows[37], uri, 18, 1)
+  require(result(rows[38], 17).length === 0, "An unknown name still prevents the repair.")
+  diagnostics(rows[39], uri, 18, 0)
+  errorCode(rows[40], JSON(9), -32602)
+  finished(rows[41])
 end
 
 func definition(item: JSON, uri: text, range: JSON)

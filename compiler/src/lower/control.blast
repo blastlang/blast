@@ -5,7 +5,44 @@ import "../ir/builder" {
 import "../ir/handlers" { returnValue }
 import "../ir/program" { Instruction }
 import "../syntax/cursor" { need }
-import "../syntax/diagnostics" { Token, complain }
+import "../syntax/diagnostics" { Token, complain, propose }
+
+export func returnSite?(expected: text, kind: text, next: text)
+  if kind === "void" || expected === "" || expected === "void"
+    return false
+  end
+
+  if next !== "end" && next !== "else" && next !== "catch" && next !== "finally"
+    return false
+  end
+
+  return expected === "#infer" || expected === kind ||
+    (optional(expected) && (kind === "nil" || payload(expected) === kind))
+end
+
+test "a return suggestion needs a compatible value at the end of a clause" do
+  for next of ["end", "else", "catch", "finally"]
+    expect(returnSite?("int", "int", next)).toEqual(true)
+    expect(returnSite?("text?", "text", next)).toEqual(true)
+    expect(returnSite?("int?", "nil", next)).toEqual(true)
+  end
+
+  expect(returnSite?("#infer", "text", "end")).toEqual(true)
+  expect(returnSite?("#infer", "void", "end")).toEqual(false)
+  expect(returnSite?("int", "int?", "end")).toEqual(false)
+  expect(returnSite?("int", "text", "end")).toEqual(false)
+  expect(returnSite?("int", "int", "print")).toEqual(false)
+  expect(returnSite?("void", "int", "end")).toEqual(false)
+  expect(returnSite?("", "int", "end")).toEqual(false)
+end
+
+export func suggestReturn(at: Token)
+  propose(
+    at, "types", "BLAST_RETURN",
+    "Use return to make this expression the result.",
+    "return " + at.raw
+  )
+end
 
 // A return in an iteration block leaves one invocation of the block.
 // A break or continue always belongs to the innermost loop.
