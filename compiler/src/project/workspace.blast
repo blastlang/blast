@@ -345,6 +345,24 @@ export func bufferedProject(entry: text, buffers: text[by text]): Project
   return locate(entry, "", false, buffers)
 end
 
+func localNames(packages: Manifest[], localCount: int): text
+  let names: text[] = []
+
+  for package of packages
+    if package.pin.nil?
+      mut names.push(package.name)
+    end
+
+    if names.length === 5
+      break
+    end
+  end
+
+  const more = localCount > names.length ? ", …" : ""
+
+  return " Local packages include " + names.join(", ") + more + "."
+end
+
 func locate(
   input: text, requested: text, locking: bool, buffers: text[by text]?, whole: bool = false
 ): Project
@@ -456,20 +474,52 @@ func locate(
   const selected = chosen === "" && (localCount === 1 || locking || whole) ? defaultName : chosen
   const owner = member(packages, selected)
 
+  if requested === "" && nearest.hasPackage &&
+    (owner < 0 || packages[owner].folder !== nearest.folder)
+    const location = quoted(relative(root.folder, nearest.folder))
+
+    if owner >= 0
+      const other = quoted(relative(root.folder, packages[owner].folder))
+
+      problem(
+        input,
+        "BLAST_BOUNDARY",
+        "The package name " + quoted(nearest.name) + " is already used in " + other +
+        ". Give " + location + " a unique name and include it in workspace.members."
+      )
+    end
+
+    problem(
+      input,
+      "BLAST_BOUNDARY",
+      "The package in " + location + " is outside workspace.members. Include it or move it out of the workspace."
+    )
+  end
+
   if owner < 0
+    const available = localNames(packages, localCount)
+
+    if requested !== ""
+      problem(input, "BLAST_MANIFEST", "No package named " + quoted(requested) + "." + available)
+    end
+
+    if selected !== ""
+      problem(
+        input,
+        "BLAST_MANIFEST",
+        "workspace.default names a missing package " + quoted(selected) + "." + available
+      )
+    end
+
     problem(
       input,
       "BLAST_MANIFEST",
-      "Choose a workspace package with --package or workspace.default."
+      "Choose a workspace package with --package or workspace.default." + available
     )
   end
 
   if requested !== "" && explicit
     problem(input, "BLAST_MANIFEST", "Use --package with a directory.")
-  end
-
-  if requested === "" && nearest.hasPackage && packages[owner].folder !== nearest.folder
-    problem(input, "BLAST_BOUNDARY", "Package outside workspace members.")
   end
 
   const entry = explicit ? file : packages[owner].entry

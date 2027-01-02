@@ -70,6 +70,32 @@ cp "examples/workspace/$award" "$ws/$award"
 cmp "$work/clean" "$work/restored"
 diff -r examples/workspace "$ws"
 
+# A nested manifest cannot select another member with the same name.
+team="$work/selection"
+mkdir -p "$team/members/east" "$team/members/west" "$team/draft"
+for name in east west; do
+  printf '[package]\nname = "%s"\nentry = "app.blast"\n' "$name" > "$team/members/$name/dependencies.toml"
+  printf 'print("%s")\n' "$name" > "$team/members/$name/app.blast"
+done
+printf '[workspace]\nmembers = ["members/*"]\ndefault = "east"\n' > "$team/dependencies.toml"
+printf '[package]\nname = "draft"\nentry = "app.blast"\n' > "$team/draft/dependencies.toml"
+printf 'print("draft")\n' > "$team/draft/app.blast"
+./blast lock "$team" > /dev/null
+cp "$team/dependencies.lock" "$work/before-selection"
+test "$(./blast run --frozen "$team")" = east
+test "$(./blast run --frozen --package west "$team")" = west
+reject BLAST_BOUNDARY check "$team/draft"
+grep -Fq 'The package in \"draft\" is outside workspace.members.' "$work/error"
+cp "$team/members/east/dependencies.toml" "$team/draft/dependencies.toml"
+reject BLAST_BOUNDARY check "$team/draft/app.blast"
+grep -Fq 'The package name \"east\" is already used in \"members/east\".' "$work/error"
+reject BLAST_MANIFEST check --package north "$team"
+grep -Fq 'No package named \"north\". Local packages include east, west.' "$work/error"
+printf '[workspace]\nmembers = ["members/*"]\ndefault = "gone"\n' > "$team/dependencies.toml"
+reject BLAST_MANIFEST check "$team"
+grep -Fq 'workspace.default names a missing package \"gone\".' "$work/error"
+cmp "$work/before-selection" "$team/dependencies.lock"
+
 # A directory with no preferred entry is still a complete workspace.
 sed '/^default = /d' examples/workspace/dependencies.toml > "$ws/dependencies.toml"
 reject BLAST_MANIFEST check "$ws"

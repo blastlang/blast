@@ -15,6 +15,8 @@ work="$(mktemp -d)"
 
 `new` creates a private two-file package and its lockfile in a new directory. An existing directory is left untouched. Keep passing a file directly for a standalone script. A directory selects the closest package or the default member of a workspace. Use `--package NAME` before a workspace path to select another member.
 
+A package nested inside a workspace must appear in `workspace.members`, either by directory or through a pattern such as `packages/*`. Two packages need different names even when their folders differ. If Blast reports `BLAST_BOUNDARY` for an unlisted package, check its folder against the member patterns. Changing the default package only changes what runs at the workspace root.
+
 ## Follow a dependency
 
 ```sh
