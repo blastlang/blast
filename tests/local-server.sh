@@ -78,7 +78,7 @@ check_client_stop() {
 check_client_stream() {
   BLAST_THREADS=4 "$1" "$address" stream > streamed
   finish_server
-  printf '%s\n' 1048576 false x true | cmp - streamed
+  printf '%s\n' 1048576 false x true '{"count":4096,"total":12289}' | cmp - streamed
   test ! -s server.err || { cat server.err >&2; exit 1; }
-  printf '%s\n' 'Read one MiB byte for byte within the managed memory limit.'
+  printf '%s\n' 'Read one MiB byte for byte within the managed memory limit and decoded 8193 typed rows.'
 }

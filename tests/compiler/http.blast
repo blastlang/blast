@@ -5,6 +5,7 @@ import "std:http" {
   postJSON,
   parseReply,
   streamReply,
+  ReplyStream,
   Request,
   Response,
   Server,
@@ -456,6 +457,160 @@ test "a failed source releases the reader without signaling completion" do
   expect(result.next()).toEqual(nil)
   expect(result.closed?).toEqual(true)
   expect(done.cancelled?).toEqual(false)
+end
+
+func fixedBody(body: text): ReplyStream
+  const data = fromText("HTTP/1.1 200 OK\r\nContent-Length: " + text(body.byteLength) + "\r\n\r\n" + body)
+
+  return streamReply { data }
+end
+
+// Deliberately split every multibyte code point and every CRLF.
+func splitBody(body: bytes): ReplyStream
+  let wire = [fromText("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")]
+
+  for i of 0..<body.length
+    mut wire.push(fromText("1\r\n"))
+    mut wire.push(pack([body[i]]))
+    mut wire.push(fromText("\r\n"))
+  end
+
+  mut wire.push(fromText("0\r\n\r\n"))
+
+  const data = joinBytes(wire)
+
+  return streamReply { data }
+end
+
+test "line endings and UTF-8 characters survive every chunk boundary" do
+  const source = "☕\r\n\rab\n🦀\rfin"
+
+  for reply of [fixedBody(source), splitBody(fromText(source))]
+    const lines = reply.lines(maxBytes: 4)
+
+    expect(lines.closed?).toEqual(false)
+    expect(lines.batches(2)).toEqual([["☕", ""], ["ab", "🦀"], ["fin"]])
+    expect(lines.closed?).toEqual(true)
+    expect(reply.next()).toEqual(nil)
+  end
+
+  for input of ["", "a\n", "a\r", "a\r\n"]
+    for reply of [fixedBody(input), splitBody(fromText(input))]
+      const lines = reply.lines(maxBytes: 1)
+
+      if input !== ""
+        expect(lines.next()).toEqual("a")
+      end
+
+      expect(lines.next()).toEqual(nil)
+      expect(reply.closed?).toEqual(true)
+    end
+  end
+end
+
+test "a line and a byte read share unread bytes and one completion" do
+  const done = cancellation()
+  const data = fromText("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nx\r\ny\nz")
+  const reply = streamReply(onComplete: done.cancel) { data }
+  const lines = reply.lines()
+
+  expect(lines.next()).toEqual("x")
+  expect(done.cancelled?).toEqual(false)
+  expect(lines.closed?).toEqual(false)
+  expect(reply.next()?.text()).toEqual("y\nz")
+  expect(done.cancelled?).toEqual(true)
+  expect(lines.closed?).toEqual(true)
+
+  for input of ["a\r\nb", "a\rb"]
+    const other = splitBody(fromText(input))
+
+    expect(other.lines().next()).toEqual("a")
+    expect(other.next()?.text()).toEqual("b")
+    expect(other.next()).toEqual(nil)
+  end
+end
+
+test "the line byte limit excludes endings, counts UTF-8 and closes on overflow" do
+  for reply of [fixedBody("ab\r\n☕"), splitBody(fromText("ab\r\n☕"))]
+    expect { reply.lines(0) }.toThrow(code: "BLAST_CHUNK")
+
+    const lines = reply.lines().withLineLimit(2)
+
+    expect { lines.nextWithin(-1) }.toThrow(code: "BLAST_CHUNK")
+    expect(lines.next()).toEqual("ab")
+    expect { lines.next() }.toThrow(code: "BLAST_LINE_LIMIT")
+    expect(reply.closed?).toEqual(true)
+    expect(reply.next()).toEqual(nil)
+  end
+
+  const input = fixedBody("☕\nx").lines(1)
+
+  expect(input.nextWithin(3)).toEqual("☕")
+  expect(input.next()).toEqual("x")
+
+  const invalid = splitBody(pack([97, 10, 240, 159, 10, 98]))
+
+  expect(invalid.lines().next()).toEqual("a")
+  expect { invalid.lines().next() }.toThrow(code: "BLAST_UNICODE")
+  expect(invalid.closed?).toEqual(true)
+end
+
+test "typed JSON Lines report the original row and resume after a bad record" do
+  const data = "\ufeff{\"label\":\"☕\",\"count\":1}\r\n{\"label\":\"x\",\"count\":false}\n{\"label\":\"y\",\"count\":3}"
+  const reply = splitBody(fromText(data))
+  const rows = reply.jsonLines<Reading>()
+
+  expect(rows.next()?.label).toEqual("☕")
+
+  let message = ""
+
+  try
+    rows.next()
+  catch error
+    message = error.message
+  end
+
+  expect(message).toEqual("JSON Lines row 2. Expected int at $.count.")
+  expect(rows.next()?.count).toEqual(3)
+  expect(rows.next()).toEqual(nil)
+  expect(reply.closed?).toEqual(true)
+
+  const values = fixedBody("null\n2\n").jsonLines()
+
+  expect(values.next()?.null?).toEqual(true)
+  expect(values.next()?.int()).toEqual(2)
+  expect(values.next()).toEqual(nil)
+end
+
+test "aliases share buffered cancellation, early close and concurrent row numbers" do
+  const stop = cancellation()
+  const data = fromText("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n1\n2")
+  const reply = streamReply(cancel: stop) { data }
+
+  expect(reply.jsonLines<int>().next()).toEqual(1)
+
+  stop.cancel()
+  expect { reply.lines().next() }.toThrow(code: "BLAST_CANCELLED")
+  expect(reply.closed?).toEqual(true)
+
+  const short = fixedBody("a\nb\n")
+  const first = short.lines()
+
+  expect(first.next()).toEqual("a")
+
+  first.close()
+  first.close()
+  expect(short.closed?).toEqual(true)
+  expect(first.next()).toEqual(nil)
+
+  const rows = fixedBody("1\n2\r3\r\n4\n").jsonLines<int>()
+
+  const values = await parallel(0..<6) do |i|
+    return rows.next() ?? 0
+  end
+
+  expect(values.sort).toEqual([0, 0, 1, 2, 3, 4])
+  expect(rows.closed?).toEqual(true)
 end
 
 func requestIssue(

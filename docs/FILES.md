@@ -374,6 +374,10 @@ The loop prints `0`. The example script returns the whole record as `{"sensor":"
 
 Use `for line, i of reader(path)` for plain text. The first line has index zero. A blank line yields `""`. To continue reading later, keep the [cursor](SYNTAX.md#cursors) in a binding. After `break`, `input.next()` and a second loop both start at the next unread line. Each loop starts its own count at zero.
 
+An open file and a [streaming HTTP reply](APPS.md#read-records-as-they-arrive) both support `input.lines()` and `input.jsonLines<Reading>()`. The result has type `Lines` or `JSONLines<Reading>` from `std:streams`. Switching readers preserves the position. For example, read a text header with `input.lines().next()`, then call `input.jsonLines<Reading>()` to decode the remaining records. Closing any reader closes the source.
+
+For a custom source, `lineSource(read, closed, close)` takes three functions. The first receives a positive byte limit and returns `Line(number, value)` with a one-based number and the complete text, or `nil` at end of input. It must enforce the byte limit and keep the number with the value when callers share a source. The other functions report whether the source is closed and close it.
+
 Set a byte limit once when a loop, query or batch will read many rows. Here the [classifier](../examples/classify.blast) uses the same limit for each input and holds up to 64 records in a batch.
 
 ```blast

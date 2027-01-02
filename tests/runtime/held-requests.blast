@@ -134,3 +134,37 @@ export func checkStream(response: ReplyStream)
   print(offset)
   observeRead()
 end
+
+export func readings(): text
+  const pair = "{\"site\":\"north\",\"delta\":7}\r\n{\"site\":\"☕\",\"delta\":-4}\n"
+
+  return pair.repeat(4096) + "{\"site\":\"south\",\"delta\":1}"
+end
+
+type Sample
+  site: text
+  delta: int
+end
+
+export func checkRows(response: ReplyStream)
+  const rows = response.requireOK().jsonLines<Sample>(maxBytes: 32)
+
+  let count = 0
+  let total = 0
+
+  rows.eachBatch(16) do |batch|
+    for sample of batch
+      if sample.site === "☕"
+        count += 1
+      end
+
+      total += sample.delta
+    end
+  end
+
+  if !response.closed? || rows.next() !== nil
+    throw "Expected the stream to end after the last JSON row."
+  end
+
+  printJSON({count, total})
+end

@@ -260,6 +260,29 @@ Copies share a position. After `break`, a second loop resumes at the next unread
 
 To read a reply from another byte source, use `streamReply { input.chunk(8192) ?? fromText("") }` with a [file reader](FILES.md#read-a-stream) and `fromText` from `std:bytes`. The block returns empty bytes at end of input. An optional `onComplete:` function runs once after the parser accepts the whole message. An early close skips it. A custom source handles its own blocking operations.
 
+### Read records as they arrive
+
+For a JSON Lines feed, pick a record type and a batch size. This prints a list of readings for every 16 records, then one final list if any records remain.
+
+```blast
+import "std:http" { stream }
+
+type Sample
+  site: text
+  delta: int
+end
+
+const reply = stream(args[0]).requireOK()
+
+reply.jsonLines<Sample>(maxBytes: 8192).eachBatch(16) do |batch|
+  printJSON(batch.map { |sample| sample.delta })
+end
+```
+
+Use `reply.lines()` for plain text. Both readers handle UTF-8 characters and line endings split across chunks. They share the reply's position. After a line, `reply.next()` resumes at the first unread byte, including any bytes already received. A CR ends a line immediately. A following LF is part of that ending.
+
+`stream(url, maxBytes: n)` limits the entire body. The limit on `lines` or `jsonLines` applies to each line and defaults to 1 MiB, excluding its LF, CRLF or CR. An overlong line or invalid UTF-8 closes the stream. A JSON decoding error consumes just that row. Catch the error to continue from the next row. Use `reply.jsonLines()` for values that can include JSON `null`. See [file streams](FILES.md#read-a-stream) for the shared reader operations.
+
 ## Require client certificates
 
 For two local programs that need to authenticate each other, use `serveTLS` with a server certificate chain, a matching private key and a separate set of trusted client issuers. Pass paths to PEM files kept outside the project. The key loader accepts an unencrypted key and never prompts for a password. Restrict file access to the server account.

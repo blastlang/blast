@@ -67,7 +67,7 @@ RESULT
   BLAST_THREADS=4 start_server "$program" 4 4
   check_client_stop "$client" '{"label":"tea","count":3}'
 
-  start_server "$program" 1
+  start_server "$program" 2
   check_client_stream "$client"
 fi
 if ! command -v curl >/dev/null 2>&1; then

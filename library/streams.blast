@@ -7,7 +7,7 @@ import "std:text" { sliceBytes }
 
 import "./streams/delimited" { readRow, checkHeader, checkWidth, column }
 
-type Line
+export type Line
   number: int
   value: text
 
@@ -58,6 +58,18 @@ export type Reader
     return this.line()
   end
 
+  private func numbered(limit: int): Line?
+    return streamLine(this.cursor, limit)
+  end
+
+  func lines(maxBytes: int? = nil): Lines
+    return lineSource(this.numbered, this.closed?, this.close, maxBytes ?? this.lineBytes)
+  end
+
+  func jsonLines<T: JSONData = JSON>(maxBytes: int? = nil): JSONLines<T>
+    return this.lines(maxBytes).jsonLines<T>()
+  end
+
   func closed?
     return streamClosed(this.cursor)
   end
@@ -88,15 +100,58 @@ export type Frames
   end
 end
 
+// Keep the line number with the value. A second worker can advance
+// the source before the first worker has finished decoding its row.
+export type Lines
+  private read: (int) => Line?
+  private finished: () => bool
+  private release: () => void
+  private lineBytes: int
+
+  func withLineLimit(limit: int): Lines
+    return this.with(lineBytes: streamLimit(limit))
+  end
+
+  private func numbered(limit: int): Line?
+    return this.read(streamLimit(limit))
+  end
+
+  func nextWithin(limit: int): text?
+    return this.numbered(limit)?.value
+  end
+
+  func next(): text?
+    return this.nextWithin(this.lineBytes)
+  end
+
+  func jsonLines<T: JSONData = JSON>(): JSONLines<T>
+    return JSONLines<T>(input: this)
+  end
+
+  func closed?
+    return this.finished()
+  end
+
+  func close()
+    this.release()
+  end
+end
+
+export func lineSource(
+  read: (int) => Line?, closed: () => bool, close: () => void, maxBytes: int = 1_048_576
+): Lines
+  return Lines(read, finished: closed, release: close, lineBytes: streamLimit(maxBytes))
+end
+
 export type JSONLines<T: JSONData>
-  private input: Reader
+  private input: Lines
 
   func withLineLimit(limit: int): JSONLines<T>
     return JSONLines<T>(input: this.input.withLineLimit(limit))
   end
 
   func nextWithin(limit: int): T?
-    if const row = streamLine(this.input.cursor, limit)
+    if const row = this.input.numbered(limit)
       try
         return parseJSON<T>(row.source())
       catch error
@@ -121,7 +176,7 @@ export type JSONLines<T: JSONData>
 end
 
 export func jsonLines<T: JSONData>(path: text): JSONLines<T>
-  return JSONLines<T>(input: reader(path))
+  return reader(path).jsonLines<T>()
 end
 
 type Row

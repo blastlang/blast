@@ -225,7 +225,7 @@ if [ -x ./https ]; then
   BLAST_THREADS=4 start_server "$program" service.pem service.key clients.pem 4 4
   check_client_stop ./https ready
 
-  start_server "$program" service.pem service.key clients.pem 1
+  start_server "$program" service.pem service.key clients.pem 2
   check_client_stream ./https
 
   leaf named servers serverAuth 6 DNS:localhost

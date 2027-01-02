@@ -65,6 +65,16 @@ check '[]
 BLAST_LINE_LIMIT
 true' lineLimit limits 4
 reject BLAST_LINE_LIMIT lineLimit limits 3
+printf 'head\r\n42\nfalse\r12345\n99999\n' > shared-lines
+check 'false
+"head"
+42
+false
+12345
+BLAST_LINE_LIMIT
+true
+true
+true' shareLines shared-lines
 check 'BLAST_LINE_LIMIT
 true' limitedParallel limits 4
 check '[4,0,6,7,3,5]
