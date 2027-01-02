@@ -32,6 +32,16 @@ print(Bonus(points: pointz).points)
 
 Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `points: pointz` so the result stays `7`. Replacing the whole shorthand with `points` would read the other local and print `99`. A fix is offered only when the corrected program type checks.
 
+### Correct a comparison
+
+Blast uses `===` for equality and `!==` for inequality. In the following example, change `===` to `==`. The editor highlights just the operator and offers to restore `===`.
+
+```blast
+printJSON([1, 2].select { |n| n === 1 })
+```
+
+The result is `[1]`. If you also change `1` on the right to `"1"`, replacing the operator would compare an integer with text. The editor keeps the diagnostic and withholds the quick fix.
+
 ### Tell a property from a method
 
 ```blast

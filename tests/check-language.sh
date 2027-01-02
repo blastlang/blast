@@ -348,6 +348,25 @@ test "$result" = 1
 grep -Fq BLAST_FIELD "$work/error"
 if grep -Fq '"fix":' "$work/error"; then exit 1; fi
 
+for comparison in equality inequality; do
+  result=0
+  ./blast check --json "tests/ui/syntax/$comparison.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1
+  test ! -s "$work/out"
+  grep -Fq '"stage":"syntax"' "$work/error"
+  if [ "$comparison" = equality ]; then
+    grep -Fq '"text":"===","verified":"types"' "$work/error"
+  else
+    grep -Fq '"text":"!==","verified":"types"' "$work/error"
+  fi
+done
+printf '%s\n' 'print("🪐" == 2)' > "$work/comparison.blast"
+result=0
+./blast check --json "$work/comparison.blast" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+grep -Fq 'Use === for equality.' "$work/error"
+if grep -Fq '"fix":' "$work/error"; then exit 1; fi
+
 ./blast test --mutate --json compiler/src/check/query_tests.blast > "$work/query-mutations"
 for name in queryName checkQuery 'cursorQuery?' 'selectionQuery?'; do
   for value in true false; do
