@@ -1,7 +1,7 @@
-import "std:http" { Request, Response, html, json, plain, redirect, serve }
+import "std:http" { Request, Response, Router, Server, html, json, redirect, router }
 import "std:store" { Store }
 
-import "./board" { Board, Change, sampleBoard }
+import "./board" { Board, Change, Priority, sampleBoard }
 import "./commands" { parsePriority, parseStage }
 import "./page" { page, message, boardPath }
 
@@ -70,26 +70,97 @@ func submit(request: Request, storage: Store<Board>, board: Board): Response
   end
 end
 
+type TaskEdit
+  title: text
+  priority: Priority
+end
+
+func taskJSON(board: Board, id: int): Response
+  return json({task: board.tasks[id - 1], board.revision})
+end
+
+func saveTask(storage: Store<Board>, board: Board, id: int, edit: TaskEdit): Response
+  let updated = board
+
+  try
+    updated = board.apply(.edit(id, edit.title, edit.priority))
+  catch error when error.code === "BLAST_FAILURE"
+    return json({error: "invalidTask", error.message}).withStatus(422)
+  end
+
+  if updated.revision !== board.revision && !storage.compareAndSet(board, updated)
+    return json({error: "staleBoard"}).withStatus(409)
+  end
+
+  return taskJSON(updated, id)
+end
+
+type Views
+  storage: Store<Board>
+
+  func show(request: Request, params: text[by text]): Response
+    const board = this.storage.read().checked()
+    const search = request.query.getOr("q", "")
+
+    return html(page(board, search, request.path === "/archive"))
+  end
+
+  func submitForm(request: Request, params: text[by text]): Response
+    return submit(request, this.storage, this.storage.read().checked())
+  end
+
+  func task(request: Request, params: text[by text]): Response
+    const id = int.parse(params["id"])
+    const board = this.storage.read().checked()
+
+    if id === nil || id < 1 || id > board.tasks.length
+      return json({error: "missingTask"}).withStatus(404)
+    end
+
+    if request.method !== "PATCH"
+      return taskJSON(board, id)
+    end
+
+    const revision = int.parse(request.query.getOr("revision", ""))
+
+    if revision === nil || revision < 0
+      return json({error: "expectedRevision"}).withStatus(400)
+    end
+
+    if revision !== board.revision
+      return json({error: "staleBoard"}).withStatus(409)
+    end
+
+    const task = board.tasks[id - 1]
+    const current = TaskEdit(task.title, task.priority)
+
+    return request.withUpdate(current) do |edit|
+      return saveTask(this.storage, board, id, edit)
+    end
+  end
+end
+
+func routes(storage: Store<Board>): Router
+  const views = Views(storage)
+
+  let app = router()
+
+  for path of ["/", "/archive"]
+    mut app.get(path, views.show)
+    mut app.post(path, views.submitForm)
+  end
+
+  mut app.get("/board.json") { |request, params| json(storage.read().checked()) }
+  mut app.get("/tasks/:id", views.task)
+  mut app.patch("/tasks/:id", views.task)
+
+  return app
+end
+
 export func route(request: Request, storage: Store<Board>): Response
-  if request.path === "/board.json" && request.method !== "POST"
-    return json(storage.read().checked())
-  end
-
-  if request.path !== "/" && request.path !== "/archive"
-    return plain("Not found").withStatus(404)
-  end
-
-  const board = storage.read().checked()
-
-  if request.method === "POST"
-    return submit(request, storage, board)
-  end
-
-  const search = request.query.getOr("q", "")
-
-  return html(page(board, search, request.path === "/archive"))
+  return routes(storage).handle(request)
 end
 
 export default func start(port: int, storage: Store<Board>)
-  serve(port) { |request| route(request, storage) }
+  routes(storage).serve(Server(port, concurrency: 4))
 end

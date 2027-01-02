@@ -88,3 +88,82 @@ printf '%s\n' '#2  planned  normal  Tokyo 東京' | cmp - actual
 request 404 /unknown
 test ! -s server.err
 printf '%s\n' 'Board requests and CLI edits shared state and rejected stale changes.'
+
+patch_task() {
+  request "$1" "$2" -X PATCH -H "Origin: $origin" -H 'Content-Type: application/json' --data-binary "$3"
+}
+
+request 200 /tasks/1
+printf '%s' '{"task":{"id":1,"title":"Tea & <coffee>","priority":"high","stage":"planned","archived":false},"revision":8}' | cmp - reply
+patch_task 200 '/tasks/1?revision=8' '{"priority":"low"}'
+printf '%s' '{"task":{"id":1,"title":"Tea & <coffee>","priority":"low","stage":"planned","archived":false},"revision":9}' | cmp - reply
+"$program" list '#1' > actual
+printf '%s\n' '#1  planned  low  Tea & <coffee>' | cmp - actual
+
+"$program" move 2 done > actual
+cp state.json before
+patch_task 409 '/tasks/1?revision=9' '{"title":"stale"}'
+printf '%s' '{"error":"staleBoard"}' | cmp - reply
+patch_task 400 /tasks/1 '{}'
+patch_task 400 '/tasks/1?revision=-1' '{}'
+patch_task 400 '/tasks/1?revision=10' '{"title":null}'
+patch_task 400 '/tasks/1?revision=10' '{"priority":"absent"}'
+patch_task 400 '/tasks/1?revision=10' '{"title":"first","title":"again"}'
+patch_task 400 '/tasks/1?revision=10' '{"id":3,"title":"renumber"}'
+patch_task 400 '/tasks/1?revision=10' '{"stage":"done"}'
+patch_task 400 '/tasks/1?revision=10' '{"archived":true}'
+patch_task 422 '/tasks/1?revision=10' '{"title":"   "}'
+patch_task 422 '/tasks/1?revision=10' '{"title":"line\nbreak"}'
+for id in 0 -1 3 opaque 9223372036854775808; do
+  patch_task 404 "/tasks/$id?revision=10" '{"title":"missing"}'
+done
+request 405 /tasks/1 -X DELETE -H "Origin: $origin"
+grep -qF 'Allow: GET, HEAD, PATCH, OPTIONS' headers
+cmp before state.json
+
+# Both edits carry the same version. The response and the CLI must
+# agree on the winner even if the requests finish in reverse order.
+save_title() {
+  curl -q -sS --noproxy '*' --max-time 8 --http1.1 -X PATCH \
+    -H "Origin: $origin" -H 'Content-Type: application/json' \
+    --data-binary '{"title":"'"$1"'"}' -o "$1.reply" -w '%{http_code}\n' \
+    "$origin/tasks/1?revision=10" > "$1.status"
+}
+save_title north &
+first=$!
+save_title south &
+second=$!
+wait "$first"
+wait "$second"
+sort north.status south.status > statuses
+printf '%s\n' 200 409 | cmp - statuses
+for title in north south; do
+  if grep -qx 200 "$title.status"; then
+    printf '%s' '{"task":{"id":1,"title":"'"$title"'","priority":"low","stage":"planned","archived":false},"revision":11}' | cmp - "$title.reply"
+    "$program" list '#1' > actual
+    printf '#1  planned  low  %s\n' "$title" | cmp - actual
+  else
+    printf '%s' '{"error":"staleBoard"}' | cmp - "$title.reply"
+  fi
+done
+"$program" archive 1 > actual
+cp state.json before
+patch_task 422 '/tasks/1?revision=12' '{"title":"hidden"}'
+cmp before state.json
+test ! -s server.err
+stop_server
+
+# Early files omitted the defaults. A read or a no-op must keep the
+# original bytes, including the missing final newline.
+export BLAST_BOARD_FILE="$work/legacy.json"
+printf '%s' '{"tasks":[{"id":1,"title":"Saved"}]}' > legacy.json
+cp legacy.json before
+start_server "$program" serve 0
+request 200 /tasks/1
+printf '%s' '{"task":{"id":1,"title":"Saved","priority":"normal","stage":"planned","archived":false},"revision":0}' | cmp - reply
+patch_task 200 '/tasks/1?revision=0' '{}'
+cmp before legacy.json
+patch_task 200 '/tasks/1?revision=0' '{"title":"  First change  "}'
+printf '%s\n' '{"tasks":[{"id":1,"title":"First change","priority":"normal","stage":"planned","archived":false}],"revision":1,"schema":1}' | cmp - legacy.json
+test ! -s server.err
+printf '%s\n' 'Board updates preserved old files, checked editable fields and selected one concurrent writer.'

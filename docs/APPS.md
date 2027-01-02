@@ -39,7 +39,41 @@ Without `BLAST_BOARD_FILE` the program uses `~/.blast-board.json`. To run direct
 | `archive ID`, `restore ID` | Hide a task or bring it back with the same number and stage. |
 | `json`, `import FILE` | Export the whole board or initialize an empty board from a checked snapshot. |
 | `demo` | Populate an empty board with sample tasks. |
-| `serve [port]` | Serve the browser view and the `/board.json` export on loopback. |
+| `serve [port]` | Serve the browser view, the `/board.json` export and task edits on loopback. |
+
+### Edit a task over HTTP
+
+With the server from [Try the board](#try-the-board) running, save this client as `edit.blast`. Run `./blast edit.blast URL` in a second terminal, replacing `URL` with the full address the server printed, including its final slash.
+
+```blast
+import "std:http" { fetch, patchJSON }
+
+const url = args[0] + "tasks/1"
+const snapshot = fetch(url).requireOK().json()
+const revision = snapshot.revision.int()
+const result = patchJSON(`${url}?revision=${revision}`, {priority: "low"})
+
+if result.status === 409
+  print("The board changed. Reload the task before editing.")
+else
+  printJSON(result.requireOK().json())
+end
+```
+
+GET `/tasks/1` returns the task and the board revision. The client sends that revision with a PATCH and changes just the priority. Run the CLI's `list '#1'` command to see the same edit. The [server](../examples/board/src/web.blast) uses four workers and the same [task rules](../examples/board/src/board.blast) as the CLI.
+
+Only `title` and `priority` are editable through this endpoint. The revision covers the entire board. If another task changes, reload the latest state before deciding whether to resubmit your edit. A no-op preserves both the revision and the file's original bytes.
+
+| Status | Meaning |
+|---|---|
+| 200 | The response contains the current task and revision after the edit. |
+| 400 | Supply a nonnegative revision and a [valid partial update](#accept-a-partial-update). |
+| 404 | The task number is missing or invalid. |
+| 409 | Another writer changed the board. |
+| 415 | Send JSON with `Content-Type: application/json`. |
+| 422 | Fix the title or restore an archived task before editing it. |
+
+The [live checks](../tests/check-board.sh) exercise a legacy file with missing defaults, simultaneous writes and edits from the CLI.
 
 ## Store a value
 
