@@ -285,6 +285,33 @@ The supported types are `text`, `bool`, `int`, `BigInt`, `decimal`, `float`, `JS
 
 Use `readJSON<Agenda>(path)`, `readJSONLines<Task[]>(path)` or `readRecords<Task[]>(path)` with fields that match the input. JSON Lines always returns a list. For CSV and TSV, a [record field](#stream-csv-and-tsv) selects the conversion for that column. Dynamic subtrees can stay `JSON` inside a typed record. See the [decoding tests](../tests/compiler/decoding.blast) and [file fixtures](../tests/compiler/documents.blast).
 
+### Apply a partial update
+
+Use `changes.applyTo(current)` to create an updated record. Each omitted field keeps its current value, even when the field has a different default. A supplied `null` clears an optional field. Zero, `false`, empty text and empty lists replace their previous values.
+
+```blast
+import "std:json" { parseJSON }
+
+type Preferences
+  theme: text = "light"
+  nickname: text?
+  alerts: bool = true
+  volume: int = 5
+end
+
+const current = Preferences(theme: "dark", nickname: "Nova", volume: 9)
+const changes = parseJSON(`{"nickname":null,"alerts":false,"volume":0}`)
+const updated = changes.applyTo(current)
+
+printJSON(updated)
+```
+
+This prints `{"theme":"dark","nickname":null,"alerts":false,"volume":0}`. The original still has the nickname `Nova`. Decoding the same JSON with `changes.decode<Preferences>()` starts a new record with the default light theme.
+
+The current value must be a record with public fields that support JSON. For a form or API, give it a type containing just the fields the caller may change. Blast rejects unknown fields and invalid values before returning a new record. A supplied nested object replaces that field as a whole, so include its required fields. A field of type `JSON` keeps an explicit `null` as a JSON value.
+
+See the [update tests](../tests/compiler/decoding.blast) for partial inputs, collection edits, nested errors and [optional lookup](#decode-part-of-a-document).
+
 ### Exact JSON counts
 
 Use [`BigInt`](../library/README.md#large-integers) when a whole number might exceed the signed 64-bit limit. A typed read accepts a JSON integer token with no decimal point or exponent.

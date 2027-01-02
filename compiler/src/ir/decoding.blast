@@ -25,6 +25,7 @@ const scalars = ["text", "int", "bool", "float", "decimal"]
 
 enum RowFormat
   json
+  update
   cells
   columns
   mapped
@@ -280,7 +281,7 @@ func fields(
     const name = shape.names[i]
     const kind = decl.types[shape.start + i]
     const initial = member < 0 ? decl.defaults[i] : nil
-    const needed = required(kind, initial)
+    const needed = format !== RowFormat.update && required(kind, initial)
     const dest = text(offset + i)
     const tag = text(s.serial)
 
@@ -306,7 +307,16 @@ func fields(
       effect(mut s, "bl_missing_field", ["frame", "from", s.result.code, s.reg])
       unreachable(mut s)
     else
-      defaultValue(mut s, kind, initial)
+      // Only an absent field keeps its current value. A supplied JSON
+      // null must go through the ordinary decoder, even for a default.
+      if format === RowFormat.update
+        invoke(mut s, "bl_get", ["current", text(i)])
+
+        s.result = value(kind, s.reg)
+      else
+        defaultValue(mut s, kind, initial)
+      end
+
       keep(mut s, s.result)
       effect(mut s, "bl_put", [target, dest, s.result.code])
       jump(mut s, "stored" + tag)
@@ -376,7 +386,8 @@ func readRecord(
 end
 
 func recordBody(mut s: State, at: Token, index: int, format: RowFormat)
-  const direct = format === RowFormat.json && directFields?(s.decls[index].types)
+  const json = format === RowFormat.json || format === RowFormat.update
+  const direct = json && directFields?(s.decls[index].types)
 
   if direct
     beginOffsets(mut s, s.decls[index].types.length)
@@ -630,12 +641,13 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool, format: RowFormat)
   // an extra argument even when every column is already in order.
   const prefix = match format
     mapped => "#mapped:"
+    update => "#update:"
     columns => "#columns:"
     cells => rows ? "#rows:" : "#cells:"
     json => rows ? "#jsonRows:" : ""
   end
 
-  const cells = format !== RowFormat.json
+  const cells = format === RowFormat.cells || columnInput?(format)
   const key = prefix + kind
   const prior = indexOf(s.decoders, key)
 
@@ -650,9 +662,15 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool, format: RowFormat)
 
   mut s.decoders.push(key)
 
-  const args = ["parent", "from", "input", "path", "position"]
+  let args = ["parent", "from", "input", "path", "position"]
 
-  s.body = routine(name, format === RowFormat.mapped ? args + ["sources"] : args)
+  if format === RowFormat.mapped
+    mut args.push("sources")
+  else if format === RowFormat.update
+    mut args.push("current")
+  end
+
+  s.body = routine(name, args)
   s.roots = []
   s.taskWords = 0
 
@@ -697,6 +715,28 @@ func declaredRow?(s: State, kind: text)
 
   return !kind.contains?("~") && kind !== largeInteger &&
     index >= 0 && s.decls[index].role === "type"
+end
+
+export func applyChanges(mut s: State, at: Token, changes: Value, current: Value)
+  const kind = current.kind
+
+  if kind.contains?("~")
+    drop(mut s, current)
+    drop(mut s, changes)
+
+    s.result = value(kind, "0")
+
+    return
+  end
+
+  const name = decoder(mut s, at, kind, false, RowFormat.update)
+
+  site(mut s, at)
+  stringConstant(mut s, "$")
+  invoke(mut s, name, ["frame", s.location, changes.code, s.reg, "-1", current.code])
+  take(mut s, kind, s.reg)
+  drop(mut s, current)
+  drop(mut s, changes)
 end
 
 export func streamLayout(mut s: State, at: Token, kind: text, inputs: text[])

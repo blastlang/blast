@@ -460,3 +460,110 @@ test "a partial decode reports a path from the selected value and releases its p
     expect(error.message).toEqual("Expected text at $[1].name.")
   end
 end
+
+test "applyTo preserves omissions and keeps false, zero, blank text and null distinct" do
+  const current = Row(
+    id: 7, name: "Tin", count: 12, price: 9.75, score: 2.5f, state: State.sent, label: "old"
+  )
+
+  const delta = parseJSON(`{"count":0,"active":false,"label":null,"name":""}`)
+  const next = delta.applyTo(current)
+
+  expect(next.id).toEqual(7)
+  expect(next.name).toEqual("")
+  expect(next.count).toEqual(0)
+  expect(next.price).toEqual(9.75)
+  expect(next.score).toEqual(2.5f)
+  expect(next.active).toEqual(false)
+  expect(next.label).toEqual(nil)
+  expect(next.state).toEqual(State.sent)
+  expect(current.label).toEqual("old")
+  expect(current.count).toEqual(12)
+  expect(current.active).toEqual(true)
+  expect(JSON({}).applyTo(current: current).state).toEqual(State.sent)
+  expect(JSON({label: ""}).applyTo(next).label).toEqual("")
+  expect(JSON({applyTo: "field"}).applyTo.text()).toEqual("field")
+end
+
+test "a scalar record can use full and partial readers in the same program" do
+  const current = Settings(id: 9, name: "Tea", active: true)
+  const delta = JSON({id: 0})
+
+  expect(delta.applyTo(current)).toEqual(Settings(id: 0, name: "Tea", active: true))
+  expect(delta.decode<Settings>()).toEqual(Settings(id: 0, name: "guest", active: false))
+
+  const message = JSON({changes: {active: false}})
+  const result: Settings = delta.applyTo({name: "Cup"})
+
+  expect(result).toEqual(Settings(id: 0, name: "Cup", active: false))
+  expect(message.get("changes")?.applyTo(current).name).toEqual("Tea")
+  expect(message.get("changes")?.applyTo(current).active).toEqual(false)
+  expect(message.get("missing")?.applyTo(current)).toEqual(nil)
+  expect { JSON({id: 0}).applyTo(Empty()) }.toThrow(code: "BLAST_FAILURE")
+  expect { JSON({active: null}).applyTo(current) }.toThrow(code: "BLAST_FAILURE")
+end
+
+type Branch
+  id: int
+  next: Branch?
+end
+
+func changeBox<T: JSONData>(box: Box<T>, delta: JSON): Box<T>
+  return delta.applyTo(box)
+end
+
+test "a supplied child replaces that value and a missing one keeps its contents" do
+  const head = Branch(id: 1, next: Branch(id: 2, next: Branch(id: 3)))
+  const kept = JSON({id: 0}).applyTo(head)
+  const replaced = JSON({next: {id: 8}}).applyTo(head)
+
+  expect(kept.next?.next?.id).toEqual(3)
+  expect(replaced.next?.id).toEqual(8)
+  expect(replaced.next?.next).toEqual(nil)
+  expect(JSON({next: null}).applyTo(head).next).toEqual(nil)
+  expect(head.next?.id).toEqual(2)
+
+  const original = Box(value: ["Tea"])
+
+  let edited = changeBox(original, JSON({}))
+
+  mut edited.value.push("Cup")
+
+  expect(edited.value).toEqual(["Tea", "Cup"])
+  expect(original.value).toEqual(["Tea"])
+  expect(changeBox(original, JSON({value: []})).value.length).toEqual(0)
+  expect(changeBox(Box(value: JSON(true)), JSON({value: null})).value.null?).toEqual(true)
+end
+
+func updateIssue(changes: JSON, current: Report): text
+  try
+    changes.applyTo(current)
+  catch error
+    return error.message
+  end
+
+  return "Update succeeded."
+end
+
+test "invalid updates report the supplied path and release each partial result" do
+  const current = Report(rows: [Row(id: 7, name: "Tea")], notes: ["a": ["kept", nil]])
+  const objects = liveObjects()
+  const size = managedBytes()
+
+  for i of 0..<40
+    const valid = JSON({rows: [{id: i, name: "Cup"}]})
+    const second = JSON({rows: [{id: 1, name: "A"}, {name: "B"}]})
+    const late = JSON({rows: [{id: 1, name: "A"}], notes: {a: [null, 2]}})
+
+    expect(updateIssue(JSON([]), current)).toEqual("Expected an object at $.")
+    expect(updateIssue(JSON({note: "x"}), current)).toEqual("Unexpected field \"note\" at $.")
+    expect(updateIssue(second, current)).toEqual("Missing field at $.rows[1].id.")
+    expect(updateIssue(late, current)).toEqual("Expected text at $.notes[\"a\"][1].")
+    expect(valid.applyTo(current).rows[0].id).toEqual(i)
+    expect(valid.applyTo(current).notes["a"][0]).toEqual("kept")
+  end
+
+  expect(current.rows[0].id).toEqual(7)
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(size)
+end

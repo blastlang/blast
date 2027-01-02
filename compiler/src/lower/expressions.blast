@@ -149,7 +149,14 @@ import "../ir/builder" {
 import "../ir/json" {
   beginJSON, finishJSON, encode, encodeValue, mixedArray, jsonText, Entries, jsonEntry, jsonSpread
 }
-import "../ir/decoding" { columnList?, columnRows, decode, streamLayout, streamRecord }
+import "../ir/decoding" {
+  applyChanges,
+  columnList?,
+  columnRows,
+  decode,
+  streamLayout,
+  streamRecord
+}
 import "../ir/delimited" { columnText, appendColumn }
 import "../ir/optional" {
   bindPayload,
@@ -4260,6 +4267,59 @@ func decodeValue(mut s: State, base: Value, t: Token, hint: text)
   decode(mut s, t, kind, base)
 end
 
+func applyDocument(mut s: State, base: Value, t: Token, hint: text)
+  advance(mut s.src.cursor)
+
+  if requested(s.src)
+    throw toJSON({call: provided(t.raw, ["T"], ["current"], "T")})
+  end
+
+  const expected = payload(resultHint(s, hint))
+
+  singleInput(mut s, t, "current")
+
+  const at = token(s.src.cursor)
+
+  if at.raw === ")"
+    complain(t, "BLAST_JSON Give applyTo the current record.")
+  end
+
+  expression(mut s, 1, expected)
+
+  const current = s.result
+  const index = s.lookup(current.kind)
+
+  if optional(current.kind)
+    complain(
+      at,
+      "BLAST_OPTIONAL Check the current record with if const or supply a fallback with ??."
+    )
+  end
+
+  if index < 0 || s.decls[index].role !== "type" || current.kind === largeInteger
+    complain(at, "BLAST_JSON Expected a record for applyTo. Got " + typeName(current.kind) + ".")
+  end
+
+  if !s.decls[index].privateFields.empty?
+    complain(at, "BLAST_PRIVATE Cannot update " + s.decls[index].name + " with private fields.")
+  end
+
+  requireData(s.decls, current.kind, at)
+
+  if peek(s.src.cursor) === ","
+    complain(token(s.src.cursor), "BLAST_JSON Give applyTo one current record.")
+  end
+
+  need(mut s.src.cursor, ")")
+
+  if s.options.indexed
+    mut s.references.push(variable(t, nil, current.kind))
+  end
+
+  includeReaders(mut s, 1)
+  applyChanges(mut s, t, base, current)
+end
+
 func jsonMethod(mut s: State, base: Value, t: Token)
   const name = t.raw === "has?" ? "has" : t.raw
 
@@ -4307,7 +4367,12 @@ func jsonMethod(mut s: State, base: Value, t: Token)
   const i = indexOf(names, name === "has" ? "has?" : name)
 
   if i < 0
-    misspelled(t, "BLAST_JSON", "Unknown method " + name + " on JSON.", names + ["decode"])
+    misspelled(
+      t,
+      "BLAST_JSON",
+      "Unknown method " + name + " on JSON.",
+      names + ["decode", "applyTo"]
+    )
   end
 
   advance(mut s.src.cursor)
@@ -4670,6 +4735,8 @@ func method(mut s: State, base: Value, changes: bool, hint: text, pattern: text 
 
     if name === "decode"
       decodeValue(mut s, base, t, hint)
+    else if name === "applyTo"
+      applyDocument(mut s, base, t, hint)
     else
       jsonMethod(mut s, base, t)
     end
