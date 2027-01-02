@@ -548,6 +548,16 @@ func trailingBlock(s: State, pos: int): bool
     tokens[pos].line === tokens[pos - 1].line
 end
 
+// A callback slot can request a method even before its result type
+// is known. Keep that shape out of concrete type inference.
+func inputShape(pattern: text, hint: text): text
+  if hint.empty? && callable(payload(pattern))
+    return pattern
+  end
+
+  return dataHint(pattern)
+end
+
 // A trailing block closes the call. A following member, index or operator
 // belongs to its result. Parenthesized arguments keep their full expression.
 func inputValue(mut s: State, trailing: bool, hint: text, direct: bool, data: text = "")
@@ -951,7 +961,9 @@ func callInputs(
 
         pattern = selected
       else
-        inputValue(mut s, trailing, context, direct, exclusive ? "" : dataHint(pattern))
+        const shape = exclusive ? "" : inputShape(pattern, context)
+
+        inputValue(mut s, trailing, context, direct, shape)
       end
 
       infer(pattern, s.result.kind, params, mut solved)
@@ -1740,7 +1752,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       if stop >= 0 && dataHint(pattern) === ""
         postpone(mut s, mut pending, values.length, pattern, stop)
       else
-        expression(mut s, 1, hint, dataHint(pattern))
+        expression(mut s, 1, hint, inputShape(pattern, hint))
       end
 
       infer(pattern, s.result.kind, params, mut solved)
@@ -2060,9 +2072,9 @@ end
 
 // Keep a bare zero-input predicate a question and preserve the missing
 // parentheses diagnostic for a call that needs no arguments. A function
-// annotation explicitly requests the method itself in either case.
+// annotation or callback parameter requests the method itself.
 func methodReference?(
-  mut s: State, receiver: Value, at: Token, index: int, hint: text
+  mut s: State, receiver: Value, at: Token, index: int, hint: text, pattern: text
 )
   const decl = s.decls[index]
   const next = s.src.cursor.pos + 1
@@ -2091,7 +2103,8 @@ func methodReference?(
     stop = probe.cursor.pos
   end
 
-  const context = hint.empty? ? "" : hintAfter(s, hint, "", stop)
+  const expected = hint.empty? ? pattern : hint
+  const context = expected.empty? ? "" : hintAfter(s, expected, "", stop)
 
   if !explicit && !callable(payload(context)) && onlyReceiver?(decl)
     return false
@@ -2109,7 +2122,7 @@ func methodReference?(
     explicitTypes(mut s, at, mut target, typeInputs(receiver.kind))
   end
 
-  reference(mut s, at, target, context, receiver)
+  reference(mut s, at, target, hint.empty? ? "" : context, receiver)
 
   return true
 end
@@ -4544,7 +4557,7 @@ func searchItem(mut s: State, base: Value, t: Token, shape: text, method: int = 
   drop(mut s, item)
 end
 
-func method(mut s: State, base: Value, changes: bool, hint: text)
+func method(mut s: State, base: Value, changes: bool, hint: text, pattern: text = "")
   if peek(s.src.cursor) === "?."
     advance(mut s.src.cursor)
   else
@@ -4687,7 +4700,7 @@ func method(mut s: State, base: Value, changes: bool, hint: text)
   end
 
   if !changes
-    const bound = methodReference?(mut s, base, t, idx, hint)
+    const bound = methodReference?(mut s, base, t, idx, hint, pattern)
 
     if bound
       return
@@ -5641,7 +5654,7 @@ func countedPart(mut s: State, base: Value, name: Token, shape: text, cursor: in
   closeQuery(mut s, q)
 end
 
-func member(mut s: State, hint: text, chained: bool)
+func member(mut s: State, hint: text, chained: bool, pattern: text)
   const base = s.result
   const t = token(s.src.cursor)
 
@@ -5823,7 +5836,7 @@ func member(mut s: State, hint: text, chained: bool)
       end
     end
 
-    method(mut s, base, false, hint)
+    method(mut s, base, false, hint, pattern)
 
     return
   end
@@ -6127,7 +6140,7 @@ func member(mut s: State, hint: text, chained: bool)
 
       if method >= 0
         const at = token(s.src.cursor)
-        const bound = methodReference?(mut s, base, at, method, hint)
+        const bound = methodReference?(mut s, base, at, method, hint, pattern)
 
         if bound
           return
@@ -6187,7 +6200,7 @@ func member(mut s: State, hint: text, chained: bool)
   end
 end
 
-func safeMember(mut s: State, hint: text)
+func safeMember(mut s: State, hint: text, pattern: text)
   const t = token(s.src.cursor)
   const base = s.result
   const next = s.src.cursor.tokens[s.src.cursor.pos + 1].raw
@@ -6239,7 +6252,7 @@ func safeMember(mut s: State, hint: text)
 
     indirect(mut s, callee.kind === "name" ? callee : t.with(raw: "callback"))
   else
-    member(mut s, hint, true)
+    member(mut s, hint, true, pattern)
   end
 
   if token(s.src.cursor).offset === t.offset
@@ -6249,7 +6262,7 @@ func safeMember(mut s: State, hint: text)
   // Required fields, indexes and calls share the receiver's presence
   // check. Keep their inputs on the present path as well.
   if s.result.kind !== "void"
-    postfix(mut s, hint, chained: true)
+    postfix(mut s, hint, pattern, chained: true)
   end
 
   const origin = s.result.origin
@@ -6276,7 +6289,7 @@ func safeMember(mut s: State, hint: text)
   s.result.origin = origin
 end
 
-func postfix(mut s: State, hint: text, chained: bool = false)
+func postfix(mut s: State, hint: text, pattern: text, chained: bool = false)
   while peek(s.src.cursor) === "." || peek(s.src.cursor) === "[" || peek(s.src.cursor) === "?." ||
     ((peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)) &&
       callable(payload(s.result.kind)))
@@ -6336,7 +6349,7 @@ func postfix(mut s: State, hint: text, chained: bool = false)
     end
 
     if op.raw === "?."
-      safeMember(mut s, hint)
+      safeMember(mut s, hint, pattern)
     else if optional(s.result.kind)
       if presenceQuestion(s)
         advance(mut s.src.cursor)
@@ -6381,7 +6394,7 @@ func postfix(mut s: State, hint: text, chained: bool = false)
     else if op.raw === "(" || trailingBlock(s, start)
       indirect(mut s, s.src.cursor.tokens[start - 1])
     else
-      member(mut s, hint, chained)
+      member(mut s, hint, chained, pattern)
     end
 
     if start === s.src.cursor.pos
@@ -7517,17 +7530,30 @@ func parseExpression(
     end
 
     const count = s.src.cursor.pos - start
-    const hints: text[] = hint.empty? ? [] : groupHints(s, count, hint)
+    const binding = hint.empty? && !data.empty? && callable(payload(data))
+    const target = binding ? data : hint
+    const hints: text[] = target.empty? ? [] : groupHints(s, count, target)
 
     // Keep the logical depth seen by mutable calls and receivers.
     // Grouping alone does not consume recursive parser frames.
     s.depth += count
     s.grouped += count
 
-    prefix(mut s, hints.get(count - 1) ?? "", data, direct, false)
+    const inner = hints.get(count - 1) ?? ""
+
+    prefix(mut s, binding ? "" : inner, binding ? inner : data, direct, false)
 
     for (let i = count - 1; i >= 0; i -= 1)
-      expressionTail(mut s, start + i + 1, 1, hints.get(i) ?? "", data, calls)
+      const context = hints.get(i) ?? ""
+
+      expressionTail(
+        mut s,
+        start + i + 1,
+        1,
+        binding ? "" : context,
+        binding ? context : data,
+        calls
+      )
 
       s.depth -= 1
       s.grouped -= 1
@@ -7551,7 +7577,7 @@ end
 func expressionTail(
   mut s: State, start: int, level: int, hint: text, data: text, calls: int, sliceEnd: text = ""
 )
-  postfix(mut s, hint)
+  postfix(mut s, hint, data)
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)

@@ -148,7 +148,7 @@ Server(port: 0, maxRequests: 1).serve do |request|
 
   const rows = reader("readings.jsonl").jsonLines<Sample>()
 
-  return jsonLines(batchSize: 64) { rows.next() }
+  return jsonLines(rows.next, batchSize: 64)
 end
 ```
 

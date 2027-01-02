@@ -390,6 +390,10 @@ type Labels
     return this.prefix + "!"
   end
 
+  func missing<T = int>(): T?
+    return nil
+  end
+
   func ready?
     return !this.words.empty?
   end
@@ -409,6 +413,56 @@ end
 
 func savedLabel(prefix: text): (int) => text
   return Labels(prefix, words: ["east", "west"]).at
+end
+
+func readNow<T>(read: () => T): T
+  return read()
+end
+
+func readIf<T>(read: (() => T)?): T?
+  return read?.()
+end
+
+type Source<T>
+  read: () => T
+end
+
+test "a callback parameter can learn its result from a bound method" do
+  let labels = Labels(prefix: "First", words: ["north"])
+
+  const previous = Source(read: labels.title)
+  const available = Source(read: labels.ready?)
+
+  labels.prefix = "Second"
+  labels.words = []
+
+  expect(previous.read()).toEqual("First!")
+  expect(available.read()).toEqual(true)
+  expect(readNow(labels.title)).toEqual("Second!")
+  expect(readNow((labels.ready?))).toEqual(false)
+  expect(identity(labels.ready?)).toEqual(false)
+end
+
+test "only the result of a callback expression binds the method" do
+  const first = Labels(prefix: "A", words: ["north"])
+  const last = Labels(prefix: "B", words: [])
+
+  expect(readNow(first.ready? ? first.title : last.title)).toEqual("A!")
+  expect(readNow((last.ready?) ? first.title : last.title)).toEqual("B!")
+  expect(readNow(identity(first).title)).toEqual("A!")
+end
+
+test "a bound method keeps optional receivers and its own type defaults" do
+  const first = Labels(prefix: "A", words: ["north"])
+  const present: Labels? = first
+  const missing: Labels? = nil
+  const unknown = Source(read: first.missing)
+  const count: int = unknown.read() ?? 73
+
+  expect(count).toEqual(73)
+  expect(readIf(present?.title)).toEqual("A!")
+  expect(readIf(missing?.ready?)).toEqual(nil)
+  expect(readNow(missing?.title ?? first.title)).toEqual("A!")
 end
 
 test "a saved method keeps the receiver as it was at binding time" do
