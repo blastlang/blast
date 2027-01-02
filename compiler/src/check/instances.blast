@@ -14,7 +14,7 @@ import "./members" { enumMembers }
 import "./numbers" { exact }
 import "./optional" { optional, payload }
 import "./parameters" {
-  Parameters, applied, arity, baseName, callable, label, requireKey, requireNumber, requireOrdered, substitute,
+  Parameters, TypeSite, applied, arity, baseName, callable, label, requireKey, requireNumber, requireOrdered, substitute,
   typeInputs
 }
 import "./symbols" { Decl, Default, enumIndex, findDecl, indexOf, nativeType }
@@ -120,6 +120,27 @@ func constraint(decls: Decl[], params: Parameters, slot: int, args: text[], at: 
   end
 end
 
+// A return such as Records<T> can constrain a caller's explicit T.
+// Follow the parameter, even if it appears twice or in another order.
+// An inferred argument has no spelling, so keep the call as its site.
+func forwarded(site: TypeSite, params: Parameters, sites: TypeSite[], at: Token): TypeSite
+  const slot = indexOf(params.kinds, site.owner)
+
+  if slot >= 0
+    return sites.get(slot) ?? TypeSite(at)
+  end
+
+  let inputs: TypeSite[] = []
+
+  for input of site.inputs
+    const nested = forwarded(input, params, sites, at)
+
+    mut inputs.push(nested)
+  end
+
+  return site.with(at, inputs)
+end
+
 // Records, enums and functions share a declaration index. Reuse an
 // existing specialization and publish its signature before following
 // any recursive references in its fields.
@@ -129,7 +150,8 @@ func instantiate(
   args: text[],
   key: text,
   at: Token,
-  depth: int
+  depth: int,
+  sites: TypeSite[] = []
 )
   const decl = decls[index]
   const params = decl.params
@@ -147,17 +169,20 @@ func instantiate(
   if (decl.key === "std:streams::JSONLines" || decl.key === "std:http::jsonLines") &&
     optional(args[0])
     complain(
-      at,
+      sites.first?.at ?? at,
       "BLAST_OPTIONAL A missing row means end of input. Use jsonLines<JSON> for nullable rows."
     )
   else if decl.key === "std:streams::writeRecords" && optional(args[0])
     complain(
-      at,
+      sites.first?.at ?? at,
       "BLAST_OPTIONAL A missing row means end of input. Use writeRecords<JSON> for JSON null."
     )
   else if (decl.key === "std:streams::Records" || decl.key === "std:http::streamCSV" ||
     decl.key === "std:http::streamTSV") && optional(args[0])
-    complain(at, "BLAST_OPTIONAL A missing row means end of input. Use a nonoptional record type.")
+    complain(
+      sites.first?.at ?? at,
+      "BLAST_OPTIONAL A missing row means end of input. Use a nonoptional record type."
+    )
   end
 
   if depth > 64 || byteLength(key) > 16384
@@ -165,13 +190,16 @@ func instantiate(
   end
 
   for i in args
-    ensure(mut decls, args[i], at, depth + 1)
+    const site = sites.get(i)
+    const argument = site?.at ?? at
+
+    ensure(mut decls, args[i], argument, depth + 1, site)
 
     if decl.key === "std:cli::parseArgs" || decl.key === "std:cli::usage"
       optionSchema(decls, args[i], at)
     end
 
-    constraint(decls, params, i, args, at)
+    constraint(decls, params, i, args, argument)
   end
 
   if findDecl(decls, key) >= 0
@@ -232,11 +260,17 @@ func instantiate(
   end
 
   if instance.result !== "void"
-    ensure(mut decls, instance.result, at, depth + 1)
+    let result: TypeSite? = nil
+
+    if const site = decl.resultSite when !sites.empty? && decl.result !== instance.result
+      result = forwarded(site, params, sites, at)
+    end
+
+    ensure(mut decls, instance.result, at, depth + 1, result)
   end
 end
 
-func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
+func ensure(mut decls: Decl[], kind: text, at: Token, depth: int, site: TypeSite? = nil)
   if depth > 128
     complain(at, "BLAST_GENERIC Type expansion exceeds the supported depth or size.")
   end
@@ -245,19 +279,23 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
 
   if baseName(base) === "Lazy"
     const parts = typeInputs(base)
+    const input = site?.arguments("Lazy").get(0)
 
     arity(at, "Lazy", 1, parts.length)
-    ensure(mut decls, parts[0], at, depth + 1)
+    ensure(mut decls, parts[0], input?.at ?? at, depth + 1, input)
 
     return
   end
 
   if callable(base)
     const parts = typeInputs(base)
+    const sites = site?.arguments("#fn") ?? []
 
     for i in parts
       if i !== parts.length - 1 || parts[i] !== "void"
-        ensure(mut decls, parts[i], at, depth + 1)
+        const input = sites.get(i)
+
+        ensure(mut decls, parts[i], input?.at ?? at, depth + 1, input)
       end
     end
 
@@ -273,7 +311,7 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
 
   if item !== ""
     checkContainer(at, item)
-    ensure(mut decls, item, at, depth + 1)
+    ensure(mut decls, item, at, depth + 1, site)
 
     return
   end
@@ -300,7 +338,9 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
     end
 
     if generic >= 0 && (decls[generic].role === "type" || decls[generic].role === "enum")
-      instantiate(mut decls, generic, typeInputs(base), base, at, depth + 1)
+      const sites = site?.arguments(decls[generic].key) ?? []
+
+      instantiate(mut decls, generic, typeInputs(base), base, at, depth + 1, sites)
 
       return
     end
@@ -309,8 +349,8 @@ func ensure(mut decls: Decl[], kind: text, at: Token, depth: int)
   complain(at, "Unknown type " + label(base) + ".")
 end
 
-export func validateType(mut decls: Decl[], kind: text, at: Token)
-  ensure(mut decls, kind, at, 0)
+export func validateType(mut decls: Decl[], kind: text, at: Token, site: TypeSite? = nil)
+  ensure(mut decls, kind, site?.at ?? at, 0, site)
 end
 
 // Both halves of a partition retain the source collection's shape. The
@@ -351,11 +391,13 @@ export func outcome(mut decls: Decl[], kind: text, at: Token): int
   return index
 end
 
-export func specialize(mut decls: Decl[], index: int, args: text[], at: Token)
+export func specialize(
+  mut decls: Decl[], index: int, args: text[], at: Token, sites: TypeSite[] = []
+)
   const key = applied(decls[index].key, args)
 
   if findDecl(decls, key) < 0
-    instantiate(mut decls, index, args, key, at, 0)
+    instantiate(mut decls, index, args, key, at, 0, sites)
   end
 end
 
@@ -461,27 +503,29 @@ func validateApplications(mut decls: Decl[], checks: Application[])
   for check of checks
     if const params = decls[check.index].params
       for i in check.args
-        validateType(mut decls, check.args[i], check.at)
-        constraint(decls, params, i, check.args, check.at)
+        const site = check.sites.get(i)
+
+        validateType(mut decls, check.args[i], check.at, site)
+        constraint(decls, params, i, check.args, site?.at ?? check.at)
       end
     end
   end
 end
 
-export func resolved(mut decls: Decl[], kind: text, at: Token): text
+export func resolved(mut decls: Decl[], kind: text, at: Token, site: TypeSite? = nil): text
   let checks: Application[] = []
 
-  const full = resolve(decls, kind, at, mut checks)
+  const full = resolve(decls, kind, at, mut checks, site)
 
   validateApplications(mut decls, checks)
 
   return full
 end
 
-export func resolveArguments(mut decls: Decl[], at: Token, mut args: text[])
+export func resolveArguments(mut decls: Decl[], at: Token, mut args: text[], sites: TypeSite[] = [])
   let checks: Application[] = []
 
-  resolveTypes(decls, at, mut args, mut checks)
+  resolveTypes(decls, at, mut args, mut checks, sites)
   validateApplications(mut decls, checks)
 end
 
@@ -505,8 +549,10 @@ export func validateDecls(
 
         if const required = owner.params
           for i in bound.args
-            validateType(mut decls, bound.args[i], bound.at)
-            constraint(decls, required, i, bound.args, bound.at)
+            const site = bound.sites.get(i)
+
+            validateType(mut decls, bound.args[i], bound.at, site)
+            constraint(decls, required, i, bound.args, site?.at ?? bound.at)
           end
         end
       end
@@ -516,7 +562,7 @@ export func validateDecls(
           let args = params.kinds
 
           mut args.setAt(i, initial.kind)
-          validateType(mut decls, initial.kind, initial.at)
+          validateType(mut decls, initial.kind, initial.at, initial.site)
           constraint(decls, params, i, args, initial.at)
         end
       end
@@ -524,7 +570,7 @@ export func validateDecls(
 
     for kind, i of decl.types
       if i !== 0 || decl.role !== "signature"
-        validateType(mut decls, kind, decl.token)
+        validateType(mut decls, kind, decl.token, decl.typeSites.get(i))
       end
     end
 
@@ -539,7 +585,7 @@ export func validateDecls(
     end
 
     if decl.result !== "void"
-      validateType(mut decls, decl.result, decl.token)
+      validateType(mut decls, decl.result, decl.token, decl.resultSite)
     end
   end
 

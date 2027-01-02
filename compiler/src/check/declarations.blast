@@ -24,6 +24,7 @@ import "./parameters" {
   Bound,
   Parameters,
   TypeDefault,
+  TypeSite,
   applied,
   baseName,
   bindParameters,
@@ -164,7 +165,9 @@ func readDefault(
   return Default(token: spelling(src.cursor, start), literals: parts)
 end
 
-func caseFields(mut src: Source, name: text, mut variant: Variant, mut types: text[])
+func caseFields(
+  mut src: Source, name: text, mut variant: Variant, mut types: text[], mut typeSites: TypeSite[]
+)
   need(mut src.cursor, "(")
 
   if peek(src.cursor) === ")"
@@ -185,7 +188,9 @@ func caseFields(mut src: Source, name: text, mut variant: Variant, mut types: te
 
     let kind = ""
 
-    readType(mut src, mut kind)
+    const site = readType(mut src, mut kind)
+
+    mut typeSites.push(site)
     mut types.push(kind)
 
     if peek(src.cursor) !== ")"
@@ -202,7 +207,8 @@ func enumCases(
   mut names: text[],
   mut sites: Token[],
   mut variants: Variant[],
-  mut types: text[]
+  mut types: text[],
+  mut typeSites: TypeSite[]
 )
   let known: bool[by text] = []
 
@@ -240,7 +246,7 @@ func enumCases(
     let variant = Variant(names: [], start: types.length)
 
     if peek(src.cursor) === "("
-      caseFields(mut src, name + "." + label, mut variant, mut types)
+      caseFields(mut src, name + "." + label, mut variant, mut types, mut typeSites)
     end
 
     mut variants.push(variant)
@@ -348,7 +354,7 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
 
       let kind = ""
 
-      readType(mut src, mut kind)
+      const site = readType(mut src, mut kind)
 
       for pos of first..<src.cursor.pos
         const part = src.cursor.tokens[pos]
@@ -362,7 +368,7 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
         mut output.defaults.push(nil)
       end
 
-      mut output.defaults.push(TypeDefault(kind, at: start))
+      mut output.defaults.push(TypeDefault(kind, at: start, site))
 
       optionalSeen = true
     else if optionalSeen
@@ -397,9 +403,10 @@ func parameters(mut src: Source, id: int, owner: text, mut output: Parameters)
 
       let args: text[] = []
 
-      readTypeArguments(mut src, mut args)
+      const sites = readTypeArguments(mut src, mut args)
 
       output.bounds[boundBase + i].args = args
+      output.bounds[boundBase + i].sites = sites
     end
   end
 
@@ -459,14 +466,15 @@ func collectAliases(mut src: Source, mut decls: Decl[], mut symbols: Declaration
 
     let target = ""
 
-    readType(mut src, mut target)
+    const resultSite = readType(mut src, mut target)
+
     need(mut src.cursor, ";")
 
     mut decls.push(Decl(
       key, name, role: "alias", exposed: false, params,
       privateFields: [], variants: [], simpleReturn: false,
       names: [], sites: [], defaults: [], types: [], modes: [],
-      result: target, start: i, finish: src.cursor.pos, token: at
+      result: target, resultSite, start: i, finish: src.cursor.pos, token: at
     ))
 
     while src.bindings.length > scope
@@ -511,10 +519,14 @@ func collectConstant(
   end
 
   let hint = ""
+  let typeSites: TypeSite[] = []
 
   if peek(src.cursor) === ":"
     advance(mut src.cursor)
-    readType(mut src, mut hint)
+
+    const site = readType(mut src, mut hint)
+
+    mut typeSites.push(site)
   end
 
   previousConstants(mut known, decls)
@@ -525,7 +537,7 @@ func collectConstant(
   mut decls.push(Decl(
     key, name: at.raw, role: "const", exposed: exposed && !primary, primary, literals,
     privateFields: [], variants: [], simpleReturn: false, names: [], sites: [],
-    defaults: [], types: hint === "" ? [] : [hint], modes: [], result: literals[literals.length - 1].kind,
+    defaults: [], types: hint === "" ? [] : [hint], typeSites, modes: [], result: literals[literals.length - 1].kind,
     start, finish: src.cursor.pos, token: at
   ))
 
@@ -647,6 +659,7 @@ func collectOne(
   let sites: Token[] = []
   let defaults: Default?[] = []
   let types: text[] = []
+  let typeSites: TypeSite[] = []
   let modes: bool[] = []
   let privateFields: text[] = []
   let variants: Variant[] = []
@@ -669,10 +682,11 @@ func collectOne(
       mut names.push("this")
       mut sites.push(t)
       mut types.push(inherited === nil ? record : applied(record, inherited.kinds))
+      mut typeSites.push(TypeSite(at: t))
       mut modes.push(mutableReceiver)
     end
   else if role === "enum"
-    enumCases(mut src, name, mut names, mut sites, mut variants, mut types)
+    enumCases(mut src, name, mut names, mut sites, mut variants, mut types, mut typeSites)
   else if role === "interface"
     if constraintName(name)
       complain(t, "BLAST_INTERFACE " + name + " is a built-in constraint.")
@@ -771,7 +785,9 @@ func collectOne(
 
     let kind = ""
 
-    readType(mut src, mut kind)
+    const site = readType(mut src, mut kind)
+
+    mut typeSites.push(site)
     mut types.push(kind)
 
     if peek(src.cursor) === "="
@@ -819,10 +835,12 @@ func collectOne(
   end
 
   let result = predicate ? "bool" : "void"
+  let resultSite: TypeSite? = nil
 
   if role === "func" && peek(src.cursor) === ":"
     advance(mut src.cursor)
-    readType(mut src, mut result)
+
+    resultSite = readType(mut src, mut result)
   end
 
   if predicate && preview(decls, result, t) !== "bool"
@@ -854,8 +872,10 @@ func collectOne(
     sites,
     defaults: defaults,
     types: types,
+    typeSites,
     modes: modes,
     result: result,
+    resultSite,
     start: start,
     finish: src.cursor.pos,
     token: t

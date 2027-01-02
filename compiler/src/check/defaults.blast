@@ -4,7 +4,16 @@ import "../syntax/diagnostics" { Token, complain }
 import "./collections" { element, keyType, tableType }
 import "./inference" { explicit }
 import "./optional" { maybe, optional, payload }
-import "./parameters" { Parameters, applied, arity, baseName, checkKey, substitute, typeInputs }
+import "./parameters" {
+  Parameters,
+  TypeSite,
+  applied,
+  arity,
+  baseName,
+  checkKey,
+  substitute,
+  typeInputs
+}
 import "./symbols" { Decl, findDecl }
 
 // Expansion erases the alias, including arguments that its target never
@@ -13,6 +22,7 @@ export type Application
   index: int
   args: text[]
   at: Token
+  sites: TypeSite[]
 end
 
 type Expansion
@@ -76,7 +86,7 @@ end
 // Expand the caller's arguments before entering the alias. Id<Id<int>>
 // is finite, while type Id<T> = Id<T[]> is recursive.
 func aliasTarget(
-  decls: Decl[], index: int, args: text[], at: Token, depth: int, mut path: Expansion
+  decls: Decl[], index: int, args: text[], at: Token, depth: int, mut path: Expansion, sites: TypeSite[]
 ): text
   const decl = decls[index]
 
@@ -89,7 +99,7 @@ func aliasTarget(
   if const params = decl.params
     arity(at, decl.name, params.kinds.length, args.length)
     checkSize(at, target, params.kinds, args, path.remaining)
-    mut path.checks.push(Application(index, args, at))
+    mut path.checks.push(Application(index, args, at, sites))
 
     target = substitute(target, params.kinds, args)
   else
@@ -109,7 +119,7 @@ end
 // A short spelling and a full spelling must share one specialization.
 // Resolve nested applications before using a type as a declaration key.
 func expand(
-  decls: Decl[], kind: text, at: Token, depth: int, mut path: Expansion
+  decls: Decl[], kind: text, at: Token, depth: int, mut path: Expansion, site: TypeSite? = nil
 ): text
   if !kind.contains?("::")
     return kind
@@ -120,7 +130,7 @@ func expand(
   end
 
   if optional(kind)
-    const full = expand(decls, payload(kind), at, depth + 1, mut path)
+    const full = expand(decls, payload(kind), at, depth + 1, mut path, site)
 
     return maybe(full)
   end
@@ -128,24 +138,26 @@ func expand(
   const item = element(kind)
 
   if item !== ""
-    const full = expand(decls, item, at, depth + 1, mut path)
+    const full = expand(decls, item, at, depth + 1, mut path, site)
     const key = keyType(kind)
 
     return key === "" ? full + "[]" : tableType(full, key)
   end
 
   const base = baseName(kind)
+  const sites = site?.arguments(base) ?? []
 
   let args = typeInputs(kind)
 
   for i in args
-    const full = expand(decls, args[i], at, depth + 1, mut path)
+    const nested = sites.get(i)
+    const full = expand(decls, args[i], nested?.at ?? at, depth + 1, mut path, nested)
 
     mut args.setAt(i, full)
   end
 
   if base === "#table"
-    checkKey(at, args[1])
+    checkKey(sites.get(1)?.at ?? at, args[1])
 
     return tableType(args[0], args[1])
   end
@@ -187,7 +199,7 @@ func expand(
     end
 
     if role === "alias"
-      return aliasTarget(decls, index, args, at, depth, mut path)
+      return aliasTarget(decls, index, args, at, depth, mut path, sites)
     end
   end
 
@@ -195,7 +207,7 @@ func expand(
 end
 
 export func resolve(
-  decls: Decl[], kind: text, at: Token, mut checks: Application[]
+  decls: Decl[], kind: text, at: Token, mut checks: Application[], site: TypeSite? = nil
 ): text
   if !kind.contains?("::")
     return kind
@@ -203,7 +215,7 @@ export func resolve(
 
   let path = Expansion()
 
-  const full = expand(decls, kind, at, 0, mut path)
+  const full = expand(decls, kind, site?.at ?? at, 0, mut path, site)
 
   for check of path.checks
     mut checks.push(check)
@@ -220,9 +232,11 @@ export func preview(decls: Decl[], kind: text, at: Token): text
   return resolve(decls, kind, at, mut checks)
 end
 
-export func resolveTypes(decls: Decl[], at: Token, mut args: text[], mut checks: Application[])
+export func resolveTypes(
+  decls: Decl[], at: Token, mut args: text[], mut checks: Application[], sites: TypeSite[] = []
+)
   for i in args
-    const full = resolve(decls, args[i], at, mut checks)
+    const full = resolve(decls, args[i], at, mut checks, sites.get(i))
 
     if full !== args[i]
       mut args.setAt(i, full)
@@ -236,7 +250,7 @@ func resolveParameters(decls: Decl[], params: Parameters, mut checks: Applicatio
 
   for i in defaults
     if const initial = defaults[i]
-      const kind = resolve(decls, initial.kind, initial.at, mut checks)
+      const kind = resolve(decls, initial.kind, initial.at, mut checks, initial.site)
 
       mut defaults.setAt(i, initial.with(kind))
     end
@@ -244,8 +258,9 @@ func resolveParameters(decls: Decl[], params: Parameters, mut checks: Applicatio
 
   for i in bounds
     const at = bounds[i].at
+    const sites = bounds[i].sites
 
-    resolveTypes(decls, at, mut bounds[i].args, mut checks)
+    resolveTypes(decls, at, mut bounds[i].args, mut checks, sites)
   end
 
   return params.with(defaults, bounds)
@@ -291,9 +306,11 @@ export func resolveDeclarations(mut decls: Decl[], mut checks: Application[])
       end
     end
 
-    resolveTypes(source, decl.token, mut decl.types, mut checks)
+    const sites = decl.typeSites
 
-    const result = resolve(source, decl.result, decl.token, mut checks)
+    resolveTypes(source, decl.token, mut decl.types, mut checks, sites)
+
+    const result = resolve(source, decl.result, decl.token, mut checks, decl.resultSite)
 
     decl.result = result
 

@@ -48,7 +48,7 @@ import "../check/members" {
   textMethods
 }
 import "../check/parameters" {
-  Parameters, applied, arithmeticKind, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
+  Parameters, TypeSite, applied, arithmeticKind, baseName, callable, checkKey, label as typeName, ordered, requireOrdered,
   signature, substitute, typeInputs
 }
 import "../check/hints" { note }
@@ -642,9 +642,8 @@ func fallbackHint(s: State, at: Token, pattern: text, params: Parameters, args: 
 
           let kind = ""
 
-          readType(mut probe.src, mut kind)
-
-          const full = resolved(mut probe.decls, kind, at)
+          const site = readType(mut probe.src, mut kind)
+          const full = resolved(mut probe.decls, kind, at, site)
 
           infer(inputs[i], full, params, mut solved)
         end
@@ -1289,10 +1288,14 @@ func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
   const params = decl.params
 
   let args = inherited
+  let sites: TypeSite[] = []
 
   if peek(s.src.cursor) === "<"
-    readTypeArguments(mut s.src, mut args)
-    resolveArguments(mut s.decls, t, mut args)
+    const written = readTypeArguments(mut s.src, mut args)
+
+    sites = inherited.empty? ? written : inherited.map { |kind| TypeSite(at: t) } + written
+
+    resolveArguments(mut s.decls, t, mut args, sites)
 
     if params !== nil
       explicitArguments(t, decl.name, params, mut args, inherited.length)
@@ -1301,7 +1304,7 @@ func explicitTypes(mut s: State, t: Token, mut index: int, inherited: text[])
     return
   end
 
-  specialize(mut s.decls, index, args, t)
+  specialize(mut s.decls, index, args, t, sites)
 
   index = s.lookup(applied(decl.key, args))
 end
@@ -2133,7 +2136,8 @@ func methodReference?(
     let args: text[] = []
 
     advance(mut probe.cursor)
-    readTypeArguments(mut probe, mut args)
+
+    const sites = readTypeArguments(mut probe, mut args)
 
     if peek(probe.cursor) === "(" || trailingBlock(s, probe.cursor.pos)
       return false
@@ -2169,8 +2173,9 @@ end
 func commandOptions(mut s: State, t: Token)
   let types: text[] = []
 
-  readTypeArguments(mut s.src, mut types)
-  resolveArguments(mut s.decls, t, mut types)
+  const sites = readTypeArguments(mut s.src, mut types)
+
+  resolveArguments(mut s.decls, t, mut types, sites)
 
   if types.length !== 1
     complain(t, "BLAST_CLI Supply one option record.")
@@ -2206,15 +2211,15 @@ func decodeTarget(mut s: State, t: Token, hint: text): text
   if explicit
     let types: text[] = []
 
-    readTypeArguments(mut s.src, mut types)
+    const sites = readTypeArguments(mut s.src, mut types)
 
     if types.length !== 1
       complain(t, "BLAST_JSON Supply one result type for " + t.raw + ".")
     end
 
-    kind = resolved(mut s.decls, types[0], t)
+    kind = resolved(mut s.decls, types[0], t, sites[0])
 
-    validateType(mut s.decls, kind, t)
+    validateType(mut s.decls, kind, t, sites[0])
   else
     kind = resultHint(s, hint)
 
@@ -2602,14 +2607,15 @@ func call(mut s: State, t: Token, hint: text)
   if idx >= 0 && peek(s.src.cursor) === "<"
     let args: text[] = []
 
-    readTypeArguments(mut s.src, mut args)
-    resolveArguments(mut s.decls, t, mut args)
+    const sites = readTypeArguments(mut s.src, mut args)
+
+    resolveArguments(mut s.decls, t, mut args, sites)
 
     if const params = s.decls[idx].params
       explicitArguments(t, s.decls[idx].name, params, mut args)
     end
 
-    specialize(mut s.decls, idx, args, t)
+    specialize(mut s.decls, idx, args, t, sites)
 
     idx = s.lookup(applied(key, args))
   end

@@ -56,6 +56,24 @@ printJSON(scores)
 
 Remove `return`. The editor points to `n` and offers to put the keyword back. It checks the whole edited program first. If you also misspell `scores` in the last line, the diagnostic stays and the edit is withheld. The same check can catch a missing return in a function. The editor skips loops and `finally` clauses, where adding a return could change which work runs.
 
+### Locate a type error
+
+Try changing the return type here from `Measure<int>` to `Measure<bool>`.
+
+```blast
+type Measure<T: Number>
+  value: T
+end
+
+func row(tag: text = "🚀"): Measure<int>
+  return Measure(value: 1)
+end
+
+print(row().value)
+```
+
+The editor highlights `bool` because it fails the `Number` constraint. Replace it with `int` to clear the error. You can also see this in a [callback result](../tests/ui/type-sites/callback-result.blast) or the [second argument of a generic call](../tests/ui/type-sites/explicit-second.blast).
+
 ### Tell a property from a method
 
 ```blast

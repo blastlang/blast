@@ -14,7 +14,7 @@ import "../syntax/cursor" {
 }
 import "../syntax/diagnostics" { Token, complain }
 import "./optional" { maybe, optional, payload }
-import "./parameters" { Parameters, applied, checkKey, callable, signature }
+import "./parameters" { Parameters, TypeSite, applied, checkKey, callable, signature }
 import "./collections" { tableType }
 import "./constant_values" { Literal }
 import "./numbers" { exact }
@@ -48,8 +48,10 @@ export type Decl
   sites: Token[]
   defaults: Default?[]
   types: text[]
+  typeSites: TypeSite[] = []
   modes: bool[]
   result: text
+  resultSite: TypeSite? = nil
   start: int
   finish: int
   token: Token
@@ -166,8 +168,10 @@ export func nativeType(kind: text): bool
     kind === "Error"
 end
 
-func typeArguments(mut src: Source, depth: int, mut args: text[])
+func typeArguments(mut src: Source, depth: int, mut args: text[]): TypeSite[]
   need(mut src.cursor, "<")
+
+  let sites: TypeSite[] = []
 
   if peek(src.cursor) === ">"
     complain(token(src.cursor), "BLAST_GENERIC Supply at least one type argument.")
@@ -176,7 +180,9 @@ func typeArguments(mut src: Source, depth: int, mut args: text[])
   while true
     let arg = ""
 
-    parseType(mut src, mut arg, depth + 1)
+    const site = parseType(mut src, mut arg, depth + 1)
+
+    mut sites.push(site)
     mut args.push(arg)
 
     if peek(src.cursor) !== ","
@@ -187,22 +193,25 @@ func typeArguments(mut src: Source, depth: int, mut args: text[])
   end
 
   need(mut src.cursor, ">")
+
+  return sites
 end
 
-export func readTypeArguments(mut src: Source, mut args: text[])
-  typeArguments(mut src, 0, mut args)
+export func readTypeArguments(mut src: Source, mut args: text[]): TypeSite[]
+  return typeArguments(mut src, 0, mut args)
 end
 
-export func readType(mut src: Source, mut kind: text)
-  parseType(mut src, mut kind, 0)
+export func readType(mut src: Source, mut kind: text): TypeSite
+  return parseType(mut src, mut kind, 0)
 end
 
-func functionType(mut src: Source, mut kind: text, nesting: int)
+func functionType(mut src: Source, mut kind: text, nesting: int): TypeSite
   const opening = token(src.cursor)
 
   advance(mut src.cursor)
 
   let inputs: text[] = []
+  let sites: TypeSite[] = []
 
   while peek(src.cursor) !== ")"
     if peek(src.cursor) === "mut"
@@ -211,7 +220,9 @@ func functionType(mut src: Source, mut kind: text, nesting: int)
 
     let input = ""
 
-    parseType(mut src, mut input, nesting + 1)
+    const site = parseType(mut src, mut input, nesting + 1)
+
+    mut sites.push(site)
     mut inputs.push(input)
 
     if peek(src.cursor) !== ","
@@ -230,7 +241,7 @@ func functionType(mut src: Source, mut kind: text, nesting: int)
 
     kind = inputs[0]
 
-    return
+    return sites[0]
   end
 
   advance(mut src.cursor)
@@ -240,15 +251,20 @@ func functionType(mut src: Source, mut kind: text, nesting: int)
   if peek(src.cursor) === "void"
     advance(mut src.cursor)
   else
-    parseType(mut src, mut result, nesting + 1)
+    const site = parseType(mut src, mut result, nesting + 1)
+
+    mut sites.push(site)
   end
 
   kind = signature(inputs, result)
+
+  return TypeSite(at: opening, owner: "#fn", inputs: sites)
 end
 
-func namedType(mut src: Source, mut kind: text, nesting: int)
+func namedType(mut src: Source, mut kind: text, nesting: int): TypeSite
   // The lexer also recognizes predicate names in comma-separated
   // imports. In a type position a trailing question mark means optional.
+  const at = token(src.cursor)
   const raw = identifier(src.cursor)
   const attached = optional(raw)
 
@@ -284,18 +300,20 @@ func namedType(mut src: Source, mut kind: text, nesting: int)
     kind = qualify(src, kind)
 
     if src.indexed
-      const at = token(src.cursor)
-
       mut src.annotations.push(Binding(module: src.file, name: raw, key: kind, token: at))
     end
   end
 
   advance(mut src.cursor)
 
+  const owner = kind
+
+  let inputs: TypeSite[] = []
+
   if peek(src.cursor) === "<"
     let args: text[] = []
 
-    typeArguments(mut src, nesting, mut args)
+    inputs = typeArguments(mut src, nesting, mut args)
 
     kind = applied(kind, args)
   end
@@ -303,11 +321,13 @@ func namedType(mut src: Source, mut kind: text, nesting: int)
   if attached
     kind = maybe(kind)
   end
+
+  return TypeSite(at, owner, inputs)
 end
 
 // Keep 'by' contextual. Key parameters resolve in the same scope as
 // their values, including a specialization's concrete bindings.
-func collectionSuffix(mut src: Source, mut kind: text, nesting: int)
+func collectionSuffix(mut src: Source, mut kind: text, nesting: int, mut valueSite: TypeSite)
   need(mut src.cursor, "[")
 
   if peek(src.cursor) === "]"
@@ -322,17 +342,16 @@ func collectionSuffix(mut src: Source, mut kind: text, nesting: int)
 
     advance(mut src.cursor)
 
-    const at = token(src.cursor)
-
     let key = ""
 
-    namedType(mut src, mut key, nesting)
+    const site = namedType(mut src, mut key, nesting)
 
     if key.contains?("::")
       // A named key can refer to an alias declared later in the file.
       kind = applied("#table", [kind, key])
+      valueSite = TypeSite(at: valueSite.at, owner: "#table", inputs: [valueSite, site])
     else
-      checkKey(at, key)
+      checkKey(site.at, key)
 
       kind = tableType(kind, key)
     end
@@ -341,12 +360,12 @@ func collectionSuffix(mut src: Source, mut kind: text, nesting: int)
   need(mut src.cursor, "]")
 end
 
-func parseType(mut src: Source, mut kind: text, nesting: int)
+func parseType(mut src: Source, mut kind: text, nesting: int): TypeSite
   if nesting > 32
     complain(token(src.cursor), "BLAST_GENERIC Type arguments exceed 32 levels of nesting.")
   end
 
-  if peek(src.cursor) === "("
+  let site = if peek(src.cursor) === "("
     functionType(mut src, mut kind, nesting)
   else
     namedType(mut src, mut kind, nesting)
@@ -367,7 +386,7 @@ func parseType(mut src: Source, mut kind: text, nesting: int)
       complain(token(src.cursor), "BLAST_LAYOUT Collection nesting exceeds 64 levels.")
     end
 
-    collectionSuffix(mut src, mut kind, nesting)
+    collectionSuffix(mut src, mut kind, nesting, mut site)
 
     if peek(src.cursor) === "?"
       kind += "?"
@@ -375,6 +394,8 @@ func parseType(mut src: Source, mut kind: text, nesting: int)
       advance(mut src.cursor)
     end
   end
+
+  return site
 end
 
 export func managed(kind: text): bool
