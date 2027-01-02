@@ -1,4 +1,4 @@
-import "std:bytes" { fromText, joinBytes, pack }
+import "std:bytes" { joinBytes, pack }
 import "std:text" { byteAt, findText, sliceBytes }
 
 export type Message
@@ -93,28 +93,19 @@ export type Input
     throw incomplete()
   end
 
-  mut func take(count: int, mut parts: bytes[])
-    let left = count
+  // Consume at most one fragment. A chunk can span many socket reads.
+  mut func take(count: int): bytes
+    const start = this.at
+    const available = this.buffer.length - start
+    const n = count < available ? count : available
 
-    while left > 0
-      const more = mut this.ready?()
+    this.at += n
 
-      if !more
-        throw incomplete()
-      end
-
-      const available = this.buffer.length - this.at
-      const n = left < available ? left : available
-
-      if this.at === 0 && n === this.buffer.length
-        mut parts.push(this.buffer)
-      else
-        mut parts.push(this.buffer.slice(this.at, this.at + n))
-      end
-
-      this.at += n
-      left -= n
+    if start === 0 && n === this.buffer.length
+      return this.buffer
     end
+
+    return this.buffer.slice(start, this.at)
   end
 end
 
@@ -298,64 +289,86 @@ func lengthOf(value: text, base: int): int
   return n
 end
 
-func chunkedBody(mut input: Input, limit: int): bytes
-  let parts: bytes[] = []
-  let remaining = limit
+export type MessageReader
+  status: int
+  headers: text[][by text]
+  input: Input
+  chunked: bool
+  left: int
+  remaining: int
+  separator: bool = false
+  done: bool = false
 
-  while true
-    const line = mut input.line()
-    const n = lengthOf(line, 16)
-
-    if n === 0
-      readFields(mut input, true)
-
-      return joinBytes(parts)
+  mut func finish()
+    if this.input.at < this.input.buffer.length
+      throw invalid("Unexpected bytes after the HTTP reply.")
     end
 
-    if n > remaining
-      throw limited("The HTTP body exceeds maxBytes.")
-    end
-
-    mut input.take(n, mut parts)
-
-    remaining -= n
-
-    const ending = mut input.line()
-
-    if ending !== ""
-      throw invalid("Expected CRLF after the HTTP chunk.")
-    end
+    this.done = true
   end
 
-  throw incomplete()
-end
-
-func readBody(mut input: Input, length: int, limit: int): bytes
-  let parts: bytes[] = []
-
-  if length >= 0
-    if length > limit
-      throw limited("The HTTP body exceeds maxBytes.")
+  mut func next(): bytes?
+    if this.done
+      return nil
     end
 
-    mut input.take(length, mut parts)
-  else
-    let remaining = limit
+    if this.chunked && this.left === 0
+      if this.separator
+        const ending = mut this.input.line()
 
-    while mut input.ready?()
-      const n = input.buffer.length - input.at
-
-      if n > remaining
-        throw limited("The HTTP body exceeds maxBytes.")
+        if ending !== ""
+          throw invalid("Expected CRLF after the HTTP chunk.")
+        end
       end
 
-      mut input.take(n, mut parts)
+      const line = mut this.input.line()
 
-      remaining -= n
+      this.left = lengthOf(line, 16)
+      this.separator = true
+
+      if this.left === 0
+        readFields(mut this.input, true)
+        mut this.finish()
+
+        return nil
+      else if this.left > this.remaining
+        throw limited("The HTTP body exceeds maxBytes.")
+      end
     end
-  end
 
-  return joinBytes(parts)
+    const more = mut this.input.ready?()
+
+    if !more
+      if this.left > 0
+        throw incomplete()
+      end
+
+      mut this.finish()
+
+      return nil
+    end
+
+    // A negative length means the connection close delimits the body.
+    const n = this.left < 0 ? this.input.buffer.length - this.input.at : this.left
+
+    if this.left < 0 && n > this.remaining
+      throw limited("The HTTP body exceeds maxBytes.")
+    end
+
+    const part = mut this.input.take(n)
+
+    this.remaining -= part.length
+
+    if this.left > 0
+      this.left -= part.length
+
+      if this.left === 0 && !this.chunked
+        mut this.finish()
+      end
+    end
+
+    return part
+  end
 end
 
 export func checkLimit(limit: int)
@@ -364,9 +377,9 @@ export func checkLimit(limit: int)
   end
 end
 
-export func readMessage(
+export func openMessage(
   initial: bytes, receive: () => bytes, head: bool, limit: int
-): Message
+): MessageReader
   checkLimit(limit)
 
   let input = Input(receive, buffer: initial)
@@ -392,19 +405,34 @@ export func readMessage(
     end
 
     const length = sized ? lengthOf(headers["content-length"][0], 10) : -1
+    const empty = head || status === 204 || status === 304
+    const left = empty || chunked ? 0 : length
 
-    let body = fromText("")
-
-    if !head && status !== 204 && status !== 304
-      body = chunked ? chunkedBody(mut input, limit) : readBody(mut input, length, limit)
+    if left > limit
+      throw limited("The HTTP body exceeds maxBytes.")
     end
 
-    if input.at < input.buffer.length
-      throw invalid("Unexpected bytes after the HTTP reply.")
+    let reader = MessageReader(status, headers, input, chunked, left, remaining: limit)
+
+    if empty || (!chunked && left === 0)
+      mut reader.finish()
     end
 
-    return Message(status, headers, body)
+    return reader
   end
 
   throw limited("Too many informational HTTP replies.")
+end
+
+export func readMessage(
+  initial: bytes, receive: () => bytes, head: bool, limit: int
+): Message
+  let reader = openMessage(initial, receive, head, limit)
+  let parts: bytes[] = []
+
+  while const part = mut reader.next()
+    mut parts.push(part)
+  end
+
+  return Message(status: reader.status, headers: reader.headers, body: joinBytes(parts))
 end

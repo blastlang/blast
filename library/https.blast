@@ -1,6 +1,6 @@
 import "std:async" { Cancellation }
 import "std:bytes" { fromText }
-import "std:http" { Reply }
+import "std:http" { Reply, ReplyStream, streamReply }
 import "std:internal" {
   httpConnected, httpRead, httpsContext, httpsResolve, httpsDial, httpsConnect, httpsWrite, httpsFinish
 }
@@ -66,13 +66,31 @@ test "a malformed address with time remaining keeps its connection error" do
   expect { dial(invalid, 9223372036854775807) }.toThrow(code: "BLAST_CONNECTION")
 end
 
+type Connection
+  peer: HTTPPeer
+  until: int
+
+  func receive(): bytes
+    return httpRead(this.peer, 8192, this.until)
+  end
+
+  func finish()
+    // A server can close as soon as it sends a complete framed reply.
+    try
+      httpsFinish(this.peer, this.until)
+    catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
+      return
+    end
+  end
+end
+
 export type Client
   private context: TLSContext
 
-  func fetch(
-    url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
-    timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
-  ): Reply
+  private func sendRequest(
+    url: text, method: text, headers: text[by text], body: text,
+    timeoutMs: int, maxBytes: int, cancel: Cancellation?
+  ): Connection
     cancel?.check()
     checkLimit(maxBytes)
 
@@ -85,18 +103,28 @@ export type Client
     httpsConnect(peer, this.context, target.name, target.address, until)
     httpsWrite(peer, data, until)
 
-    const receive = { || httpRead(peer, 8192, until) }
-    const message = readMessage(fromText(""), receive, method === "HEAD", maxBytes)
-    const reply = Reply(status: message.status, headers: message.headers, body: message.body)
+    return Connection(peer, until)
+  end
 
-    // A server can close as soon as it sends a complete framed reply.
-    try
-      httpsFinish(peer, until)
-    catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
-      return reply
-    end
+  func fetch(
+    url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+    timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
+  ): Reply
+    const connection = this.sendRequest(url, method, headers, body, timeoutMs, maxBytes, cancel)
+    const message = readMessage(fromText(""), connection.receive, method === "HEAD", maxBytes)
 
-    return reply
+    connection.finish()
+
+    return Reply(status: message.status, headers: message.headers, body: message.body)
+  end
+
+  func stream(
+    url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+    timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
+  ): ReplyStream
+    const connection = this.sendRequest(url, method, headers, body, timeoutMs, maxBytes, cancel)
+
+    return streamReply(connection.receive, method === "HEAD", maxBytes, cancel, connection.finish)
   end
 
   func postJSON<T: JSONData>(
@@ -120,6 +148,15 @@ export func fetch(
   cancel?.check()
 
   return client().fetch(url, method, headers, body, timeoutMs, maxBytes, cancel)
+end
+
+export func stream(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
+): ReplyStream
+  cancel?.check()
+
+  return client().stream(url, method, headers, body, timeoutMs, maxBytes, cancel)
 end
 
 export func postJSON<T: JSONData>(

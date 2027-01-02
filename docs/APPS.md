@@ -234,6 +234,32 @@ Blast reads [fixed lengths, chunks and bodies ending at the connection close](ht
 
 `maxBytes` defaults to 8 MiB and accepts 0 through 64 MiB. The limit counts body bytes after removing chunk framing. Metadata has a separate 64 KiB budget with up to 128 fields per section and 8 KiB per line. Exceeding a limit raises `http.limit`. See the [reply checks](../tests/compiler/http.blast) and [split message tests](../library/http_wire_tests.blast).
 
+### Stream a reply
+
+Use `stream` when a caller can work on the body as it arrives. It takes the same arguments as `fetch`. This example counts bytes without holding the whole body in memory.
+
+```blast
+import "std:http" { stream }
+
+const reply = stream(args[0]).requireOK()
+
+let size = 0
+
+for part of reply
+  size += part.length
+end
+
+print(size)
+```
+
+`stream` returns a `ReplyStream` once the final headers arrive. Inspect `status`, `ok?`, `header(name)` and `headers` before reading. On a failed status, `requireOK()` closes the stream and raises `http.status`. For TLS, use `stream` from `std:https` or `api.stream(url)` on a shared client.
+
+Each `next()` returns up to 8,192 body bytes from the network or `nil` at the end. A fragment may split a UTF-8 character or a line. The parser removes HTTP chunk framing and checks `maxBytes` across the whole body. A short read, invalid trailer or later limit violation can still fail after a successful read. Finish the loop before treating the transfer as complete.
+
+Copies share a position. After `break`, a second loop resumes at the next unread byte. Call `reply.close()` when done early. Reading to the end or encountering an error closes all copies. Concurrent reads take turns. Use `cancel:` to interrupt a pending network read. `closed?` reports the current state without waiting for a read.
+
+To read a reply from another byte source, use `streamReply { input.chunk(8192) ?? fromText("") }` with a [file reader](FILES.md#read-a-stream) and `fromText` from `std:bytes`. The block returns empty bytes at end of input. An optional `onComplete:` function runs once after the parser accepts the whole message. An early close skips it. A custom source handles its own blocking operations.
+
 ## Require client certificates
 
 For two local programs that need to authenticate each other, use `serveTLS` with a server certificate chain, a matching private key and a separate set of trusted client issuers. Pass paths to PEM files kept outside the project. The key loader accepts an unencrypted key and never prompts for a password. Restrict file access to the server account.

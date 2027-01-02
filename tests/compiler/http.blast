@@ -1,8 +1,10 @@
+import "std:async" { cancellation }
 import "std:bytes" { fromText, pack, joinBytes }
 import "std:http" {
   fetch,
   postJSON,
   parseReply,
+  streamReply,
   Request,
   Response,
   Server,
@@ -328,6 +330,132 @@ test "framing errors, incomplete bodies and byte limits give different errors" d
   expect(rejected(start, 67108865)).toEqual("http.limit")
   expect(liveObjects()).toEqual(count)
   expect(managedBytes()).toEqual(size)
+end
+
+test "a streamed response keeps one cursor across copies, breaks and explicit close" do
+  const header = "HTTP/1.1 200 OK\r\nX-Tag: one\r\nx-tag: two\r\nTransfer-Encoding: chunked\r\n\r\n"
+  const data = fromText(header + "2;name=test\r\nab\r\n1\r\nc\r\n0\r\nNext: no\r\n\r\n")
+  const result = streamReply(maxBytes: 3) { data }
+  const other = result.requireOK()
+
+  expect(result.ok?).toEqual(true)
+  expect(result.status).toEqual(200)
+  expect(result.headers["x-tag"]).toEqual(["one", "two"])
+  expect(result.header("X-TAG")).toEqual("one")
+  expect(result.closed?).toEqual(false)
+
+  let first = ""
+
+  for part of result
+    first = part.text()
+
+    break
+  end
+
+  expect(first).toEqual("ab")
+  expect(other.next()?.text()).toEqual("c")
+  expect(result.next()).toEqual(nil)
+  expect(other.closed?).toEqual(true)
+  expect(result.header("Next")).toEqual(nil)
+
+  const short = streamReply { data }
+  const alias = short
+
+  short.close()
+  short.close()
+  expect(alias.next()).toEqual(nil)
+  expect(alias.closed?).toEqual(true)
+end
+
+test "a stream validates framing and the byte budget before delivering another chunk" do
+  const header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+  for ending of ["3\r\n", "not CRLF\r\n", "0\r\nContent-Length: 0\r\n\r\n"]
+    const data = fromText(header + "1\r\na\r\n" + ending)
+    const result = streamReply(maxBytes: 2) { data }
+
+    expect(result.next()?.text()).toEqual("a")
+
+    if ending === "3\r\n"
+      expect { result.next() }.toThrow(code: "http.limit")
+    else
+      expect { result.next() }.toThrow(code: "http.protocol")
+    end
+
+    expect(result.closed?).toEqual(true)
+    expect(result.next()).toEqual(nil)
+  end
+
+  const extra = fromText("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab")
+  const fixed = streamReply { extra }
+
+  expect { fixed.next() }.toThrow(code: "http.protocol")
+  expect(fixed.closed?).toEqual(true)
+end
+
+test "a stream with no body closes at the headers and refuses a failed status" do
+  const empty = streamReply { fromText("HTTP/1.1 204 No Content\r\n\r\n") }
+  const head = streamReply(head: true, maxBytes: 0) { fromText("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n") }
+  const failed = streamReply { fromText("HTTP/1.1 404 Absent\r\nContent-Length: 3\r\n\r\n404") }
+
+  expect(empty.closed?).toEqual(true)
+  expect(head.closed?).toEqual(true)
+  expect(head.next()).toEqual(nil)
+  expect(failed.ok?).toEqual(false)
+  expect(failed.closed?).toEqual(false)
+  expect { failed.requireOK() }.toThrow(code: "http.status")
+  expect(failed.closed?).toEqual(true)
+end
+
+test "cancellation applies to buffered chunks and errors close the shared reader" do
+  const data = fromText("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n")
+  const stop = cancellation()
+  const result = streamReply(cancel: stop) { data }
+
+  expect(result.next()?.text()).toEqual("a")
+
+  stop.cancel()
+  expect { result.next() }.toThrow(code: "BLAST_CANCELLED")
+  expect(result.closed?).toEqual(true)
+  expect(result.next()).toEqual(nil)
+end
+
+test "concurrent readers each consume a different chunk and share the end of input" do
+  const done = cancellation()
+  const header = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+  const raw = fromText(header + "1\r\nz\r\n1\r\nb\r\n1\r\na\r\n1\r\n9\r\n0\r\n\r\n")
+  const reply = streamReply(onComplete: done.cancel) { raw }
+
+  expect(done.cancelled?).toEqual(false)
+
+  const values = await parallel(0..<6) do |i|
+    return reply.next()?.text() ?? ""
+  end
+
+  expect(values.sort).toEqual(["", "", "9", "a", "b", "z"])
+  expect(done.cancelled?).toEqual(true)
+  expect(reply.closed?).toEqual(true)
+end
+
+test "a failed source releases the reader without signaling completion" do
+  const first = cancellation()
+  const done = cancellation()
+
+  const result = streamReply(onComplete: done.cancel) do
+    if first.cancelled?
+      throw Error("Unavailable", code: "source.stopped")
+    end
+
+    first.cancel()
+
+    return fromText("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na")
+  end
+
+  expect(result.next()?.text()).toEqual("a")
+  expect { result.next() }.toThrow(code: "source.stopped")
+  expect(result.next()).toEqual(nil)
+  expect(result.closed?).toEqual(true)
+  expect(done.cancelled?).toEqual(false)
 end
 
 func requestIssue(

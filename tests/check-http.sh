@@ -20,6 +20,12 @@ trap 'exit 1' INT TERM HUP
 if [ "$#" = 0 ]; then
   ./blast test --mutate library/http_wire_tests.blast
   ./blast test --mutate library/http_hosts_tests.blast
+  ./blast test --mutate=entry --json std:http > "$work/conditions"
+  for name in 'Request.json?' 'Reply.ok?' 'Reply.json?' 'ReplyStream.ok?' 'ReplyStream.closed?' 'localPath?' exchange; do
+    for value in true false; do
+      grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/conditions"
+    done
+  done
   ./blast test tests/compiler/http.blast
   ./blast build tests/runtime/http.blast -o "$work/server" >/dev/null
   ./blast build tests/runtime/fetch.blast -o "$work/client" >/dev/null
@@ -60,6 +66,9 @@ RESULT
 
   BLAST_THREADS=4 start_server "$program" 4 4
   check_client_stop "$client" '{"label":"tea","count":3}'
+
+  start_server "$program" 1
+  check_client_stream "$client"
 fi
 if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2

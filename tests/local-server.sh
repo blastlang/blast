@@ -74,3 +74,11 @@ check_client_stop() {
   test ! -s server.err || { cat server.err >&2; exit 1; }
   printf '%s\n' 'Interrupted pending requests and completed a fresh request before releasing the server.'
 }
+
+check_client_stream() {
+  BLAST_THREADS=4 "$1" "$address" stream > streamed
+  finish_server
+  printf '%s\n' 1048576 false x true | cmp - streamed
+  test ! -s server.err || { cat server.err >&2; exit 1; }
+  printf '%s\n' 'Read one MiB byte for byte within the managed memory limit.'
+}

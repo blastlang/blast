@@ -51,4 +51,6 @@ The [TLS checks](check-tls.sh) use OpenSSL 3 or later. The standalone command re
 
 Both client suites [hold replies open](runtime/held-requests.blast) while two requests share a cancellation signal. A separate request expires on a deadline. A fresh request must finish before the server releases any held replies. The server counts the requests that reached a handler so an already stopped handle cannot silently send a request.
 
+Each suite also streams a one MiB body containing zero bytes and multibyte characters. The client checks every byte against a fixed numeric pattern, checks the final count and limits peak managed storage to 256 KiB. Another worker has to observe an open cursor during a blocked read before the source can finish.
+
 The [lazy tests](check-lazy.sh) use exclusive file creation to detect a second load, including when the first load throws. The [workspace checks](check-workspace.sh) exercise default and named bindings, module visibility and verified import corrections.

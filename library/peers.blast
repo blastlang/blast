@@ -1,11 +1,13 @@
 import "std:internal" {
-  newBuffer, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow, retainWord, releaseWord,
+  newBuffer, literalData, readWord, writeWord, writeOctet, wordSum, wordDifference, wordBelow,
+  acquireWord, compareExchangeWord, retainWord, releaseWord,
   callerFailure, wordQuotient, wordProduct, scratchWords, readOctet, targetWord, copyBytes,
   clearBytes, resolveAddresses, releaseAddresses,
   openSession, sessionIO, closeDescriptor
 }
 
 import "./cancellation" { rt_monotonicNanos }
+import "./coordination" { bl_claim, bl_publish }
 import "./descriptors" { bl_filename }
 import "./sockets" {
   peerDescriptor, peerSignal,
@@ -22,7 +24,7 @@ import "./sockets" {
   bl_local_read,
   bl_local_write
 }
-import "./slots" { bl_data, bl_len, bl_get, bl_put }
+import "./slots" { bl_data, bl_len, bl_slot, bl_get, bl_put }
 
 // The peer owns its descriptor, the record channel, any unfinished
 // read and a watch on its client's signal. Accepted peers drain normally.
@@ -37,6 +39,53 @@ export const shutdown = 3
 const pending = 3
 const addressSize = 32
 const maxAddresses = 32
+
+// Copies share one position. Move the reader out under the lock so
+// advancing it doesn't copy the input state. The last slot lets callers
+// check for closure while a read is waiting for its next fragment.
+export func bl_http_body(state: int): int
+  const cursor = newBuffer(literalData("\u0001\u0000\u0000"), 3)
+
+  if state !== 0
+    retainWord(state)
+    bl_put(cursor, 0, state)
+  else
+    bl_put(cursor, 2, 1)
+  end
+
+  return cursor
+end
+
+export func bl_http_take_body(cursor: int): int
+  const lock = bl_slot(cursor, 1)
+
+  bl_claim(lock)
+
+  const state = bl_get(cursor, 0)
+
+  if state === 0
+    bl_publish(lock, 0)
+  else
+    bl_put(cursor, 0, 0)
+  end
+
+  return state
+end
+
+export func bl_http_return_body(cursor: int, state: int): int
+  if state !== 0
+    retainWord(state)
+    bl_put(cursor, 0, state)
+  else
+    compareExchangeWord(bl_slot(cursor, 2), 0, 1)
+  end
+
+  return bl_publish(bl_slot(cursor, 1), 0)
+end
+
+export func bl_http_body_closed(cursor: int): int
+  return acquireWord(bl_slot(cursor, 2))
+end
 
 export func bl_close_peer(value: int): int
   if readWord(value, 3) === peerLayout

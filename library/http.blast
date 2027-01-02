@@ -2,7 +2,7 @@ import "std:async" { Cancellation, attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
   httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite,
-  httpStop, httpClose
+  httpStop, httpClose, httpBody, httpTakeBody, httpReturnBody, httpBodyClosed
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
@@ -11,7 +11,7 @@ import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
 
 import "./http/requests" { destination, jsonHeaders, requestText }
-import "./http/wire" { Message, readMessage, tokenByte?, checkLimit }
+import "./http/wire" { Message, MessageReader, openMessage, readMessage, tokenByte?, checkLimit }
 
 export type Request
   method: text
@@ -131,10 +131,100 @@ export func parseReply(data: bytes, head: bool = false, maxBytes: int = 8388608)
   return reply(readMessage(data, { fromText("") }, head, maxBytes))
 end
 
-export func fetch(
-  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
-  timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
-): Reply
+type ReadState
+  reader: MessageReader
+  cancel: Cancellation?
+  complete: (() => void)?
+end
+
+export type ReplyStream
+  status: int
+  headers: text[][by text]
+  private cursor: HTTPBody
+
+  func ok?
+    return this.status >= 200 && this.status < 300
+  end
+
+  func requireOK(): ReplyStream
+    if !this.ok?
+      this.close()
+
+      throw Error(`HTTP request returned ${this.status}.`, code: "http.status")
+    end
+
+    return this
+  end
+
+  func header(name: text): text?
+    return this.headers.get(name.lowerASCII())?.first
+  end
+
+  func closed?
+    return httpBodyClosed(this.cursor)
+  end
+
+  func close()
+    if const state = httpTakeBody(this.cursor)
+      httpReturnBody(this.cursor, nil)
+    end
+  end
+
+  func next(): bytes?
+    if let state = httpTakeBody(this.cursor)
+      let pending: ReadState? = nil
+      let part: bytes? = nil
+
+      try
+        state.cancel?.check()
+
+        part = mut state.reader.next()
+
+        if !state.reader.done
+          pending = state
+        end
+      finally
+        httpReturnBody(this.cursor, pending)
+      end
+
+      if state.reader.done
+        if const finish = state.complete
+          finish()
+        end
+      end
+
+      return part
+    end
+
+    return nil
+  end
+end
+
+export func streamReply(
+  receive: () => bytes, head: bool = false, maxBytes: int = 8388608,
+  cancel: Cancellation? = nil, onComplete: (() => void)? = nil
+): ReplyStream
+  cancel?.check()
+
+  const reader = openMessage(fromText(""), receive, head, maxBytes)
+
+  let state: ReadState? = nil
+
+  if reader.done
+    if const finish = onComplete
+      finish()
+    end
+  else
+    state = ReadState(reader, cancel, complete: onComplete)
+  end
+
+  return ReplyStream(status: reader.status, headers: reader.headers, cursor: httpBody(state))
+end
+
+func sendRequest(
+  url: text, method: text, headers: text[by text], body: text,
+  timeoutMs: int, maxBytes: int, cancel: Cancellation?
+): () => bytes
   cancel?.check()
   checkLimit(maxBytes)
 
@@ -146,9 +236,25 @@ export func fetch(
   httpConnected(peer, until, cancel)
   httpWrite(peer, data, until)
 
-  const receive = { || httpRead(peer, 8192, until) }
+  return { || httpRead(peer, 8192, until) }
+end
+
+export func fetch(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
+): Reply
+  const receive = sendRequest(url, method, headers, body, timeoutMs, maxBytes, cancel)
 
   return reply(readMessage(fromText(""), receive, method === "HEAD", maxBytes))
+end
+
+export func stream(
+  url: text, method: text = "GET", headers: text[by text] = [], body: text = "",
+  timeoutMs: int = 5000, maxBytes: int = 8388608, cancel: Cancellation? = nil
+): ReplyStream
+  const receive = sendRequest(url, method, headers, body, timeoutMs, maxBytes, cancel)
+
+  return streamReply(receive, method === "HEAD", maxBytes, cancel)
 end
 
 export func postJSON<T: JSONData>(
@@ -608,4 +714,82 @@ end
 
 export func serve(port: int, handle: (Request) => Response)
   Server(port).serve(handle)
+end
+
+test "HTTP status boundaries are independent of stream position" do
+  for code of [200, 299, 300, 404]
+    const raw = fromText("HTTP/1.1 " + text(code) + " Result\r\nContent-Length: 1\r\n\r\nx")
+    const body = streamReply { raw }
+    const success = code === 200 || code === 299
+
+    expect(parseReply(raw).ok?).toEqual(success)
+    expect(body.ok?).toEqual(success)
+    expect(body.closed?).toEqual(false)
+    expect(body.next()?.text()).toEqual("x")
+    expect(body.closed?).toEqual(true)
+    expect(body.ok?).toEqual(success)
+  end
+end
+
+test "incoming JSON, structured reply types and redirect paths have separate rules" do
+  const request = Request(method: "POST", path: "/", query: [], headers: [], body: "0")
+  const json = request.with(headers: ["content-type": "Application/JSON; charset=UTF-8"])
+  const typed = request.with(headers: ["content-type": "application/problem+json"])
+  const reply = "HTTP/1.1 200 OK\r\nContent-Type: "
+
+  expect(request.json?).toEqual(false)
+  expect(json.json?).toEqual(true)
+  expect(typed.json?).toEqual(false)
+  expect(parseReply(fromText(reply + "application/problem+json\r\n\r\n0")).json?).toEqual(true)
+  expect(parseReply(fromText(reply + "text/plain\r\n\r\n0")).json?).toEqual(false)
+  expect(localPath?("/next?step=3")).toEqual(true)
+  expect(localPath?("//elsewhere")).toEqual(false)
+end
+
+test "an empty connection leaves its one request slot for a complete request" do
+  const listener = httpListen(0, 1, 1, nil)
+
+  try
+    const port = httpPort(listener)
+    const host = "127.0.0.1:" + text(port)
+    const endpoint = Endpoint(host, origin: "http://" + host)
+    const timeout = 2_000_000_000
+    const until = monotonicNanos() + timeout
+
+    const disconnect = do
+      const socket = httpDial(port)
+
+      httpConnected(socket, until, nil)
+    end
+
+    disconnect()
+
+    if const empty = httpAccept(listener, nil, true)
+      const consumed = exchange(empty, endpoint, timeout) { |request| plain(request.path) }
+
+      expect(consumed).toEqual(false)
+    else
+      throw "Expected the first connection."
+    end
+
+    const caller = httpDial(port)
+
+    httpConnected(caller, until, nil)
+    httpWrite(caller, "GET /ready HTTP/1.1\r\nHost: " + host + "\r\n\r\n", until)
+
+    if const client = httpAccept(listener, nil, false)
+      const consumed = exchange(client, endpoint, timeout) { |request| plain(request.path) }
+
+      expect(consumed).toEqual(true)
+    else
+      throw "Expected the replacement connection."
+    end
+
+    const response = readMessage(fromText(""), { httpRead(caller, 8192, until) }, false, 6)
+
+    expect(response.status).toEqual(200)
+    expect(response.body.text()).toEqual("/ready")
+  finally
+    httpClose(listener)
+  end
 end

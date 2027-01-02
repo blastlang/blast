@@ -1,5 +1,8 @@
 import "std:async" { Cancellation, cancellation, deadline }
+import "std:bytes" { fromText }
 import "std:fs" { readTextIfPresent }
+import "std:http" { ReplyStream, streamReply }
+import "std:perf" { peakManagedBytes }
 import "std:time" { sleep }
 
 export func holdResponse(): text
@@ -55,4 +58,79 @@ export func cancelRequests(send: (Cancellation) => text)
   print(outcome(stop, send))
   print(outcome(deadline(0.ms), send))
   print(outcome(deadline(1.s), send))
+end
+
+func waitFor(signal: Cancellation)
+  const limit = deadline(2.s)
+
+  while !signal.cancelled?
+    limit.check()
+    sleep(1.ms)
+  end
+end
+
+// A reader waiting for more data cannot hold up a status query.
+func observeRead()
+  const opened = cancellation()
+  const waiting = cancellation()
+  const release = cancellation()
+
+  const response = streamReply do
+    if !opened.cancelled?
+      opened.cancel()
+
+      return fromText("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n")
+    end
+
+    waiting.cancel()
+    waitFor(release)
+
+    return fromText("x")
+  end
+
+  parallel for i of 0..<2
+    if i === 0
+      print(response.next()?.text() ?? "missing")
+    else
+      waitFor(waiting)
+      print(response.closed?)
+      release.cancel()
+    end
+  end
+
+  print(response.closed?)
+end
+
+export func checkStream(response: ReplyStream)
+  const expected = [0, 65, 90, 240, 159, 166, 128, 10]
+  const alias = response.requireOK()
+
+  let offset = 0
+
+  for part of response
+    if part.length < 1 || part.length > 8192
+      throw "Expected a fragment of at most 8192 bytes."
+    end
+
+    for i of 0..<part.length
+      if part[i] !== expected[offset % 8]
+        throw "Unexpected byte in a streamed response."
+      end
+
+      offset += 1
+    end
+  end
+
+  if !alias.closed? || alias.next() !== nil
+    throw "A copy of the stream still has data."
+  end
+
+  const peak = peakManagedBytes()
+
+  if peak <= 0 || peak > 262_144
+    throw "Expected a measured peak below one quarter of the response size."
+  end
+
+  print(offset)
+  observeRead()
 end
