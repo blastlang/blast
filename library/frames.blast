@@ -1,6 +1,7 @@
 import "std:bits" { bitAnd }
 import "std:internal" {
-  readWord, writeWord, nextWord, previousWord, invertWord, releaseWord, depthLimit
+  readWord, writeWord, nextWord, previousWord, invertWord, releaseWord, depthLimit,
+  wordDifference, suppressError
 }
 
 // A negative depth is the bitwise complement of the logical depth. Its
@@ -51,9 +52,10 @@ export func bl_enter_protected(
 end
 
 // Only frames above the handler are leaving. Odd entries point at a
-// mutable slot whose owner may have changed since the call began.
-export func bl_release_frames(frame: int, boundary: int): int
+// slot. Tag 3 marks a pending failure while its finally block runs.
+export func bl_release_frames(frame: int, boundary: int, failure: int): int
   let current = frame
+  let escaping = failure
 
   while current !== 0 && current !== boundary
     if readWord(current, 3) < 0
@@ -66,7 +68,18 @@ export func bl_release_frames(frame: int, boundary: int): int
 
         const root = readWord(roots, count)
 
-        if bitAnd(root, 1) !== 0
+        if bitAnd(root, 3) === 3
+          const earlier = readWord(wordDifference(root, 3), 0)
+
+          if earlier !== 0
+            const combined = suppressError(0, 0, escaping, earlier)
+
+            releaseWord(escaping)
+            releaseWord(earlier)
+
+            escaping = combined
+          end
+        else if bitAnd(root, 1) !== 0
           releaseWord(readWord(previousWord(root), 0))
         else if root !== 0
           releaseWord(root)
@@ -77,5 +90,5 @@ export func bl_release_frames(frame: int, boundary: int): int
     current = readWord(current, 0)
   end
 
-  return 0
+  return escaping
 end

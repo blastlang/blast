@@ -292,8 +292,9 @@ export func slot(mut s: State, words: int = 1)
 end
 
 // Values referenced by a suspended caller must survive. Only owners in
-// the unwound frames are released. A tagged root follows a writable slot.
-func updateRoot(mut s: State, name: text, word: text, address: bool)
+// the unwound frames are released. The low bits distinguish a direct
+// owner, a writable slot and an error waiting for finally to finish.
+func updateRoot(mut s: State, name: text, word: text, tag: int)
   if !s.options.unwind || s.body.slots.length === 0 || s.body.slots[0].name !== "frame"
     return
   end
@@ -316,8 +317,8 @@ func updateRoot(mut s: State, name: text, word: text, address: bool)
 
   const entry = s.reg
 
-  if address
-    op(mut s, "add", [word, "1"])
+  if tag !== 0
+    op(mut s, "add", [word, text(tag)])
     store(mut s, entry, s.reg)
   else
     store(mut s, entry, word)
@@ -327,15 +328,19 @@ func updateRoot(mut s: State, name: text, word: text, address: bool)
 end
 
 export func watch(mut s: State, name: text)
-  updateRoot(mut s, name, name, false)
+  updateRoot(mut s, name, name, 0)
 end
 
 export func watchSlot(mut s: State, name: text)
-  updateRoot(mut s, name, name, true)
+  updateRoot(mut s, name, name, 1)
+end
+
+export func watchPending(mut s: State, name: text)
+  updateRoot(mut s, name, name, 3)
 end
 
 export func forget(mut s: State, name: text)
-  updateRoot(mut s, name, "0", false)
+  updateRoot(mut s, name, "0", 0)
 end
 
 export func take(mut s: State, kind: text, code: text)

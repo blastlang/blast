@@ -2541,7 +2541,7 @@ finally
 end
 ```
 
-`throw "message"` raises a failure. `catch error` binds an `Error` with `code`, `message`, `hint`, `file`, `line`, `column` and optional `task`. Use `throw error` to propagate it. Use `catch` alone to ignore the details. `finally` runs on normal completion, a return, a loop exit and a catchable failure. A failure in `finally` replaces the pending outcome. Test assertions and process exits cannot be converted into passing tests with `catch`.
+`throw "message"` raises a failure. `catch error` binds an `Error` with `code`, `message`, `hint`, `file`, `line`, `column`, optional `task` and a list of [suppressed errors](#when-cleanup-also-fails). Use `throw error` to propagate it. Use `catch` alone to ignore the details. `finally` runs on normal completion, a return, a loop exit and a catchable failure. A failure in `finally` replaces the pending outcome. Test assertions and process exits cannot be converted into passing tests with `catch`.
 
 Use `await` in a script, a test, an `async func` or a [parallel statement block](#collect-every-result). A direct `await fileSize(path)` runs on the calling thread. Async functions and methods take their inputs by value. Return an edited copy when the caller needs an update.
 
@@ -2622,6 +2622,32 @@ printJSON([ratio("4"), ratio("bad"), ratio("0")])
 This prints `["30","Enter a whole number","Cannot divide by zero"]`. A filter must return `bool`. Its error name is local to that clause. If no filter matches, Blast propagates the original error with its stack and task index. A new error from a filter or its body goes to the enclosing handler. In every case `finally` still runs once. See the [recovery tests](../tests/compiler/catches.blast) and the [HTTP request reader](../library/http.blast).
 
 Keep `when` and the start of the filter on the catch line. The name `when` remains available in ordinary code. If you already have a function or list named `when`, a call or indexed update after the error name retains its original meaning. Put ordinary statements on the following line for clarity.
+
+### When cleanup also fails
+
+If an operation fails and its `finally` block throws too, the caller catches the cleanup failure. Look in `error.suppressed` for the failure that was still pending.
+
+```blast
+func loadReport()
+  try
+    throw Error("Invalid row", code: "report.row")
+  finally
+    throw Error("Close failed", code: "report.close")
+  end
+end
+
+try
+  loadReport()
+catch error
+  const earlier = error.suppressed.map { |failure| failure.code }
+
+  printJSON({error.code, earlier})
+end
+```
+
+This prints `{"code":"report.close","earlier":["report.row"]}`. The list has type `Error[]`. Each entry keeps its original location, task and any earlier failures it already carried. When a failure escapes several active cleanup blocks, the innermost pending error comes first. A handled failure or a pending return adds nothing.
+
+The [recovery tests](../tests/compiler/errors.blast) also cover cleanup in parallel tasks. Reusing an error leaves the original value unchanged. `toJSON(error)` keeps its seven existing fields. Select any earlier details you want to share explicitly.
 
 ### Handling a result as a value
 

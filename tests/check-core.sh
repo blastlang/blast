@@ -500,6 +500,13 @@ BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/errors.blast 
 test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
 grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
 grep -Fq 'Keep the application error arguments in their declared order.' "$work/error"
+sed 's/current: CapturedError, earlier: CapturedError/earlier: CapturedError, current: CapturedError/' \
+  library/errors.blast > "$work/faults/library/errors.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" test --json tests/compiler/errors.blast > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"stage":"types","diagnostics":[{"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'Pass the cleanup error before the earlier error.' "$work/error"
 cp library/errors.blast "$work/faults/library/"
 
 # Reject each broken comparison at the assertion that exposes it.

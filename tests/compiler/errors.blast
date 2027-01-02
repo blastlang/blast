@@ -458,3 +458,166 @@ test "settled and rethrown application errors retain worker indexes and release 
   expect(liveObjects() - count).toEqual(0)
   expect(managedBytes() - size).toEqual(0)
 end
+
+func replacement(original: Error, cleanup: Error): Error
+  try
+    try
+      throw original
+    finally
+      throw cleanup
+    end
+  catch error
+    return error
+  end
+end
+
+test "a failed cleanup retains the earlier error without mutating either input" do
+  const original = shortage("tile")
+  const cleanup = Error("Could not close", code: "storage.close")
+  const failure = replacement(original, cleanup)
+
+  expect(failure.code).toEqual("storage.close")
+  expect(failure.message).toEqual("Could not close")
+  expect(failure.line).toEqual(cleanup.line)
+  expect(failure.suppressed.length).toEqual(1)
+
+  const prior = failure.suppressed[0]
+
+  expect(prior.code).toEqual("inventory.empty")
+  expect(prior.message).toEqual("No tile")
+  expect(prior.hint).toEqual("Pick another item.")
+  expect(prior.file).toEqual("errors.blast")
+  expect(prior.line).toEqual(370)
+  expect(prior.task).toEqual(nil)
+  expect(prior.suppressed.empty?).toEqual(true)
+  expect(cleanup.suppressed.empty?).toEqual(true)
+  expect(original.suppressed.empty?).toEqual(true)
+  expect(toJSON(failure)).toEqual(`{"code":"storage.close","message":"Could not close","hint":"Review the failing operation.","file":"errors.blast","line":476,"column":19,"task":null}`)
+  expect(rethrowSaved(failure).suppressed.first?.code).toEqual("inventory.empty")
+
+  let copy = failure.suppressed
+
+  mut copy.push(cleanup)
+
+  expect(copy.length).toEqual(2)
+  expect(failure.suppressed.length).toEqual(1)
+end
+
+func nestedFailures(): Error
+  try
+    try
+      throw "read"
+    finally
+      try
+        throw "flush"
+      finally
+        throw "close"
+      end
+    end
+  catch error
+    return error
+  end
+end
+
+test "pending errors are attached from the innermost cleanup outward" do
+  const failure = nestedFailures()
+
+  expect(failure.message).toEqual("close")
+  expect(failure.suppressed.map { |e| e.message }).toEqual(["flush", "read"])
+
+  const nested = replacement(failure, Error("restore"))
+  const earlier = nested.suppressed[0]
+
+  expect(nested.message).toEqual("restore")
+  expect(nested.suppressed.length).toEqual(1)
+  expect(earlier.message).toEqual("close")
+  expect(earlier.suppressed.map { |e| e.message }).toEqual(["flush", "read"])
+
+  const again = replacement(Error("write"), failure)
+
+  expect(again.suppressed.map { |e| e.message }).toEqual(["flush", "read", "write"])
+  expect(failure.suppressed.length).toEqual(2)
+end
+
+test "handled failures, ordinary rethrows and pending returns add no history" do
+  let events: text[] = []
+
+  try
+    try
+      throw "handled"
+    catch
+      mut events.push("caught")
+    finally
+      throw "cleanup"
+    end
+  catch error
+    expect(error.suppressed.length).toEqual(0)
+
+    mut events.push(error.message)
+  end
+
+  try
+    try
+      throw "original"
+    finally
+      try
+        throw "local"
+      catch handled
+        expect(handled.suppressed.length).toEqual(0)
+
+        mut events.push(handled.message)
+      end
+    end
+  catch error
+    expect(error.suppressed.length).toEqual(0)
+
+    mut events.push(error.message)
+  end
+
+  try
+    interrupted()
+  catch error
+    expect(error.suppressed.length).toEqual(0)
+
+    mut events.push(error.message)
+  end
+
+  expect(events).toEqual(["caught", "cleanup", "local", "original", "close failed"])
+end
+
+async func failDuringCleanup(i: int, shared: Error): int
+  try
+    throw Error("read " + text(i), code: "import.read")
+  finally
+    throw shared
+  end
+end
+
+test "workers keep independent histories when rethrowing a shared cleanup error" do
+  const shared = Error("flush", code: "export.flush")
+  const before = liveObjects()
+  const size = managedBytes()
+
+  for pass of 0..<4
+    const results = await parallel.settled(0..<129, limit: 8) { |i| failDuringCleanup(i, shared) }
+
+    for result, i of results
+      const error = result.error() ?? throw "Expected a cleanup failure."
+
+      expect(error.code).toEqual("export.flush")
+      expect(error.task).toEqual(nil)
+      expect(error.suppressed.length).toEqual(1)
+
+      const prior = error.suppressed[0]
+
+      expect(prior.task).toEqual(i)
+      expect(prior.message).toEqual("read " + text(i))
+      expect(prior.code).toEqual("import.read")
+      expect(prior.suppressed.length).toEqual(0)
+    end
+  end
+
+  expect(shared.suppressed.length).toEqual(0)
+  expect(liveObjects() - before).toEqual(0)
+  expect(managedBytes() - size).toEqual(0)
+end
