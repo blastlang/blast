@@ -144,9 +144,7 @@ func choices(decls: Decl[], decl: Decl, kind: text, file: text): Member[]
   return result
 end
 
-export func projectedField(
-  mut src: Source, decls: Decl[], mut parts: Literal[], record: Literal
-): Literal?
+export func selectRecord(mut src: Source, decls: Decl[], record: Literal): Decl?
   if (!record.record && record.reference < 0) || element(payload(record.kind)) !== ""
     return nil
   end
@@ -165,11 +163,46 @@ export func projectedField(
   end
 
   if dot.offset + 1 === src.memberOffset
-    throw toJSON({members: choices(decls, decl, record.kind, src.file)})
+    let members = choices(decls, decl, record.kind, src.file)
+
+    if !members.empty? && findDecl(decls, decl.key + ".with") < 0
+      mut members.push(Member(name: "with", detail: label(record.kind) + ".with", method: true))
+    end
+
+    throw toJSON({members})
   end
 
   advance(mut src.cursor)
 
+  return decl
+end
+
+func referenced(decls: Decl[], index: int, child: int): Literal
+  const source = decls[index].literals ?? []
+  const entry = source[child]
+
+  return entry.reference >= 0 ? entry : entry.with(reference: index, part: child)
+end
+
+// Carry a field across a copy without expanding nested values. A negative
+// slot still names the shared default of the declaring record.
+export func inheritField(
+  decls: Decl[], mut parts: Literal[], original: Literal, slot: int
+): int
+  const child = original.items[slot]
+
+  if child < 0 || original.reference < 0
+    return child
+  end
+
+  mut parts.push(referenced(decls, original.reference, child))
+
+  return parts.length - 1
+end
+
+export func projectedField(
+  mut src: Source, decls: Decl[], mut parts: Literal[], record: Literal, decl: Decl
+): Literal
   const at = token(src.cursor)
   const name = identifier(src.cursor)
   const field = indexOf(decl.names, name)
@@ -213,8 +246,5 @@ export func projectedField(
     return parts[child]
   end
 
-  const source = decls[record.reference].literals ?? []
-  const entry = source[child]
-
-  return entry.reference >= 0 ? entry : entry.with(reference: record.reference, part: child)
+  return referenced(decls, record.reference, child)
 end

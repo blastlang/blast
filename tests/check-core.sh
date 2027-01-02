@@ -654,6 +654,7 @@ done
 ./blast test tests/compiler/constant-fields.blast
 ./blast test tests/compiler/constant-records.blast
 ./blast test tests/compiler/constant-reads.blast
+./blast test tests/compiler/constant-updates.blast
 
 cp tests/compiler/constant-records-data.blast "$work/records.blast"
 cat > "$work/read-hidden.blast" <<'BLAST'
@@ -666,6 +667,19 @@ for mode in check test; do
   ./blast "$mode" "$work/read-hidden.blast" > "$work/out" 2> "$work/error" || result=$?
   test "$result" = 1 && test ! -s "$work/out" || exit 1
   printf '%s\n' 'read-hidden.blast:3:28 · BLAST_PRIVATE · The field original is private to its module.' | cmp - "$work/error"
+done
+
+
+cat > "$work/update-hidden.blast" <<'BLAST'
+import "./records" { issued }
+
+export const copy = issued.with(original: 94)
+BLAST
+for mode in check test; do
+  result=0
+  ./blast "$mode" "$work/update-hidden.blast" > "$work/out" 2> "$work/error" || result=$?
+  test "$result" = 1 && test ! -s "$work/out" || exit 1
+  printf '%s\n' 'update-hidden.blast:3:33 · BLAST_PRIVATE · The field original is private to its module.' | cmp - "$work/error"
 done
 
 ./blast test tests/compiler/shared-ranges.blast

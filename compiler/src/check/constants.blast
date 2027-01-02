@@ -8,7 +8,7 @@ import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element, keyType, spreadItem, tableType }
 import "./constant_cases" { caseOwner, constantCase, constantRecord }
 import "./constant_order" { sortedConstant }
-import "./constant_reads" { fieldHint, projectedField }
+import "./constant_reads" { fieldHint, inheritField, projectedField, selectRecord }
 import "./constant_values" { Literal, WrittenType, calculate }
 import "./defaults" { preview }
 import "./fields" { fieldIndex, fieldSignature }
@@ -146,7 +146,7 @@ export func beforeDeclaration(
 
       if depth === 0 && at.line > previous.line &&
         !["=", ":", "const"].contains?(previous.raw) && precedence(previous.raw) < 5 &&
-        at.raw !== "=" && at.raw !== ":" &&
+        at.raw !== "=" && at.raw !== ":" && at.raw !== "." && previous.raw !== "." &&
         (precedence(at.raw) < 5 || separateValue(tokens, i))
         break
       end
@@ -211,11 +211,18 @@ export func beforeDeclaration(
         else if at.raw === "."
           const implicit = ["=", "[", ",", "(", ":"].contains?(previous.raw)
 
-          if implicit
+          if !implicit && receiver !== "" && after === "with" && tokens[i + 2].raw === "(" &&
+            findDecl(decls, baseName(receiver) + ".with") < 0
             fields = i + 2
-          end
 
-          receiver = implicit ? "" : fieldHint(decls, receiver, after)
+            mut constructors.setAt(depth, receiver)
+          else
+            if implicit
+              fields = i + 2
+            end
+
+            receiver = implicit ? "" : fieldHint(decls, receiver, after)
+          end
 
           literal = literal &&
             (implicit || receiver !== "" || after === "sort" || unitScale(after).present?)
@@ -497,7 +504,8 @@ end
 // Read fields in source order. Store the children in declaration order,
 // with an explicit missing value for each omitted optional field.
 func constantFields(
-  mut src: Source, scope: Scope, mut parts: Literal[], start: Token, item: Literal, depth: int
+  mut src: Source, scope: Scope, mut parts: Literal[], start: Token, item: Literal, depth: int,
+  original: Literal? = nil
 ): Literal
   const owner = findDecl(scope.decls, baseName(item.kind))
   const decl = scope.decls[owner]
@@ -530,12 +538,17 @@ func constantFields(
   end
 
   if requested(src)
-    const call = fieldSignature(decl, shape, item, patterns, args)
+    const outside = decl.token.file !== src.file
+    const call = fieldSignature(decl, shape, item, patterns, args, outside, original !== nil)
 
     throw toJSON({call})
   end
 
   need(mut src.cursor, "(")
+
+  if original !== nil && peek(src.cursor) === ")"
+    complain(start, "BLAST_FIELD Give with at least one field to replace.")
+  end
 
   while peek(src.cursor) !== ")"
     const field = src.cursor.pos
@@ -592,6 +605,8 @@ func constantFields(
 
     if child >= 0
       parts[child] = checked(sites[i], parts[child], target)
+    else if original !== nil
+      children[i] = inheritField(scope.decls, mut parts, original, i)
     else if item.record && decl.defaults[i] !== nil
       // The backend shares the declaring field's default across all uses.
       continue
@@ -723,9 +738,22 @@ func calculation(
   let item = primary(mut src, scope, mut parts, hint, depth)
 
   while peek(src.cursor) === "."
-    const field = projectedField(mut src, scope.decls, mut parts, item) ?? break
+    const decl = selectRecord(mut src, scope.decls, item) ?? break
+    const member = token(src.cursor)
 
-    item = field
+    if member.raw === "with" && src.cursor.tokens[src.cursor.pos + 1].raw === "("
+      if findDecl(scope.decls, decl.key + ".with") >= 0
+        unsupported(member)
+      end
+
+      advance(mut src.cursor)
+
+      const copy = Literal(kind: item.kind, record: true, items: [], written: item.written)
+
+      item = constantFields(mut src, scope, mut parts, member, copy, depth, item)
+    else
+      item = projectedField(mut src, scope.decls, mut parts, item, decl)
+    end
   end
 
   if peek(src.cursor) === "." && src.cursor.tokens[src.cursor.pos + 1].raw !== "sort" &&

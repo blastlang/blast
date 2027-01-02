@@ -2763,8 +2763,9 @@ type Route
 end
 
 export const city = Route(name: "Market")
+export const direct = city.with(express: true)
 
-let detour = city
+let detour = direct
 
 detour.stops[1] = "Station"
 
@@ -2773,6 +2774,8 @@ printJSON(detour.stops)
 ```
 
 This prints `["North","South"]` followed by `["North","Station"]`. An assignment copies only the data it changes. The same constructor rules apply inside functions. A module can export a constant with private fields, and only the declaring module can construct that record.
+
+Use [`with`](../tests/compiler/constant-updates.blast) to replace one or more named fields. Here `direct` keeps the name and stops from `city` and changes only `express`. On an imported record you can replace public fields. The copy keeps private fields unchanged. A user-defined method named `with` still needs a function or script to call it.
 
 Read [fields of a constant](../tests/compiler/constant-reads.blast) in another initializer, including fields supplied by a default. A public field can also come from an imported record.
 

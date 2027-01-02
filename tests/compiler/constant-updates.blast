@@ -1,0 +1,65 @@
+import "std:perf" { heapAllocs }
+
+import "./constant-records-data" { Line, initial, issued }
+
+type Delivery
+  pickup: Line = Line(id: 1)
+  private cost: int = 8
+end
+
+const id = 42
+const original = Delivery(cost: 11)
+const next = original.with(pickup: original.pickup.with(id))
+const fee = next.cost
+const revised = issued.with(order: issued.order.with(id, notes: ["here", "now"]))
+const adjusted = initial.first.with(price: 4.50, adjustments: ["tax": 1])
+
+const final = initial
+  .with(first: adjusted)
+  .with(first: adjusted.with(state: .ready))
+
+const title = final.first.with(title: "fresh").title
+const selection = [issued.order, revised.order, final.first]
+
+test "a constant copy preserves defaults and hidden fields across modules" do
+  const before = heapAllocs()
+  const price = selection[2].price
+  const note = selection[1].notes[1]
+  const used = heapAllocs() - before
+
+  expect(used).toEqual(0)
+  expect(price).toEqual(4.50)
+  expect(note).toEqual("now")
+  expect(fee).toEqual(11)
+  expect(next.pickup.id).toEqual(42)
+  expect(original.pickup.id).toEqual(1)
+  expect(issued.order.id).toEqual(17)
+  expect(revised.order.price).toEqual(2.75)
+  expect(revised.matches?(93)).toEqual(true)
+  expect(revised.matches?(42)).toEqual(false)
+  expect(revised.order.id).toEqual(42)
+
+  expect(toJSON(revised)).toEqual(
+    `{"order":{"id":42,"title":"new","price":2.75,"state":"ready","adjustments":{},"notes":["here","now"],"quantity":1}}`
+  )
+end
+
+test "a generic copy keeps its other fields and detaches on a later write" do
+  let batch = final
+
+  mut batch.first.reserve(9)
+
+  expect(batch.first.notes[0]).toEqual("hold")
+  expect(batch.first.quantity).toEqual(9)
+  expect(batch.first.adjustments["pickup"]).toEqual(-2)
+  expect(title).toEqual("fresh")
+  expect(final.first.title).toEqual("new")
+  expect(final.first.quantity).toEqual(nil)
+  expect(final.first.adjustments["tax"]).toEqual(1)
+  expect(final.first.adjustments.length).toEqual(1)
+  expect(final.first.state).toEqual(.ready)
+  expect(final.first.notes[0]).toEqual("fragile")
+  expect(final.other[1].id).toEqual(6)
+  expect(initial.first.price).toEqual(2.75)
+  expect(initial.first.state).toEqual(.delayed(days: 3))
+end

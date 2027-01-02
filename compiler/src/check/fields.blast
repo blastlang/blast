@@ -57,19 +57,24 @@ export func fieldIndex(
   mut src: Source, decl: Decl, shape: Variant, fields: int[], target: text
 ): int
   const at = token(src.cursor)
+  const outside = decl.token.file !== src.file
 
   if needsLabel?(src.cursor, src.cursor, ")")
     const later = followingFields(src.cursor, ")")
 
-    missingLabel(at, availableFields(decl, shape, fields, false, later))
+    missingLabel(at, availableFields(decl, shape, fields, outside, later))
   end
 
   const field = identifier(src.cursor)
   const pos = indexOf(shape.names, field)
 
+  if outside && decl.privateFields.contains?(field)
+    complain(at, "BLAST_PRIVATE The field " + field + " is private to its module.")
+  end
+
   if pos < 0
     const later = followingFields(src.cursor, ")")
-    const options = availableFields(decl, shape, fields, false, later)
+    const options = availableFields(decl, shape, fields, outside, later)
     const message = "No field named " + field + " on " + target + "."
     const suffix = shorthand?(src.cursor, ")") ? ": " + field : ""
 
@@ -99,7 +104,7 @@ export func fieldIndex(
 end
 
 export func fieldSignature(
-  decl: Decl, shape: Variant, item: Literal, patterns: text[], args: text[]
+  decl: Decl, shape: Variant, item: Literal, patterns: text[], args: text[], outside: bool, updating: bool
 ): Call
   if const params = decl.params
     if !args.contains?("")
@@ -111,9 +116,9 @@ export func fieldSignature(
 
       const concrete = decl.with(key: item.kind, params: nil, types)
 
-      return constructor(concrete, shape, item.member, false, false)
+      return constructor(concrete, shape, item.member, outside, updating)
     end
   end
 
-  return constructor(decl, shape, item.member, false, false)
+  return constructor(decl, shape, item.member, outside, updating)
 end
