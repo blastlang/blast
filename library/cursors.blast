@@ -297,7 +297,10 @@ end
 
 // A line can span several body fragments. Look at most one byte past
 // the remaining budget to distinguish an exact fit from an overflow.
-export func bl_http_line_end(part: int, start: int, remaining: int): int
+// Negative mode means plain text. For delimited rows the low bit is
+// the quote state on entry. A negative result consumes the entire
+// fragment and leaves the next fragment inside quotes.
+export func bl_http_line_end(part: int, start: int, remaining: int, mode: int): int
   const size = bl_len(part)
 
   if start < 0 || start > size
@@ -310,13 +313,27 @@ export func bl_http_line_end(part: int, start: int, remaining: int): int
 
   const available = wordDifference(size, start)
   const count = remaining < available ? nextWord(remaining) : available
-  const width = bl_line_width(wordSum(bl_data(part), start), count)
+  const data = wordSum(bl_data(part), start)
+
+  let width = 0
+  let quoted = false
+
+  if mode < 0
+    width = bl_line_width(data, count)
+  else
+    const state = scratchWords(1)
+
+    writeWord(state, 0, mode)
+
+    width = bl_row_width(data, count, state)
+    quoted = readWord(state, 0) !== 0
+  end
 
   if width > remaining
     return callerFailure(47)
   end
 
-  return wordSum(start, width)
+  return quoted ? -1 : wordSum(start, width)
 end
 
 // Framing only. The delimited reader validates the cells after the

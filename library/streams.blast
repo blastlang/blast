@@ -62,12 +62,24 @@ export type Reader
     return streamLine(this.cursor, limit)
   end
 
+  private func row(limit: int): Line?
+    return streamRow(this.cursor, limit)
+  end
+
   func lines(maxBytes: int? = nil): Lines
     return lineSource(this.numbered, this.closed?, this.close, maxBytes ?? this.lineBytes)
   end
 
   func jsonLines<T: JSONData = JSON>(maxBytes: int? = nil): JSONLines<T>
     return this.lines(maxBytes).jsonLines<T>()
+  end
+
+  func csvRows(maxBytes: int? = nil): Rows
+    return rowSource(this.row, this.closed?, this.close, maxBytes ?? this.lineBytes)
+  end
+
+  func tsvRows(maxBytes: int? = nil): Rows
+    return rowSource(this.row, this.closed?, this.close, maxBytes ?? this.lineBytes, tsv: true)
   end
 
   func closed?
@@ -186,18 +198,21 @@ type Row
 end
 
 export type Rows
-  private input: Reader
+  private input: Lines
   private separator: int
-  private rowBytes: int = 1_048_576
 
   private func read(limit: int): Row?
-    if const raw = streamRow(this.input.cursor, limit)
+    if const raw = this.input.numbered(limit)
       const source = raw.source()
 
       let pos = 0
 
       try
         const cells = readRow(source, this.separator, mut pos)
+
+        if pos !== source.byteLength
+          throw "Expected a single delimited row."
+        end
 
         return Row(raw.number, width: pos, cells)
       catch error
@@ -211,7 +226,7 @@ export type Rows
   end
 
   func withRowLimit(limit: int): Rows
-    return this.with(rowBytes: streamLimit(limit))
+    return this.with(input: this.input.withLineLimit(limit))
   end
 
   func nextWithin(limit: int): text[]?
@@ -219,7 +234,23 @@ export type Rows
   end
 
   func next(): text[]?
-    return this.nextWithin(this.rowBytes)
+    return this.nextWithin(this.input.lineBytes)
+  end
+
+  func records<T: JSONData>(): Records<T>
+    if const header = this.read(this.input.lineBytes)
+      try
+        checkHeader(header.cells, header.width)
+      catch error
+        this.close()
+
+        throw Error(`Delimited row ${header.number}. ${error.message}`, code: "stream.header")
+      end
+
+      return Records<T>(rows: this, names: header.cells)
+    end
+
+    return Records<T>(rows: this, names: [])
   end
 
   func closed?
@@ -231,12 +262,20 @@ export type Rows
   end
 end
 
+// Each callback returns one logical row, including any line breaks
+// inside quoted fields. The source owns framing and the row number.
+export func rowSource(
+  read: (int) => Line?, closed: () => bool, close: () => void, maxBytes: int = 1_048_576, tsv: bool = false
+): Rows
+  return Rows(input: lineSource(read, closed, close, maxBytes), separator: tsv ? 9 : 44)
+end
+
 export func csvRows(path: text): Rows
-  return Rows(input: reader(path), separator: 44)
+  return reader(path).csvRows()
 end
 
 export func tsvRows(path: text): Rows
-  return Rows(input: reader(path), separator: 9)
+  return reader(path).tsvRows()
 end
 
 // The header is already unique. Match it to the record before converting
@@ -289,7 +328,7 @@ export type Records<T: JSONData>
   end
 
   func next(): T?
-    return this.nextWithin(this.rows.rowBytes)
+    return this.nextWithin(this.rows.input.lineBytes)
   end
 
   func closed?
@@ -310,17 +349,6 @@ export func records<T: JSONData>(path: text, rowLimit: int = 1_048_576): Records
 
   const limit = streamLimit(rowLimit)
   const input = name.endsWith?(".csv") ? csvRows(path) : tsvRows(path)
-  const rows = input.withRowLimit(limit)
 
-  if const header = rows.read(limit)
-    try
-      checkHeader(header.cells, header.width)
-    catch error
-      throw Error(`Delimited row 1. ${error.message}`, code: "stream.header")
-    end
-
-    return Records<T>(rows, names: header.cells)
-  end
-
-  return Records<T>(rows, names: [])
+  return input.withRowLimit(limit).records<T>()
 end

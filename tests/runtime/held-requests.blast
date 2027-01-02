@@ -190,6 +190,38 @@ export func checkRows(response: ReplyStream)
   printJSON({count, total})
 end
 
+export func stations(): text
+  const pair = "7,\"ridge,\r\n\"\"north\"\"\"\r\n-3,☕\r"
+
+  return "\ufeffdelta,site\r\n" + pair.repeat(4096) + "9,end"
+end
+
+export func checkStations(response: ReplyStream)
+  const rows = response.requireOK().csvRows(maxBytes: 32).records<Sample>()
+
+  let count = 0
+  let total = 0
+
+  rows.eachBatch(13) do |batch|
+    for sample of batch
+      const expected = count === 8192 ? "end" : count % 2 === 0 ? "ridge,\r\n\"north\"" : "☕"
+
+      if sample.site !== expected
+        throw "A delimited field changed in transit."
+      end
+
+      count += 1
+      total += sample.delta
+    end
+  end
+
+  if !response.closed? || rows.next() !== nil
+    throw "Expected the stream to end after the last CSV record."
+  end
+
+  printJSON({count, total})
+end
+
 func broken(): text?
   throw Error("Private producer message", code: "feed.failed")
 end

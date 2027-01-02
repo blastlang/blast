@@ -16,6 +16,7 @@ import "std:http" {
   escapeHTML
 }
 import "std:perf" { liveObjects, managedBytes }
+import "std:streams" { Line, rowSource }
 
 type Reading
   label: text
@@ -459,15 +460,18 @@ test "a failed source releases the reader without signaling completion" do
   expect(done.cancelled?).toEqual(false)
 end
 
-func fixedBody(body: text): ReplyStream
-  const data = fromText("HTTP/1.1 200 OK\r\nContent-Length: " + text(body.byteLength) + "\r\n\r\n" + body)
+func fixedBody(body: text, media: text = ""): ReplyStream
+  const field = media.empty? ? "" : "Content-Type: " + media + "\r\n"
+  const data = fromText("HTTP/1.1 200 OK\r\n" + field + "Content-Length: " + text(body.byteLength) + "\r\n\r\n" + body)
 
   return streamReply { data }
 end
 
 // Deliberately split every multibyte code point and every CRLF.
-func splitBody(body: bytes): ReplyStream
-  let wire = [fromText("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")]
+func splitBody(body: bytes, media: text = ""): ReplyStream
+  const field = media.empty? ? "" : "Content-Type: " + media + "\r\n"
+
+  let wire = [fromText("HTTP/1.1 200 OK\r\n" + field + "Transfer-Encoding: chunked\r\n\r\n")]
 
   for i of 0..<body.length
     mut wire.push(fromText("1\r\n"))
@@ -553,6 +557,167 @@ test "the line byte limit excludes endings, counts UTF-8 and closes on overflow"
   expect(invalid.lines().next()).toEqual("a")
   expect { invalid.lines().next() }.toThrow(code: "BLAST_UNICODE")
   expect(invalid.closed?).toEqual(true)
+end
+
+test "CSV fields preserve quoted line breaks, escaped quotes and split Unicode" do
+  const source = "\ufeffa,b,\r\n\"☕\r\n\"\"blue\"\"\",\"x,y\",\r\n,\u0000,🦀"
+
+  for reply of [fixedBody(source), splitBody(fromText(source))]
+    const rows = reply.csvRows()
+
+    expect(rows.next()).toEqual(["a", "b", ""])
+    expect(rows.next()).toEqual(["☕\r\n\"blue\"", "x,y", ""])
+    expect(rows.next()).toEqual(["", "\u0000", "🦀"])
+    expect(rows.next()).toEqual(nil)
+    expect(reply.closed?).toEqual(true)
+  end
+
+  expect(fixedBody("").csvRows().next()).toEqual(nil)
+  expect(splitBody(fromText("\ufeff")).csvRows().next()).toEqual(nil)
+  expect(splitBody(fromText("\ufeff\r\n")).csvRows().next()).toEqual([""])
+  expect(fixedBody("\n\ufeff\n").tsvRows().next()).toEqual([""])
+
+  const tsv = splitBody(fromText("a,b\t\"☕\t🦀\"\n\ufeff\t"))
+
+  expect(tsv.tsvRows().next()).toEqual(["a,b", "☕\t🦀"])
+  expect(tsv.tsvRows().next()).toEqual(["\ufeff", ""])
+end
+
+test "row framing preserves a shared cursor and rejects incomplete fields" do
+  const data = "\"a\r\nb\",c\r\nraw\nlast"
+
+  for reply of [fixedBody(data), splitBody(fromText(data))]
+    const rows = reply.csvRows(maxBytes: 8)
+
+    expect { rows.nextWithin(0) }.toThrow(code: "BLAST_CHUNK")
+    expect(rows.next()).toEqual(["a\r\nb", "c"])
+    expect(reply.lines().next()).toEqual("raw")
+    expect(rows.withRowLimit(4).next()).toEqual(["last"])
+
+    rows.close()
+    expect(reply.closed?).toEqual(true)
+  end
+
+  const exceeded = splitBody(fromText(data))
+
+  expect { exceeded.csvRows(7).next() }.toThrow(code: "BLAST_LINE_LIMIT")
+  expect(exceeded.closed?).toEqual(true)
+
+  for invalid of ["x\"y,z", "\"x\"y,z", "\"x\r\ny"]
+    const broken = splitBody(fromText(invalid))
+
+    expect { broken.csvRows().next() }.toThrow(code: "stream.row")
+    expect(broken.closed?).toEqual(true)
+  end
+
+  const bad = splitBody(pack([34, 240, 159, 34, 10, 1]))
+
+  expect { bad.tsvRows().next() }.toThrow(code: "BLAST_UNICODE")
+  expect(bad.closed?).toEqual(true)
+end
+
+test "response records select CSV or TSV without consuming an unrecognized body" do
+  const csv = "count,label\r\n3,\"Tea, ☕\"\r\n"
+  const tsv = "\ufeffcount\tlabel\n3\tTea, ☕"
+  const a = fixedBody(csv, "TeXt/Csv; charset=utf-8")
+  const b = splitBody(fromText(tsv), "text/tab-separated-values")
+
+  for reply of [a, b]
+    const rows = reply.records<Reading>()
+
+    expect(rows.next()).toEqual(Reading(label: "Tea, ☕", count: 3))
+    expect(rows.next()).toEqual(nil)
+    expect(reply.closed?).toEqual(true)
+  end
+
+  expect { fixedBody(
+    csv,
+    "text/csv\r\nContent-Type: text/tab-separated-values"
+  ) }.toThrow(code: "http.protocol")
+
+  for media of ["", "text/plain", "text/csvx"]
+    const unknown = fixedBody(csv, media)
+
+    expect { unknown.records<Reading>() }.toThrow(code: "http.media")
+    expect(unknown.csvRows().records<Reading>().next()?.count).toEqual(3)
+  end
+
+  const duplicate = fixedBody("count,count\n0,1\n", "text/csv")
+
+  expect { duplicate.records<Reading>() }.toThrow(code: "stream.header")
+  expect(duplicate.closed?).toEqual(true)
+end
+
+test "bad values and widths consume one logical row, even across quoted newlines" do
+  const source = "label,count\r\n\"a\nb\",1\rx,bad\ry,3,z\r\nend,4"
+  const reply = splitBody(fromText(source), "text/csv")
+  const records = reply.records<Reading>(rowLimit: 11)
+
+  expect(records.next()?.label).toEqual("a\nb")
+
+  let detail = ""
+
+  try
+    records.next()
+  catch error
+    detail = error.message
+  end
+
+  expect(detail).toEqual("Delimited row 3. Expected int at $.count.")
+  expect { records.next() }.toThrow(code: "stream.record")
+  expect(records.next()?.count).toEqual(4)
+  expect(records.next()).toEqual(nil)
+
+  const limited = fixedBody(source, "text/csv")
+
+  expect { limited.records<Reading>(rowLimit: 0) }.toThrow(code: "BLAST_CHUNK")
+  expect { limited.records<Reading>(rowLimit: 10) }.toThrow(code: "BLAST_LINE_LIMIT")
+  expect(limited.closed?).toEqual(true)
+end
+
+test "record reads share cancellation and claim one entire quoted row at a time" do
+  const stop = cancellation()
+  const data = fromText("HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\nlabel,count\nx,1")
+  const reply = streamReply(cancel: stop) { data }
+  const rows = reply.csvRows().records<Reading>()
+
+  stop.cancel()
+  expect { rows.next() }.toThrow(code: "BLAST_CANCELLED")
+  expect(reply.closed?).toEqual(true)
+
+  const body = "label,count\r\n\"a\nb\",1\r\n\"c\rd\",2\r\n\"e,\r\nf\",3\r\n\"\"\"g\"\"\",4"
+  const shared = splitBody(fromText(body), "text/csv").records<Reading>()
+
+  const values = await parallel(0..<6) do |i|
+    if const item = shared.next()
+      return item.label + text(item.count)
+    end
+
+    return "-"
+  end
+
+  expect(values.sort).toEqual(["\"g\"4", "-", "-", "a\nb1", "c\rd2", "e,\r\nf3"])
+  expect(shared.closed?).toEqual(true)
+end
+
+test "a custom row source must frame exactly one row per callback" do
+  const done = cancellation()
+
+  const rows = rowSource(
+    { |limit| Line(number: 6, value: "a\t\"" + text(limit) + "\n\"") },
+    done.cancelled?, done.cancel, tsv: true
+  )
+
+  expect(rows.nextWithin(12)).toEqual(["a", "12\n"])
+  expect(done.cancelled?).toEqual(false)
+
+  const invalid = rowSource(
+    { |limit| Line(number: 7, value: "a,b\nx,y") },
+    done.cancelled?, done.cancel
+  )
+
+  expect { invalid.next() }.toThrow(code: "stream.row")
+  expect(rows.closed?).toEqual(true)
 end
 
 test "typed JSON Lines report the original row and resume after a bad record" do

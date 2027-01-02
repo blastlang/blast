@@ -91,7 +91,7 @@ RESULT
   BLAST_THREADS=4 start_server "$program" 4 4
   check_client_stop "$client" '{"label":"tea","count":3}'
 
-  start_server "$program" 2
+  start_server "$program" 3
   check_client_stream "$client"
 
   start_server "$program" 13

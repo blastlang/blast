@@ -316,6 +316,29 @@ Use `reply.lines()` for plain text. Both readers handle UTF-8 characters and lin
 
 `stream(url, maxBytes: n)` limits the entire body. The limit on `lines` or `jsonLines` applies to each line and defaults to 1 MiB, excluding its LF, CRLF or CR. An overlong line or invalid UTF-8 closes the stream. A JSON decoding error consumes just that row. Catch the error to continue from the next row. Use `reply.jsonLines()` for values that can include JSON `null`. See [file streams](FILES.md#read-a-stream) for the shared reader operations.
 
+### Read a CSV or TSV reply
+
+Use the same [record type and column rules](FILES.md#stream-csv-and-tsv) as a file. This example totals stock changes without collecting the rows.
+
+```blast
+import "std:http" { stream }
+
+type Change
+  label: text
+  count: int
+end
+
+const reply = stream(args[0]).requireOK()
+const changes = reply.records<Change>()
+const total = changes.sum { |change| change.count }
+
+print(total)
+```
+
+`records<Change>()` reads the header and uses the response's `Content-Type`. It accepts `text/csv` and `text/tab-separated-values` with optional parameters. A missing or unrecognized type raises `http.media` before consuming a row. If you know the format, use `reply.csvRows().records<Change>()` or `reply.tsvRows().records<Change>()` directly. For data without a header, iterate `reply.csvRows()` or `reply.tsvRows()` to get a list of cells for each row.
+
+Quoted fields can span lines and HTTP chunks. The default 1 MiB limit applies to a complete logical row, including the header. Set it with `reply.records<Change>(rowLimit: n)` or `reply.csvRows(maxBytes: n)`. The body limit on `stream` still applies. The same methods work with [HTTPS](#call-a-service-over-tls).
+
 ## Require client certificates
 
 For two local programs that need to authenticate each other, use `serveTLS` with a server certificate chain, a matching private key and a separate set of trusted client issuers. Pass paths to PEM files kept outside the project. The key loader accepts an unencrypted key and never prompts for a password. Restrict file access to the server account.

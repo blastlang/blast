@@ -7,13 +7,17 @@ import "std:internal" {
 import "std:io" { warn }
 import "std:json" { parseJSON }
 import "std:math" { quotient }
-import "std:streams" { Line, Lines, JSONLines, lineSource }
+import "std:streams" { Line, Lines, JSONLines, Rows, Records, lineSource, rowSource }
 import "std:text" { byteAt, findText, sliceBytes }
 import "std:time" { monotonicNanos }
 import "std:url" { decodeForm }
 
 import "./http/requests" { destination, jsonHeaders, requestText }
 import "./http/wire" { Message, MessageReader, openMessage, readMessage, tokenByte?, checkLimit }
+
+func contentMedia(header: text?): text
+  return (header ?? "").split(";")[0].trim().lowerASCII()
+end
 
 export type Request
   method: text
@@ -26,14 +30,8 @@ export type Request
     return this.headers.get(name.lowerASCII())
   end
 
-  private func mediaType(): text
-    const contentType = this.header("Content-Type") ?? ""
-
-    return contentType.split(";")[0].trim().lowerASCII()
-  end
-
   func json?
-    return this.mediaType() === "application/json"
+    return contentMedia(this.header("Content-Type")) === "application/json"
   end
 
   func json<T: JSONData = JSON>(): T
@@ -62,7 +60,7 @@ export type Request
   end
 
   func form(): text[by text]
-    if this.mediaType() !== "application/x-www-form-urlencoded"
+    if contentMedia(this.header("Content-Type")) !== "application/x-www-form-urlencoded"
       throw "Expected URL-encoded form data."
     end
 
@@ -96,8 +94,7 @@ export type Reply
   end
 
   func json?
-    const contentType = this.header("Content-Type") ?? ""
-    const media = contentType.split(";")[0].trim().lowerASCII()
+    const media = contentMedia(this.header("Content-Type"))
 
     if media === "application/json"
       return true
@@ -184,19 +181,25 @@ type ReadState
     return part
   end
 
-  mut func line(limit: int): Line?
+  mut func line(limit: int, delimited: bool): Line?
     let prefix = fromText("")
     let left = limit
+    let mode = delimited ? 0 : -1
 
     while const part = mut this.load()
       const start = this.at
-      const i = httpLineEnd(part, start, left)
+      const stop = httpLineEnd(part, start, left, mode)
+      const i = stop < 0 ? part.length : stop
 
       this.buffer = nil
 
       const piece = start === 0 && i === part.length ? part : part.slice(start, i)
 
       if i === part.length
+        if delimited
+          mode = stop < 0 ? 1 : 0
+        end
+
         left -= i - start
 
         if prefix.empty?
@@ -239,9 +242,15 @@ type ReadState
       return nil
     end
 
+    const value = prefix.text()
+
+    if delimited && this.number === 0 && value === "\ufeff"
+      return nil
+    end
+
     this.number += 1
 
-    return Line(this.number, value: prefix.text())
+    return Line(this.number, value)
   end
 
   func release(cursor: HTTPBody, success: bool)
@@ -310,12 +319,12 @@ export type ReplyStream
     return nil
   end
 
-  private func readLine(limit: int): Line?
+  private func read(limit: int, delimited: bool): Line?
     if let state = httpTakeBody(this.cursor)
       let success = false
 
       try
-        const line = mut state.line(limit)
+        const line = mut state.line(limit, delimited)
 
         success = true
 
@@ -328,12 +337,40 @@ export type ReplyStream
     return nil
   end
 
+  private func readLine(limit: int): Line?
+    return this.read(limit, false)
+  end
+
+  private func readRow(limit: int): Line?
+    return this.read(limit, true)
+  end
+
   func lines(maxBytes: int = 1_048_576): Lines
     return lineSource(this.readLine, this.closed?, this.close, maxBytes)
   end
 
   func jsonLines<T: JSONData = JSON>(maxBytes: int = 1_048_576): JSONLines<T>
     return this.lines(maxBytes).jsonLines<T>()
+  end
+
+  func csvRows(maxBytes: int = 1_048_576): Rows
+    return rowSource(this.readRow, this.closed?, this.close, maxBytes)
+  end
+
+  func tsvRows(maxBytes: int = 1_048_576): Rows
+    return rowSource(this.readRow, this.closed?, this.close, maxBytes, tsv: true)
+  end
+
+  func records<T: JSONData>(rowLimit: int = 1_048_576): Records<T>
+    const media = contentMedia(this.header("Content-Type"))
+
+    if media === "text/csv"
+      return this.csvRows(rowLimit).records<T>()
+    else if media === "text/tab-separated-values"
+      return this.tsvRows(rowLimit).records<T>()
+    end
+
+    throw Error("Expected a CSV or TSV reply.", code: "http.media")
   end
 end
 

@@ -472,11 +472,15 @@ This prints `5`. The `qty` column becomes an integer and `code` keeps the leadin
 
 For files without a header, `csvRows(path)` and `tsvRows(path)` yield every row as a `text[]`, including the first.
 
+An open file reader or [HTTP reply](APPS.md#read-a-csv-or-tsv-reply) also accepts `input.csvRows()` and `input.tsvRows()`. Use `input.csvRows().records<Order>()` to read the next logical row as a header, even after reading a preamble. The file reader inherits its current line limit. Pass `maxBytes: n` to either method to override it.
+
+For custom input, `rowSource(read, closed, close)` takes the same callbacks as [`lineSource`](#read-a-stream). The reader must return one complete CSV row per call. Preserve quoted line breaks and enforce the byte limit while assembling the row. Pass `tsv: true` to split on tabs.
+
 Each `next()` reads one logical row. Doubled quotes yield one quote. Line endings inside quoted fields stay intact, including CRLF. Copies share the cursor. Use [`eachBatch`](SYNTAX.md#batches) to bound the number of rows processed together or `find` to stop early.
 
 The default limit is 1 MiB of input per row, including quotes, separators, a leading byte order mark and embedded newlines. The final line ending is excluded. `records<Order>(path, rowLimit: n)` applies the limit to the header too. Use `withRowLimit(n)` for later rows or `nextWithin(n)` for a single read.
 
-An invalid header raises `stream.header`. A width or decoding error raises `stream.record` with the one-based logical row number, counting the header. After catching it you can keep reading. Malformed quoting (`stream.row`), invalid UTF-8 and an overlong row (`BLAST_LINE_LIMIT`) close the cursor. See the [stream tests](../tests/check-streams.sh).
+An invalid header closes the cursor and raises `stream.header`. A width or decoding error raises `stream.record` with the one-based logical row number, counting the header. After catching it you can keep reading. Malformed quoting (`stream.row`), invalid UTF-8 and an overlong row (`BLAST_LINE_LIMIT`) close the cursor. See the [stream tests](../tests/check-streams.sh).
 
 ## Rows and worksheets
 

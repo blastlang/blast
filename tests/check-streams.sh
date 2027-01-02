@@ -431,6 +431,13 @@ LC_ALL=C sort -n observed > actual
 cmp expected actual
 
 printf '\357\273\277state\tid\r\nsold\t007\rheld\t000\nsold\t001' > orders.TSV
+printf 'orders\r\nstate\tid\rsold\t011\r\n"x,\ny",2\nheld\t012' > mixed-rows
+check 'orders
+{"id":"011","state":"sold","note":"none"}
+["x,\u000ay","2"]
+{"id":"012","state":"held","note":"none"}
+null
+true' mixed-rows mixed-rows
 check '[{"id":"007","state":"sold","note":"none"},{"id":"000","state":"held","note":"none"}]
 [{"id":"001","state":"sold","note":"none"}]
 true' records orders.TSV 11
