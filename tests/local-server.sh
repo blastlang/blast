@@ -154,6 +154,8 @@ check_routes() {
 {"status":405,"allow":"POST, OPTIONS","length":"19","body":""}
 {"status":404,"allow":null,"length":"10","body":""}
 {"status":404,"allow":null,"length":"10","body":"Not Found\u000a"}
+5:{"title":"Té"}
+{"id":"6","card":{"title":"🍵","done":true,"note":"save"}}
 RESULT
   cmp expected routed
   printf '%s\n' 'Route precedence, allowed methods, typed partial updates and empty HEAD bodies passed.'

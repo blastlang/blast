@@ -103,7 +103,7 @@ RESULT
   start_server "$program" 20
   check_outgoing "$client"
 
-  start_server "$program" routes 12
+  start_server "$program" routes 14
   check_routes "$client"
 fi
 if ! command -v curl >/dev/null 2>&1; then

@@ -1,4 +1,4 @@
-import "std:async" { Cancellation }
+import "std:async" { Cancellation, cancellation }
 import "std:bytes" { fromText }
 import "std:http" { Reply, ReplyStream, streamReply }
 import "std:internal" {
@@ -135,6 +135,32 @@ export type Client
 
     return this.fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes, cancel)
   end
+
+  func putJSON<T: JSONData>(
+    url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+    cancel: Cancellation? = nil
+  ): Reply
+    cancel?.check()
+
+    return this.fetch(url, "PUT", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes, cancel)
+  end
+
+  func patchJSON<T: JSONData>(
+    url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+    cancel: Cancellation? = nil
+  ): Reply
+    cancel?.check()
+
+    return this.fetch(
+      url,
+      "PATCH",
+      jsonHeaders(headers),
+      toJSON(value),
+      timeoutMs,
+      maxBytes,
+      cancel
+    )
+  end
 end
 
 export func client(ca: text? = nil, certificate: text? = nil, privateKey: text? = nil): Client
@@ -166,4 +192,32 @@ export func postJSON<T: JSONData>(
   cancel?.check()
 
   return client().postJSON(url, value, headers, timeoutMs, maxBytes, cancel)
+end
+
+export func putJSON<T: JSONData>(
+  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+  cancel: Cancellation? = nil
+): Reply
+  cancel?.check()
+
+  return client().putJSON(url, value, headers, timeoutMs, maxBytes, cancel)
+end
+
+export func patchJSON<T: JSONData>(
+  url: text, value: T, headers: text[by text] = [], timeoutMs: int = 5000, maxBytes: int = 8388608,
+  cancel: Cancellation? = nil
+): Reply
+  cancel?.check()
+
+  return client().patchJSON(url, value, headers, timeoutMs, maxBytes, cancel)
+end
+
+test "cancellation can stop a JSON write before configuring the connection" do
+  const stop = cancellation()
+  const url = "https://127.0.0.1:0/"
+
+  stop.cancel()
+  expect { postJSON(url, {id: 1}, cancel: stop) }.toThrow(code: "BLAST_CANCELLED")
+  expect { putJSON(url, {id: 2}, cancel: stop) }.toThrow(code: "BLAST_CANCELLED")
+  expect { patchJSON(url, {id: 3}, cancel: stop) }.toThrow(code: "BLAST_CANCELLED")
 end

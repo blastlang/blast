@@ -316,7 +316,7 @@ The client prints `500`. Nova started with 100 points and gained 400. Append `0`
 
 The client branch calls `submit(args[0], {name: "Nova", score: 100, points})` and matches both cases of the [award result](../examples/workspace/packages/players/src/lib.blast). The [shared request](../examples/workspace/apps/player-api/src/bonus.blast) gives `submit` a `Bonus` parameter. Change `points` in the braces to `pointz: points` and run `./blast check --frozen --package player-api examples/workspace`. The compiler [suggests the field](EDITOR.md#correct-a-field-name) before any connection. Change it back. Both ends use the same path. The server still checks every incoming body. The client decodes a `Player` on success and a `Rejection` for status 422. A missing score fails the read. Other unsuccessful statuses raise `http.status`.
 
-For an independent HTTP client, `postJSON` sets the media type, encodes the body and checks [what you can send](../tests/ui/json/post-private.blast). Use `fetch(url, method: "HEAD")` for headers or pass `method: "POST"`, `headers:` and `body:` for a text request. The client sets the host, connection, origin and body length where needed. It returns redirects to you.
+Use `postJSON(url, value)` to submit data, `putJSON(url, value)` to replace a resource and `patchJSON(url, changes)` to send changes to a service that accepts partial JSON objects. Each call sets `Content-Type: application/json`, encodes the value and checks [what you can send](../tests/ui/json/post-private.blast). Use `fetch(url, method: "HEAD")` for headers or pass `method: "POST"`, `headers:` and `body:` for a text request. The client sets the host, connection, origin and body length where needed. It returns redirects to you.
 
 The client accepts plain HTTP on `127.0.0.1`. Other local processes can listen there. Keep sensitive data out of plain HTTP. Each call uses one connection. `timeoutMs` defaults to 5000 and accepts 1 through 60000. The same deadline covers connection, sending and receiving. Use [parallel tasks](SYNTAX.md#collect-every-result) for concurrent calls.
 
@@ -339,7 +339,7 @@ end
 printJSON(statuses)
 ```
 
-Pass `cancel: stop` to both `parallel` and `fetch`. The group can skip queued work and each running call can wake up while waiting for a connection, handshake, write or reply. The same option works on `postJSON`, the `std:https` functions and a shared HTTPS client. An operating system name lookup can still block until it returns.
+Pass `cancel: stop` to both `parallel` and `fetch`. The group can skip queued work and each running call can wake up while waiting for a connection, handshake, write or reply. The same option works on `postJSON`, `putJSON`, `patchJSON`, the `std:https` functions and a shared HTTPS client. An operating system name lookup can still block until it returns.
 
 Calling `stop.cancel()` raises `BLAST_CANCELLED` in a pending call. Expiry raises `BLAST_DEADLINE`. A stopped handle prevents a new connection. Once a request has been sent, the server can still finish it. Check the outcome before retrying a write.
 
@@ -500,7 +500,7 @@ const route: Route = api.fetch(args[0] + "items").requireOK().json()
 print(route.path)
 ```
 
-This prints `/items`. A `Client` shares the loaded trust settings and identity between calls. Each request gets a new connection. When a service accepts requests without a client certificate, use `client(ca: path)` or import `fetch` and `postJSON` directly from `std:https`. Omitting `ca` selects [OpenSSL's default trust paths](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/). An explicit file replaces those defaults.
+This prints `/items`. A `Client` shares the loaded trust settings and identity between calls. Each request gets a new connection. When a service accepts requests without a client certificate, use `client(ca: path)` or import `fetch`, `postJSON`, `putJSON` and `patchJSON` directly from `std:https`. Omitting `ca` selects [OpenSSL's default trust paths](https://docs.openssl.org/3.0/man3/SSL_CTX_load_verify_locations/). An explicit file replaces those defaults.
 
 Use an ASCII DNS name, a dotted IPv4 address or a bracketed IPv6 address such as `https://[::1]:8443/`. Port 443 is the default. The certificate must match the original name or IP address even when the system returns several addresses. Use the printed address for Blast servers. A POST to `127.0.0.1` includes the local origin. The client requires TLS 1.3 or later and uses the [reply limits and redirect rules](#call-a-local-service) of `std:http`.
 
