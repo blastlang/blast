@@ -1,0 +1,41 @@
+import "./program" { Data }
+
+// Each module interns its own expressions, but imports, defaults and
+// constant collections can still repeat the same immutable text. Use
+// the earliest buffer so every static reference continues to point back.
+export func shareText(mut data: Data[]): text[by text]
+  let first: text[by text] = []
+  let aliases: text[by text] = []
+
+  for item, i of data
+    if item.kind === "text"
+      const name = "&" + item.name
+
+      if const earlier = first.get(item.text)
+        mut aliases.setAt(name, earlier)
+      else
+        mut first.setAt(item.text, name)
+      end
+    else if item.kind === "site" || item.kind === "case"
+      if const earlier = aliases.get(item.text)
+        data[i].text = earlier
+      end
+    else if item.kind === "refs" && !aliases.empty?
+      let words = item.words ?? []
+      let changed = false
+
+      for word, j of words
+        if const earlier = aliases.get(word)
+          words[j] = earlier
+          changed = true
+        end
+      end
+
+      if changed
+        data[i].words = words
+      end
+    end
+  end
+
+  return aliases
+end

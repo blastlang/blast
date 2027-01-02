@@ -19,6 +19,7 @@ import "./optional_returns" { optionalReturns }
 import "./projections" { projectFields }
 import "./roots" { compactRoots }
 import "./temporaries" { localNumbers }
+import "./text_pool" { shareText }
 import "./unused" { preservesMemory?, removeUnused }
 
 // Return and break leave a new block for checking the remaining source.
@@ -466,9 +467,10 @@ end
 // Rewrite a reachable function before following its references so dead
 // branches and folded calls keep neither callees nor source sites alive.
 func referenced(
-  mut routines: Routine[], data: Data[], mut pool: Fractions, required: text[]?, flags: text
+  mut routines: Routine[], mut data: Data[], mut pool: Fractions, required: text[]?, flags: text
 ): bool[by text]
   const plans = optionalReturns(mut routines, data)
+  const aliases = shareText(mut data)
 
   let used: bool[by text] = []
   let functions: int[by text] = []
@@ -537,9 +539,7 @@ func referenced(
         fn = compactRoots(placed) ?? placed
       end
 
-      mut routines.setAt(index, fn)
-
-      for step of fn.steps
+      for step, i of fn.steps
         if step.op === "call"
           const call = "&" + step.target
 
@@ -548,12 +548,20 @@ func referenced(
           end
         end
 
-        for arg of step.args
+        for arg, j of step.args
           if startsWith(arg, "&")
-            mut work.push(arg)
+            if const earlier = aliases.get(arg)
+              fn.steps[i].args[j] = earlier
+
+              mut work.push(earlier)
+            else
+              mut work.push(arg)
+            end
           end
         end
       end
+
+      mut routines.setAt(index, fn)
     end
   end
 
@@ -589,8 +597,9 @@ export func simplify(input: Unit, required: text[]? = nil, flags: text = ""): Un
 
   let routines = projectFields(input)
   let pool = fractions(input)
+  let data = input.data
 
-  const used = referenced(mut routines, input.data, mut pool, required, flags)
+  const used = referenced(mut routines, mut data, mut pool, required, flags)
 
   // The entry point and the reachable worker code must agree. Never
   // emit local ownership operations for a runtime that can start a pool.
@@ -608,7 +617,7 @@ export func simplify(input: Unit, required: text[]? = nil, flags: text = ""): Un
     end
   end
 
-  for item of input.data
+  for item of data
     if used.has("&" + item.name)
       mut out.data.push(item)
     end
@@ -654,6 +663,51 @@ test "a program keeps requested runtime calls, callbacks and their constants" do
   expect(part.data.map { |item| item.name }).toEqual(["message", "messages"])
   expect(simplify(unit).routines.length).toEqual(4)
   expect(simplify(unit, []).routines.empty?).toEqual(true)
+end
+
+test "equal text in routines, collections, enum labels and locations shares one buffer" do
+  let entry = routine("main", [])
+  let group = routine("rt_group", [])
+  let location = routine("rt_location", [])
+  let label = routine("rt_cases", [])
+
+  entry.steps = [Instruction(op: "return", args: ["&last"])]
+  group.steps = [Instruction(op: "return", args: ["&keys"])]
+  location.steps = [Instruction(op: "return", args: ["&place"])]
+  label.steps = [Instruction(op: "return", args: ["&choice"])]
+
+  const data = [
+    Data(name: "first", kind: "text", text: "oak"),
+    Data(name: "upper", kind: "text", text: "Oak"),
+    Data(name: "zero", kind: "text", text: "oak\u0000"),
+    Data(name: "last", kind: "text", text: "oak"),
+    Data(name: "keys", kind: "refs", text: "", words: ["&upper", "0", "&last", "&zero"]),
+    Data(name: "place", kind: "site", text: "&last", line: 8, column: 6),
+    Data(name: "choice", kind: "case", text: "&last")
+  ]
+
+  const original = Unit(data, routines: [entry, group, location, label])
+  const out = simplify(original)
+
+  expect(out.routines[0].steps[0].args).toEqual(["&first"])
+
+  expect(out.data.map { |item| item.name }).toEqual([
+    "first",
+    "upper",
+    "zero",
+    "keys",
+    "place",
+    "choice"
+  ])
+
+  expect(out.data[3].words).toEqual(["&upper", "0", "&first", "&zero"])
+  expect(out.data[4].text).toEqual("&first")
+  expect(out.data[4].line).toEqual(8)
+  expect(out.data[4].column).toEqual(6)
+  expect(out.data[5].text).toEqual("&first")
+  expect(original.routines[0].steps[0].args).toEqual(["&last"])
+  expect(original.data[4].words).toEqual(["&upper", "0", "&last", "&zero"])
+  expect(original.data[5].text).toEqual("&last")
 end
 
 test "a missing runtime call fails before linking" do
