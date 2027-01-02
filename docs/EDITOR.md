@@ -147,7 +147,15 @@ In the [racing package](../examples/workspace/packages/racing/src/lib.blast), pl
 
 Start in the file that declares the function. The server checks the local packages and their imports with your open buffers, applies the proposed edits in memory, then checks which calls and function values resolve to the renamed declaration. A conflicting name can compile and still redirect a call. If the bindings change or a package fails to check, the server withholds the edit.
 
-This works for named, top-level function exports in a package, including predicates ending in `?`. The command leaves import aliases, default exports, methods, types, fields and parameter labels alone. Closed files outside the package graph and consumers in other projects need a separate migration. See the [workspace tests](../tests/oracles/editor.blast).
+This works for named, top-level function exports in a package, including predicates ending in `?`. The command leaves import aliases, default exports, methods, fields and parameter labels alone. Closed files outside the package graph and consumers in other projects need a separate migration. See the [workspace tests](../tests/oracles/editor.blast).
+
+## Rename an exported type
+
+In the same [racing package](../examples/workspace/packages/racing/src/lib.blast), rename `Lap` to `TimedLap`. The declaration, the parameter of `qualifies` and the constructor in its test all change. The [CLI](../examples/workspace/apps/race-cli/src/main.blast) and [time trial](../examples/workspace/packages/trial/src/lib.blast) update their imports and constructors. Preview eight edits in three files.
+
+The editor follows named exports of records, enums, interfaces and type aliases. It preserves optional suffixes, so `Lap?` becomes `TimedLap?`. With an explicit import alias such as `Lap as Entry`, only the imported name changes. Select the exported name in its own file to start the rename.
+
+Find References distinguishes a type parameter from its constraint. For `T: Rated`, selecting `T` shows uses of that parameter in its declaration. Renaming the exported interface `Rated` updates the constraint and leaves `T` alone.
 
 ## Inside a call
 

@@ -73,7 +73,7 @@ func selection(doc: Document, review: Review, position: JSON): Selection?
 
   const sites = uses(index, target.offset, target.raw)
 
-  if review.localPackage && index.exportedFunction?(target)
+  if review.localPackage && (index.exportedFunction?(target) || index.exportedType?(target))
     return Selection(at: item.at, declaration: target, sites, workspace: index)
   end
 
@@ -191,9 +191,9 @@ func conflict()
 end
 
 // Recheck the complete candidate using in-memory sources. A successful
-// build alone would miss a caller that switched to a different function
-// with the same signature, or a previously unrelated call we captured.
-func renameFunction(
+// build alone would miss a use that switched to another declaration
+// or a previously unrelated reference captured by the new name.
+func renameExport(
   doc: Document,
   open: Document[by text],
   index: Navigation,
@@ -222,7 +222,7 @@ func renameFunction(
   end
 
   const origin = versions.get(doc.uri) ??
-    throw Error("Open the function in its local package.", code: "editor.rename")
+    throw Error("Open the declaration in its local package.", code: "editor.rename")
 
   if origin.declaration < 0
     conflict()
@@ -279,7 +279,7 @@ export func rename(
   versioned: bool
 ): JSON
   const item = selection(doc, review, params.position) ??
-    throw Error("Select a local binding or an exported function in its own package.", code: "editor.rename")
+    throw Error("Select a local binding or a named function or type export in its own package.", code: "editor.rename")
 
   const name = params.newName.text()
 
@@ -287,11 +287,11 @@ export func rename(
     return null
   end
 
-  validateName(name, item.workspace.present?)
+  validateName(name, item.workspace?.exportedFunction?(item.declaration) ?? false)
 
   if const index = item.workspace
     try
-      return renameFunction(doc, open, index, item, name, versioned)
+      return renameExport(doc, open, index, item, name, versioned)
     catch error when error.code === "BLAST_FAILURE"
       throw Error(
         "The workspace must check before and after renaming. Check package errors and name conflicts.",

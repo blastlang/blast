@@ -1435,6 +1435,104 @@ print(ready?(3))`
   ])
 end
 
+func typeRename(folder: text, sending: bool)
+  const main = "file://" + folder.split("/").map(encodeComponent).join("/") + "/app.blast"
+
+  if sending
+    const draft = `export interface Rated
+  func rating(): int
+end
+
+export type Pair<A, B>
+  left: A
+  right: B
+end
+
+export enum Flag
+  ready
+  late
+end
+
+export type Items = Pair<int, Flag?>[]
+
+export func score<T: Rated>(entry: T): int
+  return entry.rating()
+end
+
+func last(items: Items): Flag?
+  return items.last?.right
+end
+
+print(Flag.ready)`
+
+    start(true)
+    open(main, draft)
+    prepareAt(2, main, 14, 32)
+    nameAt(3, main, 14, 32, "Stage")
+    nameAt(4, main, 4, 12, "Entry")
+    nameAt(5, main, 14, 12, "Rows")
+    nameAt(6, main, 0, 17, "Scored")
+    references(7, main, 16, 35)
+    references(8, main, 0, 17)
+    references(9, main, 5, 8)
+    prepareAt(10, main, 16, 35)
+    prepareAt(11, main, 14, 34)
+    nameAt(12, main, 4, 12, "Entry?")
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const choice: JSON = {range: span(14, 30, 34), placeholder: "Flag"}
+
+  require(response(rows, 2) === choice, "An optional suffix entered the name.")
+
+  checkChanges(response(rows, 3), main, 1, true, [
+    editAt(9, 12, 16, "Stage"),
+    editAt(14, 30, 34, "Stage"),
+    editAt(20, 25, 29, "Stage"),
+    editAt(24, 6, 10, "Stage")
+  ])
+
+  checkChanges(response(rows, 4), main, 1, true, [
+    editAt(4, 12, 16, "Entry"),
+    editAt(14, 20, 24, "Entry")
+  ])
+
+  checkChanges(response(rows, 5), main, 1, true, [
+    editAt(14, 12, 17, "Rows"),
+    editAt(20, 17, 22, "Rows")
+  ])
+
+  checkChanges(response(rows, 6), main, 1, true, [
+    editAt(0, 17, 22, "Scored"),
+    editAt(16, 21, 26, "Scored")
+  ])
+
+  require(
+    response(rows, 7) === JSON([location(main, 16, 18, 19), location(main, 16, 35, 36)]),
+    "The type parameter must lead to its own declaration."
+  )
+
+  require(
+    response(rows, 8) === JSON([location(main, 0, 17, 22), location(main, 16, 21, 26)]),
+    "An interface reference included a use of its type parameter."
+  )
+
+  require(
+    response(rows, 9) === JSON([location(main, 4, 17, 18), location(main, 5, 8, 9)]),
+    "Lost an unconstrained type parameter."
+  )
+
+  require(response(rows, 10).null?, "A type parameter offered to rename its constraint.")
+  require(response(rows, 11).null?, "An optional suffix offered to rename its type.")
+
+  const invalid = rows.find { |row| row.get("id") === JSON(12) } ?? throw "Missing refusal"
+
+  errorCode(invalid, JSON(12), -32803)
+end
+
 func workspaceRename(folder: text, sending: bool, versioned: bool)
   const root = "file://" + folder.split("/").map(encodeComponent).join("/")
   const racing = "/packages/racing/src/lib.blast"
@@ -1467,6 +1565,10 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
     nameAt(9, lib, 11, 13, "meetsCutoff")
     close(game)
     references(10, lib, 11, 13)
+
+    change(app, 5, [{text: draft.replaceAll("Lap,", "Lap as Lap,")}])
+    nameAt(11, lib, 11, 28, "TimedLap")
+    prepareAt(12, app, 3, 13)
     done()
 
     return
@@ -1498,6 +1600,28 @@ func workspaceRename(folder: text, sending: bool, versioned: bool)
 
     require(response(rows, id) === expected, "Wrong files, versions or alias edits.")
   end
+
+  const imported = [editAt(1, 28, 31, "TimedLap")]
+
+  const declared = [
+    editAt(2, 12, 15, "TimedLap"),
+    editAt(11, 27, 30, "TimedLap"),
+    editAt(16, 19, 22, "TimedLap")
+  ]
+
+  const trialEdits = [editAt(5, 28, 31, "TimedLap"), editAt(165, 16, 19, "TimedLap")]
+  const updates = [app: imported, lib: declared, game: trialEdits]
+
+  const typed: JSON = {documentChanges: [
+    {textDocument: {uri: app, version: 5}, edits: imported},
+    {textDocument: {uri: lib, version: 1}, edits: declared},
+    {textDocument: {uri: game, version: null}, edits: trialEdits}
+  ]}
+
+  const expectedTypes = versioned ? typed : JSON({changes: updates})
+
+  require(response(rows, 11) === expectedTypes, "A type rename changed an explicit alias.")
+  require(response(rows, 12).null?, "A local alias offered to rename the public type.")
 
   for id of [4, 8, 9]
     const hit = rows.find { |row| row.get("id") === JSON(id) } ?? throw "Missing refusal"
@@ -3167,6 +3291,8 @@ else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
 else if args[1] === "workspace-uses"
   workspaceUses(args[2], args[0] === "send")
+else if args[1] === "type-rename"
+  typeRename(args[2], args[0] === "send")
 else if args[1] === "predicate-rename"
   predicateRename(args[2], args[0] === "send")
 else if args[1] === "package-rename" || args[1] === "simple-package-rename"

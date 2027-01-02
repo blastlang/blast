@@ -2,7 +2,7 @@ import "std:process" { envOr }
 
 import "../check/optional" { payload }
 import "../check/declarations" { collect }
-import "../check/references" { Reference, declaration, member }
+import "../check/references" { Reference, declaration, member, typeParameter }
 import "../check/symbols" { Decl, enumIndex, findDecl, indexDeclarations, indexOf }
 import "../project/builtins" { primitive, standardDetail, standardInputs }
 import "../project/manifest" { child }
@@ -18,6 +18,7 @@ type Symbol
   name: text
   kind: int
   namedFunction: bool
+  namedType: bool
 end
 
 export type Navigation
@@ -30,6 +31,12 @@ export type Navigation
   func exportedFunction?(at: Token)
     return at.file === this.entry && this.symbols.any? { |item|
       item.at.offset === at.offset && item.namedFunction
+    }
+  end
+
+  func exportedType?(at: Token)
+    return at.file === this.entry && this.symbols.any? { |item|
+      item.at.offset === at.offset && item.namedType
     }
   end
 
@@ -80,7 +87,7 @@ export type Navigation
   end
 end
 
-test "only a named function in its own module can start a public rename" do
+test "public renames start in the declaring module and keep functions distinct from types" do
   const file = "prices.blast"
 
   const source = `export func cost(): int
@@ -89,6 +96,18 @@ end
 
 func internal(): int
   return 7
+end
+
+export type Price
+  value: int
+end
+
+type Private
+  id: int
+end
+
+export enum Kind
+  normal
 end
 
 export default func price(): int
@@ -108,7 +127,16 @@ end`
 
   const view = navigation("/", src, decls, [])
   const at = tokens[2]
+  const record = tokens.find { |t| t.raw === "Price" } ?? throw "Record"
+  const enumeration = tokens.find { |t| t.raw === "Kind" } ?? throw "Enum"
+  const hidden = tokens.find { |t| t.raw === "Private" } ?? throw "Local type"
 
+  expect(view.exportedType?(record)).toEqual(true)
+  expect(view.exportedType?(enumeration)).toEqual(true)
+  expect(view.exportedType?(record.with(file: "caller.blast"))).toEqual(false)
+  expect(view.exportedType?(hidden)).toEqual(false)
+  expect(view.exportedType?(at)).toEqual(false)
+  expect(view.exportedFunction?(record)).toEqual(false)
   expect(view.exportedFunction?(at)).toEqual(true)
   expect(view.exportedFunction?(at.with(file: "caller.blast"))).toEqual(false)
   expect(view.exportedFunction?(tokens.find { |t| t.raw === "internal" } ?? throw "Helper")).toEqual(false)
@@ -163,15 +191,32 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
   let items: Symbol[] = []
   let references = uses
 
+  for at of src.typeParameters
+    mut references.push(typeParameter(at, at))
+  end
+
   for decl of decls
-    if decl.token.file !== src.file || decl.key.startsWith?("~")
+    // A specialization reuses its template's token. It must not
+    // replace the public symbol with a private instance.
+    if decl.token.file !== src.file || decl.key.startsWith?("~") || (decl.params?.origin ?? -1) >= 0
       continue
     end
 
-    const namedFunction = decl.role === "func" && decl.exposed && !decl.primary &&
-      !decl.name.contains?(".") && decl.name === decl.token.raw
+    const named = decl.exposed && !decl.primary && decl.name === decl.token.raw &&
+      !decl.name.contains?(".")
 
-    const symbol = Symbol(at: decl.token, name: decl.name, kind: symbolKind(decl), namedFunction)
+    const namedFunction = named && decl.role === "func"
+
+    const namedType = named && (decl.role === "type" || decl.role === "enum" ||
+      decl.role === "alias" || decl.role === "interface")
+
+    const symbol = Symbol(
+      at: decl.token,
+      name: decl.name,
+      kind: symbolKind(decl),
+      namedFunction,
+      namedType
+    )
 
     mut symbols.setAt(decl.token.offset, symbol)
     mut references.push(declaration(decl.token, decl))
