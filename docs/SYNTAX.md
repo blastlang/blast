@@ -6,6 +6,8 @@ A Blast script can start with `print("Hello, World!")`. A newline ends a complet
 
 Use `./blast fmt` to format a file or directory. Consecutive assignments can stay together. A blank line separates them from calls such as `require(...)`. The formatter keeps consecutive single-line `const` declarations together, and likewise for `let`. It leaves space around multiline statements, after a group of `expect` calls and before a final `return`, `throw`, `break` or `continue`. The first and last statements stay next to their block delimiters. See the [formatting examples](../compiler/src/syntax/format_tests.blast).
 
+When the next statement starts with parentheses, put a blank line after a bare name. This keeps `total = previous` visually separate from `(1..3).each { |i| total += i }`. After a named function, an argument list on the very next line can still belong to that call.
+
 ## Functions and loops
 
 Put imports first, then module constants, types, enums and functions. Write the statements that run the script below them. A local `const` can use the result of a call. A [module constant](#module-constants) needs a constant initializer. Test blocks can also follow the script.

@@ -18,6 +18,56 @@ for name in oneEdit assignmentOperator blockOpening fieldName 'shorthand?' 'need
   done
 done
 
+# A complete value can precede a grouped receiver. Preserve an
+# argument list that belongs to a named call inside an if expression.
+cat > "$work/receiver.blast" <<'SOURCE'
+type Number
+  n: int
+
+  func each(f: (int) => int): int
+    return f(this.n)
+  end
+end
+
+func make(x: int): Number
+  return Number(n: x)
+end
+
+const result = if true
+  const doubled = make
+    (3).each { |v| v * 2 }
+
+  doubled + 1
+else
+  0
+end
+
+print(result)
+
+let total = result
+let count = total
+
+(2..4).each { |i| count += i }
+(0..1).each { |i| count += i }
+
+total = count
+
+// The range starts a new loop.
+(1..3).each { |i| total += i }
+
+print(total)
+SOURCE
+printf '%s\n' 7 23 > "$work/expected"
+./blast "$work/receiver.blast" > "$work/out"
+cmp "$work/expected" "$work/out"
+./blast fmt "$work/receiver.blast" > "$work/result"
+./blast fmt --check "$work/receiver.blast"
+grep -Fqx '    (3).each { |v| v * 2 }' "$work/receiver.blast"
+grep -Fqx '(0..1).each { |i| count += i }' "$work/receiver.blast"
+grep -Fqx '(1..3).each { |i| total += i }' "$work/receiver.blast"
+./blast "$work/receiver.blast" > "$work/out"
+cmp "$work/expected" "$work/out"
+
 # Both of these were ordinary statements before filtered catches.
 cat > "$work/call.blast" <<'CALL'
 func when(message: text)

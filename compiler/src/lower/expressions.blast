@@ -3819,15 +3819,21 @@ func namedCall(s: State, t: Token): bool
     return false
   end
 
-  if next === "(" && s.initializerGroups === s.grouped && separateValue(
-    s.src.cursor.tokens,
-    s.src.cursor.pos
-  )
-    return false
-  end
+  if next === "(" && endsStatement(s.src.cursor)
+    if s.guardGroups === s.grouped ||
+      (s.initializerGroups === s.grouped && separateValue(s.src.cursor.tokens, s.src.cursor.pos))
+      return false
+    end
 
-  if next === "(" && s.guardGroups === s.grouped && endsStatement(s.src.cursor)
-    return false
+    // A local value can finish a statement above a grouped receiver.
+    // Keep a declared function's split argument list intact.
+    const key = qualify(s.src, t.raw)
+    const index = s.lookup(key)
+
+    if (index >= 0 && s.decls[index].role === "const") ||
+      (index < 0 && local(s, t.raw) >= 0 && !startsWith(key, "std:"))
+      return false
+    end
   end
 
   if next === "(" || trailingBlock(s, s.src.cursor.pos)

@@ -93,7 +93,9 @@ func continues(before: Token, next: Token): bool
   end
 
   return continuation(before.raw) || continuation(next.raw) ||
-    next.raw === "(" || next.raw === "{" ||
+    (next.raw === "(" && before.kind === "name" && next.line === before.line + 1 &&
+      before.raw !== "true" && before.raw !== "false" && before.raw !== "nil") ||
+    next.raw === "{" ||
     before.raw === "as" || next.raw === "as" ||
     next.raw === ";" || next.raw === "do" || before.raw === "await"
 end
@@ -1332,6 +1334,17 @@ test "an operator continues the statement and a block header opens the body" do
 
   const tokens = scan("if ready\nsubmit()\nend\namount +\nfee", "lines.blast")
 
+  for value of ["true", "false", "nil", "12", "\"fee\"", "[2]", "read()", "{v: 3}", "total\n"]
+    const group = scan(value + "\n(1..2).each", "group.blast")
+    const start = group.length - 8
+
+    expect(group[start].raw).toEqual("(")
+    expect(continues(group[start - 1], group[start])).toEqual(false)
+  end
+
+  const call = scan("show\n(42)", "call.blast")
+
+  expect(continues(call[0], call[1])).toEqual(true)
   expect(continues(tokens[1], tokens[2])).toEqual(false)
   expect(continues(tokens[7], tokens[8])).toEqual(true)
   expect(continues(tokens[6], tokens[7])).toEqual(true)
@@ -1341,6 +1354,20 @@ test "an operator continues the statement and a block header opens the body" do
   expect(opensCallback(scan("items.each do", "each"), 4)).toEqual(true)
   expect(opensCallback(scan("items.map do |n|", "map"), 7)).toEqual(true)
   expect(opensCallback(scan("start do ||", "start"), 3)).toEqual(true)
+end
+
+test "assignment follows the target path and stops at a call or comparison" do
+  for source of ["total += 1", "(user).name = label", "rows[i].id ??= key", "((value)) = 1"]
+    const tokens = scan(source, "write.blast")
+
+    expect(assignment(tokens, 0, tokens.length - 1)).toEqual(true)
+  end
+
+  for source of ["total === 1", "check(user.name === label)", "rows[i].show()", "print(total)"]
+    const tokens = scan(source, "read.blast")
+
+    expect(assignment(tokens, 0, tokens.length - 1)).toEqual(false)
+  end
 end
 
 test "a legacy text type can share a spelling with a method" do
