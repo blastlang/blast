@@ -19,17 +19,24 @@ type Search
   entry: text
   target: Token
   pending: ImportStack
+  complete: bool
   seen: bool[by text] = []
   result: CheckedDocument[by text] = []
 
   mut func visit(project: Project)
     if ownerOf(project, project.entry) !== project.owner
+      if this.complete
+        throw Error("A package entry is outside its owner.", code: "editor.rename")
+      end
+
       return
     end
 
     const files = readSources(project, mut this.pending)
 
-    if !files.any? { |src| src.file === this.target.file && src.text === this.target.source }
+    if !this.complete && !files.any? { |src|
+      src.file === this.target.file && src.text === this.target.source
+    }
       return
     end
 
@@ -38,12 +45,12 @@ type Search
     for src of files
       if src.owner >= 0 && !this.seen.has?(src.file) &&
         project.manifests[src.owner].pin.nil? &&
-        !(project.buffers?.has?(child(project.root, src.file)) ?? false)
+        (this.complete || !(project.buffers?.has?(child(project.root, src.file)) ?? false))
         mut wanted.setAt(src.file, true)
       end
     end
 
-    if wanted.empty?
+    if wanted.empty? && !this.complete
       return
     end
 
@@ -53,7 +60,13 @@ type Search
       const file = view.entry
       const path = child(project.root, file)
       const uri = sourceURI(this.origin, this.open, project.root, this.entry, file)
-      const doc = Document(uri, path, version: 0, source: sources[file].text)
+
+      const doc = Document(
+        uri,
+        path,
+        version: this.open.get(uri)?.version ?? 0,
+        source: sources[file].text
+      )
 
       mut this.seen.setAt(file, true)
       mut this.result.setAt(uri, CheckedDocument(doc, index: view))
@@ -62,8 +75,8 @@ type Search
 end
 
 // Follow declared entry points and imports, never a directory walk.
-export func closedCallers(
-  doc: Document, open: Document[by text], index: Navigation, target: Token
+export func workspaceViews(
+  doc: Document, open: Document[by text], index: Navigation, target: Token, complete: bool = false
 ): CheckedDocument[by text]
   if doc.path.empty?
     return []
@@ -75,7 +88,14 @@ export func closedCallers(
     return []
   end
 
-  let search = Search(origin: doc, open, index.entry, target, pending: ImportStack(reuse: true))
+  let search = Search(
+    origin: doc,
+    open,
+    index.entry,
+    target,
+    complete,
+    pending: ImportStack(reuse: true)
+  )
 
   for member, owner of project.manifests
     if member.pin.present?
@@ -87,8 +107,41 @@ export func closedCallers(
     try
       mut search.visit(app)
     catch error when error.code === "BLAST_FAILURE"
+      if complete
+        throw error
+      end
+
       // One broken package cannot invalidate other checked callers.
       continue
+    end
+  end
+
+  if complete
+    let paths: bool[by text] = []
+
+    for other of open.values()
+      const owner = ownerOf(project, other.path)
+
+      if owner < 0 || project.manifests[owner].pin.present?
+        continue
+      end
+
+      if paths.has?(other.path)
+        throw Error(
+          "Close duplicate views of the same file before renaming.",
+          code: "editor.rename"
+        )
+      end
+
+      mut paths.setAt(other.path, true)
+
+      if !search.result.has?(other.uri)
+        const extra = projectFor(other, open)
+
+        if extra.root === project.root && extra.owner >= 0
+          mut search.visit(extra)
+        end
+      end
     end
   end
 

@@ -16,6 +16,12 @@ for name in before packageName keyByte contains lock closesType endsStatement st
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/mutations"
   done
 done
+./blast test --mutate=entry --json compiler/src/driver/navigation.blast > "$work/navigation"
+for name in 'Navigation.exportedFunction?' 'Navigation.alias?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/navigation"
+  done
+done
 ./blast build tests/oracles/editor.blast -o "$work/client" >/dev/null
 printf abc | "$work/client" chunks > "$work/out"
 test ! -s "$work/out"
@@ -56,7 +62,7 @@ run_editor_session() {
 }
 
 cp -R examples/workspace "$folder/workspace"
-for mode in award-open award-closed award-plain workspace-uses; do
+for mode in award-open award-closed award-plain workspace-uses package-rename simple-package-rename; do
   run_editor_session "$mode" "$view/workspace"
   diff -r examples/workspace "$folder/workspace"
 done
@@ -102,7 +108,7 @@ for member in player-cli player-api time-trial; do
 done
 diff -r examples/workspace "$folder/workspace"
 
-for mode in versioned fallback project uses rename simple-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
+for mode in versioned fallback project uses rename simple-rename predicate-rename completion cases blocks files imports drafts constants standard calls offsets unfinished; do
   run_editor_session "$mode" "$view"
   cmp "$work/app" "$folder/app.blast"
   cmp "$work/people" "$folder/people.blast"

@@ -139,7 +139,15 @@ report(5)
 
 The declaration becomes `const price = cost + 1`. The output line becomes `printJSON({amount: price, total: price + 9})`, keeping the key `amount`. Record construction and destructuring use the same rule. In `const {amount} = sale`, renaming the local yields `const {amount: price} = sale`.
 
-Local variables, loop bindings and block parameters can be renamed within one document. Function parameters can be used as labels in other files, so the command leaves them alone. It also excludes exported and imported names, record fields and incomplete documents. The editor applies the [checked edit](../compiler/src/driver/rename.blast) and decides when to save it.
+Local variables, loop bindings and block parameters can be renamed within one document. The editor applies the [checked edit](../compiler/src/driver/rename.blast) and decides when to save it.
+
+## Rename an exported function
+
+In the [racing package](../examples/workspace/packages/racing/src/lib.blast), place the cursor on `qualifies` and rename it to `meetsCutoff`. Preview the changes in three files. The declaration and its test change together. The [trial package](../examples/workspace/packages/trial/src/lib.blast) updates its import and call. In the [CLI](../examples/workspace/apps/race-cli/src/main.blast), only the import changes to `meetsCutoff as isFast`. Its callers keep using `isFast`.
+
+Start in the file that declares the function. The server checks the local packages and their imports with your open buffers, applies the proposed edits in memory, then checks which calls and function values resolve to the renamed declaration. A conflicting name can compile and still redirect a call. If the bindings change or a package fails to check, the server withholds the edit.
+
+This works for named, top-level function exports in a package, including predicates ending in `?`. The command leaves import aliases, default exports, methods, types, fields and parameter labels alone. Closed files outside the package graph and consumers in other projects need a separate migration. See the [workspace tests](../tests/oracles/editor.blast).
 
 ## Inside a call
 

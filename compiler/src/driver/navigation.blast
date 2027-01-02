@@ -1,19 +1,23 @@
 import "std:process" { envOr }
 
 import "../check/optional" { payload }
+import "../check/declarations" { collect }
 import "../check/references" { Reference, declaration, member }
-import "../check/symbols" { Decl, enumIndex, findDecl, indexOf }
+import "../check/symbols" { Decl, enumIndex, findDecl, indexDeclarations, indexOf }
 import "../project/builtins" { primitive, standardDetail, standardInputs }
 import "../project/manifest" { child }
-import "../project/modules" { Source }
+import "../project/modules" { Binding, Source }
 import "../project/standard" { standardFile }
 import "../syntax/diagnostics" { Token }
+import "../syntax/cursor" { Cursor }
+import "../syntax/lexer" { scan }
 import "./documents" { Document, byteOffset, fileURI, sourceURI, tokenSpan }
 
 type Symbol
   at: Token
   name: text
   kind: int
+  namedFunction: bool
 end
 
 export type Navigation
@@ -21,6 +25,25 @@ export type Navigation
   entry: text
   symbols: Symbol[]
   references: Reference[]
+  imports: Binding[]
+
+  func exportedFunction?(at: Token)
+    return at.file === this.entry && this.symbols.any? { |item|
+      item.at.offset === at.offset && item.namedFunction
+    }
+  end
+
+  // The right-hand side of an explicit alias and all of its uses
+  // belong to the importing module, even for `f as f`.
+  func alias?(at: Token)
+    for binding of this.imports
+      if binding.alias?.raw === at.raw && binding.token.offset !== at.offset
+        return true
+      end
+    end
+
+    return false
+  end
 
   func uri(doc: Document, target: Token, open: Document[by text]): text
     if target.file === this.entry
@@ -57,6 +80,66 @@ export type Navigation
   end
 end
 
+test "only a named function in its own module can start a public rename" do
+  const file = "prices.blast"
+
+  const source = `export func cost(): int
+  return 4
+end
+
+func internal(): int
+  return 7
+end
+
+export default func price(): int
+  return 9
+end`
+
+  const tokens = scan(source, file)
+
+  let src = Source(
+    file, owner: 0, text: source, cursor: Cursor(tokens, pos: 0), bindings: [], annotations: []
+  )
+
+  let decls: Decl[] = []
+  let symbols = indexDeclarations(decls)
+
+  collect(mut src, mut decls, mut symbols, true, false)
+
+  const view = navigation("/", src, decls, [])
+  const at = tokens[2]
+
+  expect(view.exportedFunction?(at)).toEqual(true)
+  expect(view.exportedFunction?(at.with(file: "caller.blast"))).toEqual(false)
+  expect(view.exportedFunction?(tokens.find { |t| t.raw === "internal" } ?? throw "Helper")).toEqual(false)
+  expect(view.exportedFunction?(tokens.find { |t| t.raw === "price" } ?? throw "Default")).toEqual(false)
+end
+
+test "an explicit same-name alias leaves the imported token distinct" do
+  const tokens = scan(`import "./prices" { cost as cost }
+
+print(cost(2))`, "caller.blast")
+
+  const names = tokens.select { |t| t.raw === "cost" }
+
+  const binding = Binding(
+    module: "./prices", name: "cost", key: "prices::cost", token: names[0], alias: names[1]
+  )
+
+  const view = Navigation(
+    root: "/",
+    entry: "caller.blast",
+    symbols: [],
+    references: [],
+    imports: [binding]
+  )
+
+  expect(view.alias?(names[0])).toEqual(false)
+  expect(view.alias?(names[1])).toEqual(true)
+  expect(view.alias?(names[2])).toEqual(true)
+  expect(view.alias?(tokens[0])).toEqual(false)
+end
+
 func symbolKind(decl: Decl): int
   if decl.role === "const"
     return 14
@@ -85,7 +168,10 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
       continue
     end
 
-    const symbol = Symbol(at: decl.token, name: decl.name, kind: symbolKind(decl))
+    const namedFunction = decl.role === "func" && decl.exposed && !decl.primary &&
+      !decl.name.contains?(".") && decl.name === decl.token.raw
+
+    const symbol = Symbol(at: decl.token, name: decl.name, kind: symbolKind(decl), namedFunction)
 
     mut symbols.setAt(decl.token.offset, symbol)
     mut references.push(declaration(decl.token, decl))
@@ -141,7 +227,7 @@ export func navigation(root: text, src: Source, decls: Decl[], uses: Reference[]
     end
   end
 
-  return Navigation(root, entry: src.file, symbols: items, references)
+  return Navigation(root, entry: src.file, symbols: items, references, imports: src.bindings)
 end
 
 export func navigate(

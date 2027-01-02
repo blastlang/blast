@@ -8,23 +8,27 @@ import "./compile" { inspect }
 import "./documents" { Document, byteOffset, projectFor, tokenSpan }
 import "./navigation" { Navigation }
 import "./review" { Review }
+import "./search" { workspaceViews }
 
 type Selection
   at: Token
   declaration: Token
   sites: Reference[by int]
+  workspace: Navigation? = nil
 end
 
 // The checker can record a binding again when a closure captures it.
 // Prefer the entry that remembers a field or a shorthand JSON key.
-func uses(index: Navigation, offset: int, name: text): Reference[by int]
+func uses(index: Navigation, offset: int, name: text, file: text = ""): Reference[by int]
+  const owner = file === "" ? index.entry : file
+
   let sites: Reference[by int] = []
 
   for item of index.references
     const target = item.target
 
-    if target.nil? || target.file !== index.entry || target.offset !== offset ||
-      target.raw !== name || item.at.file !== index.entry || item.at.raw !== name
+    if target.nil? || target.file !== owner || target.offset !== offset ||
+      target.raw !== name || item.at.file !== index.entry || (file === "" && item.at.raw !== name)
       continue
     end
 
@@ -69,6 +73,10 @@ func selection(doc: Document, review: Review, position: JSON): Selection?
 
   const sites = uses(index, target.offset, target.raw)
 
+  if review.localPackage && index.exportedFunction?(target)
+    return Selection(at: item.at, declaration: target, sites, workspace: index)
+  end
+
   if !sites.has?(item.at.offset) || !(sites.get(target.offset)?.binding ?? false)
     return nil
   end
@@ -84,9 +92,11 @@ export func prepare(doc: Document, review: Review, position: JSON): JSON
   return null
 end
 
-func validateName(name: text)
+func validateName(name: text, function: bool)
   try
-    const cursor = Cursor(tokens: scan(name, "rename.blast"), pos: 0)
+    // A trailing question mark belongs to the name at a declaration.
+    const source = function ? "func " + name : name
+    const cursor = Cursor(tokens: scan(source, "rename.blast"), pos: function ? 1 : 0)
 
     if name !== "_" && identifier(cursor) === name
       return
@@ -125,24 +135,14 @@ func verify(
   )
 end
 
-export func rename(
-  doc: Document,
-  open: Document[by text],
-  review: Review,
-  params: JSON,
-  versioned: bool
-): JSON
-  const item = selection(doc, review, params.position) ??
-    throw Error("Select a local binding in a checked document.", code: "editor.rename")
+type Revision
+  doc: Document
+  offsets: int[]
+  edits: JSON[]
+  declaration: int
+end
 
-  const name = params.newName.text()
-
-  if name === item.declaration.raw
-    return null
-  end
-
-  validateName(name)
-
+func revise(doc: Document, item: Selection, name: text): Revision
   let parts: text[] = []
   let offsets: int[] = []
   let edits: JSON[] = []
@@ -153,11 +153,19 @@ export func rename(
   for offset of item.sites.keys().sort
     const ref = item.sites[offset]
     const at = ref.at
+
+    if at.raw !== item.declaration.raw || (item.workspace?.alias?(at) ?? false)
+      // Include unchanged aliases in the binding check after the edit.
+      mut offsets.push(offset + shift)
+
+      continue
+    end
+
     const prefix = ref.shorthand ? at.raw + ": " : ""
     const newText = prefix + name
     const location = offset + shift + prefix.byteLength
 
-    if offset === item.declaration.offset
+    if at.file === item.declaration.file && offset === item.declaration.offset
       declaration = location
     end
 
@@ -172,9 +180,130 @@ export func rename(
 
   mut parts.push(sliceBytes(doc.source, start, doc.source.byteLength))
 
-  const candidate = doc.with(source: parts.join(""))
+  return Revision(doc: doc.with(source: parts.join("")), offsets, edits, declaration)
+end
 
-  verify(candidate, open, declaration, name, offsets)
+func conflict()
+  throw Error(
+    "The new name changes a binding or leaves a package unchecked.",
+    code: "editor.rename"
+  )
+end
+
+// Recheck the complete candidate using in-memory sources. A successful
+// build alone would miss a caller that switched to a different function
+// with the same signature, or a previously unrelated call we captured.
+func renameFunction(
+  doc: Document,
+  open: Document[by text],
+  index: Navigation,
+  item: Selection,
+  name: text,
+  versioned: bool
+): JSON
+  const target = item.declaration
+  const files = workspaceViews(doc, open, index, target, complete: true)
+
+  let candidate = open
+  let versions: Revision[by text] = []
+
+  for file, uri of files
+    const sites = uses(file.index, target.offset, target.raw, target.file)
+
+    if sites.empty?
+      continue
+    end
+
+    const selected = item.with(sites, workspace: file.index)
+    const revision = revise(file.doc, selected, name)
+
+    mut versions.setAt(uri, revision)
+    mut candidate.setAt(uri, revision.doc)
+  end
+
+  const origin = versions.get(doc.uri) ??
+    throw Error("Open the function in its local package.", code: "editor.rename")
+
+  if origin.declaration < 0
+    conflict()
+  end
+
+  const changed = target.with(raw: name, offset: origin.declaration, source: origin.doc.source)
+  const checked = workspaceViews(origin.doc, candidate, index, changed, complete: true)
+
+  if checked.keys().sort !== files.keys().sort
+    conflict()
+  end
+
+  for file, uri of checked
+    const current = uses(file.index, changed.offset, name, changed.file)
+    const expected = versions.get(uri)?.offsets ?? []
+    const source = candidate.get(uri)?.source ?? files[uri].doc.source
+
+    if current.keys().sort !== expected || file.doc.source !== source
+      conflict()
+    end
+  end
+
+  let documentChanges: JSON[] = []
+  let changes: JSON[][by text] = []
+
+  for uri of versions.keys().sort
+    const edits = versions[uri].edits
+
+    if edits.empty?
+      continue
+    end
+
+    if versioned
+      const textDocument: JSON = {uri, version: open.get(uri)?.version}
+
+      mut documentChanges.push({textDocument, edits})
+    else
+      mut changes.setAt(uri, edits)
+    end
+  end
+
+  if versioned
+    return {documentChanges}
+  end
+
+  return {changes}
+end
+
+export func rename(
+  doc: Document,
+  open: Document[by text],
+  review: Review,
+  params: JSON,
+  versioned: bool
+): JSON
+  const item = selection(doc, review, params.position) ??
+    throw Error("Select a local binding or an exported function in its own package.", code: "editor.rename")
+
+  const name = params.newName.text()
+
+  if name === item.declaration.raw
+    return null
+  end
+
+  validateName(name, item.workspace.present?)
+
+  if const index = item.workspace
+    try
+      return renameFunction(doc, open, index, item, name, versioned)
+    catch error when error.code === "BLAST_FAILURE"
+      throw Error(
+        "The workspace must check before and after renaming. Check package errors and name conflicts.",
+        code: "editor.rename"
+      )
+    end
+  end
+
+  const revision = revise(doc, item, name)
+  const edits = revision.edits
+
+  verify(revision.doc, open, revision.declaration, name, revision.offsets)
 
   if versioned
     const textDocument: JSON = {uri: doc.uri, version: doc.version}

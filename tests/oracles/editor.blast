@@ -1403,6 +1403,113 @@ func response(rows: JSON[], id: int): JSON
   return result(hits[0], id)
 end
 
+func predicateRename(folder: text, sending: bool)
+  const main = "file://" + folder.split("/").map(encodeComponent).join("/") + "/app.blast"
+
+  if sending
+    const draft = `export func ready?(score: int)
+  return score >= 2
+end
+
+printJSON([1, 2].select(ready?))
+print(ready?(3))`
+
+    start(true)
+    open(main, draft)
+    prepareAt(2, main, 4, 29)
+    nameAt(3, main, 4, 29, "qualified?")
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const chosen: JSON = {range: span(4, 24, 30), placeholder: "ready?"}
+
+  require(response(rows, 2) === chosen, "The callback lost its question mark.")
+
+  checkChanges(response(rows, 3), main, 1, true, [
+    editAt(0, 12, 18, "qualified?"),
+    editAt(4, 24, 30, "qualified?"),
+    editAt(5, 6, 12, "qualified?")
+  ])
+end
+
+func workspaceRename(folder: text, sending: bool, versioned: bool)
+  const root = "file://" + folder.split("/").map(encodeComponent).join("/")
+  const racing = "/packages/racing/src/lib.blast"
+  const command = "/apps/race-cli/src/main.blast"
+  const trial = "/packages/trial/src/lib.blast"
+  const lib = root + racing
+  const app = root + command
+  const game = root + trial
+
+  if sending
+    const saved = readText(folder + trial)
+    const create = "const lap = Lap(raw: this.reached.ms, cones: this.cones)"
+    const shadow = saved.replaceAll(create, create + "\n    const shortcut = { |item: Lap| true }")
+    const current = readText(folder + command)
+    const draft = "// 🏁\r\n" + current.replaceAll("isFast", "fastLap")
+
+    start(versioned)
+    open(lib, readText(folder + racing))
+    prepareAt(2, lib, 11, 13)
+    nameAt(3, lib, 11, 13, "meetsCutoff")
+    nameAt(4, lib, 16, 10, "Lap")
+    nameAt(5, lib, 16, 10, "qualifies")
+    open(app, current)
+    change(app, 4, [{text: draft}])
+    nameAt(6, lib, 16, 10, "meetsCutoff")
+    prepareAt(7, app, 6, 8)
+    open(game, shadow)
+    nameAt(8, lib, 11, 13, "shortcut")
+    change(game, 2, [{text: saved + "\nconst oops = absent()\n"}])
+    nameAt(9, lib, 11, 13, "meetsCutoff")
+    close(game)
+    references(10, lib, 11, 13)
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const preview: JSON = {range: span(11, 12, 21), placeholder: "qualifies"}
+
+  require(response(rows, 2) === preview, "Unexpected public function preview.")
+  require(response(rows, 5).null?, "Renaming a function to itself changed files.")
+  require(response(rows, 7).null?, "An import alias offered a public rename.")
+  require(response(rows, 10).length === 8, "Preview changed the active sources.")
+
+  const definition = [editAt(11, 12, 21, "meetsCutoff"), editAt(16, 9, 18, "meetsCutoff")]
+  const caller = [editAt(5, 33, 42, "meetsCutoff"), editAt(171, 17, 26, "meetsCutoff")]
+
+  for id of [3, 6]
+    const alias = [editAt(id === 3 ? 0 : 1, 33, 42, "meetsCutoff")]
+    const version: int? = id === 3 ? nil : 4
+    const changes = [app: alias, lib: definition, game: caller]
+
+    const documents: JSON = {documentChanges: [
+      {textDocument: {uri: app, version}, edits: alias},
+      {textDocument: {uri: lib, version: 1}, edits: definition},
+      {textDocument: {uri: game, version: null}, edits: caller}
+    ]}
+
+    const expected = versioned ? documents : JSON({changes})
+
+    require(response(rows, id) === expected, "Wrong files, versions or alias edits.")
+  end
+
+  for id of [4, 8, 9]
+    const hit = rows.find { |row| row.get("id") === JSON(id) } ?? throw "Missing refusal"
+
+    errorCode(hit, JSON(id), -32803)
+
+    if id === 8
+      require(hit.error.message.text().contains?("binding"), "Expected a silent capture.")
+    end
+  end
+end
+
 func workspaceUses(folder: text, sending: bool)
   const root = "file://" + folder.split("/").map(encodeComponent).join("/")
   const racing = "/packages/racing/src/lib.blast"
@@ -3056,6 +3163,10 @@ else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
 else if args[1] === "workspace-uses"
   workspaceUses(args[2], args[0] === "send")
+else if args[1] === "predicate-rename"
+  predicateRename(args[2], args[0] === "send")
+else if args[1] === "package-rename" || args[1] === "simple-package-rename"
+  workspaceRename(args[2], args[0] === "send", args[1] === "package-rename")
 else if args[1] === "award-open" || args[1] === "award-closed" || args[1] === "award-plain"
   workspaceSession(args[2], args[1], args[0] === "send")
 else if args[1] === "offsets"
