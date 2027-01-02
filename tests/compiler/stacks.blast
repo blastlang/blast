@@ -1,4 +1,5 @@
 import "std:collections" { Queue, Stack, queue, stack }
+import "std:perf" { bufferCopies, heapAllocs }
 
 type Job
   id: int
@@ -194,4 +195,91 @@ test "the returned list outlives both its popped record and the cleanup" do
   const absent = latest(mut work)
 
   expect(absent.length).toEqual(0)
+end
+
+test "a drain crosses the queue refill and keeps nil in its place" do
+  let jobs = queue<int?>([8, nil, 3, nil])
+
+  const head = mut jobs.dequeue()
+
+  mut jobs.enqueue(11)
+  mut jobs.enqueue(nil)
+  mut jobs.enqueue(15)
+
+  const before = jobs
+  const empty = mut jobs.drain(0)
+  const batch = mut jobs.drain(limit: 4)
+  const rest = mut jobs.drain(9223372036854775807)
+  const none = mut jobs.drain()
+
+  expect(head).toEqual(8)
+  expect(empty).toEqual([])
+  expect(batch).toEqual([nil, 3, nil, 11])
+  expect(rest).toEqual([nil, 15])
+  expect(none).toEqual([])
+  expect(jobs.empty?).toEqual(true)
+  expect(before.values()).toEqual([nil, 3, nil, 11, nil, 15])
+end
+
+test "a stack drains newest first and keeps the unselected entries" do
+  let history = stack<int?>([3, 8, nil, 5])
+
+  const before = history
+  const empty = mut history.drain(0)
+  const batch = mut history.drain(2)
+
+  mut history.push(17)
+
+  const rest = mut history.drain()
+
+  expect(empty).toEqual([])
+  expect(batch).toEqual([5, nil])
+  expect(rest).toEqual([17, 8, 3])
+  expect(history.empty?).toEqual(true)
+  expect(before.values()).toEqual([5, nil, 8, 3])
+end
+
+test "a full queue in insertion order transfers its list and isolates later edits" do
+  let jobs = queue([Job(id: 3, tags: ["third"]), Job(id: 5, tags: ["fifth"])])
+
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let batch = mut jobs.drain()
+
+  const used = heapAllocs() - before
+  const changed = bufferCopies() - copies
+
+  expect(used).toEqual(0)
+  expect(changed).toEqual(0)
+  expect(jobs.empty?).toEqual(true)
+
+  mut jobs.enqueue(batch[0])
+  mut batch[0].tags.push("done")
+
+  expect(jobs.peek()?.tags).toEqual(["third"])
+  expect(batch[0].tags).toEqual(["third", "done"])
+  expect(batch[1].id).toEqual(5)
+end
+
+test "a negative limit never consumes work, even on an empty input" do
+  let next = queue([2, 4])
+  let history = stack<int>()
+
+  expect { mut next.drain(-1) }.toThrow(code: "collections.invalid-limit")
+  expect { mut history.drain(-9223372036854775808) }.toThrow(code: "collections.invalid-limit")
+  expect(next.values()).toEqual([2, 4])
+  expect(history.length()).toEqual(0)
+end
+
+test "a new arrival stays queued when the consumer stops early" do
+  let waiting = queue([3, 5, 8])
+
+  for item of mut waiting.drain(2)
+    mut waiting.enqueue(item + 10)
+
+    break
+  end
+
+  expect(waiting.values()).toEqual([8, 13])
 end

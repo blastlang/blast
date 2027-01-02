@@ -9,6 +9,26 @@ export type Partition<C>
   rest: C
 end
 
+func drainCount(limit: int?, available: int): int
+  const count = limit ?? available
+
+  if count < 0
+    throw Error("A drain limit cannot be negative.", code: "collections.invalid-limit")
+  end
+
+  return min(count, available)
+end
+
+// Move exactly count entries, including nil values in an optional list.
+func moveLast<T>(mut items: T[], count: int, mut result: T[])
+  for i of 0..<count
+    const value = items[items.length - 1]
+
+    mut result.push(value)
+    mut items.dropLast()
+  end
+end
+
 export type Stack<T>
   private items: T[]
 
@@ -42,6 +62,28 @@ export type Stack<T>
     mut this.items.dropLast()
 
     return top
+  end
+
+  mut func drain(limit: int? = nil): T[]
+    const count = drainCount(limit, this.items.length)
+
+    if count === 0
+      return []
+    end
+
+    if count === this.items.length
+      const result = this.values()
+
+      mut this.clear()
+
+      return result
+    end
+
+    let batch: T[] = []
+
+    moveLast(mut this.items, count, mut batch)
+
+    return batch
   end
 
   mut func clear()
@@ -84,12 +126,9 @@ export type Queue<T>
   // Reverse each batch once. Removing the oldest item then costs a
   // drop from the end of a list, even if new items arrive in between.
   private mut func refill()
-    while !this.incoming.empty?
-      const next = this.incoming[this.incoming.length - 1]
+    const count = this.incoming.length
 
-      mut this.outgoing.push(next)
-      mut this.incoming.dropLast()
-    end
+    moveLast(mut this.incoming, count, mut this.outgoing)
   end
 
   mut func dequeue(): T?
@@ -106,6 +145,38 @@ export type Queue<T>
     mut this.outgoing.dropLast()
 
     return head
+  end
+
+  mut func drain(limit: int? = nil): T[]
+    const available = this.length()
+    const count = drainCount(limit, available)
+
+    if count === 0
+      return []
+    end
+
+    if count === available
+      // Before the first refill the incoming list is already in order.
+      const result = this.outgoing.empty? ? this.incoming : this.values()
+
+      mut this.clear()
+
+      return result
+    end
+
+    const ready = min(count, this.outgoing.length)
+
+    let batch: T[] = []
+
+    moveLast(mut this.outgoing, ready, mut batch)
+
+    if count > ready
+      mut this.refill()
+
+      moveLast(mut this.outgoing, count - ready, mut batch)
+    end
+
+    return batch
   end
 
   mut func clear()

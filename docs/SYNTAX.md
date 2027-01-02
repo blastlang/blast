@@ -2673,6 +2673,30 @@ Use `.sort` for [ordered values](#ordered-values). Use `.sortBy` to choose an or
 
 Lists and ranges produce lists. Sorting preserves ties in both directions, so you can sort by a secondary key first, then by the primary key. See the [sorting tests](../tests/compiler/sorting.blast) for typed examples.
 
+## Queues and stacks
+
+A queue hands out its oldest entry first. A stack starts with the most recent. Use `mut jobs.dequeue()` or `mut changes.pop()` for one entry. Use [`drain`](../tests/compiler/stacks.blast) for a batch.
+
+```blast
+import "std:collections" { queue, stack }
+
+let jobs = queue(["mix", "bake", "pack"])
+
+for job of mut jobs.drain(2)
+  print(job)
+end
+
+printJSON(jobs.values())
+
+let changes = stack([1, 2, 3])
+
+printJSON(mut changes.drain())
+```
+
+This prints `mix`, `bake`, `["pack"]` and `[3,2,1]` on separate lines. The batch leaves the collection before the first iteration. A `break` ends the loop and keeps any new arrivals in the queue.
+
+Omit the limit to take all entries. A larger limit takes only what is available. Zero returns an empty list, and a negative limit raises `collections.invalid-limit` before removing anything. Each stored `nil` counts as an entry.
+
 ## Batches
 
 Use `eachBatch` to process one group at a time. Use `batches` to keep them all.
