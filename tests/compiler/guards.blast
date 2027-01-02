@@ -314,3 +314,170 @@ test "the word when remains an ordinary name on the next line" do
     expect(when(n)).toEqual(5)
   end
 end
+
+func subtotal(offer: Offer?, line: text?): int
+  return if const .listed(name, cents) = offer, price = cents, input = line,
+    [product, raw] = input.splitOnce("="), count = int.parse(raw) when product === name && count > 0
+    price * count
+  else if const code = line, value = code.stripPrefix("refund="), amount = int.parse(value)
+    -amount
+  else
+    -1
+  end
+end
+
+test "each successful binding supplies names to the ones that follow" do
+  const tea = Offer.listed(name: "tea", cents: 12)
+
+  expect(subtotal(tea, "tea=3")).toEqual(36)
+  expect(subtotal(Offer.listed(name: "tea", cents: 0), "tea=2")).toEqual(0)
+  expect(subtotal(Offer.listed(name: "tea"), "tea=2")).toEqual(-1)
+  expect(subtotal(Offer.missing, "tea=2")).toEqual(-1)
+  expect(subtotal(nil, "tea=2")).toEqual(-1)
+  expect(subtotal(tea, nil)).toEqual(-1)
+  expect(subtotal(tea, "tea")).toEqual(-1)
+  expect(subtotal(tea, "tea=no")).toEqual(-1)
+  expect(subtotal(tea, "tea=0")).toEqual(-1)
+  expect(subtotal(tea, "cake=3")).toEqual(-1)
+  expect(subtotal(tea, "refund=7")).toEqual(-7)
+end
+
+func priced?(item: Label?)
+  if const { name, cost } = item, price = cost when item.name === name
+    return !name.blank? && price > 0
+  end
+
+  return false
+end
+
+test "a later clause and the guard can use an earlier presence check" do
+  expect(priced?(nil)).toEqual(false)
+  expect(priced?(Label(name: "mug"))).toEqual(false)
+  expect(priced?(Label(name: "mug", cost: 0))).toEqual(false)
+  expect(priced?(Label(name: "mug", cost: 12))).toEqual(true)
+end
+
+test "an earlier miss skips a write and a later miss leaves the write in place" do
+  let jobs = queue(["3", "4", "stop", "5"])
+  let result: int[] = []
+
+  for label of ["?", "item:tea"]
+    if const [kind, name] = label.splitOnce(":"), raw = mut jobs.dequeue(),
+      n = int.parse(raw) when kind === "item" && name === "tea"
+      mut result.push(n)
+    end
+  end
+
+  while let raw = mut jobs.dequeue(), n = int.parse(raw)
+    n *= 10
+
+    mut result.push(n)
+  end
+
+  expect(result).toEqual([3, 40])
+  expect(mut jobs.dequeue()).toEqual("5")
+  expect(mut jobs.dequeue()).toEqual(nil)
+end
+
+func clear(mut label: text?): int?
+  label = nil
+
+  return 12
+end
+
+test "a binding keeps its value if a later source replaces the original" do
+  let name: text? = "offer " + text(9)
+
+  const result = if const label = name, price = clear(mut name)
+    label + " " + text(price)
+  else
+    "missing"
+  end
+
+  expect(result).toEqual("offer 9 12")
+  expect(name).toEqual(nil)
+end
+
+func grouped(lines: text[]): text[]
+  let items = queue(lines)
+  let totals: text[] = []
+
+  while let [key, raw] = mut items.dequeue()?.splitOnce("="), count = int.parse(raw)
+    if count < 0
+      continue
+    end
+
+    if count === 0
+      break
+    end
+
+    key += ":"
+    count *= 2
+
+    mut totals.push(key + text(count))
+  end
+
+  if const next = mut items.dequeue()
+    mut totals.push(next)
+  end
+
+  return totals
+end
+
+test "continue and break release the active bindings without taking another item" do
+  expect(grouped(["a=3", "b=-1", "c=2", "d=0", "e=9", "f=4"])).toEqual(["a:6", "c:4", "e=9"])
+  expect(grouped(["a=3", "bad", "c=5"])).toEqual(["a:6", "c=5"])
+  expect(grouped([])).toEqual([])
+end
+
+func parseRate(raw: text): int?
+  if raw === "bad"
+    throw "missing rate"
+  end
+
+  return int.parse(raw)
+end
+
+func rate(key: text): text
+  try
+    if const [id, input] = key.splitOnce(":"), cents = parseRate(input)
+      return id + " " + text(cents)
+    end
+  catch error
+    return error.message
+  end
+
+  return "skip"
+end
+
+func invoice(line: text): text
+  if const [name, ...notes, rate] = line.split(":"), first = notes.first,
+    [key, raw] = first.splitOnce("="), count = int.parse(raw) when key === "units"
+    return name + " " + text(count * int(rate))
+  end
+
+  return "skip"
+end
+
+test "managed values survive success and are released at each possible exit" do
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  100.times do |i|
+    const id = text(i)
+
+    expect(rate(id + ":bad")).toEqual("missing rate")
+    expect(rate(id + ":7")).toEqual(id + " 7")
+    expect(rate(id + ":")).toEqual("skip")
+    expect(invoice(id)).toEqual("skip")
+    expect(invoice(id + ":4")).toEqual("skip")
+    expect(invoice(id + ":bad:4")).toEqual("skip")
+    expect(invoice(id + ":units=bad:4")).toEqual("skip")
+    expect(invoice(id + ":price=3:4")).toEqual("skip")
+    expect(invoice(id + ":units=3:4")).toEqual(id + " 12")
+    expect { invoice(id + ":units=2:bad") }.toThrow(code: "BLAST_INPUT")
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end

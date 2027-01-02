@@ -244,6 +244,23 @@ This prints `{"key":"host","value":"local"}` and `{"key":"query","value":"a=b"}`
 
 Keep `when` on the same line as the end of the source expression. Its condition must be read-only and produce a `bool`. If it returns `false`, Blast continues to the next branch. In a `while` binding, the loop stops. A read such as `mut jobs.dequeue()` has already consumed the rejected item. See the [guard tests](../tests/compiler/guards.blast) for records, enum cases and queues.
 
+When one lookup needs the result of another, separate the bindings with commas. Write `const` once for the whole condition. Use `let` instead to work with local copies you can edit.
+
+```blast
+const prices = ["tea": 12, "coffee": 19]
+
+for line of ["tea=3", "soda=1", "coffee=0", "tea=bad", "coffee=2"]
+  if const [item, raw] = line.splitOnce("="), count = int.parse(raw),
+    price = prices.get(item) when count > 0
+    printJSON({item, total: count * price})
+  end
+end
+```
+
+This prints `{"item":"tea","total":36}` and `{"item":"coffee","total":38}`. A missing separator, an invalid count or an unknown item skips the rest of the condition. The final `when` checks the count only after all three bindings succeed.
+
+The same rule works in `while` and in an `if` that returns a value. Each source runs at most once, from left to right. Only one source in the condition can make a [writable call](../tests/ui/guards/chain-two-writes.blast). Put it after the checks that should skip it. A miss leaves earlier writes in place. The [bound names](../tests/ui/guards/chain-scope.blast) are available to later bindings, the guard and the body.
+
 Use `const` or `let` for intermediate values. The last expression gives the branch its result. A name can be reused in a sibling branch.
 
 ```blast

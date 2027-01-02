@@ -917,7 +917,7 @@ for value in true false; do
   grep -Fq '"name":"moved?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json tests/compiler/guards.blast > "$work/report"
-for name in 'affordable?' 'positive?'; do
+for name in 'affordable?' 'positive?' 'priced?'; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

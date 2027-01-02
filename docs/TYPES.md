@@ -155,6 +155,8 @@ print(snapshot())
 
 This prints `7` and `3`. A concrete assignment or default establishes presence. A [new assignment](../tests/ui/presence/fill-write.blast) can change it. When a [mutable argument](../tests/ui/presence/fill-mut-call.blast) allows a function to replace the optional, check the value again after the call.
 
+In a condition with [several bindings](../tests/compiler/guards.blast), later sources can use earlier checks. In `if const saved = label, cents = clear(mut label)`, the bound `saved` keeps its value. The call can [replace the original label](../tests/ui/guards/chain-write.blast). If the condition fails, either [binding could have missed](../tests/ui/guards/chain-miss.blast).
+
 A loop may repeat after [an earlier write](../tests/ui/presence/fill-loop-back.blast), and an error handler may see a [partly completed update](../tests/ui/presence/fill-recover.blast). Check the current value inside those blocks. The [working examples](../tests/compiler/narrow.blast) include a loop that tests presence on every entry and a table that stays present while its entries change.
 
 ## Change one thing

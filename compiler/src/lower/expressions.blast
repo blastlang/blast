@@ -126,6 +126,7 @@ import "../ir/builder" {
   bind,
   restore,
   releaseTo,
+  releaseRange,
   discardBindings,
   value,
   snapshot,
@@ -7433,12 +7434,10 @@ end
 
 // Only the successful path initializes these locals. The caller keeps
 // them through a condition and the body, including an expression result.
-func branchBinding(mut s: State, t: Token, yes: text, no: text, direct: bool): Presence?
+func branchBinding(mut s: State, t: Token, mode: text, yes: text, no: text, direct: bool): Presence?
   if s.options.bounded
     complain(t, "BLAST_BOUNDED Optional values are unavailable here.")
   end
-
-  advance(mut s.src.cursor)
 
   if peek(s.src.cursor) === "."
     advance(mut s.src.cursor)
@@ -7452,19 +7451,19 @@ func branchBinding(mut s: State, t: Token, yes: text, no: text, direct: bool): P
 
     bindingValue(mut s, direct)
 
-    return selectCase(mut s, name, fields, t.raw, yes, no)
+    return selectCase(mut s, name, fields, mode, yes, no)
   else if peek(s.src.cursor) === "["
     const pattern = listPattern(mut s.src.cursor, conditional: true)
 
     bindingValue(mut s, direct)
 
-    return selectList(mut s, pattern, t.raw === "let", yes, no)
+    return selectList(mut s, pattern, mode === "let", yes, no)
   else if peek(s.src.cursor) === "{"
     const fields = recordFields(mut s, conditional: true)
 
     bindingValue(mut s, direct)
 
-    return selectRecord(mut s, fields, t.raw === "let", yes, no)
+    return selectRecord(mut s, fields, mode === "let", yes, no)
   end
 
   const name = token(s.src.cursor)
@@ -7486,7 +7485,7 @@ func branchBinding(mut s: State, t: Token, yes: text, no: text, direct: bool): P
 
   branchTo(mut s, s.result.code, yes, no)
   mark(mut s, yes)
-  bindPayload(mut s, name, name.raw, t.raw === "let")
+  bindPayload(mut s, name, name.raw, mode === "let")
 
   return proof
 end
@@ -7525,20 +7524,103 @@ func filterBinding(
   return combined(proof, s.result.proof, true)
 end
 
+// A miss in a later clause owns only the earlier bindings. Give each
+// group one cleanup block shared by all the paths that leave it.
+type BindingExit
+  label: text
+  next: text
+  start: int
+  stop: int
+end
+
+func guardedBindings(mut s: State, mode: Token, yes: text, no: text, direct: bool): Presence?
+  const depth = s.locals.length
+  const calls = s.mutatingCalls
+
+  advance(mut s.src.cursor)
+
+  let proof = branchBinding(mut s, mode, mode.raw, yes, no, direct)
+  let exits: BindingExit[] = []
+  let miss = no
+  let start = depth
+
+  while peek(s.src.cursor) === "," && !endsStatement(s.src.cursor)
+    advance(mut s.src.cursor)
+
+    const first = token(s.src.cursor)
+
+    if first.raw === "const" || first.raw === "let"
+      complain(first, "BLAST_SYNTAX Write const or let only once before the first pattern.")
+    end
+
+    if first.raw === "" || first.raw === "end" || first.raw === "else" || first.raw === ","
+      complain(first, "BLAST_SYNTAX Give the next binding after the comma or remove the comma.")
+    end
+
+    const tag = text(s.serial)
+    const label = "bindingMiss" + tag
+
+    s.serial += 1
+
+    mut exits.push(BindingExit(label, next: miss, start, stop: s.locals.length))
+
+    miss = label
+    start = s.locals.length
+
+    const before = s.known
+    const writes = s.mutatingCalls
+
+    s.known = given(before, proof, true)
+
+    const next = branchBinding(
+      mut s, first, mode.raw, "bindingHit" + tag, miss, direct && calls === s.mutatingCalls
+    )
+
+    // A write can revoke a fact from an earlier binding. A missed
+    // clause may also have skipped that write altogether.
+    if writes !== s.mutatingCalls
+      if proof !== nil
+        proof = proof.with(yes: common(proof.yes, s.known))
+      end
+
+      s.known = common(before, s.known)
+    else
+      s.known = before
+    end
+
+    proof = combined(proof, next, true)
+  end
+
+  if !exits.empty?
+    const ready = "bindingsReady" + yes
+
+    jump(mut s, ready)
+
+    for (let i = exits.length - 1; i >= 0; i -= 1)
+      const exit = exits[i]
+
+      mark(mut s, exit.label)
+      releaseRange(mut s, exit.start, exit.stop)
+      jump(mut s, exit.next)
+    end
+
+    mark(mut s, ready)
+  end
+
+  if peek(s.src.cursor) === "when" && !endsStatement(s.src.cursor)
+    return filterBinding(mut s, proof, depth, yes, no)
+  end
+
+  headerEnd(mut s, false)
+
+  return proof
+end
+
 export func guard(mut s: State, yes: text, no: text, direct: bool = true): Presence?
   const t = token(s.src.cursor)
 
   if t.raw === "const" || t.raw === "let"
-    const depth = s.locals.length
-    const proof = branchBinding(mut s, t, yes, no, direct)
-
-    if peek(s.src.cursor) === "when" && !endsStatement(s.src.cursor)
-      return filterBinding(mut s, proof, depth, yes, no)
-    end
-
-    headerEnd(mut s, false)
-
-    return proof
+    return guardedBindings(mut s, t, yes, no, direct)
   end
 
   parseExpression(mut s, 1, "bool", direct: direct)
