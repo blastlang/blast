@@ -133,7 +133,9 @@ The [decoder](../compiler/src/ir/decoding.blast) keeps the source row alive thro
 
 The [pattern parser](../compiler/src/check/patterns.blast) reads list, record and enum patterns before it knows their subject type. The checker evaluates the subject once and [resolves record fields](../compiler/src/lower/fields.blast) with the same visibility and editor targets as a field access. Each local keeps its field before a temporary record is released. A later change to the subject or a writable binding preserves the other values.
 
-A [list binding](../compiler/src/lower/bindings.blast) checks the length, literal items and record paths before taking ownership of any field or allocating a rest slice. Each fixed position contributes its own constraints to match coverage. A required record with names alone covers every item of that type. An optional record also needs a presence check. A match arm borrows fields from the list until the result is safe to return.
+[Lists and fields](../compiler/src/lower/fields.blast) share a selection step. Each nested list checks its own length before any subscript. Suffix positions use that same length. Selection records the owner and position of each name, plus an end position for a rest slice. Only after every test succeeds does the compiler install the [bindings](../compiler/src/lower/bindings.blast). A failed sibling needs no slice or retained item. A match arm borrows fixed items from the subject and owns any rest slices through the guard and result.
+
+Coverage compares list constraints at each field and fixed position. A required list with only a rest binding covers every length. The same pattern on an optional list leaves `nil` open. A fixed inner length or a field test constrains that position even if the outer length matches.
 
 Conditional patterns branch on presence before reading any field. The successful branch can use the original optional while it remains present. The [record tests](../tests/compiler/records.blast) cover replacement, captured values and early loop exits.
 

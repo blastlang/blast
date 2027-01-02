@@ -1,272 +1,69 @@
-import "../check/collections" { element, keyType }
 import "../check/instances" { resolved, validateType }
-import "../check/optional" { optional, payload }
-import "../check/parameters" { label }
-import "../check/patterns" { ListPattern, Pattern }
-import "../check/presence" { Presence, proofOf, written }
+import "../check/patterns" { ListPattern }
+import "../check/presence" { Presence, written }
 import "../check/symbols" { readType }
 import "../ir/builder" {
-  State, Value, local, bind, branchTo, copyFields, drop, invoke, jump, keep, mark, op,
-  requireNonzero, requireType, site, slot, store, value
+  State, Value, local, bind, copyFields, drop, jump, keep, mark, requireType, slot, store
 }
-import "../ir/patterns" { testLiteral }
 import "../syntax/cursor" { advance, identifier, need, outerPairs, peek, token }
 import "../syntax/diagnostics" { Token, complain }
-import "./fields" { Selection, bindRecord, bindSelected, selectItem }
+import "./fields" { bindRecord, bindSelected, prepareList }
 import "./test_terms" { testTerm }
 import "./test_values" { savedResult }
-
-func listItem(at: Token, input: Value): text
-  const kind = payload(input.kind)
-  const item = element(kind)
-
-  if item.empty? || keyType(kind) !== ""
-    complain(at, "BLAST_MATCH Expected a list to bind by position. Got " + label(input.kind) + ".")
-  end
-
-  return item
-end
-
-func checkItems(pattern: ListPattern, kind: text)
-  for part of pattern.conditions
-    if part.kind === "nil"
-      if !optional(kind)
-        complain(part.at, "BLAST_MATCH Only an optional list item can be nil.")
-      end
-    else if part.kind !== payload(kind)
-      complain(
-        part.at,
-        "BLAST_MATCH Expected list items of type " + label(kind) + ". Got " + part.kind + "."
-      )
-    end
-  end
-end
-
-// Count only fixed positions. Keep the length as well as the predicate
-// so every offset on the success path uses the same checked size.
-func listSize(mut s: State, pattern: ListPattern, input: Value): text
-  invoke(mut s, "bl_len", [input.code])
-
-  const length = s.reg
-  const comparison = pattern.rest < 0 ? "eq" : "sge"
-
-  op(mut s, comparison, [length, text(pattern.minimum())])
-
-  return length
-end
-
-func readItem(mut s: State, pattern: ListPattern, input: Value, length: text, i: int)
-  let position = text(i)
-
-  if pattern.rest >= 0 && i > pattern.rest
-    op(mut s, "sub", [length, text(pattern.names.length - i)])
-
-    position = s.reg
-  end
-
-  invoke(mut s, "bl_get", [input.code, position])
-end
-
-func selectItems(
-  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, miss: text
-): Selection[by int]
-  let selections: Selection[by int] = []
-
-  for fields, i of pattern.fields
-    readItem(mut s, pattern, input, length, i)
-
-    const selected = selectItem(mut s, fields, value(item, s.reg), miss)
-
-    mut selections.setAt(i, selected)
-  end
-
-  return selections
-end
-
-// Check the shape before any subscript. Reject all mismatches before
-// a binding acquires an owner or a rest slice needs a buffer.
-func checkList(
-  mut s: State, pattern: ListPattern, input: Value, item: text, length: text, yes: text, no: text
-): Selection[by int]
-  const ready = pattern.fields.empty? ? yes : yes + "Fields"
-
-  if pattern.conditions.empty?
-    branchTo(mut s, s.reg, ready, no)
-  else
-    let next = yes + "Items"
-    let remaining = pattern.conditions.length
-
-    branchTo(mut s, s.reg, next, no)
-
-    for condition, i of pattern.conditions
-      mark(mut s, next)
-      readItem(mut s, pattern, input, length, i)
-
-      const entry = value(item, s.reg)
-
-      remaining -= 1
-      next = remaining === 0 ? ready : yes + "Item" + text(i)
-
-      testLiteral(mut s, entry, condition, next, no)
-    end
-  end
-
-  if pattern.fields.empty?
-    return []
-  end
-
-  mark(mut s, ready)
-
-  const selected = selectItems(mut s, pattern, input, item, length, no)
-
-  jump(mut s, yes)
-
-  return selected
-end
-
-// Each local keeps its own value before the source can be replaced.
-// A slice owns its result. Ignoring the middle needs no buffer at all.
-func bindItems(
-  mut s: State, pattern: ListPattern, input: Value, item: text, length: text,
-  selected: Selection[by int], editable: bool, borrow: bool = false
-)
-  const names = pattern.names
-
-  for i in names
-    const name = names[i]
-
-    if const fields = selected.get(i)
-      bindSelected(mut s, fields, editable, release: !borrow)
-
-      continue
-    end
-
-    if name.raw === "_" || pattern.conditions.has?(i)
-      continue
-    end
-
-    slot(mut s)
-
-    const address = s.reg
-    const rest = i === pattern.rest
-    const kind = rest ? payload(input.kind) : item
-
-    bind(mut s, name, name.raw, kind, editable, !borrow || rest, address, binding: true)
-
-    if rest
-      op(mut s, "sub", [length, text(names.length - i - 1)])
-      invoke(mut s, "bl_slice", [input.code, text(i), s.reg])
-    else
-      readItem(mut s, pattern, input, length, i)
-
-      if !borrow
-        keep(mut s, value(item, s.reg))
-      end
-    end
-
-    store(mut s, address, s.reg)
-  end
-
-  drop(mut s, input)
-end
 
 // A match keeps its subject until the chosen result has been retained.
 // Fixed items can borrow from it, but a captured slice has its own owner.
 export func listCase(mut s: State, subject: Value, mut pattern: ListPattern, body: text): text
   const next = "caseNext" + text(s.serial)
+  const selected = prepareList(mut s, mut pattern, subject, next)
 
-  s.serial += 1
-
-  if optional(subject.kind)
-    branchTo(mut s, subject.code, "read" + next, next)
-    mark(mut s, "read" + next)
-  end
-
-  const item = element(payload(subject.kind))
-
-  checkItems(pattern, item)
-
-  const length = listSize(mut s, pattern, subject)
-  const selected = checkList(mut s, pattern, subject, item, length, body, next)
-
+  jump(mut s, body)
   mark(mut s, body)
-  bindItems(mut s, pattern, subject.with(owned: false), item, length, selected, false, borrow: true)
-
-  for fields, position of selected
-    if optional(item) || !fields.conditions.empty?
-      const at = pattern.names[position]
-      const test = Pattern(at, kind: "record", requirements: fields.conditions)
-
-      mut pattern.conditions.setAt(position, test)
-    end
-  end
+  bindSelected(mut s, selected, false, false)
 
   s.known = written(s.known, subject.origin, true)
 
   return next
 end
 
-export func bindList(mut s: State, at: Token, pattern: ListPattern, editable: bool)
-  const input = s.result
-  const item = listItem(at, input)
+export func bindList(mut s: State, pattern: ListPattern, input: Value, editable: bool)
+  let list = pattern
 
-  if optional(input.kind)
-    complain(at, "BLAST_OPTIONAL Use if const or if let to bind items from an optional list.")
+  const selected = prepareList(mut s, mut list, input, "")
+
+  if selected.bindings.empty?
+    complain(pattern.at, "BLAST_MATCH Name at least one list item or check the size with if const.")
   end
 
-  if pattern.names.all? { |name| name.raw === "_" }
-    complain(at, "BLAST_MATCH Name at least one list item or check the size with if const.")
-  end
-
-  site(mut s, at)
-
-  const length = listSize(mut s, pattern, input)
-
-  requireNonzero(mut s, s.reg, "63")
-
-  const selected = selectItems(mut s, pattern, input, item, length, "")
-
-  bindItems(mut s, pattern, input, item, length, selected, editable)
+  bindSelected(mut s, selected, editable, true)
+  drop(mut s, input)
 end
 
 // An empty list matches [], while a missing list takes the other branch
 // for every pattern. A size mismatch says nothing about presence.
 export func selectList(
-  mut s: State, at: Token, pattern: ListPattern, editable: bool, yes: text, no: text
+  mut s: State, pattern: ListPattern, editable: bool, yes: text, no: text
 ): Presence?
   const input = s.result
-  const item = listItem(at, input)
-  const tag = text(s.serial)
+  const miss = input.owned ? "skipList" + text(s.serial) : no
 
-  checkItems(pattern, item)
+  let list = pattern
 
-  s.serial += 1
+  const selected = prepareList(mut s, mut list, input, miss)
 
-  if optional(input.kind)
-    branchTo(mut s, input.code, "listSize" + tag, no)
-    mark(mut s, "listSize" + tag)
-  end
-
-  const length = listSize(mut s, pattern, input)
-
-  let selected: Selection[by int] = []
+  jump(mut s, yes)
 
   if input.owned
-    const skip = "skipList" + tag
-
-    selected = checkList(mut s, pattern, input, item, length, yes, skip)
-
-    mark(mut s, skip)
+    mark(mut s, miss)
     drop(mut s, input)
     jump(mut s, no)
-  else
-    selected = checkList(mut s, pattern, input, item, length, yes, no)
   end
 
   mark(mut s, yes)
-  bindItems(mut s, pattern, input, item, length, selected, editable)
+  bindSelected(mut s, selected, editable, true)
+  drop(mut s, input)
 
-  return proofOf(input.origin)
+  return selected.proof
 end
 
 export func bindGroup(
@@ -291,6 +88,10 @@ export func bindGroup(
 
     if const fields = pattern.fields.get(i)
       bindRecord(mut s, fields, result, editable)
+
+      continue
+    else if const list = pattern.lists.get(i)
+      bindList(mut s, list, result, editable)
 
       continue
     end

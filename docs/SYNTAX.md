@@ -1613,6 +1613,36 @@ print(first + " then " + last)
 
 This prints `Pack` and `Pack then Ship`. The second arm checks only the first task. A field pattern on an optional item skips `nil`. Use `[nil, ..._]` to handle a missing first task separately. A plain declaration can bind and rename fields on a required item. Use `match`, `if const` or `while const` when a field test or a missing record can change the outcome.
 
+A [list can sit inside a field or another list](../tests/compiler/nested-lists.blast). Match the shape of a reply in one place. An absent list, an empty list and a first item that passes a test can each have their own result.
+
+```blast
+type Task
+  title: text
+  done: bool
+end
+
+type Page
+  tasks: Task[]?
+end
+
+func summary(page: Page): text
+  return match page
+    { tasks: nil } => "Not loaded"
+    { tasks: [] } => "All clear"
+    { tasks: [{ title, done: false }, ...rest] } => title + " and " + text(rest.length) + " more"
+    _ => "First task done"
+  end
+end
+
+const tasks = [Task(title: "Pack", done: false), Task(title: "Ship", done: false)]
+
+print(summary(Page(tasks)))
+print(summary(Page(tasks: [])))
+print(summary(Page()))
+```
+
+This prints `Pack and 1 more`, `All clear` and `Not loaded`. Each pair of brackets checks its own length and can have one `...` binding. For example, `const [[x, y], ...others] = points` requires a first point with exactly two coordinates. A missing point or a third coordinate raises `BLAST_LENGTH`. Use `if const` for shapes that may differ or when a list can be `nil`.
+
 Give each pattern its own arm. The names are [local to that arm](../tests/compiler/list-patterns.blast) and read-only. To cover a length in a `match`, include an unguarded pattern for it without value tests, or use `_` for a fallback. Blast reports the [first missing length](../tests/ui/list-patterns/gap.blast) and rejects a pattern already covered by a broader unguarded arm such as [an earlier suffix check](../tests/ui/list-literals/covered-suffix.blast).
 
 ### Cases with data
@@ -2173,7 +2203,7 @@ print(file)
 
 This prints `app`, `lib.io` and `read`. Two items would give an empty `dirs`. Use `[first, ...tail]` or `[...start, last]` for an open end. Use `if const [first, ..._, last] = path` to read the ends without creating a list for the middle.
 
-Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks each result against its own binding, so `const [{ title }, { name }] = await parallel(readTask(), readOwner())` can take fields from two different record types. A pattern with `...` collects the results as a list, so the tasks must return the same type.
+Use [separate task bindings](#async-calls-and-errors) with `await parallel(...)`. The compiler checks each result against its own binding, so `const [{ title }, { name }] = await parallel(readTask(), readOwner())` can take fields from two different record types. In `const [[x, y], { title }] = await parallel(location(), readTask())`, only the first result must be a list. A `...` in the outer brackets collects the results as a list, so the tasks must return the same type.
 
 ### Sliding windows
 

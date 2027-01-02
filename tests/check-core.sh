@@ -745,6 +745,10 @@ done
 for value in true false; do
   grep -Fq '"name":"ready?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
+./blast test --mutate --json tests/compiler/nested-lists.blast > "$work/report"
+for value in true false; do
+  grep -Fq '"name":"accepted?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+done
 ./blast test --mutate --json tests/compiler/list-patterns.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"ends?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"

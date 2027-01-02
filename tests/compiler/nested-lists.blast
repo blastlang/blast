@@ -1,0 +1,220 @@
+import "std:collections" { queue }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+type Task
+  title: text
+  done: bool = false
+  tags: text[] = []
+end
+
+type Reply
+  tasks: Task?[]?
+end
+
+func headline(reply: Reply?): text
+  return match reply
+    nil => "offline"
+    { tasks: nil } => "missing"
+    { tasks: [] } => "empty"
+    { tasks: [nil, ..._] } => "removed"
+    { tasks: [{ title, done: false, tags: ["now", ..._] }, ..._] } if !title.blank? => title
+    { tasks: [{ title, done: false }, ..._] } => title + "/" + text(reply.tasks.length)
+    { tasks: [..._, { title, done: false }] } => "last " + title
+    _ => "closed"
+  end
+end
+
+test "each optional path distinguishes an absent list, empty list and missing item" do
+  const read = Task(title: "read", tags: ["now", "later"])
+  const edit = Task(title: "edit")
+  const closed = Task(title: "closed", done: true)
+
+  expect(headline(nil)).toEqual("offline")
+  expect(headline(Reply())).toEqual("missing")
+  expect(headline(Reply(tasks: []))).toEqual("empty")
+  expect(headline(Reply(tasks: [nil, read]))).toEqual("removed")
+  expect(headline(Reply(tasks: [read, nil]))).toEqual("read")
+  expect(headline(Reply(tasks: [read.with(title: ""), nil]))).toEqual("/2")
+  expect(headline(Reply(tasks: [edit, read, nil]))).toEqual("edit/3")
+  expect(headline(Reply(tasks: [closed, edit]))).toEqual("last edit")
+  expect(headline(Reply(tasks: [closed, nil]))).toEqual("closed")
+end
+
+func accepted?(rows: int[]?[]?)
+  if const [[-2..2, ..._, 7], ..._, [last]] = rows when last > 0
+    return true
+  end
+
+  return false
+end
+
+test "each level checks its own minimum length and suffix" do
+  expect(accepted?(nil)).toEqual(false)
+  expect(accepted?([])).toEqual(false)
+  expect(accepted?([nil, [1]])).toEqual(false)
+  expect(accepted?([[-2, 7], nil])).toEqual(false)
+  expect(accepted?([[1], [1]])).toEqual(false)
+  expect(accepted?([[-2, 7]])).toEqual(false)
+  expect(accepted?([[-2, 7], [1]])).toEqual(true)
+  expect(accepted?([[2, 9, 8, 7], nil, [], [4]])).toEqual(true)
+  expect(accepted?([[3, 7], [4]])).toEqual(false)
+  expect(accepted?([[2, 7, 8], [4]])).toEqual(false)
+  expect(accepted?([[1, 7], [0]])).toEqual(false)
+  expect(accepted?([[1, 7], [1, 2]])).toEqual(false)
+end
+
+type Block<T>
+  rows: T[][]
+end
+
+func corners<T>(block: Block<T>): T[]
+  const { rows: [[top, ..._], ..._, [..._, bottom]] } = block
+
+  return [top, bottom]
+end
+
+func checked(rows: text[][]): text
+  try
+    return corners(Block(rows)).join("/")
+  catch error
+    return error.code
+  end
+end
+
+test "inner lengths fail at the binding before either subscript" do
+  expect(checked([])).toEqual("BLAST_LENGTH")
+  expect(checked([["a"]])).toEqual("BLAST_LENGTH")
+  expect(checked([[], ["c"]])).toEqual("BLAST_LENGTH")
+  expect(checked([["a"], []])).toEqual("BLAST_LENGTH")
+  expect(checked([["a", "b"], [], ["c", "d"]])).toEqual("a/d")
+  expect(corners(Block(rows: [[3, 4], [5, 6]]))).toEqual([3, 6])
+end
+
+enum Feed
+  page(tasks: Task[]?, more: bool)
+  finish
+end
+
+func status(feed: Feed): text
+  return match feed
+    page(tasks: nil) => "unknown"
+    page(tasks: []) => "done"
+    page(tasks: [{ title }, ...tail], more: true) if !tail.empty? => title + "+"
+    page(tasks: [...all]) => text(all.length)
+    page => "other"
+    finish => "bye"
+  end
+end
+
+func save(feed: Feed): () => text
+  if let .page(tasks: [{ title, tags: [tag, ...others] }, ...tail], more: false) = feed
+    mut others.push("local")
+
+    tag = tag + "!"
+
+    return { title + tag + others.join("-") + tail[0].title }
+  end
+
+  return { "skip" }
+end
+
+test "case guards release rejected slices and closures keep independent snapshots" do
+  const one = Task(title: "A", tags: ["x", "y"])
+
+  let rows = [one, Task(title: "B")]
+
+  expect(status(.finish)).toEqual("bye")
+  expect(status(.page(more: true))).toEqual("unknown")
+  expect(status(.page(tasks: [], more: true))).toEqual("done")
+  expect(status(.page(tasks: [one], more: true))).toEqual("1")
+  expect(status(.page(tasks: rows, more: true))).toEqual("A+")
+  expect(save(.page(tasks: rows, more: true))()).toEqual("skip")
+
+  const saved = save(.page(tasks: rows, more: false))
+
+  expect(rows[0].tags).toEqual(["x", "y"])
+
+  rows[1].title = "C"
+  rows = []
+
+  expect(saved()).toEqual("Ax!y-localB")
+end
+
+func middle(rows: int[][]): int[]
+  return match rows
+    [[_, ...inside, _], ..._, [9]] => inside
+    _ => []
+  end
+end
+
+func produce(mut calls: int): Reply
+  calls += 1
+
+  return Reply(tasks: [Task(title: "item", done: calls === 4)])
+end
+
+test "failure in a later sibling creates no slice and drops each temporary once" do
+  const rows = [[1, 2, 3, 4], [8]]
+  const before = heapAllocs()
+  const none = middle(rows)
+  const allocated = heapAllocs() - before
+
+  expect(none).toEqual([])
+  expect(allocated).toEqual(0)
+  expect(middle([[1, 2, 3, 4], [9]])).toEqual([2, 3])
+
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  let calls = 0
+  let hits = 0
+
+  64.times do
+    if const { tasks: [{ title, done: true }, ..._] } = produce(mut calls)
+      hits += title.length
+    end
+  end
+
+  expect(calls).toEqual(64)
+  expect(hits).toEqual(4)
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "loops and blocks keep borrowed items and owned slices alive" do
+  const blocks = [Block(rows: [[1, 3, 4]]), Block(rows: [[2, 6]])]
+
+  let pending = queue(blocks)
+  let result: int[] = []
+
+  while let { rows: [[first, ...tail]] } = mut pending.dequeue()
+    mut tail.push(first)
+    mut result.push(tail.sum)
+  end
+
+  expect(result).toEqual([8, 8])
+
+  for { rows: [[_, ...rest]] } of blocks
+    mut result.push(rest.sum)
+  end
+
+  expect(result).toEqual([8, 8, 7, 6])
+  expect(blocks.map { |{ rows: [[x, ..._, y]] }| x * y }).toEqual([4, 12])
+end
+
+async func location(): int[]
+  return [2, 4]
+end
+
+async func readTask(): Task
+  return Task(title: "ship", tags: ["today", "urgent"])
+end
+
+test "each parallel result can bind a list of its own type" do
+  const [[x, y], { title, tags: [day, ..._] }] = await parallel(location(), readTask())
+
+  expect(x).toEqual(2)
+  expect(y).toEqual(4)
+  expect(title).toEqual("ship")
+  expect(day).toEqual("today")
+end

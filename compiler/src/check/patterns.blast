@@ -7,10 +7,12 @@ import "./numbers" { literalRatio }
 import "./optional" { optional, payload }
 
 export type ListPattern
+  at: Token
   names: Token[]
   rest: int = -1
   conditions: Pattern[by int] = []
   fields: Fields[by int] = []
+  lists: ListPattern[by int] = []
 
   func minimum(): int
     return this.rest < 0 ? this.names.length : this.names.length - 1
@@ -46,6 +48,7 @@ export type Field
   binding: Token
   test: Pattern? = nil
   nested: Fields? = nil
+  list: ListPattern? = nil
 end
 
 export type Fields
@@ -53,17 +56,20 @@ export type Fields
   items: Field[]
 end
 
+func checkDepth(at: Token, depth: int)
+  if depth > 64
+    complain(at, "BLAST_DEPTH This pattern is nested too deeply. Bind an inner value first.")
+  end
+end
+
 // Both record and case patterns precede their subject. Resolve field
 // names after evaluating the subject once, before its scope can change.
 export func fieldList(mut c: Cursor, close: text, conditional: bool, depth: int = 0): Fields
   const at = token(c)
 
-  if depth > 64
-    complain(at, "BLAST_DEPTH This pattern is nested too deeply. Bind an inner record first.")
-  end
-
   let items: Field[] = []
 
+  checkDepth(at, depth)
   advance(mut c)
 
   while peek(c) !== close
@@ -81,6 +87,8 @@ export func fieldList(mut c: Cursor, close: text, conditional: bool, depth: int 
 
       if binding.raw === "{"
         item.nested = fieldList(mut c, "}", conditional, depth + 1)
+      else if binding.raw === "["
+        item.list = listPattern(mut c, conditional, depth + 1)
       else if literalItem?(binding)
         if !conditional
           complain(binding, "BLAST_MATCH A field test can fail. Use if const or while const.")
@@ -113,13 +121,17 @@ export func fieldList(mut c: Cursor, close: text, conditional: bool, depth: int 
   return Fields(at, items)
 end
 
-export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
+export func listPattern(mut c: Cursor, conditional: bool = false, depth: int = 0): ListPattern
+  const start = token(c)
+
+  checkDepth(start, depth)
   need(mut c, "[")
 
   let names: Token[] = []
   let rest = -1
   let conditions: Pattern[by int] = []
   let fields: Fields[by int] = []
+  let lists: ListPattern[by int] = []
 
   while peek(c) !== "]"
     const at = token(c)
@@ -141,9 +153,14 @@ export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
     end
 
     if at.raw === "{"
-      const record = fieldList(mut c, "}", conditional)
+      const record = fieldList(mut c, "}", conditional, depth + 1)
 
       mut fields.setAt(names.length, record)
+      mut names.push(at)
+    else if at.raw === "["
+      const list = listPattern(mut c, conditional, depth + 1)
+
+      mut lists.setAt(names.length, list)
       mut names.push(at)
     else if literalItem?(at)
       if !conditional
@@ -169,7 +186,7 @@ export func listPattern(mut c: Cursor, conditional: bool = false): ListPattern
 
   advance(mut c)
 
-  return ListPattern(names, rest, conditions, fields)
+  return ListPattern(at: start, names, rest, conditions, fields, lists)
 end
 
 export type Pattern
@@ -407,6 +424,14 @@ func position(pattern: ListPattern, index: int, exact: int): int
 end
 
 func coversLiteral?(prior: Pattern, candidate: Pattern)
+  if const left = prior.list
+    if const right = candidate.list
+      return coversList?(left, right)
+    end
+
+    return false
+  end
+
   if prior.kind === "record" && candidate.kind === "record"
     return coversFields?(prior.requirements, candidate.requirements)
   end
@@ -554,8 +579,8 @@ export func readChoices(mut c: Cursor, kind: text, seen: Coverage): Choices
   return Choices(items: group, handledNil, present, unconditional: false)
 end
 
-// A list containing record items needs its field types before we can
-// decide whether a pattern covers every item at a particular position.
+// Nested patterns need their field and item types before we can decide
+// whether a fixed position covers all values, including missing ones.
 export func coverChoices(mut seen: Coverage, kind: text, mut choices: Choices, guarded: bool)
   const group = choices.items
 
@@ -716,6 +741,19 @@ test "a record in a list can require presence or a narrower set of field values"
   expect(coversLiteral?(exact, range)).toEqual(false)
   expect(coversLiteral?(range, item.with(requirements: ["owner.id": many]))).toEqual(false)
   expect(coversLiteral?(range, item.with(requirements: ["id": one]))).toEqual(false)
+end
+
+test "a nested list constraint compares its own size, offsets and values" do
+  const ends = list("[1..5, ..._, 7]")
+  const prior = Pattern(at: ends.at, kind: "list", list: ends)
+  const missing = list("[nil]").conditions[0]
+
+  expect(coversLiteral?(prior, prior.with(list: list("[2, 7]")))).toEqual(true)
+  expect(coversLiteral?(prior, prior.with(list: list("[2, 8]")))).toEqual(false)
+  expect(coversLiteral?(prior, prior.with(list: list("[2]")))).toEqual(false)
+  expect(coversLiteral?(prior, prior.with(list: list("[2, 7, ..._]")))).toEqual(false)
+  expect(coversLiteral?(prior, missing)).toEqual(false)
+  expect(coversLiteral?(missing, prior)).toEqual(false)
 end
 
 test "field constraints compare names and values in any order" do

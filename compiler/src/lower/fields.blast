@@ -1,7 +1,8 @@
+import "../check/collections" { element, keyType }
 import "../check/members" { emptyMethod? }
 import "../check/optional" { optional, payload }
 import "../check/parameters" { baseName, label }
-import "../check/patterns" { Coverage, Field, Fields, Pattern, coverFields, fieldList }
+import "../check/patterns" { Coverage, Field, Fields, ListPattern, Pattern, coverFields, fieldList }
 import "../check/presence" { Presence, combined, given, proofOf }
 import "../check/references" { member as propertyUse }
 import "../check/symbols" { Decl, indexOf, tagged }
@@ -16,6 +17,9 @@ import "../ir/builder" {
   jump,
   keep,
   mark,
+  op,
+  requireNonzero,
+  site,
   slot,
   store,
   value
@@ -117,10 +121,12 @@ end
 // Test every path while the subject owns the whole tree. A later
 // mismatch must not leave earlier fields retained or in scope.
 type Binding
-  item: Field
+  name: Token
   kind: text
   owner: text
-  position: int
+  position: text
+  shorthand: bool = false
+  stop: text = ""
 end
 
 export type Selection
@@ -129,12 +135,173 @@ export type Selection
   proof: Presence? = nil
 end
 
+func listItem(at: Token, input: Value): text
+  const kind = payload(input.kind)
+  const item = element(kind)
+
+  if item.empty? || keyType(kind) !== ""
+    complain(at, "BLAST_MATCH Expected a list to bind by position. Got " + label(input.kind) + ".")
+  end
+
+  return item
+end
+
+func checkItems(pattern: ListPattern, kind: text)
+  for part of pattern.conditions
+    if part.kind === "nil"
+      if !optional(kind)
+        complain(part.at, "BLAST_MATCH Only an optional list item can be nil.")
+      end
+    else if part.kind !== payload(kind)
+      complain(
+        part.at,
+        "BLAST_MATCH Expected list items of type " + label(kind) + ". Got " + part.kind + "."
+      )
+    end
+  end
+end
+
+// Count only fixed positions. Keep the length as well as the predicate
+// so every offset on the success path uses the same checked size.
+func listSize(mut s: State, pattern: ListPattern, input: Value): text
+  invoke(mut s, "bl_len", [input.code])
+
+  const length = s.reg
+  const comparison = pattern.rest < 0 ? "eq" : "sge"
+
+  op(mut s, comparison, [length, text(pattern.minimum())])
+
+  return length
+end
+
+func listTest(pattern: ListPattern, kind: text): Pattern?
+  if optional(kind) || pattern.rest < 0 || pattern.minimum() > 0 || !pattern.conditions.empty?
+    return Pattern(at: pattern.at, kind: "list", list: pattern)
+  end
+
+  return nil
+end
+
+func includeBindings(mut selected: Selection, child: Selection)
+  for binding of child.bindings
+    mut selected.bindings.push(binding)
+  end
+end
+
+// A shape test must dominate every access, including suffix offsets.
+// Keep the input alive and postpone all retains and slices until the
+// entire pattern succeeds. Each nested list has its own checked size.
+export func prepareList(
+  mut s: State, mut pattern: ListPattern, input: Value, miss: text
+): Selection
+  const item = listItem(pattern.at, input)
+  const tag = text(s.serial)
+
+  s.serial += 1
+
+  if optional(input.kind)
+    if miss === ""
+      complain(
+        pattern.at,
+        "BLAST_OPTIONAL Use if const or if let to bind items from an optional list."
+      )
+    end
+
+    branchTo(mut s, input.code, "listSize" + tag, miss)
+    mark(mut s, "listSize" + tag)
+  end
+
+  checkItems(pattern, item)
+
+  if miss === ""
+    site(mut s, pattern.at)
+  end
+
+  const length = listSize(mut s, pattern, input)
+
+  if miss === ""
+    requireNonzero(mut s, s.reg, "63")
+  else
+    branchTo(mut s, s.reg, "listItems" + tag, miss)
+    mark(mut s, "listItems" + tag)
+  end
+
+  let selected = Selection(proof: proofOf(input.origin))
+
+  for i in pattern.names
+    const name = pattern.names[i]
+
+    if name.raw === "_"
+      continue
+    end
+
+    let position = text(i)
+
+    if i === pattern.rest
+      op(mut s, "sub", [length, text(pattern.names.length - i - 1)])
+
+      mut selected.bindings.push(
+        Binding(name, kind: payload(input.kind), owner: input.code, position, stop: s.reg)
+      )
+
+      continue
+    end
+
+    if pattern.rest >= 0 && i > pattern.rest
+      op(mut s, "sub", [length, text(pattern.names.length - i)])
+
+      position = s.reg
+    end
+
+    if const condition = pattern.conditions.get(i)
+      const next = "listItem" + tag + "_" + text(i)
+
+      invoke(mut s, "bl_get", [input.code, position])
+      testLiteral(mut s, value(item, s.reg), condition, next, miss)
+      mark(mut s, next)
+    else if const fields = pattern.fields.get(i)
+      invoke(mut s, "bl_get", [input.code, position])
+
+      const entry = value(item, s.reg)
+      const child = selectItem(mut s, fields, entry, miss)
+
+      includeBindings(mut selected, child)
+
+      if optional(item) || !child.conditions.empty?
+        mut pattern.conditions.setAt(
+          i,
+          Pattern(at: name, kind: "record", requirements: child.conditions)
+        )
+      end
+    else if let nested = pattern.lists.get(i)
+      invoke(mut s, "bl_get", [input.code, position])
+
+      const entry = value(item, s.reg)
+      const child = prepareList(mut s, mut nested, entry, miss)
+
+      includeBindings(mut selected, child)
+
+      if const test = listTest(nested, item)
+        mut pattern.conditions.setAt(i, test)
+      end
+    else
+      mut selected.bindings.push(Binding(name, kind: item, owner: input.code, position))
+    end
+  end
+
+  return selected
+end
+
 func selectField(
   mut s: State, mut selected: Selection, item: Field, kind: text, input: Value,
   pos: int, miss: text, prefix: text
 )
-  if item.test === nil && item.nested === nil
-    mut selected.bindings.push(Binding(item, kind, owner: input.code, position: pos))
+  if item.test === nil && item.nested === nil && item.list === nil
+    const shorthand = item.name.offset === item.binding.offset
+
+    mut selected.bindings.push(
+      Binding(name: item.binding, kind, owner: input.code, position: text(pos), shorthand)
+    )
 
     return
   end
@@ -147,6 +314,21 @@ func selectField(
     mut selected.conditions.setAt(path, test)
 
     if optional(kind) && test.kind !== "nil"
+      selected.proof = combined(selected.proof, proofOf(origin), true)
+    end
+  else if let list = item.list
+    invoke(mut s, "bl_get", [input.code, text(pos)])
+
+    const child = Value(kind, code: s.reg, origin)
+    const entries = prepareList(mut s, mut list, child, miss)
+
+    includeBindings(mut selected, entries)
+
+    if const test = listTest(list, kind)
+      mut selected.conditions.setAt(path, test)
+    end
+
+    if optional(kind)
       selected.proof = combined(selected.proof, proofOf(origin), true)
     end
   else if const nested = item.nested
@@ -207,7 +389,7 @@ end
 
 // A list owns the records until all positions match. Keep these paths
 // borrowed until the list can install every binding together.
-export func selectItem(mut s: State, fields: Fields, input: Value, miss: text): Selection
+func selectItem(mut s: State, fields: Fields, input: Value, miss: text): Selection
   if optional(input.kind)
     if miss === ""
       complain(
@@ -231,20 +413,31 @@ export func selectItem(mut s: State, fields: Fields, input: Value, miss: text): 
 end
 
 export func bindSelected(mut s: State, selected: Selection, editable: bool, release: bool)
-  for { item, kind, owner, position } of selected.bindings
+  for { name, kind, owner, position, shorthand, stop } of selected.bindings
     slot(mut s)
 
     const address = s.reg
 
     bind(
-      mut s, item.binding, item.binding.raw, kind, editable, release, address,
-      binding: true, shorthand: item.name.offset === item.binding.offset
+      mut s,
+      name,
+      name.raw,
+      kind,
+      editable,
+      release || !stop.empty?,
+      address,
+      binding: true,
+      shorthand: shorthand
     )
 
-    invoke(mut s, "bl_get", [owner, text(position)])
+    if stop.empty?
+      invoke(mut s, "bl_get", [owner, position])
 
-    if release
-      keep(mut s, value(kind, s.reg))
+      if release
+        keep(mut s, value(kind, s.reg))
+      end
+    else
+      invoke(mut s, "bl_slice", [owner, position, stop])
     end
 
     store(mut s, address, s.reg)
@@ -396,7 +589,7 @@ export func selectRecord(
   const input = s.result
 
   const cleanup = input.owned &&
-    fields.items.any? { |item| item.test !== nil || item.nested !== nil }
+    fields.items.any? { |item| item.test !== nil || item.nested !== nil || item.list !== nil }
 
   const miss = cleanup ? "skipRecord" + text(s.serial) : no
 
