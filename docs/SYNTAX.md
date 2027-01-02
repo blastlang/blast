@@ -841,6 +841,22 @@ record(n, advance(mut n), n)
 
 This prints `{"before":7,"current":8,"after":8}`. [Named arguments](../tests/compiler/first-input.blast) also run in written order. Keep an edit separate when the [outer call takes a mutable argument](../tests/ui/borrow/input-outer-write.blast) or [already has a receiver](../tests/ui/borrow/input-receiver.blast). In a [test](TESTING.md#check-an-edit), `expect` can take the edit directly.
 
+The same rule applies to records, enum cases, lists, tables and JSON. An earlier field keeps its value even if a later field changes the source.
+
+```blast
+import "std:collections" { queue }
+
+let tasks = queue(["review", "publish"])
+
+printJSON({
+  before: tasks.length(),
+  task: mut tasks.dequeue(),
+  after: tasks.length()
+})
+```
+
+This prints `{"before":2,"task":"review","after":1}`. A [second edit](../tests/ui/borrow/literal-json.blast) needs a separate statement, even inside another list or object. If the call throws, later fields are skipped and the edit stands.
+
 An update can take a value from a separate variable. For example, this queue supplies two prices and one optional label.
 
 ```blast

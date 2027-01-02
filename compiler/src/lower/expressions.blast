@@ -1613,14 +1613,25 @@ func fieldValue(mut s: State, label: Cursor, close: text, code: text)
   end
 end
 
-func construct(mut s: State, t: Token, base: int, member: int)
-  fillRecord(mut s, t, base, member, nil)
+// Literal inputs run in written order. A later edit can replace
+// storage borrowed by several earlier inputs, just as in a call.
+func literalInput(mut s: State, mut values: Value[], calls: int, hint: text, data: text = "")
+  const direct = calls === s.mutatingCalls
+  const start = s.body.steps.length
+
+  inputValue(mut s, false, hint, direct, data)
+
+  if direct && calls !== s.mutatingCalls && !values.empty?
+    preserveInputs(mut s, mut values, start)
+  end
 end
 
-func inferRecord(mut s: State, t: Token)
+func inferRecord(mut s: State, t: Token, direct: bool)
   if s.options.bounded
     complain(t, "BLAST_BOUNDED Records need the hosted runtime.")
   end
+
+  const calls = direct ? s.mutatingCalls : -1
 
   let seen: bool[by text] = []
   let sites: Token[] = []
@@ -1649,7 +1660,7 @@ func inferRecord(mut s: State, t: Token)
 
     const first = token(s.src.cursor)
 
-    expression(mut s, 1, "")
+    literalInput(mut s, mut values, calls, "")
 
     if s.result.kind === "nil"
       complain(first, "BLAST_OPTIONAL Cannot infer " + name + " from nil. Give the record a type.")
@@ -1716,7 +1727,14 @@ func missingLabel(at: Token, available: text[])
   )
 end
 
-func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?)
+func fillRecord(
+  mut s: State,
+  t: Token,
+  base: int,
+  member: int,
+  direct: bool,
+  original: Value? = nil
+)
   const patternDecl = s.decls[base]
   const outside = patternDecl.token.file !== s.src.file
 
@@ -1742,6 +1760,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
 
   const named = peek(s.src.cursor) === "("
   const close = named ? ")" : "}"
+  const calls = direct ? s.mutatingCalls : -1
 
   let solved: text[] = []
   let fields: int[] = []
@@ -1823,7 +1842,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
     if params === nil
       const input = token(s.src.cursor)
 
-      expression(mut s, 1, pattern)
+      literalInput(mut s, mut values, calls, pattern)
       requireType(input, s.result.kind, pattern)
     else
       sites ??= []
@@ -1841,7 +1860,7 @@ func fillRecord(mut s: State, t: Token, base: int, member: int, original: Value?
       if stop >= 0 && dataHint(pattern) === ""
         postpone(mut s, mut pending, values.length, pattern, stop)
       else
-        expression(mut s, 1, hint, inputShape(pattern, hint))
+        literalInput(mut s, mut values, calls, hint, inputShape(pattern, hint))
       end
 
       infer(pattern, s.result.kind, params, mut solved)
@@ -1956,7 +1975,7 @@ export func missingAwait(s: State, t: Token)
   propose(t, "types", "BLAST_AWAIT", message, "await " + t.raw)
 end
 
-func jsonPart(mut s: State, buffer: text, checked: bool)
+func jsonPart(mut s: State, buffer: text, checked: bool, calls: int)
   const at = token(s.src.cursor)
 
   if s.depth - s.grouped > 45
@@ -1973,7 +1992,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
   const object = at.raw === "{" && !projectedField(s.src.cursor, true)
 
   if !object && !(at.raw === "[" && jsonArray(s.src.cursor))
-    expression(mut s, 1, "")
+    inputValue(mut s, false, "", calls === s.mutatingCalls)
 
     const input = s.result
 
@@ -2000,7 +2019,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
   while peek(s.src.cursor) !== close
     if !object && peek(s.src.cursor) === "..."
       if const spread = spreadSource(mut s.src.cursor)
-        expression(mut s, 1, "")
+        inputValue(mut s, false, "", calls === s.mutatingCalls)
         spreadItem(spread, s.result.kind)
 
         const input = s.result
@@ -2042,7 +2061,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
       fieldValue(mut s, label, "}", "BLAST_JSON")
     end
 
-    jsonPart(mut s, buffer, checked)
+    jsonPart(mut s, buffer, checked, calls)
 
     if peek(s.src.cursor) !== close
       need(mut s.src.cursor, ",")
@@ -2055,7 +2074,7 @@ func jsonPart(mut s: State, buffer: text, checked: bool)
   s.depth -= 1
 end
 
-func jsonValue(mut s: State, kind: text, checked: bool = false)
+func jsonValue(mut s: State, kind: text, direct: bool, checked: bool = false)
   const at = token(s.src.cursor)
   const object = at.raw === "{" && !projectedField(s.src.cursor, true)
 
@@ -2066,7 +2085,7 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
 
     s.jsonDepth = s.depth - s.grouped + 1
 
-    parseExpression(mut s, 1, "", direct: s.mutableDepth === s.depth)
+    parseExpression(mut s, 1, "", direct: direct)
 
     s.jsonDepth = enclosing
 
@@ -2079,9 +2098,11 @@ func jsonValue(mut s: State, kind: text, checked: bool = false)
     return
   end
 
+  // Each completed member is already encoded in the private buffer.
+  const calls = direct ? s.mutatingCalls : -1
   const buffer = beginJSON(mut s)
 
-  jsonPart(mut s, buffer, checked)
+  jsonPart(mut s, buffer, checked, calls)
   finishJSON(mut s, buffer, kind)
 end
 
@@ -2541,7 +2562,7 @@ func call(mut s: State, t: Token, hint: text)
     end
 
     need(mut s.src.cursor, "(")
-    jsonValue(mut s, name === "JSON" ? "JSON" : "text")
+    jsonValue(mut s, name === "JSON" ? "JSON" : "text", s.mutableDepth === s.depth)
     need(mut s.src.cursor, ")")
 
     if name === "printJSON"
@@ -2739,7 +2760,7 @@ func call(mut s: State, t: Token, hint: text)
       const concrete = s.lookup(context)
 
       if concrete >= 0
-        construct(mut s, t, concrete, -1)
+        fillRecord(mut s, t, concrete, -1, s.mutableDepth === s.depth)
 
         return
       end
@@ -2747,14 +2768,14 @@ func call(mut s: State, t: Token, hint: text)
   end
 
   if decl.role === "type"
-    construct(mut s, t, idx, -1)
+    fillRecord(mut s, t, idx, -1, s.mutableDepth === s.depth)
 
     return
   end
 
   if decl.role === "enum"
     if peek(s.src.cursor) === "."
-      enumMember(mut s, t, idx, hint)
+      enumMember(mut s, t, idx, hint, s.mutableDepth === s.depth)
 
       return
     end
@@ -2809,7 +2830,8 @@ func dataElement(s: State, previous: text): text
   return previous
 end
 
-func collection(mut s: State, hint: text, data: text)
+func collection(mut s: State, hint: text, data: text, direct: bool)
+  const calls = direct ? s.mutatingCalls : -1
   const t = token(s.src.cursor)
   const shape = payload(data)
   const infer = shape === "JSON" && hint === ""
@@ -2843,7 +2865,7 @@ func collection(mut s: State, hint: text, data: text)
       sawSpread = true
 
       if const input = spreadSource(mut s.src.cursor)
-        expression(mut s, 1, infer || kind === "" ? "" : kind + "[]")
+        literalInput(mut s, mut items, calls, infer || kind === "" ? "" : kind + "[]")
 
         const actual = spreadItem(input, s.result.kind)
 
@@ -2878,7 +2900,7 @@ func collection(mut s: State, hint: text, data: text)
       context = dataElement(s, mixed ? "" : kind)
     end
 
-    expression(mut s, 1, context, key === "" ? child : "")
+    literalInput(mut s, mut items, calls, context, key === "" ? child : "")
 
     if key === "" && peek(s.src.cursor) === ":"
       if kind !== "" || sawSpread
@@ -2893,17 +2915,18 @@ func collection(mut s: State, hint: text, data: text)
       checkKey(start, key)
     end
 
-    const first = s.result
-
     let item = start
 
     if key !== ""
-      requireType(start, first.kind, key)
+      requireType(start, s.result.kind, key)
       need(mut s.src.cursor, ":")
 
       item = token(s.src.cursor)
 
-      expression(mut s, 1, kind, child)
+      // Earlier entries already belong to the table. The current
+      // key can still borrow the value that this edit replaces.
+      mut items.push(s.result)
+      literalInput(mut s, mut items, calls, kind, child)
     end
 
     if kind === ""
@@ -2943,7 +2966,9 @@ func collection(mut s: State, hint: text, data: text)
         table = s.reg
       end
 
-      setEntry(mut s, start, table, first, s.result, true)
+      setEntry(mut s, start, table, items[0], s.result, true)
+
+      mut items.dropLast()
     else
       mut items.push(s.result)
     end
@@ -3501,7 +3526,14 @@ func awaited(mut s: State, at: Token, hint: text)
   awaitOperation(mut s, t, hint)
 end
 
-func enumMember(mut s: State, head: Token, base: int, hint: text, implicit: bool = false)
+func enumMember(
+  mut s: State,
+  head: Token,
+  base: int,
+  hint: text,
+  direct: bool,
+  implicit: bool = false
+)
   if token(s.src.cursor).offset + 1 === s.src.memberOffset
     throw toJSON({members: enumMembers(s.decls[base], !implicit)})
   end
@@ -3553,7 +3585,7 @@ func enumMember(mut s: State, head: Token, base: int, hint: text, implicit: bool
       complain(at, "BLAST_ENUM Supply fields for " + head.raw + "." + name + ".")
     end
 
-    construct(mut s, head, index, member)
+    fillRecord(mut s, head, index, member, direct)
 
     return
   end
@@ -3617,7 +3649,7 @@ end
 
 // The expected type selects exactly one enum. Never scan unrelated
 // declarations to resolve a name or infer a generic specialization.
-func contextualCase(mut s: State, at: Token, hint: text)
+func contextualCase(mut s: State, at: Token, hint: text, direct: bool)
   const kind = payload(hint)
   const index = s.enumeration(kind)
 
@@ -3633,7 +3665,7 @@ func contextualCase(mut s: State, at: Token, hint: text)
     complain(at, "BLAST_PRIVATE This enum is private to its module.")
   end
 
-  enumMember(mut s, at.with(raw: decl.name), index, hint, true)
+  enumMember(mut s, at.with(raw: decl.name), index, hint, direct, true)
 end
 
 func closure(mut s: State, at: Token, hint: text, deferred: bool, extra: text = "")
@@ -3922,7 +3954,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
   end
 
   if t.raw === "."
-    contextualCase(mut s, t, hint)
+    contextualCase(mut s, t, hint, direct)
 
     return
   end
@@ -3943,7 +3975,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
   if t.raw === "{" && (hint !== "" || data !== "") &&
     !blockHeader(s.src.cursor.tokens, s.src.cursor.pos) && projectedField(s.src.cursor)
-    inferRecord(mut s, t)
+    inferRecord(mut s, t, direct)
 
     return
   end
@@ -3959,20 +3991,20 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
 
   if context === "" && payload(data) === "JSON" && (t.raw === "{" || t.raw === "null" ||
     (t.raw === "[" && s.src.cursor.tokens[s.src.cursor.pos + 1].raw === "]"))
-    jsonValue(mut s, "JSON", checked: true)
+    jsonValue(mut s, "JSON", direct, checked: true)
 
     return
   end
 
   if payload(context) === "JSON" && (t.raw === "{" || t.raw === "null" || t.raw === "[")
-    jsonValue(mut s, "JSON", checked: data !== "")
+    jsonValue(mut s, "JSON", direct, checked: data !== "")
 
     return
   end
 
   if t.raw === "{"
     if hint === ""
-      inferRecord(mut s, t)
+      inferRecord(mut s, t, direct)
 
       return
     end
@@ -3980,18 +4012,18 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
     const position = s.lookup(payload(hint))
 
     if position < 0 || s.decls[position].role !== "type"
-      inferRecord(mut s, t)
+      inferRecord(mut s, t, direct)
 
       return
     end
 
-    construct(mut s, t, position, -1)
+    fillRecord(mut s, t, position, -1, direct)
 
     return
   end
 
   if t.raw === "["
-    collection(mut s, context, data)
+    collection(mut s, context, data, direct)
 
     return
   end
@@ -4086,7 +4118,7 @@ func prefix(mut s: State, hint: text, data: text, direct: bool, actions: bool, l
       const index = s.enumeration(qualify(s.src, t.raw))
 
       if index >= 0
-        enumMember(mut s, t, index, hint)
+        enumMember(mut s, t, index, hint, direct)
 
         return
       end
@@ -4831,7 +4863,7 @@ func method(mut s: State, base: Value, changes: bool, hint: text, pattern: text 
         complain(t, "BLAST_FIELD List the fields to replace in parentheses.")
       end
 
-      fillRecord(mut s, t, record, -1, base)
+      fillRecord(mut s, t, record, -1, false, base)
 
       return
     end

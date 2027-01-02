@@ -292,6 +292,194 @@ test "clearing an optional preserves a captured payload and changes the final re
   expect(note.nil?).toEqual(true)
 end
 
+type Change<T>
+  before: T
+  current: T
+  after: T
+end
+
+enum Receipt
+  replaced(before: text, current: text, after: text)
+end
+
+func advance(mut clock: Counter): Change<int>
+  return Change(before: clock.count, current: mut clock.next(), after: clock.count)
+end
+
+func recordEdit(mut data: Label[], id: int): Receipt
+  return .replaced(before: data[0].value, current: swapLabels(mut data, id), after: data[0].value)
+end
+
+test "editing one field preserves earlier reads in written order" do
+  let counter = Counter(count: 7)
+
+  const change = advance(mut counter)
+
+  expect(change.before).toEqual(7)
+  expect(change.current).toEqual(8)
+  expect(change.after).toEqual(8)
+
+  let tick = 9
+
+  const reordered = Change(after: tick, current: step(mut tick), before: tick)
+  const next: Change<int> = {before: tick, current: step(mut tick), after: tick}
+  const snapshot = {before: tick, current: step(mut tick), after: tick}
+
+  expect(reordered.after).toEqual(9)
+  expect(reordered.before).toEqual(10)
+  expect(next.before).toEqual(10)
+  expect(next.current).toEqual(11)
+  expect(snapshot.before).toEqual(11)
+  expect(snapshot.after).toEqual(12)
+  expect(tick).toEqual(12)
+end
+
+test "typed and inferred fields keep an earlier owner across an edit" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<96
+    let data = [Label(value: "old" + text(i))]
+
+    const receipt = recordEdit(mut data, i)
+
+    const parts = match receipt
+      replaced(before, current, after) => [before, current, after]
+    end
+
+    expect(parts).toEqual(["old" + text(i), "old" + text(i) + "!", "new" + text(i)])
+
+    let values = ["first" + text(i)]
+
+    const result = hold(Change(
+      before: values,
+      current: replace(mut values, "second"),
+      after: values
+    ))
+
+    const row = {before: values[0], current: replace(mut values, "third"), after: values[0]}
+
+    expect(result.before).toEqual(["first" + text(i)])
+    expect(result.current).toEqual(["second"])
+    expect(result.after).toEqual(["second"])
+    expect(row.before).toEqual("second")
+    expect(row.current).toEqual(["third"])
+    expect(row.after).toEqual("third")
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "defaulting an optional and throwing from a field respect the edit boundary" do
+  let note: text? = "old" + text(4)
+
+  if note.present?
+    const change = Change(before: note, current: clear(mut note), after: note ?? "missing")
+
+    expect(change.before).toEqual("old4")
+    expect(change.current).toEqual("cleared")
+    expect(change.after).toEqual("missing")
+  else
+    throw "missing note"
+  end
+
+  expect(note.nil?).toEqual(true)
+
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<32
+    let values = ["before" + text(i)]
+    let observed = "no error"
+
+    try
+      const row = Receipt.replaced(
+        before: values[0],
+        current: interrupted(mut values),
+        after: text(later())
+      )
+
+      observed = toJSON(row)
+    catch error
+      observed = error.message
+    end
+
+    expect(observed).toEqual("updated")
+    expect(values).toEqual(["changed"])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "a spread and a table key can borrow what a later edit replaces" do
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<96
+    let labels = [Label(value: "key" + text(i))]
+
+    const entries = [labels[0].value: swapLabels(mut labels, i), "last": labels[0].value]
+
+    expect(entries["key" + text(i)]).toEqual("key" + text(i) + "!")
+    expect(entries["last"]).toEqual("new" + text(i))
+
+    let values = ["a" + text(i), "b" + text(i)]
+
+    const steps = [...values, ...replace(mut values, "done"), values[0]]
+
+    expect(steps).toEqual(["a" + text(i), "b" + text(i), "done", "done"])
+
+    let n = 7
+
+    const table = [step(mut n): n, 9: 10]
+
+    expect(table[8]).toEqual(8)
+    expect(table[9]).toEqual(10)
+
+    const readings = [n, step(mut n), n]
+
+    expect(readings).toEqual([8, 9, 9])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "JSON encodes members before the next edit and cleans up a partial object" do
+  let n = 7
+
+  const line = toJSON({before: n, current: step(mut n), after: n})
+  const object: JSON = {start: n, rows: [n, step(mut n)], finish: n}
+  const list = JSON([n, ...[step(mut n)], n])
+
+  expect(line).toEqual(`{"before":7,"current":8,"after":8}`)
+  expect(toJSON(object)).toEqual(`{"start":8,"rows":[8,9],"finish":9}`)
+  expect(toJSON(list)).toEqual("[9,10,10]")
+  expect(n).toEqual(10)
+
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for i of 0..<32
+    let values = ["old" + text(i)]
+    let answer = "unchanged"
+
+    try
+      answer = toJSON({original: values, edit: interrupted(mut values), skipped: later()})
+    catch error
+      expect(error.message).toEqual("updated")
+    end
+
+    expect(answer).toEqual("unchanged")
+    expect(values).toEqual(["changed"])
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
 let c = Counter(count: 0)
 
 print(mut c.next())
