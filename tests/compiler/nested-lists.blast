@@ -218,3 +218,112 @@ test "each parallel result can bind a list of its own type" do
   expect(title).toEqual("ship")
   expect(day).toEqual("today")
 end
+
+func observe(tags: text[])
+  if tags.join("/") !== "test/send"
+    throw "Missing a task tag"
+  end
+end
+
+func rejected(task: Task): text
+  const check: (Task) => void = do |{ tags: [_, ...rest] }|
+    observe(rest)
+  end
+
+  try
+    check(task)
+  catch error
+    return error.message
+  end
+
+  return "accepted"
+end
+
+test "saved blocks release their rest after returning, falling through or throwing" do
+  const task = Task(title: "launch", tags: ["plan", "test", "send"])
+  const short = Task(title: "missing", tags: ["plan", "send"])
+  const collect: (Task) => text[] = { |{ tags: [_, ...rest] }| rest }
+  const describe: (Task) => text = { |{ tags: [_, ...rest] }| rest.join("+") }
+  const inspect: (Task) => void = { |{ tags: [_, ...rest] }| observe(rest) }
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  20.times do
+    let tags = collect(task)
+
+    mut tags.push("done")
+
+    expect(tags).toEqual(["test", "send", "done"])
+    expect(describe(task)).toEqual("test+send")
+    expect(rejected(task)).toEqual("accepted")
+    expect(rejected(short)).toEqual("Missing a task tag")
+
+    inspect(task)
+  end
+
+  expect(task.tags).toEqual(["plan", "test", "send"])
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "worker results can borrow the rest through the end of a callback" do
+  const task = Task(title: "launch", tags: ["plan", "test", "send"])
+  const tasks = [task, task, task]
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  for limit of [1, 3]
+    const result = await parallel(tasks, limit: limit) { |{ tags: [_, ...rest] }| rest }
+
+    expect(result).toEqual([["test", "send"], ["test", "send"], ["test", "send"]])
+
+    const labels = await parallel(tasks, limit: limit) do |{ tags: [_, ...rest] }|
+      return rest.join(".")
+    end
+
+    expect(labels).toEqual(["test.send", "test.send", "test.send"])
+
+    await parallel(tasks, limit: limit) do |{ tags: [_, ...rest] }|
+      observe(rest)
+    end
+
+    parallel for { tags: [_, ...rest] }, i of tasks
+      observe(rest)
+
+      if i === 1
+        continue
+      end
+
+      observe(rest)
+    end
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end
+
+test "short queries release only the rows they visited and preserve the result" do
+  const first = Task(title: "first", tags: ["one", "a", "b"])
+  const second = Task(title: "second", tags: ["two", "c"])
+  const third = Task(title: "third", tags: ["three"])
+  const incomplete = Task(title: "missing")
+  const tasks = [first, second, third, incomplete]
+  const names = ["north": first, "south": second, "west": incomplete]
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  20.times do
+    expect(tasks.any? { |{ tags: [_, ...tail] }| tail.join() === "ab" }).toEqual(true)
+    expect(tasks.all? { |{ tags: [_, ...tail] }| tail.join() !== "c" }).toEqual(false)
+    expect(tasks.none? { |{ tags: [_, ...tail] }| tail.join() === "c" }).toEqual(false)
+    expect(tasks.one? { |{ tags: [_, ...tail] }| !tail.join().empty? }).toEqual(false)
+    expect(tasks.find { |{ tags: [_, ...tail] }| tail.join() === "c" }).toEqual(second)
+    expect(tasks.findIndex { |{ tags: [_, ...tail] }| tail.join() === "c" }).toEqual(1)
+    expect(names.findKey { |{ tags: [_, ...tail] }| tail.join() === "ab" }).toEqual("north")
+    expect(tasks.findMap { |{ tags: [_, ...tail] }| tail.get(1) }).toEqual("b")
+    expect(tasks.lazy.find { |{ tags: [_, ...tail] }| tail.join() === "c" }).toEqual(second)
+  end
+
+  expect(liveObjects()).toEqual(live)
+  expect(managedBytes()).toEqual(bytes)
+end

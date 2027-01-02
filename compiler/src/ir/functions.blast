@@ -3,7 +3,7 @@ import "../check/symbols" { managed }
 import "../syntax/diagnostics" { Token }
 import "./builder" {
   State, Value, bind, drop, effect, exitCode, finish, invoke, keep, op, site,
-  stack, state, store, stringConstant, take, target, requireNonzero
+  stack, state, store, stringConstant, take, target, releaseTo, requireNonzero
 }
 import "./callbacks" { joinWorker, shareBindings, usedInputs }
 import "./program" { Data, Instruction, routine, callbackParameters }
@@ -234,7 +234,10 @@ export func endClosure(mut s: State, mut body: State, kind: text)
   const environment = capture(mut s, mut body)
 
   if body.returns === ""
+    // A pattern may own a rest slice even though its input is borrowed.
+    // Transfer the result first, since it can borrow that same slice.
     keep(mut body, body.result)
+    releaseTo(mut body, 0)
     exitCode(mut body, body.result.kind === "void" ? "0" : body.result.code)
   end
 
