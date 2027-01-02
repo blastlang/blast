@@ -34,15 +34,24 @@ For a breaking change, add `!` before the colon and explain the migration in the
 
 ## Change the compiler
 
-The launcher caches a compiler for each host and seed digest. Local source edits can leave the seed unchanged. Rebuild the edited compiler at a fresh path and select it explicitly.
+The launcher caches a compiler for each host and seed digest. Local source edits can leave the seed unchanged. Rebuild the edited compiler at a fresh path and select it explicitly. The subshell below removes its temporary compiler and run cache when it exits.
 
 ```sh
-work="$(mktemp -d)"
-./blast check --frozen compiler
-./blast build compiler -o "$work/blastc"
-BLASTC="$work/blastc" ./blast check examples/motion.blast
-BLASTC="$work/blastc" /bin/sh tests/check-source.sh
-BLASTC="$work/blastc" ./blast self-test
+(
+  set -eu
+  work="$(mktemp -d "${TMPDIR:-/tmp}/blast-check.XXXXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 1' HUP INT TERM
+  export BLAST_RUN_CACHE="$work/runs"
+
+  ./blast check --frozen compiler
+  ./blast build compiler -o "$work/blastc"
+  export BLASTC="$work/blastc"
+
+  ./blast check examples/motion.blast
+  /bin/sh tests/check-source.sh
+  ./blast self-test
+)
 ```
 
 A feature needs a working program and a failure case that distinguishes the intended behavior from a plausible bug. Check observable output, exit status, source location and effects where applicable. For a regression, demonstrate the failing behavior with the prior compiler. For a performance change, keep the workload and checks constant and record outliers.
