@@ -405,6 +405,18 @@ test "$result" = 1
 grep -Fq 'Use === for equality.' "$work/error"
 if grep -Fq '"fix":' "$work/error"; then exit 1; fi
 
+./blast test --mutate=entry --json compiler/src/syntax/block_edits.blast > "$work/block-edits"
+for value in true false; do
+  grep -Fq '"name":"statement?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/block-edits"
+done
+
+result=0
+./blast check --json tests/ui/blocks/brace-statements.blast > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1
+test ! -s "$work/out"
+grep -Fq '"code":"BLAST_FUNCTION"' "$work/error"
+grep -Fq '"text":"do |n|\u000a  const twice = n * 2\u000a\u000a  return twice + 1\u000aend","verified":"types"' "$work/error"
+
 ./blast test --mutate --json compiler/src/check/query_tests.blast > "$work/query-mutations"
 for name in queryName checkQuery 'cursorQuery?' 'selectionQuery?'; do
   for value in true false; do

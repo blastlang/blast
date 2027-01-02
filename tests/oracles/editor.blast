@@ -159,6 +159,25 @@ print("🌎"); printJSON(TaskEdit(/*keep*/ task.summary, task.priority))`
   change(uri, 23, [{range: span(6, 41, 41), text: "title: "}])
   change(uri, 24, [{text: path + "\nprint(unknown)"}])
   request(23, "textDocument/codeAction", {textDocument, range: span(6, 48, 48), context})
+
+  const callback = `const fees = [1, 2].map { |n|
+  const twice = n * 2
+
+  twice + 1
+}
+
+printJSON(fees)`
+
+  change(uri, 25, [{text: callback}])
+  request(24, "textDocument/codeAction", {textDocument, range: span(1, 3, 3), context})
+  request(25, "textDocument/codeAction", {textDocument, range: span(3, 5, 5), context})
+
+  const region: JSON = {start: point(0, 24), end: point(4, 1)}
+  const fixedBlock = "do |n|\n  const twice = n * 2\n\n  return twice + 1\nend"
+
+  change(uri, 26, [{range: region, text: fixedBlock}])
+  change(uri, 27, [{text: callback + "\nprint(unknown)"}])
+  request(26, "textDocument/codeAction", {textDocument, range: span(1, 3, 3), context})
   close(uri)
   request(9, "textDocument/formatting", {textDocument})
   done()
@@ -454,7 +473,7 @@ end
 func checkEdits(rows: JSON[], versioned: bool)
   const uri = "untitled:🪐"
 
-  require(rows.length === 54, `Unexpected reply count ${rows.length}.`)
+  require(rows.length === 60, `Unexpected reply count ${rows.length}.`)
   errorCode(rows[0], null, -32700)
   errorCode(rows[1], null, -32600)
   errorCode(rows[2], null, -32600)
@@ -625,9 +644,41 @@ func checkEdits(rows: JSON[], versioned: bool)
   diagnostics(rows[48], uri, 23, 0)
   diagnostics(rows[49], uri, 24, 1)
   require(result(rows[50], 23).length === 0, "A path insertion left another error.")
-  diagnostics(rows[51], uri, 24, 0)
-  errorCode(rows[52], JSON(9), -32602)
-  finished(rows[53])
+  diagnostics(rows[51], uri, 25, 1)
+
+  const keyword = rows[51].params.diagnostics[0]
+  const callbacks = result(rows[52], 24)
+
+  require(keyword.code.text() === "BLAST_FUNCTION", "Expected a callback error.")
+  require(keyword.range === span(1, 2, 7), "Highlight just the first statement keyword.")
+  require(callbacks.length === 1, "Expected one checked callback edit.")
+
+  const action = callbacks[0].edit
+  const blockEdits = versioned ? action.documentChanges[0].edits : action.changes[uri]
+
+  if versioned
+    require(action.documentChanges[0].textDocument.version.int() === 25, "Stale callback edit.")
+  end
+
+  const blockRegion: JSON = {start: point(0, 24), end: point(4, 1)}
+
+  require(
+    blockEdits.length === 1 && blockEdits[0].range === blockRegion,
+    "Replace just the braces and body."
+  )
+
+  require(
+    blockEdits[0].newText.text() === "do |n|\n  const twice = n * 2\n\n  return twice + 1\nend",
+    "Keep the local binding and return its result."
+  )
+
+  require(result(rows[53], 25).length === 0, "Offered the fix away from the statement.")
+  diagnostics(rows[54], uri, 26, 0)
+  diagnostics(rows[55], uri, 27, 1)
+  require(result(rows[56], 26).length === 0, "A second error should prevent a callback edit.")
+  diagnostics(rows[57], uri, 27, 0)
+  errorCode(rows[58], JSON(9), -32602)
+  finished(rows[59])
 end
 
 func definition(item: JSON, uri: text, range: JSON)

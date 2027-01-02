@@ -89,6 +89,20 @@ printJSON(scores)
 
 Remove `return`. The editor points to `n` and offers to put the keyword back. It checks the whole edited program first. If you also misspell `scores` in the last line, the diagnostic stays and the edit is withheld. The same check can catch a missing return in a function. The editor skips loops and `finally` clauses, where adding a return could change which work runs.
 
+A brace block returns its one expression. If you write `{ |n| return n * 2 }`, the editor can remove the extra `return`. If you add a [local binding inside braces](../tests/ui/blocks/brace-statements.blast), Blast highlights the first statement. For this example the repair changes the delimiters and returns the last expression.
+
+```blast
+const fees = [1, 2].map do |n|
+  const twice = n * 2
+
+  return twice + 1
+end
+
+printJSON(fees)
+```
+
+This prints `[3,5]`. The edit leaves comments and string contents intact. The editor offers it only when the edited source passes the checker.
+
 ### Locate a type error
 
 Try changing the return type here from `Measure<int>` to `Measure<bool>`.

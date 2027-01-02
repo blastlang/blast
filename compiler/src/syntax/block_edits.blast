@@ -1,0 +1,171 @@
+import "std:text" { sliceBytes }
+
+import "./cursor" { Cursor, assignmentOperator, token }
+import "./diagnostics" { Token, complain, proposeEdit }
+import "./lexer" { scan }
+
+// A template owns its interpolations, including any braces inside them.
+func closing(body: Cursor): int?
+  let depth = 1
+  let templates = 0
+
+  for i of body.pos..<(body.tokens.length - 1)
+    const part = body.tokens[i]
+
+    if part.kind === "open"
+      templates += 1
+    else if part.kind === "close"
+      templates -= 1
+    else if templates === 0
+      if part.raw === "{"
+        depth += 1
+      else if part.raw === "}"
+        depth -= 1
+
+        if depth === 0
+          return i
+        end
+      end
+    end
+  end
+
+  return nil
+end
+
+func statement?(name: text)
+  return match name
+    "const", "let", "return", "throw", "try", "for", "while" => true
+    _ => false
+  end
+end
+
+// A final expression on its own line often needs a return after the
+// change. Keep explicit returns and more complex control flow intact.
+func lastValue(body: Cursor, close: int): int?
+  const first = token(body)
+  const tokens = body.tokens
+
+  if first.raw !== "const" && first.raw !== "let"
+    return nil
+  end
+
+  let last = close - 1
+
+  while last > body.pos && tokens[last - 1].line === tokens[last].line
+    last -= 1
+  end
+
+  const at = tokens[last]
+
+  if last === body.pos || at.column !== first.column || at.raw === "end" ||
+    statement?(at.raw) || assignmentOperator(tokens[last + 1].raw)
+    return nil
+  end
+
+  // A line at the same indentation can still be part of a template
+  // or nested expression. Inserting a keyword inside text can type
+  // check while silently changing the string.
+  let templates = 0
+  let depth = 0
+
+  for i of (body.pos + 1)..<last
+    const part = tokens[i]
+
+    if part.kind === "open"
+      templates += 1
+    else if part.kind === "close"
+      templates -= 1
+    else if templates === 0
+      if part.raw === "(" || part.raw === "[" || part.raw === "{"
+        depth += 1
+      else if part.raw === ")" || part.raw === "]" || part.raw === "}"
+        depth -= 1
+      else if part.raw === "return"
+        return nil
+      end
+    end
+  end
+
+  return templates === 0 && depth === 0 ? at.offset : nil
+end
+
+// Proposals are checked against the entire edited program before
+// either the CLI or the language server offers them.
+export func expressionBody(opening: Token, body: Cursor, expected: text)
+  const first = token(body)
+
+  if !statement?(first.raw)
+    return
+  end
+
+  const source = first.source
+  const message = "A brace block takes one expression. Use do and end for statements."
+
+  if const close = closing(body)
+    const stop = body.tokens[close]
+    const next = body.tokens[body.pos + 1]
+
+    if first.raw === "return" && next.line === first.line && next.raw !== "}"
+      const space = first.offset + first.raw.byteLength
+      const limit = next.offset === space + 1 ? next.offset : space
+      const edit = first.with(raw: sliceBytes(source, first.offset, limit))
+
+      proposeEdit(
+        first, edit, "types", "BLAST_FUNCTION",
+        "A brace block returns its expression. Remove return.", ""
+      )
+    end
+
+    const start = opening.offset + 1
+    const edit = opening.with(raw: sliceBytes(source, opening.offset, stop.offset + 1))
+
+    let text = sliceBytes(source, start, stop.offset)
+
+    if expected !== "void"
+      if const at = lastValue(body, close)
+        text = sliceBytes(source, start, at) + "return " + sliceBytes(source, at, stop.offset)
+      end
+    end
+
+    const head = text.startsWith?("|") ? "do " : "do"
+
+    proposeEdit(first, edit, "types", "BLAST_FUNCTION", message, head + text + "end")
+  end
+
+  complain(first, "BLAST_FUNCTION " + message)
+end
+
+test "statements need a body but value expressions can stay in braces" do
+  for word of ["const", "let", "return", "throw", "try", "while", "for"]
+    expect(statement?(word)).toEqual(true)
+  end
+
+  for word of ["if", "match", "await", "true", "price"]
+    expect(statement?(word)).toEqual(false)
+  end
+end
+
+test "the closing brace belongs to the outer block" do
+  const parts = scan("const tag = `x ${n} }`\nreturn {tag, n}\n} + 4", "example")
+  const body = Cursor(tokens: parts, pos: 0)
+
+  expect(closing(body)).toEqual(parts.length - 4)
+  expect(closing(Cursor(tokens: scan("return {n}", "example"), pos: 0))).toEqual(nil)
+end
+
+test "a template continuation at the left margin is never a return site" do
+  for text of [
+    "const line = `title\n`\n}",
+    "const line = `title\n${n}`\n}",
+    "const line = [\nvalue]\n}",
+    "const line = format(\nvalue)\n}"
+  ]
+    const tokens = scan(text, "example")
+
+    expect(lastValue(Cursor(tokens, pos: 0), tokens.length - 2)).toEqual(nil)
+  end
+
+  const tokens = scan("const n = 4\nn + 1\n}", "example")
+
+  expect(lastValue(Cursor(tokens, pos: 0), tokens.length - 2)).toEqual(12)
+end
