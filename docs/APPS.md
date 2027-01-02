@@ -118,12 +118,45 @@ The block runs only after [typed decoding](FILES.md#read-a-typed-value) succeeds
 | `request.json()` | Decode the body or throw. The [default type](SYNTAX.md#default-type-arguments) is `JSON`. Use `const bonus: Bonus = request.json()` or `request.json<Bonus>()` for a typed value. |
 | `request.withJSON<Bonus> do \|bonus\| … end` | Return the block's response or a 400 or 415 response. Omit `<Bonus>` to use `JSON` or an input type written in the block. |
 | `plain(text)`, `html(markup)`, `json(value)` | Produce a response with the corresponding media type. Use `escapeHTML` for untrusted text and quoted attribute values inside HTML. |
+| `binary(data)` | Send a fixed sequence of bytes as `application/octet-stream`. |
+| `streamText { ... }`, `streamBytes { ... }` | Send successive text or binary fragments. Return `nil` at the end. |
+| `jsonLines { ... }` | Encode each returned value as a JSON record with a line ending. |
 | `redirect("/path")` | Return a 303 redirect to a path on this server. |
 | `response.withStatus(404)` | Return a copy with another HTTP status. |
 
 The [local server](../library/http.blast) accepts a subset of [HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) for local tools. It accepts GET, HEAD and POST, closes each connection after one request, limits headers to 16 KiB and the body to 64 KiB, and rejects transfer encodings and repeated headers. A POST requires a content length and an [Origin](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Origin) matching the printed address. The handler should keep GET and HEAD read-only. `std:url` supplies [URL components and form fields](../library/url.blast) with strict UTF-8 decoding.
 
 Other local processes can connect. The plain `serve` entry points and the board example have no authentication or encryption. Keep these tools on loopback, away from public proxies and sensitive data. For a failing handler the client receives a generic 500 response. The process reports the error code on standard error.
+
+### Stream a response
+
+This server reads a file one record at a time. Put a [JSON Lines file](FILES.md#read-a-stream) called `readings.jsonl` in the working directory with a row such as `{"site":"north","delta":7}`. Start the server and open `/readings` at its printed address.
+
+```blast
+import "std:http" { Server, jsonLines, plain }
+import "std:streams" { reader }
+
+type Sample
+  site: text
+  delta: int
+end
+
+Server(port: 0, maxRequests: 1).serve do |request|
+  if request.path !== "/readings"
+    return plain("Missing").withStatus(404)
+  end
+
+  const rows = reader("readings.jsonl").jsonLines<Sample>()
+
+  return jsonLines(batchSize: 64) { rows.next() }
+end
+```
+
+The [client](#read-records-as-they-arrive) can decode these records as they arrive. The server writes each batch before requesting more records. The default sends one record at a time. For larger feeds, batching reduces framing overhead against the client's metadata limit. The server ends a batch at the requested count or after a complete row brings the batch to 16 KiB. A larger row stays intact. A nonpositive count raises `http.batch`.
+
+For a file that should arrive byte for byte, open a reader and return `streamBytes { input.chunk(8192) }`. Use `streamText` for text fragments. It adds no separators. Both skip empty fragments and stop at `nil`. To send a JSON null, return a `JSON` value containing `null`. The response's `body` field holds only fixed text. Binary and streamed responses leave it empty.
+
+The server uses [HTTP/1.1 chunks](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) over plain HTTP and TLS. It never calls the producer for HEAD or status 204, [205](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.6) or 304. A failure before the first nonempty chunk yields a generic 500. Later failures end the connection without the final chunk. Finish reading to detect an incomplete transfer. All writes share one timeout. A producer must bound any blocking work it does itself.
 
 ### Handle overlapping requests
 

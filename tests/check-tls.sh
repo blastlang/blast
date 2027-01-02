@@ -228,6 +228,9 @@ if [ -x ./https ]; then
   start_server "$program" service.pem service.key clients.pem 2
   check_client_stream ./https
 
+  start_server "$program" service.pem service.key clients.pem 13
+  check_outgoing ./https
+
   leaf named servers serverAuth 6 DNS:localhost
   start_server "$program" named.pem named.key clients.pem 1
   ./https "$address" named

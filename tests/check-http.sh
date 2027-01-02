@@ -69,6 +69,9 @@ RESULT
 
   start_server "$program" 2
   check_client_stream "$client"
+
+  start_server "$program" 13
+  check_outgoing "$client"
 fi
 if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2
@@ -123,6 +126,24 @@ printf '%s' 'Hi World!' | cmp - reply
 finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
 printf '%s\n' 'Loopback requests, forms, typed JSON, body limits and error recovery passed.'
+
+# Keep curl's raw transfer bytes. Count UTF-8 octets, the final short
+# batch and the empty trailer section independently of the Blast client.
+printf '%s\n' '{"delta":-4,"site":"☕"}' '{"site":"oak","delta":0}' '{"site":"a\"b","delta":9}' > rows.jsonl
+start_server "$program" 2
+request 200 /out/rows --raw
+grep -Fq 'Transfer-Encoding: chunked' headers
+if grep -iq '^Content-Length:' headers; then exit 1; fi
+{
+  printf '33\r\n%s\n%s\n' '{"site":"☕","delta":-4}' '{"site":"oak","delta":0}'
+  printf '\r\n1a\r\n%s\n\r\n0\r\n\r\n' '{"site":"a\"b","delta":9}'
+} | cmp - reply
+request 200 /out/binary --raw
+printf '\000\177\200\377\r\n' | cmp - reply
+finish_server
+rm rows.jsonl
+test ! -s server.err
+printf '%s\n' 'Raw HTTP chunk sizes, UTF-8 payloads, termination and binary output matched.'
 
 # Wait for a signal from inside the handler to avoid guessing startup time.
 hold_request() {

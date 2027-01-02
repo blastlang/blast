@@ -1,8 +1,10 @@
 import "std:async" { Cancellation, cancellation, deadline }
-import "std:bytes" { fromText }
+import "std:bytes" { fromText, joinBytes, pack }
 import "std:fs" { readTextIfPresent }
-import "std:http" { ReplyStream, streamReply }
+import "std:http" { ReplyStream, Response, streamReply, binary, streamBytes, streamText, jsonLines }
+import "std:io" { writeText }
 import "std:perf" { peakManagedBytes }
+import "std:streams" { reader }
 import "std:time" { sleep }
 
 export func holdResponse(): text
@@ -167,4 +169,171 @@ export func checkRows(response: ReplyStream)
   end
 
   printJSON({count, total})
+end
+
+func broken(): text?
+  throw Error("Private producer message", code: "feed.failed")
+end
+
+export func outgoing(path: text): Response
+  if path === "/out/binary"
+    return binary(pack([0, 127, 128, 255, 13, 10]))
+  else if path === "/out/blocks"
+    const input = reader("blocks.bin")
+
+    return streamBytes { input.chunk(32769) }
+  else if path === "/out/rows"
+    const rows = reader("rows.jsonl").jsonLines<Sample>()
+
+    return jsonLines(batchSize: 2) { rows.next() }
+  else if path === "/out/batched"
+    const numbers = reader("numbers.jsonl").jsonLines<int>()
+
+    return jsonLines(batchSize: 64) { numbers.next() }
+  else if path === "/out/nullable"
+    const rows = reader("null.jsonl").jsonLines()
+
+    return jsonLines<JSON>(rows.next)
+  else if path === "/out/start"
+    return streamText(broken)
+  else if path === "/out/empty"
+    const lines = reader("empty")
+
+    return streamText(lines.next)
+  else if path === "/out/late"
+    const sent = cancellation()
+
+    return streamText do
+      if sent.cancelled?
+        return broken()
+      end
+
+      sent.cancel()
+
+      return "delivered\n"
+    end
+  else if path === "/out/live"
+    const first = cancellation()
+    const last = cancellation()
+
+    return streamText do
+      if last.cancelled?
+        return nil
+      else if first.cancelled?
+        last.cancel()
+
+        return "\n" + holdResponse()
+      end
+
+      first.cancel()
+
+      return "ready\r"
+    end
+  end
+
+  // Any attempt to read these bodies turns the status into a 500.
+  return streamText(broken).withStatus(int(path.split("/")[2]))
+end
+
+func readAll(reply: ReplyStream): bytes
+  let pieces: bytes[] = []
+
+  for part of reply
+    mut pieces.push(part)
+  end
+
+  return joinBytes(pieces)
+end
+
+export func checkOutgoing(get: (text, text) => ReplyStream)
+  const file = get("binary", "GET").requireOK()
+
+  printJSON([
+    file.header("content-type"),
+    file.header("content-length"),
+    file.header("transfer-encoding")
+  ])
+
+  if readAll(file) !== pack([0, 127, 128, 255, 13, 10])
+    throw "Fixed binary response changed."
+  end
+
+  const blocks = get("blocks", "GET").requireOK()
+
+  printJSON([
+    blocks.header("content-type"),
+    blocks.header("content-length"),
+    blocks.header("transfer-encoding")
+  ])
+
+  let offset = 0
+
+  for block of blocks
+    for i of 0..<block.length
+      if block[i] !== offset % 256
+        throw "Streamed binary response changed."
+      end
+
+      offset += 1
+    end
+  end
+
+  print(offset)
+
+  const response = get("rows", "GET").requireOK()
+
+  print(response.header("content-type") ?? "missing")
+  printJSON(response.jsonLines<Sample>().batches(2))
+  printJSON(get("nullable", "GET").requireOK().jsonLines().batches(2))
+
+  let count = 0
+
+  for number of get("batched", "GET").requireOK().jsonLines<int>()
+    if number !== count
+      throw "Batched records changed order."
+    end
+
+    count += 1
+  end
+
+  print(count)
+
+  const bad = get("start", "GET")
+
+  print(bad.status)
+  printJSON(readAll(bad).text())
+
+  const late = get("late", "GET").requireOK().lines()
+
+  print(late.next() ?? "missing")
+
+  try
+    printJSON(late.next())
+  catch error
+    print(error.code)
+  end
+
+  print(late.closed?)
+
+  for status of ["200", "204", "205", "304"]
+    const reply = get(status, status === "200" ? "HEAD" : "GET")
+
+    printJSON([
+      text(reply.status),
+      reply.header("transfer-encoding"),
+      reply.header("content-length")
+    ])
+
+    print(readAll(reply).length)
+  end
+
+  print(readAll(get("empty", "GET").requireOK()).length)
+
+  // The producer cannot finish until the consumer sees the first line.
+  const live = get("live", "GET").requireOK().lines()
+
+  print(live.next() ?? "missing")
+  writeText("release", "go")
+  print(live.next() ?? "missing")
+  printJSON(live.next())
 end

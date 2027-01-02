@@ -82,3 +82,43 @@ check_client_stream() {
   test ! -s server.err || { cat server.err >&2; exit 1; }
   printf '%s\n' 'Read one MiB byte for byte within the managed memory limit and decoded 8193 typed rows.'
 }
+
+check_outgoing() {
+  LC_ALL=C awk 'BEGIN {for (i=0;i<131079;++i) printf "%c",i%256}' > blocks.bin
+  printf '%s\n' '{"delta":-4,"site":"☕"}' '{"site":"oak","delta":0}' '{"site":"a\"b","delta":9}' > rows.jsonl
+  printf '%s\n' null 41 > null.jsonl
+  awk 'BEGIN {for (i=0;i<32769;++i) print i}' > numbers.jsonl
+  : > empty
+  "$1" "$address" out > delivered
+  finish_server
+  rm release blocks.bin rows.jsonl null.jsonl numbers.jsonl empty
+  printf '%s\n' 'Request handler failed (feed.failed).' 'Response source failed (feed.failed).' | cmp - server.err
+  cat > expected <<'RESULT'
+["application/octet-stream","6",null]
+["application/octet-stream",null,"chunked"]
+131079
+application/x-ndjson; charset=utf-8
+[[{"site":"☕","delta":-4},{"site":"oak","delta":0}],[{"site":"a\"b","delta":9}]]
+[[null,41]]
+32769
+500
+"Internal Server Error\u000a"
+delivered
+http.incomplete
+true
+["200","chunked",null]
+0
+["204",null,null]
+0
+["205",null,"0"]
+0
+["304",null,null]
+0
+0
+ready
+released
+null
+RESULT
+  cmp expected delivered
+  printf '%s\n' 'Binary output, typed JSON Lines, partial failures and incremental delivery passed.'
+}

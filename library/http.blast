@@ -1,11 +1,12 @@
 import "std:async" { Cancellation, attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
-  httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite,
+  httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite, httpPart,
   httpStop, httpClose, httpBody, httpTakeBody, httpReturnBody, httpBodyClosed, httpLineEnd
 }
 import "std:io" { warn }
 import "std:json" { parseJSON }
+import "std:math" { quotient }
 import "std:streams" { Line, Lines, JSONLines, lineSource }
 import "std:text" { byteAt, findText, sliceBytes }
 import "std:time" { monotonicNanos }
@@ -396,11 +397,48 @@ export func postJSON<T: JSONData>(
   return fetch(url, "POST", jsonHeaders(headers), toJSON(value), timeoutMs, maxBytes, cancel)
 end
 
+type ResponseSource
+  read: () => bytes?
+  batchSize: int = 1
+  ended: bool = false
+
+  mut func next(): bytes?
+    if this.ended
+      return nil
+    end
+
+    if this.batchSize === 1
+      return this.read()
+    end
+
+    // A batch of JSON Lines ends at a record boundary. Stop collecting
+    // once it reaches 16 KiB, even if the requested count is larger.
+    let rows: bytes[] = []
+    let size = 0
+
+    while rows.length < this.batchSize && size < 16_384
+      if const row = this.read()
+        mut rows.push(row)
+
+        size += row.length
+      else
+        this.ended = true
+
+        break
+      end
+    end
+
+    return rows.empty? ? nil : joinBytes(rows)
+  end
+end
+
 export type Response
   body: text
   status: int = 200
   private media: text
   private location: text?
+  private data: bytes?
+  private source: ResponseSource?
 
   func withStatus(status: int): Response
     return this.with(status)
@@ -417,6 +455,46 @@ end
 
 export func json<T: JSONData>(value: T): Response
   return Response(body: toJSON(value), media: "application/json")
+end
+
+export func binary(data: bytes): Response
+  return Response(body: "", media: "application/octet-stream", data)
+end
+
+export func streamBytes(read: () => bytes?): Response
+  return Response(body: "", media: "application/octet-stream", source: ResponseSource(read))
+end
+
+export func streamText(read: () => text?): Response
+  const next = do
+    if const part = read()
+      return fromText(part)
+    end
+
+    return nil
+  end
+
+  return Response(body: "", media: "text/plain", source: ResponseSource(read: next))
+end
+
+export func jsonLines<T: JSONData>(read: () => T?, batchSize: int = 1): Response
+  if batchSize < 1
+    throw Error("Choose a positive JSON Lines batch size.", code: "http.batch")
+  end
+
+  const next = do
+    if const item = read()
+      return fromText(toJSON(item) + "\n")
+    end
+
+    return nil
+  end
+
+  return Response(
+    body: "",
+    media: "application/x-ndjson",
+    source: ResponseSource(read: next, batchSize)
+  )
 end
 
 export func escapeHTML(value: text): text
@@ -457,7 +535,9 @@ func reason(code: int): text
     201: "Created",
     202: "Accepted",
     204: "No Content",
+    205: "Reset Content",
     303: "See Other",
+    304: "Not Modified",
     400: "Bad Request",
     403: "Forbidden",
     404: "Not Found",
@@ -483,7 +563,13 @@ func problem(status: int): Response
   return plain(reason(status) + "\n").withStatus(status)
 end
 
-func render(response: Response, head: bool): text
+type Delivery
+  start: text
+  data: bytes?
+  source: ResponseSource?
+end
+
+func render(response: Response, head: bool): Delivery
   const status = response.status
 
   if status < 200 || status > 599
@@ -510,13 +596,106 @@ func render(response: Response, head: bool): text
   end
 
   if status === 204 || status === 304
-    return result + "\r\n"
+    return Delivery(start: result + "\r\n")
+  else if status === 205
+    return Delivery(start: result + "Content-Length: 0\r\n\r\n")
   end
 
-  result += "Content-Type: " + response.media + "; charset=utf-8\r\n"
+  result += "Content-Type: " + response.media
+  result += response.media === "application/octet-stream" ? "\r\n" : "; charset=utf-8\r\n"
+
+  if const source = response.source
+    result += "Transfer-Encoding: chunked\r\n\r\n"
+
+    return Delivery(start: result, source: head ? nil : source)
+  end
+
+  if const data = response.data
+    result += `Content-Length: ${data.length}\r\n\r\n`
+
+    return Delivery(start: result, data: head ? nil : data)
+  end
+
   result += `Content-Length: ${response.body.byteLength}\r\n\r\n`
 
-  return head ? result : result + response.body
+  return Delivery(start: head ? result : result + response.body)
+end
+
+func chunkSize(size: int): text
+  const digits = "0123456789abcdef"
+
+  let value = size
+  let result = ""
+
+  while value > 0
+    const digit = value % 16
+
+    result = sliceBytes(digits, digit, digit + 1) + result
+    value = quotient(value, 16)
+  end
+
+  return result + "\r\n"
+end
+
+func writeChunk(client: HTTPPeer, part: bytes, until: int)
+  const size = fromText(chunkSize(part.length))
+  const ending = fromText("\r\n")
+
+  if part.length <= 16384
+    httpPart(client, joinBytes([size, part, ending]), until, false)
+  else
+    httpPart(client, size, until, false)
+    httpPart(client, part, until, false)
+    httpPart(client, ending, until, false)
+  end
+end
+
+func deliver(client: HTTPPeer, response: Delivery, until: int)
+  if let source = response.source
+    let started = false
+
+    while monotonicNanos() < until
+      let next: bytes? = nil
+
+      try
+        next = mut source.next()
+      catch error
+        if !started
+          warn("Request handler failed (" + error.code + ").")
+          httpWrite(client, render(problem(500), false).start, until)
+        else
+          warn("Response source failed (" + error.code + ").")
+
+          // Omit the last chunk so the client detects an incomplete reply.
+          httpWrite(client, "", until)
+        end
+
+        return
+      end
+
+      if next === nil
+        httpWrite(client, started ? "0\r\n\r\n" : response.start + "0\r\n\r\n", until)
+
+        return
+      else if next.length === 0
+        continue
+      end
+
+      // Wait for the first nonempty part before committing a status.
+      if !started
+        httpPart(client, fromText(response.start), until, false)
+
+        started = true
+      end
+
+      writeChunk(client, next, until)
+    end
+  else if const data = response.data
+    httpPart(client, fromText(response.start), until, false)
+    httpPart(client, data, until, true)
+  else
+    httpWrite(client, response.start, until)
+  end
 end
 
 enum Incoming
@@ -719,7 +898,7 @@ func readRequest(client: HTTPPeer, endpoint: Endpoint, until: int): Incoming
   end
 end
 
-func dispatch(request: Request, handle: (Request) => Response): text
+func dispatch(request: Request, handle: (Request) => Response): Delivery
   const head = request.method === "HEAD"
 
   try
@@ -749,16 +928,16 @@ func exchange(
     const incoming = readRequest(client, endpoint, until)
 
     const response = match incoming
-      closed => ""
+      closed => nil
       rejected(status) => render(problem(status), false)
       ready(request) => dispatch(request, handle)
     end
 
-    if response.empty?
+    if response === nil
       return false
     end
 
-    httpWrite(client, response, monotonicNanos() + timeout)
+    deliver(client, response, monotonicNanos() + timeout)
 
     return true
   catch error when error.code === "BLAST_CONNECTION" || error.code === "BLAST_TIMEOUT"
@@ -844,6 +1023,31 @@ end
 
 export func serve(port: int, handle: (Request) => Response)
   Server(port).serve(handle)
+end
+
+test "JSON Lines respects the count and stops at a record boundary after 16 KiB" do
+  const read: () => int? = { || 7 }
+
+  expect { jsonLines<int>(read, batchSize: 0) }.toThrow(code: "http.batch")
+  expect { jsonLines<int>(read, batchSize: -1) }.toThrow(code: "http.batch")
+
+  for limit of [1, 2, 8192, 1000000]
+    const reply = jsonLines<int>(read, batchSize: limit)
+    const expected = limit > 8192 ? 8192 : limit
+
+    if let source = reply.source
+      const part = mut source.next()
+
+      expect(part?.text()).toEqual("7\n".repeat(expected))
+    else
+      throw "Expected a record source."
+    end
+  end
+
+  expect(chunkSize(1)).toEqual("1\r\n")
+  expect(chunkSize(15)).toEqual("f\r\n")
+  expect(chunkSize(16)).toEqual("10\r\n")
+  expect(chunkSize(32769)).toEqual("8001\r\n")
 end
 
 test "HTTP status boundaries are independent of stream position" do
