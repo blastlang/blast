@@ -372,6 +372,7 @@ test "whole files check every row width before reporting a bad field" do
   expect(rejectedPayment("shape.tsv")).toEqual(width)
   expect(rejectedPayment("unknown.tsv")).toEqual("Unexpected field \"invalid\" at $[0].")
   expect(readRecords<Payment[]>("empty.tsv").empty?).toEqual(true)
+  expect(records<Payment>("empty.tsv").next()).toEqual(nil)
   expect(rejectedPayment("missing.tsv")).toEqual("Missing field at $[0].posted.")
 end
 
@@ -393,6 +394,29 @@ test "a missing column selects its default and a blank cell supplies its own val
   expect(full[0]).toEqual(Ticket(number: "008", label: "", level: nil, raw: JSON("007")))
   expect(full[1]).toEqual(Ticket(number: "009", label: "a\"b", level: 0, raw: JSON("true")))
   expect(readRecords("full.csv")[0].level.text()).toEqual("")
+end
+
+test "one record type can read several live column orders and a whole file" do
+  writeText("narrow.csv", "raw,number\r\nnull,007\r\ntrue,010")
+  writeText("wide.tsv", "level\tnumber\tlabel\traw\n\t008\t\t012\n0\t009\tש\tfalse")
+
+  const narrow = records<Ticket>("narrow.csv")
+  const wide = records<Ticket>("wide.tsv")
+  const alias = narrow.withRowLimit(16)
+
+  expect(narrow.next()).toEqual(Ticket(
+    number: "007",
+    label: "pending",
+    level: 7,
+    raw: JSON("null")
+  ))
+
+  expect(wide.next()).toEqual(Ticket(number: "008", label: "", level: nil, raw: JSON("012")))
+  expect(readRecords<Ticket[]>("narrow.csv")[1].raw.text()).toEqual("true")
+  expect(alias.next()).toEqual(Ticket(number: "010", label: "pending", level: 7, raw: JSON("true")))
+  expect(wide.next()).toEqual(Ticket(number: "009", label: "ש", level: 0, raw: JSON("false")))
+  expect(narrow.next()).toEqual(nil)
+  expect(wide.next()).toEqual(nil)
 end
 
 test "reordered dates fit the whole file allocation budget without copying buffers" do

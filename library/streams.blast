@@ -1,7 +1,7 @@
 import "std:bytes" { fromText }
 import "std:internal" {
   streamOpen, streamLimit, streamChunk, streamFrame, streamText, streamLine, streamRow,
-  streamClose, streamClosed, streamRecord,
+  streamClose, streamClosed, streamLayout, streamRecord,
   streamCreate, streamWrite, streamFinish, streamDiscard
 }
 import "std:json" { parseJSON }
@@ -250,10 +250,10 @@ export type Rows
         throw Error(`Delimited row ${header.number}. ${error.message}`, code: "stream.header")
       end
 
-      return Records<T>(rows: this, names: header.cells)
+      return Records<T>(rows: this, layout: streamLayout<T>(header.cells))
     end
 
-    return Records<T>(rows: this, names: [])
+    return Records<T>(rows: this, layout: streamLayout<T>([]))
   end
 
   func closed?
@@ -281,16 +281,20 @@ export func tsvRows(path: text): Rows
   return reader(path).tsvRows()
 end
 
-// The header is already unique. Match it to the record before converting
-// any values so an unexpected column still wins over a bad cell.
-func columns(
-  names: text[], row: text[], position: int, fields: text[], order: int[]
-): text?[]
-  checkWidth(names, row, position)
+type Columns
+  names: text[]
+  sources: int[]
+  unexpected: text? = nil
+end
 
-  const absent: text? = nil
+// Match once, keeping the first unexpected name pending until a data
+// row passes its width check. Dynamic JSON rows use the header directly.
+func columns(names: text[], fields: text[]?, order: int[]): Columns
+  if fields === nil
+    return Columns(names, sources: [])
+  end
 
-  let values = fields.map { |_| absent }
+  let sources = fields.map { |_| -1 }
   let next = 0
 
   for name, i of names
@@ -298,21 +302,21 @@ func columns(
       next = column(fields, order, name)
 
       if next < 0
-        throw `Unexpected field ${toJSON(name)} at $.`
+        return Columns(names, sources, unexpected: name)
       end
     end
 
-    mut values.setAt(next, row[i])
+    mut sources.setAt(next, i)
 
     next += 1
   end
 
-  return values
+  return Columns(names, sources)
 end
 
 export type Records<T: JSONData>
   private rows: Rows
-  private names: text[]
+  private layout: Columns
 
   func withRowLimit(limit: int): Records<T>
     return this.with(rows: this.rows.withRowLimit(limit))
@@ -321,7 +325,13 @@ export type Records<T: JSONData>
   func nextWithin(limit: int): T?
     if const row = this.rows.read(limit)
       try
-        return streamRecord<T>(this.names, row.cells, row.width)
+        checkWidth(this.layout.names, row.cells, row.width)
+
+        if const name = this.layout.unexpected
+          throw `Unexpected field ${toJSON(name)} at $.`
+        end
+
+        return streamRecord<T>(this.layout.names, row.cells, row.width, this.layout.sources)
       catch error
         throw Error(`Delimited row ${row.number}. ${error.message}`, code: "stream.record")
       end

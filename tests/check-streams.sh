@@ -289,12 +289,12 @@ check '8192
 8192
 0' storage short
 
-# Two columns and 2,048 rows fit in one read. Allow fewer allocations
-# while guarding the decoded values, buffer copies and retained owners.
+# Two columns and 2,048 rows fit in one read. The header already maps
+# both fields. A second list of cells per row would add 2,048 allocations.
 awk 'BEGIN {print "paidOn,id"; for(i=1;i<=1024;i++)print "2024-02-29,007\n,007"}' > amounts.csv
 "$program" payment-storage amounts.csv > actual 2> error || { cat error >&2; exit 1; }
 test ! -s error
-awk 'NR == 3 && /^[0-9]+$/ && $1 > 0 && $1 <= 20480 { ok=1 } END { exit !ok }' actual || {
+awk 'NR == 3 && /^[0-9]+$/ && $1 > 0 && $1 <= 15360 { ok=1 } END { exit !ok }' actual || {
   cat actual >&2
   exit 1
 }
@@ -493,6 +493,13 @@ check '{"id":"02","units":null,"paid":null,"price":null,"rate":null,"total":null
 printf 'paidOn,extra,id\nwrong,n,23\n' > extra.csv
 check 'stream.record
 Delimited row 2. Unexpected field "extra" at $.' payments extra.csv
+printf 'paidOn,extra,other,id\nwrong,n\nwrong,n,b,23\n,2,c,24\n' > deferred.csv
+check 'stream.record
+Delimited row 2. Invalid delimited text at byte 7. The row width does not match the header.
+stream.record
+Delimited row 3. Unexpected field "extra" at $.
+stream.record
+Delimited row 4. Unexpected field "extra" at $.' payments deferred.csv
 printf 'paidOn\n2024-02-29\n' > missing.csv
 check 'stream.record
 Delimited row 2. Missing field at $.id.' payments missing.csv

@@ -414,7 +414,7 @@ cp library/calendar.blast "$work/faults/library/"
 BLASTC="$compiler" "$work/faults/blast" check --json "$work/dates.blast" > "$work/report"
 grep -Fq '"ok":true' "$work/report"
 
-sed '/^func columns(/,/^): text?\[\]/s/^  names: text/  mut names: text/' library/streams.blast > "$work/faults/library/streams.blast"
+sed '/^func columns(/s/(names: text/(mut names: text/' library/streams.blast > "$work/faults/library/streams.blast"
 printf '%s\n' 'import "std:streams" { records }' 'type Row' '  id: text' 'end' \
   'printJSON(records<Row>("items.csv").next())' > "$work/columns.blast"
 result=0

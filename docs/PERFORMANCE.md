@@ -1490,6 +1490,24 @@ The last two typed streams used 531 → 307 and 312 → 177 managed allocations 
 
 Short rows were sensitive to host load. For the one-byte first cell, typed streaming had a higher mean and slowest time above. A repeat with 12 alternating pairs of 23 measured scans each, reversing the initial order, gave 7,670 / 20,555 µs before and 7,243 / 38,948 µs after. An earlier run during concurrent builds (six pairs of 13) had higher means for the new raw and whole-file readers on that input and for the raw reader on `ELMß` × 8. These results give no reliable speedup for every small input.
 
+### Mapping a header once
+
+`records<Entry>` now keeps the source column for each declared field. The [stream reader](../library/streams.blast) checks each row's width and the [decoder](../compiler/src/ir/decoding.blast) reads the original cells. The two extra managed allocations at setup save one list per data row. A scan of 14,563 rows went from 131,091 to 116,530 allocations. Empty and one-row files pay more for setup. The measurement executable grew from 154,344 to 154,600 bytes.
+
+We compared this change to its parent on the same seven inputs above, including opening the file, checking all three fields and counting rows. Both builds used the native backend and system linker on an Apple M4 Max, macOS 27.2.1 Arm64, with `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Process pairs alternated order. Each process discarded four warmups. The first run overlapped other tests and used ten pairs of 21 measured scans (210 per cell). The repeat started in reverse order after those tests finished and used twelve pairs of 23 (276 per cell). Each entry gives mean / slowest in µs.
+
+| First cell | First run before | First run after | Repeat before | Repeat after |
+|---|---:|---:|---:|---:|
+| `x` | 6,442 / 38,979 | 6,364 / 82,791 | 4,857 / 10,034 | 4,261 / 10,017 |
+| `oak blvd, #7` | 3,055 / 53,543 | 2,855 / 62,699 | 2,057 / 2,271 | 1,794 / 4,771 |
+| `ELMß` × 8 | 1,433 / 3,538 | 1,351 / 7,351 | 1,018 / 1,290 | 889 / 998 |
+| `abcdefgh` × 512 | 203 / 1,223 | 192 / 700 | 89 / 109 | 87 / 102 |
+| `aπ,🍵` × 512 | 80 / 206 | 86 / 407 | 57 / 76 | 55 / 78 |
+| `abc`, CRLF and two quotes × 512 | 533 / 3,271 | 592 / 4,026 | 374 / 412 | 362 / 405 |
+| One quote × 4,096 | 694 / 4,603 | 534 / 1,678 | 368 / 407 | 370 / 419 |
+
+The repeated measurements show the largest savings on the three inputs with thousands of rows. The slowest observation increased on several inputs. For a few large rows, the allocation savings were small and the timings mixed. The [regression check](../tests/check-streams.sh) bounds allocations after reading the header on 2,048 payments and checks each count, buffer copies and retained objects.
+
 ### Reading a fragmented HTTP line
 
 An HTTP reply can deliver a single line across thousands of packets. The reader now keeps one growing prefix. The remaining line and response limits bound spare capacity. A large declared body takes space as its bytes arrive.
