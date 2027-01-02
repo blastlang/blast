@@ -196,6 +196,27 @@ export func suggestProperty(at: Token, last: Token, name: text, help: text = "")
   complain(at, "BLAST_QUERY " + message)
 end
 
+// Properties may end a line before a group. Keep the two optional
+// call forms for a projection and an explicit sort direction.
+export func groupedAfterQuery?(tokens: Token[], at: int)
+  if at + 2 >= tokens.length || tokens[at + 1].raw !== "(" || tokens[at + 2].raw === ")" ||
+    tokens[at].line === tokens[at + 1].line
+    return false
+  end
+
+  const name = tokens[at].raw
+
+  if name === "sort"
+    return at + 3 >= tokens.length || tokens[at + 3].raw !== ":"
+  else if name === "sum"
+    return tokens[at + 2].kind !== "name" ||
+      (at + 3 < tokens.length && (tokens[at + 3].raw === ".." || tokens[at + 3].raw === "..<"))
+  end
+
+  return name === "min" || name === "max" || name === "compact" || name === "unique" ||
+    name === "tally"
+end
+
 export func checkQuery(c: Cursor, table: bool): bool
   if c.pos + 2 >= c.tokens.length
     return false
@@ -204,6 +225,10 @@ export func checkQuery(c: Cursor, table: bool): bool
   const at = c.tokens[c.pos + 1]
   const next = c.tokens[c.pos + 2].raw
   const known = queryName(at.raw)
+
+  if groupedAfterQuery?(c.tokens, c.pos + 1)
+    return true
+  end
 
   // A brace on the next line can start the value of an if branch.
   // A property such as empty? does not accept a query block.
@@ -341,6 +366,25 @@ export func checkQuery(c: Cursor, table: bool): bool
   end
 
   return false
+end
+
+test "a group after a query property can begin the next statement" do
+  for name of ["sum", "min", "max", "compact", "tally", "unique", "sort"]
+    const tokens = scan("values." + name + "\n(3..4).each", "groups")
+
+    expect(groupedAfterQuery?(tokens, 2)).toEqual(true)
+    expect(checkQuery(Cursor(tokens, pos: 1), false)).toEqual(true)
+  end
+
+  for source of [
+    "sum(n)", "sum\n(price)", "sum\n\n(twice)", "sum\n()", "sum\n", "sum { |x| x }",
+    "sort\n(descending: true)", "sort(descending: true)", "map\n(label)", "first"
+  ]
+    expect(groupedAfterQuery?(scan(source, "calls"), 0)).toEqual(false)
+  end
+
+  expect(groupedAfterQuery?(scan("sum\n(low..<high)", "groups"), 0)).toEqual(true)
+  expect(groupedAfterQuery?(scan("sum\n(low..high)", "groups"), 0)).toEqual(true)
 end
 
 test "a cursor can stop at the first mapped value" do

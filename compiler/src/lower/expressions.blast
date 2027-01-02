@@ -34,6 +34,7 @@ import "../check/members" {
   Member,
   boundMethod,
   checkProperty,
+  properties,
   cursorItem,
   implicitLoop?,
   byteMethods,
@@ -73,7 +74,7 @@ import "../check/presence" {
 }
 import "../check/references" { Reference, declaration, member as propertyUse, variable }
 import "../check/queries" {
-  checkQuery, cursorQuery?, forwardQuery, queryExample, queryName, selectionQuery?, suggestProperty
+  checkQuery, cursorQuery?, forwardQuery, groupedAfterQuery?, queryExample, queryName, selectionQuery?, suggestProperty
 }
 import "../check/sequences" {
   listTarget, listWindows, pairTarget, positionCall, positionInput?, positionTarget,
@@ -5364,6 +5365,30 @@ end
 
 // Consume only a plain property. A call or block supplies another
 // operation and the editor may need the actual collection type.
+// A named projection stays a call across line breaks. A grouped
+// receiver such as (copies).times starts with a non-callable value.
+func groupedReceiver?(s: State, at: int)
+  const tokens = s.src.cursor.tokens
+
+  if at + 5 >= tokens.length || tokens[at].raw !== "sum" ||
+    tokens[at + 1].line === tokens[at].line ||
+    tokens[at + 2].kind !== "name" || tokens[at + 3].raw !== ")" || tokens[at + 4].raw !== "."
+    return false
+  end
+
+  const name = tokens[at + 2].raw
+  const slot = local(s, name)
+
+  if slot >= 0
+    return !callable(payload(s.locals[slot].kind))
+  end
+
+  const index = s.lookup(qualify(s.src, name))
+
+  return index >= 0 && s.decls[index].role === "const" &&
+    !callable(payload(s.decls[index].result))
+end
+
 func aggregateProperty(s: State, method: text, input: text): Token?
   const tokens = s.src.cursor.tokens
   const i = s.src.cursor.pos
@@ -5375,7 +5400,7 @@ func aggregateProperty(s: State, method: text, input: text): Token?
   const property = tokens[i + 1]
   const next = tokens[i + 2].raw
 
-  if next === "(" || blockOpening(next)
+  if (next === "(" && !groupedAfterQuery?(tokens, i + 1)) || blockOpening(next)
     return nil
   end
 
@@ -5413,7 +5438,11 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
 
   let descending = value("bool", "0")
 
-  if (sorting || at.raw === "sort") && peek(s.src.cursor) === "("
+  const arguments = peek(s.src.cursor) === "(" &&
+    !groupedAfterQuery?(s.src.cursor.tokens, s.src.cursor.pos - 1) &&
+    !groupedReceiver?(s, s.src.cursor.pos - 1)
+
+  if (sorting || at.raw === "sort") && arguments
     const tokens = s.src.cursor.tokens
     const first = s.src.cursor.pos + 1
 
@@ -5457,7 +5486,7 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
   const extreme = q.name === "min" || q.name === "max"
   const context = queryHint(s, at.raw, hint)
 
-  if q.name === "compact" && (block || statements || peek(s.src.cursor) === "(")
+  if q.name === "compact" && (block || statements || arguments)
     complain(
       at,
       "BLAST_QUERY Use .compact by itself or .filterMap { |item| item.note } to transform items."
@@ -5481,7 +5510,7 @@ func query(mut s: State, base: Value, hint: text, method: int, shape: text)
     const parameters = collectionInputs(mut s, shape)
 
     bindQuery(mut s, mut q, parameters)
-  else if peek(s.src.cursor) === "("
+  else if arguments
     advance(mut s.src.cursor)
     expression(mut s, 1, "")
 
@@ -5643,12 +5672,18 @@ func callsMethod(s: State, kind: text): bool
   end
 
   if tokens[pos + 2].raw === "(" || trailingBlock(s, pos + 2)
+    const split = tokens[pos + 2].raw === "(" && tokens[pos + 2].line > tokens[pos + 1].line
+
+    if split && (properties(kind).contains?(field) || kind === "Error")
+      return false
+    end
+
     const record = s.lookup(kind)
 
     if record >= 0 && s.decls[record].role === "type"
       const index = indexOf(s.decls[record].names, field)
 
-      if index >= 0 && callable(payload(s.decls[record].types[index]))
+      if index >= 0 && (split || callable(payload(s.decls[record].types[index])))
         return false
       end
     end
@@ -6097,8 +6132,9 @@ func member(mut s: State, hint: text, chained: bool, pattern: text, direct: bool
     if sequenceProperty?(base.kind, name.raw)
       if s.src.cursor.pos + 2 < s.src.cursor.tokens.length
         const next = s.src.cursor.tokens[s.src.cursor.pos + 2].raw
+        const call = next === "(" && s.src.cursor.tokens[s.src.cursor.pos + 2].line === name.line
 
-        if next === "(" || trailingBlock(s, s.src.cursor.pos + 2)
+        if call || trailingBlock(s, s.src.cursor.pos + 2)
           const message = "Use ." + name.raw + " by itself."
           const last = s.src.cursor.pos + 3
 
