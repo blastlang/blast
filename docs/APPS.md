@@ -133,6 +133,25 @@ If one slow request would hold up a second caller, set `concurrency` on the serv
 
 Handlers may finish in any order. Keep per-request state in the handler and coordinate writes to shared resources such as files. The network timeouts leave handler computation unbounded.
 
+### Stop a server gracefully
+
+Pass a [deadline or cancellation handle](SYNTAX.md#cancel-a-group-or-a-series-of-batches) to `serve` or `serveTLS`. This server accepts connections for up to 30 seconds, even if no client ever connects.
+
+```blast
+import "std:async" { deadline }
+import "std:http" { Server, plain }
+
+const server = Server(port: 0, concurrency: 4)
+
+server.serve(until: deadline(30.s)) do |request|
+  return plain("ready")
+end
+```
+
+For an explicit stop, create `const stop = cancellation()` from `std:async`, pass `until: stop` and call `stop.cancel()` from another task or a handler. One handle can stop several servers. If it has already stopped, the server returns without opening a port.
+
+The first of `maxRequests` and `until` to take effect stops new work. The server finishes accepted connections, including the response from a handler that called `cancel()`, then returns normally. A handler can run past the deadline. Use `stop.check()` inside long computations if they should stop early.
+
 ## Call a local service
 
 Run `./blast examples/welcome.blast` in one terminal. It serves one greeting. In a second terminal, pass its printed URL, including the final slash, to the [same program](../examples/welcome.blast).

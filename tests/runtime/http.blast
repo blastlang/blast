@@ -1,5 +1,7 @@
+import "std:async" { cancellation, deadline }
 import "std:fs" { readTextIfPresent }
 import "std:http" { Request, Response, Server, html, plain, json, redirect, escapeHTML }
+import "std:perf" { managedBytes }
 import "std:time" { sleep }
 
 type Reading
@@ -61,4 +63,57 @@ func run(maxRequests: int, greeting: text, concurrency: int)
   server.serve { |request| reply(request, greeting) }
 end
 
-run(int(args[0]), "Hi ", args.length > 1 ? int(args[1]) : 1)
+func shutdown(mode: text)
+  const stop = cancellation()
+  const server = Server(port: 0, concurrency: 4, timeoutMs: 1500)
+
+  if mode === "idle"
+    stop.cancel()
+    server.serve(until: stop) { |request| plain(request.path) }
+
+    const timer = deadline(500.ms)
+
+    server.serve(until: timer) { |request| plain(request.path) }
+
+    if !timer.expired?
+      throw "An idle server returned before its deadline."
+    end
+
+    return
+  end
+
+  const handle = do |request: Request|
+    if request.path === "/finish"
+      stop.cancel()
+      stop.cancel()
+
+      return plain("done")
+    end
+
+    return reply(request, "Hi ")
+  end
+
+  if mode === "shared"
+    parallel for i of 0..<8
+      server.serve(handle, until: stop)
+    end
+  else
+    server.serve(handle, until: stop)
+  end
+
+  if !stop.cancelled?
+    throw "The server returned without a stop request."
+  end
+end
+
+const before = managedBytes()
+
+if args[0] === "idle" || args[0] === "shared" || args[0] === "drain"
+  shutdown(args[0])
+else
+  run(int(args[0]), "Hi ", args.length > 1 ? int(args[1]) : 1)
+end
+
+if managedBytes() !== before
+  throw "A managed server resource is still live."
+end

@@ -1,4 +1,4 @@
-import "std:async" { attempt }
+import "std:async" { Cancellation, attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
   httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite,
@@ -552,15 +552,15 @@ export type Server
   timeoutMs: int = 5000
   concurrency: int = 1
 
-  func serve(handle: (Request) => Response)
-    this.run(nil, handle)
+  func serve(handle: (Request) => Response, until: Cancellation? = nil)
+    this.run(nil, handle, until)
   end
 
-  func serveTLS(identity: TLSContext, handle: (Request) => Response)
-    this.run(identity, handle)
+  func serveTLS(identity: TLSContext, handle: (Request) => Response, until: Cancellation? = nil)
+    this.run(identity, handle, until)
   end
 
-  private func run(identity: TLSContext?, handle: (Request) => Response)
+  private func run(identity: TLSContext?, handle: (Request) => Response, until: Cancellation?)
     if this.port < 0 || this.port > 65535
       throw "Choose a port from 0 to 65535."
     end
@@ -573,9 +573,13 @@ export type Server
       throw "Choose a concurrency from 1 to 64."
     end
 
+    if until !== nil && until.cancelled?
+      return
+    end
+
     const limited = this.maxRequests > 0 && this.maxRequests < this.concurrency
     const workers = limited ? this.maxRequests : this.concurrency
-    const listener = httpListen(this.port, this.maxRequests, workers)
+    const listener = httpListen(this.port, this.maxRequests, workers, until)
 
     try
       const host = "127.0.0.1:" + text(httpPort(listener))

@@ -204,6 +204,15 @@ accepted 200
 printf ready | cmp - body
 finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
+
+BLAST_THREADS=4 start_server "$program" service.pem service.key clients.pem 0 4
+host=${origin#https://}
+get /
+accepted 200
+printf ready | cmp - body
+finish_server
+test ! -s server.err
+
 if [ -x ./https ]; then
   mkdir trust
   export SSL_CERT_FILE="$work/servers.pem" SSL_CERT_DIR="$work/trust"

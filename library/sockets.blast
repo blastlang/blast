@@ -4,26 +4,33 @@ import "std:internal" {
   wordQuotient, wordProduct, nextWord, previousWord, wordFlag, wordBelow, callerFailure,
   descriptorFlags, makeSocket, socketOption, readSocketOption, connectAddress, bindAddress, listenSocket, socketAddress,
   acceptSocket, waitSocket, receiveSocket, sendSocket, closeDescriptor,
-  newBuffer, acquireWord, compareExchangeWord, socketPair, read32
+  newBuffer, literalData, retainWord, releaseWord, acquireWord, compareExchangeWord,
+  socketPair, read32, workerIndex
 }
 
-import "./cancellation" { rt_monotonicNanos }
+import "./cancellation" {
+  rt_monotonicNanos, bl_cancel_reason, bl_wake_poll, cancelGate, cancelWaiters, cancelReader, cancelWriter
+}
+import "./coordination" { bl_claim, bl_publish }
 import "./descriptors" { bl_errno }
 import "./slots" { bl_slot, bl_get, bl_put }
 
 const socketError = 40
 const timeout = 41
+const clockError = 17
 const interrupted = 4
 const readable = 1
 const writable = 4
 const invalid = 32
+// poll ignores a negative 32-bit fd. Keep the event flags above it clear.
+const ignoredDescriptor = 4294967295
 const setDescriptor = 2
 const closeOnExec = 1
 const readFlags = 3
 const writeFlags = 4
 const listenerSocket = 0
 const remaining = 1
-const stopped = 2
+const stopSignal = 2
 const wakeRead = 3
 const wakeWrite = 4
 
@@ -119,7 +126,68 @@ export func bl_socket_error(fd: int): int
   return readWord(value, 0)
 end
 
-export func bl_http_listen(port: int, limit: int, workers: int): int
+export func bl_wake_pair(target: int): int
+  const pair = scratchWords(1)
+
+  if socketPair(1, targetWord(1, 524289, 524289), 0, pair) !== 0
+    return -1
+  end
+
+  const reader = read32(pair, 0)
+  const writer = read32(pair, 4)
+
+  if descriptorFlags(reader, setDescriptor, closeOnExec) < 0 ||
+    descriptorFlags(writer, setDescriptor, closeOnExec) < 0
+    closeDescriptor(reader)
+    closeDescriptor(writer)
+
+    return -1
+  end
+
+  writeWord(target, 0, reader)
+  writeWord(target, 1, writer)
+
+  return 0
+end
+
+// Listeners sharing a signal share its wakeup pair. No descriptors
+// outlive the last listener, even when the caller keeps the signal.
+export func bl_cancel_watch(signal: int): int
+  const lock = bl_slot(signal, cancelGate)
+
+  bl_claim(lock)
+
+  const count = bl_get(signal, cancelWaiters)
+
+  if count === 0 && bl_wake_pair(bl_slot(signal, cancelReader)) !== 0
+    bl_publish(lock, 0)
+
+    return -1
+  end
+
+  bl_put(signal, cancelWaiters, nextWord(count))
+
+  return bl_publish(lock, 0)
+end
+
+export func bl_cancel_unwatch(signal: int): int
+  const lock = bl_slot(signal, cancelGate)
+
+  bl_claim(lock)
+
+  const count = previousWord(bl_get(signal, cancelWaiters))
+
+  bl_put(signal, cancelWaiters, count)
+
+  if count === 0
+    bl_wake_poll(bl_slot(signal, cancelWriter))
+    closeDescriptor(bl_get(signal, cancelReader))
+  end
+
+  return bl_publish(lock, 0)
+end
+
+export func bl_http_listen(port: int, limit: int, workers: int, until: int): int
   if wordBelow(65535, port)
     return callerFailure(socketError)
   end
@@ -144,38 +212,44 @@ export func bl_http_listen(port: int, limit: int, workers: int): int
     return callerFailure(socketError)
   end
 
-  let reader = -1
-  let writer = -1
+  // A nested group runs on its caller. Only independent workers need
+  // a private wakeup if one of their peers fails.
+  const multiple = workers > 1 && workerIndex() < 0
 
-  if workers > 1
-    const pair = scratchWords(1)
+  if (multiple || until !== 0) && bl_socket_client(fd) < 0
+    closeDescriptor(fd)
 
-    if bl_socket_client(fd) < 0 || socketPair(1, targetWord(1, 524289, 524289), 0, pair) !== 0
-      closeDescriptor(fd)
-
-      return callerFailure(socketError)
-    end
-
-    reader = read32(pair, 0)
-    writer = read32(pair, 4)
-
-    if descriptorFlags(reader, setDescriptor, closeOnExec) < 0 ||
-      descriptorFlags(writer, setDescriptor, closeOnExec) < 0
-      closeDescriptor(reader)
-      closeDescriptor(writer)
-      closeDescriptor(fd)
-
-      return callerFailure(socketError)
-    end
+    return callerFailure(socketError)
   end
 
-  const listener = newBuffer(0, 5)
+  const listener = newBuffer(literalData("\u0000\u0000\u0001\u0000\u0000"), 5)
 
   bl_put(listener, listenerSocket, fd)
   bl_put(listener, remaining, limit === 0 ? -1 : limit)
-  bl_put(listener, stopped, 0)
-  bl_put(listener, wakeRead, reader)
-  bl_put(listener, wakeWrite, writer)
+  bl_put(listener, stopSignal, 0)
+  bl_put(listener, wakeRead, -1)
+  bl_put(listener, wakeWrite, -1)
+
+  if multiple && bl_wake_pair(bl_slot(listener, wakeRead)) !== 0
+    closeDescriptor(fd)
+    releaseWord(listener)
+
+    return callerFailure(socketError)
+  end
+
+  if until !== 0
+    const signal = bl_get(until, 0)
+
+    if bl_cancel_watch(signal) !== 0
+      bl_http_close(listener)
+      releaseWord(listener)
+
+      return callerFailure(socketError)
+    end
+
+    retainWord(signal)
+    bl_put(listener, stopSignal, signal)
+  end
 
   return listener
 end
@@ -191,6 +265,16 @@ export func bl_http_port(listener: int): int
   end
 
   return wordSum(wordProduct(readOctet(local, 2), 256), readOctet(local, 3))
+end
+
+export func bl_poll_millis(nanos: int): int
+  if nanos <= 0
+    return 0
+  end
+
+  const ms = nextWord(wordQuotient(previousWord(nanos), 1000000))
+
+  return ms > 2147483647 ? 2147483647 : ms
 end
 
 export func bl_accept_socket(listener: int, reserve: int): int
@@ -217,21 +301,41 @@ export func bl_accept_socket(listener: int, reserve: int): int
   end
 
   const socket = bl_get(listener, listenerSocket)
+  const signal = bl_get(listener, stopSignal)
+  const deadline = signal === 0 ? 0 : bl_get(signal, 1)
   const wake = bl_get(listener, wakeRead)
-  const entries = scratchWords(2)
+  const writer = bl_slot(listener, wakeWrite)
+  const entries = scratchWords(3)
   const aborted = targetWord(53, 103, 103)
   const wouldBlock = targetWord(35, 11, 11)
 
   writeWord(entries, 0, socket)
   writeOctet(entries, 4, readable)
-  writeWord(entries, 1, wake)
+  writeWord(entries, 1, wake < 0 ? ignoredDescriptor : wake)
   writeOctet(entries, 12, readable)
+  writeWord(entries, 2, signal === 0 ? ignoredDescriptor : bl_get(signal, cancelReader))
+  writeOctet(entries, 20, readable)
 
-  while acquireWord(bl_slot(listener, stopped)) === 0
+  while wake < 0 || acquireWord(writer) >= 0
+    if signal !== 0
+      const reason = bl_cancel_reason(signal, 0)
+
+      if reason === clockError
+        return callerFailure(clockError)
+      else if reason !== 0
+        return -1
+      end
+    end
+
     const fd = acceptSocket(socket, 0, 0)
 
     if fd >= 0
-      if bl_socket_client(fd) < 0
+      if (wake >= 0 && acquireWord(writer) < 0) ||
+        (signal !== 0 && acquireWord(bl_slot(signal, 0)) !== 0)
+        closeDescriptor(fd)
+
+        return -1
+      else if bl_socket_client(fd) < 0
         closeDescriptor(fd)
 
         return callerFailure(socketError)
@@ -242,15 +346,16 @@ export func bl_accept_socket(listener: int, reserve: int): int
 
     const code = bl_errno()
 
-    if code === wouldBlock && wake >= 0
+    if code === wouldBlock && (wake >= 0 || signal !== 0)
       // Another worker can accept the connection between poll and accept.
-      const status = waitSocket(entries, 2, -1)
+      const ms = deadline === 0 ? -1 : bl_poll_millis(wordDifference(deadline, rt_monotonicNanos()))
+      const status = waitSocket(entries, 3, ms)
 
       if status < 0
         if bl_errno() !== interrupted
           return callerFailure(socketError)
         end
-      else if readOctet(entries, 14) !== 0
+      else if readOctet(entries, 14) !== 0 || readOctet(entries, 22) !== 0
         return -1
       else if bitAnd(readOctet(entries, 6), invalid) !== 0
         return callerFailure(socketError)
@@ -266,18 +371,16 @@ end
 // Closing the one writer wakes every idle worker. Keep both descriptors
 // watched by poll alive until all workers have joined.
 export func bl_http_stop(listener: int): int
-  if compareExchangeWord(bl_slot(listener, stopped), 0, 1) === 0
-    const writer = bl_get(listener, wakeWrite)
-
-    if writer >= 0
-      closeDescriptor(writer)
-    end
-  end
-
-  return 0
+  return bl_wake_poll(bl_slot(listener, wakeWrite))
 end
 
 export func bl_http_close(listener: int): int
+  const signal = bl_get(listener, stopSignal)
+
+  if signal !== 0
+    bl_cancel_unwatch(signal)
+  end
+
   bl_http_stop(listener)
 
   const reader = bl_get(listener, wakeRead)
@@ -307,9 +410,8 @@ export func bl_socket_ready(fd: int, events: int, until: int): int
       return callerFailure(timeout)
     end
 
-    const remaining = wordDifference(until, now)
-    const ms = nextWord(wordQuotient(previousWord(remaining), 1000000))
-    const status = waitSocket(entry, 1, ms > 2147483647 ? 2147483647 : ms)
+    const ms = bl_poll_millis(wordDifference(until, now))
+    const status = waitSocket(entry, 1, ms)
 
     if status < 0 && bl_errno() === interrupted
       continue

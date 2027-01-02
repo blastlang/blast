@@ -459,6 +459,21 @@ cp library/calendar.blast "$work/faults/library/"
 BLASTC="$compiler" "$work/faults/blast" check --json "$work/paid.blast" > "$work/report"
 grep -Fq '"ok":true' "$work/report"
 
+# A defaulted field leaves ordinary constructors valid but moves the
+# signal read by the HTTP listener. No parallel(cancel:) call is needed.
+printf '%s\n' 'import "std:async" { cancellation }' 'import "std:http" { Server, plain }' \
+  'Server(port: 0).serve(until: cancellation()) { |request| plain(request.path) }' > "$work/stop.blast"
+awk '{ print } /^export type Cancellation$/ { print "  private marker: int = 7" }' \
+  library/async.blast > "$work/faults/library/async.blast"
+result=0
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/stop.blast" > "$work/report" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/report" || { cat "$work/report" "$work/error" >&2; exit 1; }
+grep -Fq '"code":"BLAST_PROVIDER"' "$work/error"
+grep -Fq 'The std:async cancellation type does not match this compiler.' "$work/error"
+cp library/async.blast "$work/faults/library/"
+BLASTC="$compiler" "$work/faults/blast" check --json "$work/stop.blast" > "$work/report"
+grep -Fq '"ok":true' "$work/report"
+
 # Each swap preserves the field types. Reject the incompatible provider
 # before running any program compiled against the public Error fields.
 for record in CapturedError TraceFrame; do

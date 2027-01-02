@@ -112,32 +112,40 @@ finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
 printf '%s\n' 'Loopback requests, forms, typed JSON, body limits and error recovery passed.'
 
-# A handler stays blocked until the other worker has served three requests.
-# Waiting for a signal from inside the handler makes the order independent
-# of process startup time. The last slot already belongs to the held request.
+# Wait for a signal from inside the handler to avoid guessing startup time.
+hold_request() {
+  curl -q -fsS --noproxy '*' --max-time 12 --http1.1 "$origin/hold" > held &
+  held=$!
+  attempt=0
+  while ! grep -qx waiting server.url; do
+    if ! kill -0 "$held" 2>/dev/null || [ "$attempt" -gt 200 ]; then
+      cat server.err >&2
+      printf '%s\n' 'The first request did not reach its handler.' >&2
+      exit 1
+    fi
+    sleep 0.02
+    attempt=$((attempt + 1))
+  done
+}
+
+release_request() {
+  : > release
+  wait "$held"
+  held=
+  printf '%s' 'released' | cmp - held
+  rm release
+}
+
+# The held request already owns one of the four slots.
 BLAST_THREADS=4 start_server "$program" 4 2
-curl -q -fsS --noproxy '*' --max-time 12 --http1.1 "$origin/hold" > held &
-held=$!
-attempt=0
-while ! grep -qx waiting server.url; do
-  if ! kill -0 "$held" 2>/dev/null || [ "$attempt" -gt 200 ]; then
-    cat server.err >&2
-    printf '%s\n' 'The first request did not reach its handler.' >&2
-    exit 1
-  fi
-  sleep 0.02
-  attempt=$((attempt + 1))
-done
+hold_request
 request 200 '/?name=Nova'
 printf '%s' 'Hi Nova!' | cmp - reply
 request 500 /fail
 printf '%s\n' 'Internal Server Error' | cmp - reply
 request 200 /header -H 'X-Name: recovered'
 printf '%s' 'recovered' | cmp - reply
-: > release
-wait "$held"
-held=
-printf '%s' 'released' | cmp - held
+release_request
 finish_server
 printf '%s\n' 'Request handler failed (BLAST_FAILURE).' | cmp - server.err
 
@@ -147,3 +155,44 @@ request 200 /
 finish_server
 test ! -s server.err
 printf '%s\n' 'Concurrent requests shared a limit and drained in-flight work.'
+
+# An already cancelled server must not bind. Its idle successor must
+# announce one address and return on its own deadline without a client.
+BLAST_THREADS=4 start_server "$program" idle
+finish_server
+test "$(wc -l < server.url)" -eq 1
+test ! -s server.err
+
+BLAST_THREADS=4 start_server "$program" drain
+hold_request
+request 200 /finish
+printf done | cmp - reply
+test ! -s held
+release_request
+finish_server
+test ! -s server.err
+
+BLAST_THREADS=8 start_server "$program" shared
+attempt=0
+while [ "$(wc -l < server.url)" -lt 8 ]; do
+  if ! kill -0 "$server_pid" 2>/dev/null || [ "$attempt" -gt 200 ]; then
+    cat server.err >&2
+    printf '%s\n' 'Expected eight listeners sharing one stop signal.' >&2
+    exit 1
+  fi
+  sleep 0.02
+  attempt=$((attempt + 1))
+done
+sort -u server.url > addresses
+test "$(wc -l < addresses)" -eq 8
+while IFS= read -r address; do
+  printf '%s\n' "$address" | grep -Eq '^http://127\.0\.0\.1:[0-9]+/$'
+  origin=${address%/}
+  request 200 /
+  printf '%s' 'Hi World!' | cmp - reply
+done < addresses
+request 200 /finish
+printf done | cmp - reply
+finish_server
+test ! -s server.err
+printf '%s\n' 'Deadlines and shared cancellation stopped idle listeners and drained active responses.'

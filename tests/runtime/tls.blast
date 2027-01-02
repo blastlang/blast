@@ -1,3 +1,4 @@
+import "std:async" { cancellation }
 import "std:http" { Request, Response, Server, json, plain }
 import "std:perf" { managedBytes }
 import "std:tls" { mutualTLS }
@@ -20,7 +21,17 @@ func run(cert: text, key: text, issuers: text, requests: int, concurrency: int)
   const identity = mutualTLS(cert, key, issuers)
   const server = Server(port: 0, maxRequests: requests, timeoutMs: 2000, concurrency)
 
-  server.serveTLS(identity, reply)
+  if requests === 0
+    const stop = cancellation()
+
+    server.serveTLS(identity, until: stop) do |request|
+      stop.cancel()
+
+      return reply(request)
+    end
+  else
+    server.serveTLS(identity, reply)
+  end
 end
 
 const before = managedBytes()

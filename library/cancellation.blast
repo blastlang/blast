@@ -1,9 +1,10 @@
 import "std:internal" {
-  acquireWord, compareExchangeWord,
+  acquireWord, compareExchangeWord, closeDescriptor,
   callerFailure, releaseWord, wordFlag
 }
 
 import "./clocks" { bl_read_monotonic, bl_sleep_nanos }
+import "./coordination" { bl_claim, bl_publish }
 import "./delays" { bl_delay_nanos }
 import "./handles" { bl_cancel_signal }
 import "./slots" { bl_slot, bl_get, bl_put }
@@ -11,6 +12,22 @@ import "./slots" { bl_slot, bl_get, bl_put }
 const clockError = 17
 const cancelled = 43
 const expired = 44
+
+export const cancelGate = 2
+export const cancelWaiters = 3
+export const cancelReader = 4
+export const cancelWriter = 5
+
+// Only the winner closes the writer. All readers observe EOF.
+export func bl_wake_poll(entry: int): int
+  const writer = acquireWord(entry)
+
+  if writer >= 0 && compareExchangeWord(entry, writer, -1) === writer
+    closeDescriptor(writer)
+  end
+
+  return 0
+end
 
 export func rt_monotonicNanos(): int
   const now = bl_read_monotonic()
@@ -88,7 +105,21 @@ export func bl_cancel_reason(signal: int, request: int): int
 
   const previous = compareExchangeWord(state, 0, reason)
 
-  return previous === 0 ? reason : previous
+  if previous !== 0
+    return previous
+  end
+
+  const lock = bl_slot(signal, cancelGate)
+
+  bl_claim(lock)
+
+  if bl_get(signal, cancelWaiters) !== 0
+    bl_wake_poll(bl_slot(signal, cancelWriter))
+  end
+
+  bl_publish(lock, 0)
+
+  return reason
 end
 
 export func bl_cancel_request(signal: int): int
