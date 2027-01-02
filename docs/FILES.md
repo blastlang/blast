@@ -159,6 +159,8 @@ The comma in `Tea, mint` needs quotes in CSV and can stay unquoted in TSV. Both 
 
 Pass a list of typed records directly to `writeData` to keep the field types available. For CSV and TSV, a [Date](CALENDAR.md) field becomes `YYYY-MM-DD`. The same record written to JSON keeps its year, month and day fields.
 
+Typed JSON reads check the Gregorian calendar. For example, `{"year":2025,"month":2,"day":29}` in `paidOn` fails at `$.paidOn`. A `DateTime` also checks the clock from `00:00:00` through `23:59:59`. [Partial updates](#apply-a-partial-update) to a date or time check the resulting value, so changing the year of a leap day can fail.
+
 ```blast
 import "std:calendar" { Date, date }
 import "std:files" { readRecords, writeData }

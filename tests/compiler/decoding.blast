@@ -1,3 +1,4 @@
+import "std:calendar" { Date as Day, DateTime }
 import "std:json" { parseJSON }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
@@ -603,4 +604,59 @@ test "a record bound preserves the inferred shape through a method and another g
   expect(inline.x + inline.y).toEqual(6)
   expect(wrapped.apply(`{"value":[8,0,9]}`).value).toEqual([8, 0, 9])
   expect(wrapped.before.value).toEqual([1, 2])
+end
+
+type Payment
+  customer: text
+  paidOn: Day?
+end
+
+test "a typed date validates the calendar at every record path" do
+  const leap = `{"year":2000,"month":2,"day":29}`
+  const invalid = `{"year":1900,"month":2,"day":29}`
+
+  expect(read<Day>(leap).day).toEqual(29)
+  expect(issue<Day>(invalid)).toEqual("Expected a Gregorian date at $.")
+  expect(issue<Day[]>(`[${leap},${invalid}]`)).toEqual("Expected a Gregorian date at $[1].")
+
+  expect(issue<Day[by text]>(`{"due":${invalid}}`)).toEqual(
+    `Expected a Gregorian date at $["due"].`
+  )
+
+  expect(issue<Day>(`{"year":2025,"month":1}`)).toEqual("Missing field at $.day.")
+  expect(issue<Day>(`{"year":2025,"month":"1","day":1}`)).toEqual("Expected int at $.month.")
+
+  const source = `[{"customer":"Elm"},{"customer":"Oak","paidOn":${invalid}}]`
+  const before = liveObjects()
+
+  40.times do |i|
+    expect(issue<Payment[]>(source)).toEqual("Expected a Gregorian date at $[1].paidOn.")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+end
+
+test "the completed date or time must still exist after a partial update" do
+  const initial = Day(year: 2024, month: 2, day: 29)
+
+  expect { JSON({year: 2025}).applyTo(initial) }.toThrow(code: "BLAST_FAILURE")
+  expect(JSON({year: 2025, day: 28}).applyTo(initial).day).toEqual(28)
+  expect(initial.day).toEqual(29)
+
+  const midnight = read<DateTime>(`{"date":{"year":1,"month":1,"day":1}}`)
+
+  expect(midnight.hour).toEqual(0)
+  expect { JSON({hour: -1}).applyTo(midnight) }.toThrow(code: "BLAST_FAILURE")
+  expect { JSON({minute: 60}).applyTo(midnight) }.toThrow(code: "BLAST_FAILURE")
+  expect { JSON({second: 60}).applyTo(midnight) }.toThrow(code: "BLAST_FAILURE")
+
+  const last = JSON({hour: 23, minute: 59, second: 59}).applyTo(midnight)
+
+  expect(last.iso()).toEqual("0001-01-01T23:59:59")
+
+  const invalid = `{"date":{"year":9999,"month":12,"day":31},"hour":24}`
+
+  expect(issue<DateTime[]>(`[${invalid}]`)).toEqual(
+    "Expected a time from 00:00:00 through 23:59:59 at $[0]."
+  )
 end

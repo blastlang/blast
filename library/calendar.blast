@@ -4,7 +4,8 @@ import "std:text" { byteAt }
 import "std:time" { unixSeconds }
 
 import "./calendar/gregorian" {
-  checkDate, dayNumber, january, leapYear?, monthDays, monthStarts, weekday as isoDay, wholeDays, yearOf
+  checkDate, dayNumber, january, leapYear?, monthDays, monthStarts, validDate?, weekday as isoDay,
+  wholeDays, yearOf
 }
 import "./calendar/rules" { Offset }
 import "./calendar/tzif" { Zone, decode, fixed }
@@ -159,6 +160,14 @@ func readColumn(input: text, path: text, position: int, field: text): Date
   throw `Expected Date at ${parent}${field}. Use YYYY-MM-DD.`
 end
 
+func checkDecodedDate(input: Date, path: text, position: int)
+  if !validDate?(input.year, input.month, input.day)
+    const location = position < 0 ? path : `${path}[${position}]`
+
+    throw `Expected a Gregorian date at ${location}.`
+  end
+end
+
 func fromDays(days: int): Date
   const year = yearOf(days)
 
@@ -183,6 +192,18 @@ func fromDays(days: int): Date
   return Date(year, month, day: index - monthStarts[month - 1] + 1)
 end
 
+func validClock?(hour: int, minute: int, second: int)
+  return hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60
+end
+
+func checkDecodedDateTime(input: DateTime, path: text, position: int)
+  if !validClock?(input.hour, input.minute, input.second)
+    const location = position < 0 ? path : `${path}[${position}]`
+
+    throw `Expected a time from 00:00:00 through 23:59:59 at ${location}.`
+  end
+end
+
 export type DateTime
   date: Date
   hour: int = 0
@@ -190,8 +211,7 @@ export type DateTime
   second: int = 0
 
   private func checkTime()
-    if this.hour < 0 || this.hour >= 24 || this.minute < 0 || this.minute >= 60 ||
-      this.second < 0 || this.second >= 60
+    if !validClock?(this.hour, this.minute, this.second)
       throw "Expected a time from 00:00:00 through 23:59:59."
     end
   end
@@ -391,4 +411,30 @@ export func timeZone(name: text): TimeZone
   const data = readBytes("/usr/share/zoneinfo/" + name)
 
   return timeZoneData(name, data)
+end
+
+test "only every fourth century has a leap day" do
+  expect(date(1900, 1, 1).leapYear?).toEqual(false)
+  expect(date(2000, 1, 1).leapYear?).toEqual(true)
+  expect(date(2024, 1, 1).leapYear?).toEqual(true)
+  expect(date(2025, 1, 1).leapYear?).toEqual(false)
+end
+
+test "each clock field has its own upper bound" do
+  expect(validClock?(0, 0, 0)).toEqual(true)
+  expect(validClock?(23, 59, 59)).toEqual(true)
+  expect(validClock?(24, 0, 0)).toEqual(false)
+  expect(validClock?(0, 60, 0)).toEqual(false)
+  expect(validClock?(0, 0, 60)).toEqual(false)
+  expect(validClock?(-1, 0, 0)).toEqual(false)
+  expect(validClock?(0, -1, 0)).toEqual(false)
+  expect(validClock?(0, 0, -1)).toEqual(false)
+end
+
+test "zone names consist of nonempty components" do
+  expect(zoneName?("America/Argentina/Buenos_Aires")).toEqual(true)
+  expect(zoneName?("Etc/GMT+3")).toEqual(true)
+  expect(zoneName?("")).toEqual(false)
+  expect(zoneName?("America//Santiago")).toEqual(false)
+  expect(zoneName?("UTC/")).toEqual(false)
 end
