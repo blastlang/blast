@@ -10,10 +10,24 @@ enum LocalUse
   single
 end
 
+// A verified local name has only one definition. Look it up once per
+// operand. Pin an escaped slot in place so a later assignment cannot
+// restore eligibility or require renumbering the ordered table.
+enum WordRole
+  ignored
+  frame
+  vector
+  offset
+  local
+  assigned
+  tag
+  loaded
+end
+
 type Roots
   count: int
   offsets: int[by text] = []
-  locals: bool[by text] = []
+  roles: WordRole[by text] = []
   tags: text[by text] = []
 end
 
@@ -27,9 +41,12 @@ func analyze(fn: Routine, count: int, use: LocalUse): Roots?
   let roots = Roots(count)
   let loaded: text[by text] = []
 
+  mut roots.roles.setAt("frame", .frame)
+  mut roots.roles.setAt("roots", .vector)
+
   for slot of fn.slots
     if slot.words === 1 && slot.name !== "roots" && slot.name !== "frame"
-      mut roots.locals.setAt(slot.name, false)
+      mut roots.roles.setAt(slot.name, .local)
     end
   end
 
@@ -39,8 +56,11 @@ func analyze(fn: Routine, count: int, use: LocalUse): Roots?
 
     for j in args
       const name = args[j]
+      const role = roots.roles.getOr(name, .ignored)
 
-      if name === "roots"
+      if role === .ignored
+        continue
+      else if role === .vector
         if i === 0 && j === 4
           continue
         end
@@ -56,7 +76,8 @@ func analyze(fn: Routine, count: int, use: LocalUse): Roots?
         end
 
         mut roots.offsets.setAt(step.result, index)
-      else if name === "frame"
+        mut roots.roles.setAt(step.result, .offset)
+      else if role === .frame
         if step.op !== "call" || j !== 0
           return nil
         end
@@ -66,31 +87,33 @@ func analyze(fn: Routine, count: int, use: LocalUse): Roots?
         if i !== 0 && (args.length < 2 || (args[1] !== "from" && !args[1].startsWith?("&")))
           return nil
         end
-      else if roots.offsets.has?(name)
+      else if role === .offset
         if step.op !== "store" || j !== 0
           return nil
         end
-      else if roots.locals.has?(name)
+      else if role === .local || role === .assigned
         if j === 0 && step.op === "add" && args[1] === "1"
           mut roots.tags.setAt(step.result, name)
+          mut roots.roles.setAt(step.result, .tag)
         else if j === 0 && step.op === "store" && (use !== .immortal || immortal?(args[1]))
-          if use === .single && roots.locals[name]
-            mut roots.locals.remove(name)
+          if use === .single && role === .assigned
+            mut roots.roles.setAt(name, .ignored)
           else
-            mut roots.locals.setAt(name, true)
+            mut roots.roles.setAt(name, .assigned)
           end
         else if step.op !== "load"
-          mut roots.locals.remove(name)
+          mut roots.roles.setAt(name, .ignored)
         else if use === .cleanup
           mut loaded.setAt(step.result, name)
+          mut roots.roles.setAt(step.result, .loaded)
         end
-      else if use === .cleanup && loaded.has?(name)
+      else if role === .loaded
         if step.op !== "call" || step.target !== "bl_drop" || !step.result.empty?
-          mut roots.locals.remove(loaded[name])
+          mut roots.roles.setAt(loaded[name], .ignored)
         end
-      else if const slot = roots.tags.get(name)
+      else if role === .tag
         if step.op !== "store" || j !== 1 || !roots.offsets.has?(args[0])
-          mut roots.locals.remove(slot)
+          mut roots.roles.setAt(roots.tags[name], .ignored)
         end
       end
     end
@@ -111,7 +134,7 @@ func layout(steps: Instruction[], roots: Roots, count: int): int[by int]
       end
 
       if const slot = roots.tags.get(value)
-        if roots.locals.getOr(slot, false)
+        if roots.roles.getOr(slot, .ignored) === .assigned
           continue
         end
       end
@@ -179,7 +202,7 @@ export func singleOwners(fn: Routine): text[by text]
   const roots = registrations(fn, .single) ?? return values
 
   for step of fn.steps
-    if step.op === "store" && roots.locals.getOr(step.args[0], false)
+    if step.op === "store" && roots.roles.getOr(step.args[0], .ignored) === .assigned
       mut values.setAt(step.args[0], step.args[1])
     end
   end
@@ -198,8 +221,8 @@ export func cleanupPlaces(fn: Routine): bool[by text]
       mut places.setAt(name, true)
     end
 
-    for name in roots.locals
-      if roots.locals[name]
+    for state, name of roots.roles
+      if state === .assigned
         mut places.setAt(name, true)
       end
     end

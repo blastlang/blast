@@ -3,7 +3,7 @@ import "std:collections" { stack }
 import "std:io" { fail }
 import "std:text" { startsWith }
 
-import "./program" { Data, Instruction, Routine, Unit, emptyUnit, routine }
+import "./program" { Data, Instruction, Routine, Slot, Unit, emptyUnit, routine }
 import "./runtime" { functionHandle? }
 import "./relations" { wordTest? }
 import "./folding" { constantWord, identity, unaryWord }
@@ -96,32 +96,74 @@ export func reachable(steps: Instruction[]): Instruction[]
   return out
 end
 
+// A pinned slot must keep its address. Record the decision in place:
+// removing an entry would renumber the later rows of an ordered table.
+enum SlotState
+  fresh
+  assigned
+  pinned
+end
+
 // A stack slot can disappear when a single definition precedes all its
 // reads and its address never escapes. Multiple writes keep a real slot.
-func promotable(fn: Routine, steps: Instruction[]): int[by text]
-  let writes: int[by text] = []
+func promotable(fn: Routine, steps: Instruction[]): SlotState[by text]
+  let writes: SlotState[by text] = []
 
   for slot of fn.slots
     if slot.words === 1 && slot.binding === nil
-      mut writes.setAt(slot.name, 0)
+      mut writes.setAt(slot.name, .fresh)
     end
+  end
+
+  if writes.empty?
+    return writes
   end
 
   for step of steps
     for i in step.args
       const arg = step.args[i]
+      const state = writes.getOr(arg, .pinned)
 
-      if writes.has(arg)
-        if step.op === "store" && i === 0 && writes[arg] === 0
-          mut writes.setAt(arg, 1)
-        else if step.op !== "load" || writes[arg] !== 1
-          mut writes.remove(arg)
-        end
+      if state === .pinned
+        continue
+      end
+
+      if step.op === "store" && i === 0 && state === .fresh
+        mut writes.setAt(arg, .assigned)
+      else if step.op !== "load" || state !== .assigned
+        mut writes.setAt(arg, .pinned)
       end
     end
   end
 
   return writes
+end
+
+test "a write cannot undo a prior reason to keep a stack slot" do
+  const names = ["unused", "once", "twice", "address", "early"]
+  const slots = names.map { |name| Slot(name, words: 1) }
+
+  const steps = [
+    Instruction(op: "load", args: ["early"], result: "before"),
+    Instruction(op: "store", args: ["once", "one"]),
+    Instruction(op: "store", args: ["twice", "one"]),
+    Instruction(op: "store", args: ["address", "one"]),
+    Instruction(op: "load", args: ["once"], result: "value"),
+    Instruction(op: "store", args: ["twice", "value"]),
+    Instruction(op: "call", args: ["address"], target: "inspect"),
+    Instruction(op: "store", args: ["early", "value"]),
+    Instruction(op: "store", args: ["address", "value"]),
+    Instruction(op: "load", args: ["twice"], result: "after")
+  ]
+
+  const fn = Routine(name: "example", parameters: ["one"], slots, steps)
+  const states = promotable(fn, steps)
+
+  expect(states["unused"]).toEqual(SlotState.fresh)
+  expect(states["once"]).toEqual(SlotState.assigned)
+  expect(states["twice"]).toEqual(SlotState.pinned)
+  expect(states["address"]).toEqual(SlotState.pinned)
+  expect(states["early"]).toEqual(SlotState.pinned)
 end
 
 // The verifier has checked canonical immediates and call arity. Fold
@@ -289,7 +331,7 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans, flags: text): Routi
   let loaded = ""
 
   for slot of fn.slots
-    if !promoted.has(slot.name)
+    if promoted.getOr(slot.name, .pinned) === .pinned
       mut result.slots.push(slot)
     end
   end
@@ -297,13 +339,13 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans, flags: text): Routi
   for original of steps
     let step = original
 
-    if step.op === "store" && promoted.has(step.args[0])
+    if step.op === "store" && promoted.getOr(step.args[0], .pinned) === .assigned
       const source = step.args[1]
 
       mut aliases.setAt(step.args[0], aliases.getOr(source, source))
 
       continue
-    else if step.op === "load" && promoted.has(step.args[0])
+    else if step.op === "load" && promoted.getOr(step.args[0], .pinned) === .assigned
       mut aliases.setAt(step.result, aliases[step.args[0]])
 
       continue
@@ -312,8 +354,8 @@ func rewrite(fn: Routine, mut pool: Fractions, plans: Plans, flags: text): Routi
     for i in original.args
       const arg = original.args[i]
 
-      if aliases.has(arg)
-        mut step.args.setAt(i, aliases[arg])
+      if const replacement = aliases.get(arg)
+        mut step.args.setAt(i, replacement)
       end
     end
 

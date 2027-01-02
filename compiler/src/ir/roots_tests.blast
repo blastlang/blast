@@ -1,5 +1,5 @@
 import "./program" { Slot, Routine, Instruction }
-import "./roots" { compactRoots }
+import "./roots" { compactRoots, cleanupPlaces, singleOwners }
 import "./verify_tests" { problem }
 
 func offset(index: text, name: text): Instruction
@@ -60,6 +60,27 @@ func tagged(): Instruction[]
     Instruction(op: "add", args: ["local", "1"], result: "tag"),
     save("address", "tag")
   ]
+end
+
+test "a later assignment cannot make an observed address private again" do
+  const first = save("local", "owner")
+  const clear = save("local", "0")
+  const read = Instruction(op: "load", args: ["local"], result: "value")
+  const drop = Instruction(op: "call", args: ["value"], target: "bl_drop")
+  const kept = frame(1, tagged() + [first, read, drop])
+  const cleared = frame(1, tagged() + [first, read, drop, clear])
+
+  expect(singleOwners(kept)).toEqual(["local": "owner"])
+  expect(singleOwners(cleared).empty?).toEqual(true)
+  expect(cleanupPlaces(kept)).toEqual(["address": true, "local": true])
+  expect(cleanupPlaces(cleared)).toEqual(["address": true, "local": true])
+
+  for observed of ["local", "tag", "value"]
+    const inspect = Instruction(op: "call", args: [observed], target: "inspect")
+    const escaped = frame(1, tagged() + [first, read, inspect, clear, clear])
+
+    expect(cleanupPlaces(escaped)).toEqual(["address": true])
+  end
 end
 
 test "a local can be registered before it receives a constant" do
