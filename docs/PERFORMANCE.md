@@ -941,6 +941,27 @@ BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/table-edits.blast
 
 The [slice test](../tests/compiler/slices.blast) reads empty slices of two lists, text and bytes, packs an empty list, joins empty byte buffers and maps an empty range to zeroes. Those reads take zero managed allocations. Writing once to each of the four slices takes four allocations in total. The [table test](../tests/compiler/table-edits.blast) slices all four combinations of key and value layout. Reading takes zero allocations and the four first inserts take 16. Both tests keep snapshots across the writes and check the original inputs.
 
+### Asking for the length of a slice
+
+```sh
+./blast bench slices
+./blast bench slices --json | ./blast tests/oracles/slices.blast
+```
+
+The [benchmark](../bench/slices.blast) starts with 4,096 records or integers. `middle` reads the endpoint fields and checks the length of the intervening list in 4,096 matches. `windows` reads 4,098 optional widths, from the full list through empty intervals and one invalid range. `portions` adds the lengths of both halves at each of 4,096 split points. The [compiler](../compiler/src/ir/slice_lengths.blast) can answer all three without allocating a slice. A program that reads or edits the selected elements still needs their contents.
+
+On an Apple M4 Max running macOS 27.2.1 arm64, both compilers used `./blast build`, native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Twenty alternating pairs of processes each discarded four warmups and kept 51 observations per workload. Times are **mean / slowest in µs per batch**, from 1,020 observations per build and workload on a shared host. The linked binaries both occupied 64,888 bytes.
+
+| Workload | Before | With the slice pass | Managed allocations per batch |
+| --- | ---: | ---: | ---: |
+| Middle of a record list | 33,312.492 / 40,791.708 | 3.457 / 35.375 | 4,096 → 0 |
+| Optional integer windows | 487.498 / 576.459 | 8.941 / 177.542 | 2,047 → 0 |
+| Take and drop | 1,775.213 / 8,487.750 | 4.284 / 73.500 | 8,190 → 0 |
+
+Every paired process mean fell. The large difference for records comes from skipping copies and reference count updates for 4,094 inner records each time. It measures repeated reads of the same input. It says little about the cost of producing the records or processing their contents.
+
+An initial 16 pairs on the same host used only 128 matches per record batch. For those 816 observations per build the record times were 1,084.840 / 1,925.833 and 0.119 / 0.209 µs. The new mean spanned fewer than three clock ticks, so the benchmark now runs the longer batch. The original windows measured 475.511 / 2,776.416 and 8.345 / 9.458 µs. Take and drop measured 1,794.678 / 1,983.583 and 3.939 / 4.958 µs.
+
 ### Reading one field from a returned record
 
 In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.

@@ -4,6 +4,12 @@ import "./verify" { immediate }
 // Every entry is cleared on function entry. During recovery the runtime
 // walks the array backwards and follows tagged local addresses. Only
 // entries that can ever hold a heap owner need space in the frame.
+enum LocalUse
+  immortal
+  cleanup
+  single
+end
+
 type Roots
   count: int
   offsets: int[by text] = []
@@ -17,7 +23,7 @@ end
 
 // A tag may precede the first assignment. Check all uses before deciding
 // which stores to keep, including assignments on other paths and in loops.
-func analyze(fn: Routine, count: int, cleanup: bool): Roots?
+func analyze(fn: Routine, count: int, use: LocalUse): Roots?
   let roots = Roots(count)
   let loaded: text[by text] = []
 
@@ -67,14 +73,18 @@ func analyze(fn: Routine, count: int, cleanup: bool): Roots?
       else if roots.locals.has?(name)
         if j === 0 && step.op === "add" && args[1] === "1"
           mut roots.tags.setAt(step.result, name)
-        else if j === 0 && step.op === "store" && (cleanup || immortal?(args[1]))
-          mut roots.locals.setAt(name, true)
+        else if j === 0 && step.op === "store" && (use !== .immortal || immortal?(args[1]))
+          if use === .single && roots.locals[name]
+            mut roots.locals.remove(name)
+          else
+            mut roots.locals.setAt(name, true)
+          end
         else if step.op !== "load"
           mut roots.locals.remove(name)
-        else if cleanup
+        else if use === .cleanup
           mut loaded.setAt(step.result, name)
         end
-      else if cleanup && loaded.has?(name)
+      else if use === .cleanup && loaded.has?(name)
         if step.op !== "call" || step.target !== "bl_drop" || !step.result.empty?
           mut roots.locals.remove(loaded[name])
         end
@@ -124,7 +134,7 @@ func layout(steps: Instruction[], roots: Roots, count: int): int[by int]
   return active
 end
 
-func registrations(fn: Routine, cleanup: bool = false): Roots?
+func registrations(fn: Routine, use: LocalUse = LocalUse.immortal): Roots?
   if !fn.source.empty? || fn.steps.empty? || fn.slots.empty? ||
     fn.slots[0].name !== "frame" || fn.slots[0].words !== 6
     return nil
@@ -149,7 +159,7 @@ func registrations(fn: Routine, cleanup: bool = false): Roots?
     return nil
   end
 
-  return analyze(fn, count, cleanup)
+  return analyze(fn, count, use)
 end
 
 export func privateRootOffsets(fn: Routine): int[by text]
@@ -160,13 +170,30 @@ export func privateRootOffsets(fn: Routine): int[by text]
   return []
 end
 
+// Only ordinary loads, one store and private cleanup registration
+// can name these slots. The caller must still check initialization on
+// every path to each load before substituting a stored value.
+export func singleOwners(fn: Routine): text[by text]
+  let values: text[by text] = []
+
+  const roots = registrations(fn, .single) ?? return values
+
+  for step of fn.steps
+    if step.op === "store" && roots.locals.getOr(step.args[0], false)
+      mut values.setAt(step.args[0], step.args[1])
+    end
+  end
+
+  return values
+end
+
 // A saved local can outlive its last ordinary read just to release the
 // owner. Clearing a store is safe only when every load goes to a drop
 // and every tagged address stays in the private cleanup table.
 export func cleanupPlaces(fn: Routine): bool[by text]
   let places: bool[by text] = []
 
-  if const roots = registrations(fn, true)
+  if const roots = registrations(fn, .cleanup)
     for name in roots.offsets
       mut places.setAt(name, true)
     end

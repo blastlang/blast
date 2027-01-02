@@ -1,0 +1,351 @@
+import "./flow" { initializedOwners }
+import "./program" { Instruction, Routine, Slot }
+import "./roots" { cleanupPlaces, singleOwners }
+
+func testsPresence?(step: Instruction, position: int)
+  if step.op === "branch" || step.op === "select"
+    return position === 0
+  end
+
+  return (step.op === "eq" || step.op === "ne") && step.args[1 - position] === "0"
+end
+
+func observesLength?(step: Instruction)
+  if step.op !== "call" || step.args.length !== 1
+    return false
+  end
+
+  return step.target === "bl_len" ||
+    ((step.target === "bl_drop" || step.target === "bl_keep") && step.result.empty?)
+end
+
+// rt_sliceStop has already compared both endpoints with this length.
+// Its only failure result is -1. A different receiver or first offset
+// must keep the ordinary unsigned checks.
+func checkedStop?(out: Instruction[], source: text, first: text, stop: text)
+  if out.length < 2
+    return false
+  end
+
+  const length = out[out.length - 2]
+  const check = out[out.length - 1]
+
+  return length.op === "call" && length.target === "bl_len" && length.args[0] === source &&
+    check.op === "call" && check.target === "rt_sliceStop" && check.result === stop &&
+    check.args[2] === length.result && check.args[3] === first
+end
+
+// Match bl_slice's unsigned checks, including a negative start or the
+// invalid stop returned by rt_sliceStop. A valid empty interval is present.
+func presence(mut out: Instruction[], step: Instruction, index: int)
+  const [source, first, stop] = step.args
+
+  if checkedStop?(out, source, first, stop)
+    mut out.push(Instruction(op: "ne", args: [stop, "-1"], result: step.result, line: step.line))
+
+    return
+  end
+
+  const prefix = "slice_" + text(index) + "_"
+  const order = prefix + "order"
+
+  let size = prefix + "size"
+
+  if const prior = out.last when prior.op === "call" && prior.target === "bl_len" &&
+    prior.args[0] === source && prior.result === stop
+    size = stop
+  else
+    mut out.push(Instruction(op: "call", target: "bl_len", args: [source], result: size))
+  end
+
+  mut out.push(Instruction(op: "ugt", args: [first, stop], result: order))
+
+  let invalid = order
+
+  if size !== stop
+    const over = prefix + "over"
+
+    invalid = prefix + "invalid"
+
+    mut out.push(Instruction(op: "ugt", args: [stop, size], result: over))
+    mut out.push(Instruction(op: "or", args: [order, over], result: invalid))
+  end
+
+  mut out.push(Instruction(op: "eq", args: [invalid, "0"], result: step.result, line: step.line))
+end
+
+// A protected routine tags the local address so cleanup can release
+// its value after a throw. Forward loads from a single private store
+// before checking all uses. The registration stays until that proof.
+func forward(fn: Routine, producers: int[by text]): Routine
+  let candidates: text[by text] = []
+
+  for word, slot of singleOwners(fn)
+    if producers.has?(word)
+      mut candidates.setAt(slot, word)
+    end
+  end
+
+  const owners = initializedOwners(fn, candidates)
+
+  if owners.empty?
+    return fn
+  end
+
+  let loads: text[by text] = []
+
+  for step of fn.steps
+    if step.op === "load"
+      if const name = owners.get(step.args[0])
+        mut loads.setAt(step.result, name)
+      end
+    end
+  end
+
+  if loads.empty?
+    return fn
+  end
+
+  let result = fn
+
+  for step, i of fn.steps
+    for arg, j of step.args
+      if const producer = loads.get(arg)
+        result.steps[i].args[j] = producer
+      end
+    end
+  end
+
+  return result
+end
+
+// A slice can outlive its source, so use the SSA bounds captured at
+// creation. Reading the source length later could observe a different list.
+export func sliceLengths(fn: Routine): Routine
+  let producers: int[by text] = []
+  let tested: bool[by text] = []
+
+  for name of fn.parameters
+    if name.startsWith?("slice_")
+      return fn
+    end
+  end
+
+  for slot of fn.slots
+    if slot.name.startsWith?("slice_")
+      return fn
+    end
+  end
+
+  for step, i of fn.steps
+    if step.result.startsWith?("slice_")
+      return fn
+    end
+
+    if step.op === "call" && step.target === "bl_slice" && !step.result.empty?
+      mut producers.setAt(step.result, i)
+    end
+  end
+
+  if producers.empty?
+    return fn
+  end
+
+  const local = forward(fn, producers)
+  const cleanup = cleanupPlaces(local)
+
+  for step of local.steps
+    for word, position of step.args
+      if !producers.has?(word) || observesLength?(step)
+        continue
+      end
+
+      if testsPresence?(step, position)
+        mut tested.setAt(word, true)
+      else if step.op !== "store" || position !== 1 || !cleanup.has?(step.args[0])
+        mut producers.remove(word)
+      end
+    end
+  end
+
+  if producers.empty?
+    return fn
+  end
+
+  let out: Instruction[] = []
+
+  for step, i of local.steps
+    if producers.has?(step.result)
+      if tested.has?(step.result)
+        presence(mut out, step, i)
+      end
+
+      continue
+    end
+
+    if step.op === "store" && producers.has?(step.args[1])
+      mut out.push(step.with(args: [step.args[0], "0"]))
+
+      continue
+    end
+
+    if observesLength?(step)
+      if const index = producers.get(step.args[0])
+        if step.target === "bl_len" && !step.result.empty?
+          const bounds = local.steps[index].args
+
+          mut out.push(Instruction(
+            op: "sub", args: [bounds[2], bounds[1]], result: step.result, line: step.line
+          ))
+        end
+
+        continue
+      end
+    end
+
+    mut out.push(step)
+  end
+
+  return fn.with(steps: out)
+end
+
+test func sliceSample(steps: Instruction[]): Routine
+  const copy = Instruction(
+    op: "call",
+    target: "bl_slice",
+    args: ["items", "lo", "hi"],
+    result: "part"
+  )
+
+  return Routine(
+    name: "example",
+    parameters: ["items", "lo", "hi"],
+    steps: [copy, ...steps],
+    slots: []
+  )
+end
+
+test "release calls can disappear but a single escaping use needs the full slice" do
+  const read = Instruction(op: "call", target: "bl_len", args: ["part"], result: "count")
+  const keep = Instruction(op: "call", target: "bl_keep", args: ["part"])
+  const drop = keep.with(target: "bl_drop")
+  const result = Instruction(op: "return", args: ["count"])
+  const input = sliceSample([keep, read, drop, drop, result])
+
+  expect(sliceLengths(input).steps).toEqual([
+    Instruction(op: "sub", args: ["hi", "lo"], result: "count"), result
+  ])
+
+  for escape of [
+    read.with(target: "user"),
+    keep.with(result: "saved"),
+    read.with(target: "bl_get", args: ["part", "0"]),
+    Instruction(op: "store", args: ["public", "part"]),
+    Instruction(op: "store", args: ["part", "0"]),
+    Instruction(op: "eq", args: ["part", "items"], result: "same"),
+    Instruction(op: "select", args: ["lo", "items", "part"], result: "alias"),
+    Instruction(op: "return", args: ["part"])
+  ]
+    const original = sliceSample([read, escape])
+
+    expect(sliceLengths(original)).toEqual(original)
+  end
+
+  const reserved = input.with(parameters: [...input.parameters, "slice_0_size"])
+
+  expect(sliceLengths(reserved)).toEqual(reserved)
+end
+
+test "only zero checks and branch conditions can observe the presence flag" do
+  const compare = Instruction(op: "eq", args: ["part", "0"], result: "missing")
+
+  for check of [
+    compare, compare.with(op: "ne", args: ["0", "part"]),
+    Instruction(op: "branch", args: ["part"], target: "yes", otherwise: "no"),
+    Instruction(op: "select", args: ["part", "hi", "lo"], result: "choice")
+  ]
+    const output = sliceLengths(sliceSample([check]))
+
+    expect(output.steps.last).toEqual(check)
+
+    expect(output.steps[0]).toEqual(
+      Instruction(op: "call", target: "bl_len", args: ["items"], result: "slice_0_size")
+    )
+
+    expect(output.steps[1].args).toEqual(["lo", "hi"])
+    expect(output.steps[2].args).toEqual(["hi", "slice_0_size"])
+
+    expect(output.steps[4]).toEqual(
+      Instruction(op: "eq", args: ["slice_0_invalid", "0"], result: "part")
+    )
+  end
+end
+
+test "reuse the checked upper bound only for the matching source and start" do
+  const length = Instruction(op: "call", target: "bl_len", args: ["items"], result: "size")
+
+  const guard = Instruction(
+    op: "call", target: "rt_sliceStop", args: ["frame", "&at", "size", "lo", "end", "1"], result: "hi"
+  )
+
+  expect(checkedStop?([length, guard], "items", "lo", "hi")).toEqual(true)
+  expect(checkedStop?([length, guard], "other", "lo", "hi")).toEqual(false)
+  expect(checkedStop?([length, guard], "items", "different", "hi")).toEqual(false)
+  expect(checkedStop?([length, guard], "items", "lo", "end")).toEqual(false)
+  expect(checkedStop?([length.with(result: "n"), guard], "items", "lo", "hi")).toEqual(false)
+  expect(checkedStop?([length, guard.with(target: "another")], "items", "lo", "hi")).toEqual(false)
+end
+
+test func sharedSlot(edge: Instruction): Routine
+  const enter = Instruction(
+    op: "call", target: "bl_enter_protected", args: ["frame", "caller", "from", "&site", "roots", "1"]
+  )
+
+  const part = sliceSample([]).steps[0]
+
+  return Routine(
+    name: "example",
+    parameters: ["caller", "from", "items", "lo", "hi", "flag"],
+    slots: [Slot(name: "frame", words: 6), Slot(name: "roots", words: 1), Slot(name: "saved", words: 1)],
+    steps: [
+      enter,
+      Instruction(op: "offset", args: ["roots", "0"], result: "entry"),
+      Instruction(op: "add", args: ["saved", "1"], result: "tag"),
+      Instruction(op: "store", args: ["entry", "tag"]),
+      part, edge,
+      Instruction(op: "label", args: [], target: "write"),
+      Instruction(op: "store", args: ["saved", "part"]),
+      Instruction(op: "jump", args: [], target: "read"),
+      Instruction(op: "label", args: [], target: "read"),
+      Instruction(op: "load", args: ["saved"], result: "again"),
+      Instruction(op: "call", target: "bl_len", args: ["again"], result: "width"),
+      Instruction(op: "return", args: ["width"])
+    ]
+  )
+end
+
+test "each private slot load needs a single write on every path" do
+  const direct = sharedSlot(Instruction(op: "jump", args: [], target: "write"))
+
+  const bypass = sharedSlot(
+    Instruction(op: "branch", args: ["flag"], target: "write", otherwise: "read")
+  )
+
+  const optimized = sliceLengths(direct)
+
+  expect(optimized.steps.contains?(direct.steps[4])).toEqual(false)
+  expect(optimized.steps[6]).toEqual(Instruction(op: "store", args: ["saved", "0"]))
+  expect(sliceLengths(bypass)).toEqual(bypass)
+
+  for write of [
+    Instruction(op: "store", args: ["saved", "0"]),
+    Instruction(op: "call", args: ["saved"], target: "elsewhere"),
+    Instruction(op: "call", args: ["tag"], target: "elsewhere"),
+    Instruction(op: "call", args: ["entry"], target: "elsewhere")
+  ]
+    const before = direct.steps
+    const escaped = direct.with(steps: [...before[..7], write, ...before[8..]])
+
+    expect(sliceLengths(escaped)).toEqual(escaped)
+  end
+end

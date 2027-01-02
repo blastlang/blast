@@ -1,0 +1,98 @@
+import "std:io" { fail }
+import "std:perf" { heapAllocs, managedBytes }
+
+import "./series" { Series, reportSeries, sample }
+
+type Entry
+  position: int
+end
+
+func middle(items: Entry[], turns: int): int
+  let total = 0
+
+  for i of 0..<turns
+    total += match items
+      [
+        { position: left },
+        ...rest,
+        { position: right }
+      ] if !rest.empty? => right - left + rest.length
+
+      _ => 0
+    end
+  end
+
+  return total
+end
+
+func windows(items: int[]): int
+  const size = items.length
+
+  let total = 0
+
+  for i of 0..(size + 1)
+    total += items.get(i..<(size - i))?.length ?? -1
+  end
+
+  return total
+end
+
+func portions(items: int[]): int
+  let total = 0
+
+  for i of 0..<items.length
+    total += items.take(i).length + items.drop(i).length
+  end
+
+  return total
+end
+
+test "successful, empty and missing windows have different widths" do
+  const items = [2, 3, 4, 5, 6]
+  const entries = [Entry(position: 3), Entry(position: 10), Entry(position: 21)]
+  const bytes = managedBytes()
+  const start = heapAllocs()
+  const span = middle(entries, 3)
+  const lengths = windows(items)
+  const parts = portions(items)
+  const delta = heapAllocs() - start
+
+  expect(span).toEqual(57)
+  expect(lengths).toEqual(8)
+  expect(parts).toEqual(25)
+  expect(delta).toEqual(0)
+  expect(managedBytes()).toEqual(bytes)
+  expect(windows([])).toEqual(-1)
+  expect(portions([])).toEqual(0)
+  expect(middle([], 3)).toEqual(0)
+end
+
+func measure(size: int): Series[]
+  const items = (0..<size).map { |i| i }
+  const entries = items.map { |position| Entry(position) }
+  const span = { || middle(entries, 4096) }
+  const checked = { || windows(items) }
+  const pair = { || portions(items) }
+
+  let rest = Series(name: "middle")
+  let ranges = Series(name: "windows")
+  let split = Series(name: "portions")
+
+  // 4,096 times the distance between the endpoints plus the inner
+  // 4,094 items. The windows sum the positive evens, then one miss.
+  55.times do
+    sample(mut rest, span, 33542144)
+    sample(mut ranges, checked, 4196351)
+    sample(mut split, pair, 16777216)
+  end
+
+  return [rest, ranges, split]
+end
+
+if args.length !== 3
+  fail("Use blast bench slices or blast bench slices --json.")
+end
+
+const size = 4096
+
+reportSeries(args, size, measure(size))

@@ -782,6 +782,20 @@ cc "$work/inline-reads.o" $blast_link -o "$work/assembled-reads"
 ./blast test tests/compiler/buffer-views.blast
 ./blast tests/compiler/buffer-views.blast > "$work/observed"
 printf '%s\n' 'aé' 'ok' 'BLAST_SEPARATOR 10 7' 'BLAST_SEPARATOR 12 7' 'BLAST_UNICODE 14 7' 'BLAST_RANGE 16 7' | cmp - "$work/observed"
+./blast test --mutate=entry --json compiler/src/ir/slice_lengths.blast > "$work/widths.json"
+for name in 'observesLength?' 'checkedStop?' 'testsPresence?'; do
+  for value in true false; do
+    grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/widths.json"
+  done
+done
+./blast test tests/compiler/slice-lengths.blast
+./blast tests/compiler/slice-lengths.blast > "$work/widths"
+printf '%s\n' 1 4 3 '[2,-1,0,1,2,0,-1]' | cmp - "$work/widths"
+./blast emit tests/compiler/slice-lengths.blast > "$work/widths.ir"
+if grep -Fq 'call bl_slice(' "$work/widths.ir"; then
+  printf '%s\n' 'A query for the slice length still builds the slice.' >&2
+  exit 1
+fi
 ./blast emit tests/compiler/buffer-views.blast > "$work/views"
 grep -Fq 'call bl_split(' "$work/views"
 grep -Fq 'call bl_replace(' "$work/views"

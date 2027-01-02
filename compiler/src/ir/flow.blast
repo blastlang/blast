@@ -252,6 +252,65 @@ func initialized?(blocks: Block[], access: Access)
   return true
 end
 
+// The general verifier permits indirect initialization of locals whose
+// addresses escape. A private cleanup tag also takes an address. Before
+// forwarding a tagged local's only store, check every ordinary load again.
+export func initializedOwners(fn: Routine, candidates: text[by text]): text[by text]
+  let proven: text[by text] = []
+
+  if candidates.empty?
+    return proven
+  end
+
+  let blocks = graph(fn)
+
+  const last = blocks.last ?? return proven
+
+  if last.stop !== fn.steps.length
+    return proven
+  end
+
+  const order = postorder(mut blocks)
+
+  let access: Access[by text] = []
+
+  for name in candidates
+    mut access.setAt(name, Access(writes: [], reads: []))
+  end
+
+  for id of order
+    for i of blocks[id].first..<blocks[id].stop
+      const step = fn.steps[i]
+
+      if step.op !== "store" && step.op !== "load"
+        continue
+      end
+
+      const name = step.args[0]
+
+      if access.has?(name)
+        noteAccess(mut access[name], id, step.op)
+      end
+    end
+  end
+
+  for uses, name of access
+    if uses.writes.length === 1 && initialized?(blocks, uses)
+      mut proven.setAt(name, candidates[name])
+    end
+  end
+
+  return proven
+end
+
+func noteAccess(mut uses: Access, id: int, operation: text)
+  if operation === "store"
+    mut uses.writes.setAt(id, true)
+  else if !uses.writes.has?(id)
+    mut uses.reads.push(id)
+  end
+end
+
 export func verifyFlow(fn: Routine, locals: int[by text])
   let blocks = graph(fn)
 
@@ -286,12 +345,8 @@ export func verifyFlow(fn: Routine, locals: int[by text])
             fail(`BLAST_IR Invalid instruction stream in ${fn.name}. ${arg} is unavailable on an incoming path.`)
           end
         else if origin === 1
-          if j === 0 && step.op === "store"
-            mut access[arg].writes.setAt(id, true)
-          else if j === 0 && step.op === "load"
-            if !access[arg].writes.has?(id)
-              mut access[arg].reads.push(id)
-            end
+          if j === 0 && (step.op === "store" || step.op === "load")
+            noteAccess(mut access[arg], id, step.op)
           else
             // A callee or an indirect store can initialize this address.
             access[arg].escaped = true

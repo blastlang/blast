@@ -219,6 +219,12 @@ A previous load already holds a snapshot, so it still sees the original fields. 
 
 The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints available for scalar queries and [slices](../compiler/src/ir/slices.blast). Before adding an offset it checks that the offset is nonnegative and the sum fits. Before subtracting the start to find a position, it checks both endpoints. The [boundary tests](../library/range_tests.blast) compare the direct operations and the value library over 6,750 combinations.
 
+### Slice lengths
+
+When a list or byte slice is only checked for presence or length, the [slice pass](../compiler/src/ir/slice_lengths.blast) can use its original bounds. For `[first, ...rest, last]`, the length check has already ruled out short lists. For a subscript, an invalid stop still takes the missing or error branch. A valid empty interval has length zero and stays present.
+
+Each endpoint runs once. A later edit to the source cannot change the captured width. A private cleanup slot can supply a slice across a branch if its only assignment reaches every load. The pass checks this even for a slot whose address was taken for error recovery. Any other reader, a mutable use or a returned slice keeps the ordinary buffer. The [tests](../tests/compiler/slice-lengths.blast) cover both paths.
+
 ## Building text
 
 The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling, Unicode scalar or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.

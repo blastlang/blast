@@ -41,6 +41,7 @@ Blast · native development toolchain
   blast bench json [--json]
   blast bench optionals [--json]
   blast bench records [--json]
+  blast bench slices [--json]
   blast bench choices [--json]
   blast bench counts [--json]
   blast bench sums [--json]

@@ -1,0 +1,159 @@
+import "std:bytes" { pack }
+import "std:perf" { heapAllocs, liveObjects, managedBytes }
+
+func middle(items: text[]): int
+  return match items
+    [_, ...rows, _] if !rows.empty? => rows.length
+    _ => -1
+  end
+end
+
+func suffix(items: text[], first: int): int
+  try
+    return items[first..].length
+  catch error when error.code === "BLAST_INDEX"
+    return -1
+  end
+end
+
+func checked(items: text[], lo: int, hi: int): int
+  try
+    return items[lo..<hi].length
+  catch error when error.code === "BLAST_INDEX"
+    return -1
+  end
+end
+
+func closed(items: text[], lo: int, hi: int): int
+  if const rows = items.get(lo..hi)
+    return rows.length
+  end
+
+  return -1
+end
+
+func openWidth(items: text[], lo: int, hi: int): int
+  return items.get(lo..<hi)?.length ?? -1
+end
+
+func present?(items: text[], first: int)
+  return !items.get(first..).nil?
+end
+
+test "required and optional lengths preserve the empty interval and the first invalid endpoint" do
+  const items = ["a", "b", "c", "d"]
+  const min = -9223372036854775808
+  const max = 9223372036854775807
+
+  for row of [
+    [0, 0, 0, 1], [0, 4, 4, -1], [1, 3, 2, 3], [2, 1, 0, 0], [4, 3, 0, 0],
+    [4, 4, 0, -1], [-1, 2, -1, -1], [2, -1, -1, -1], [5, 2, -1, -1],
+    [2, 5, -1, -1], [min, min, -1, -1], [0, max, -1, -1], [max, 0, -1, -1]
+  ]
+    const [lo, hi, exclusive, inclusive] = row
+
+    expect(checked(items, lo, hi)).toEqual(exclusive)
+    expect(openWidth(items, lo, hi)).toEqual(exclusive)
+    expect(closed(items, lo, hi)).toEqual(inclusive)
+  end
+
+  expect(suffix(items, min)).toEqual(-1)
+  expect(suffix(items, 2)).toEqual(2)
+  expect(suffix(items, 4)).toEqual(0)
+  expect(suffix(items, max)).toEqual(-1)
+  expect(present?(items, -1)).toEqual(false)
+  expect(present?(items, 4)).toEqual(true)
+  expect(present?(items, 5)).toEqual(false)
+  expect(present?([], 0)).toEqual(true)
+end
+
+func lengths(rows: text[], data: bytes): int
+  const [_, ...rest] = rows
+  const tail = rest.length
+  const inner = middle(rows)
+  const bytes = data[1..<4].length
+
+  return tail * 100 + inner * 10 + bytes
+end
+
+test "lengths and guards skip allocating slices of managed items and bytes" do
+  const items = ["a", "b", "c", "d", "e"]
+  const data = pack([255, 0, 128, 10, 8])
+  const bytes = managedBytes()
+  const objects = liveObjects()
+  const start = heapAllocs()
+  const result = lengths(items, data)
+  const checkedSize = checked(items, 1, 4)
+  const optionalSize = openWidth(items, 1, 2)
+  const allocations = heapAllocs() - start
+
+  expect(result).toEqual(433)
+  expect(checkedSize).toEqual(3)
+  expect(optionalSize).toEqual(1)
+  expect(allocations).toEqual(0)
+  expect(liveObjects()).toEqual(objects)
+  expect(managedBytes()).toEqual(bytes)
+  expect(middle([])).toEqual(-1)
+  expect(middle(["a", "b"])).toEqual(-1)
+end
+
+func savedLength(mut items: text[], first: int, stop: int): int
+  const part = items[first..<stop]
+
+  items = []
+
+  return part.length
+end
+
+test "the original bounds survive replacing the source" do
+  let tasks = ["a", "b", "c", "d", "e"]
+
+  const size = savedLength(mut tasks, 1, 4)
+
+  expect(size).toEqual(3)
+  expect(tasks).toEqual([])
+end
+
+func index(offset: int): int
+  print(offset)
+
+  return offset
+end
+
+func capture(items: text[]): () => text
+  const [_, ...rest, _] = items
+
+  return { rest.join("/") }
+end
+
+func saved(items: text[]): text[]
+  const [_, ...rest] = items
+
+  return rest
+end
+
+test "an escaping slice still owns its elements after a write" do
+  let tasks = ["a", "b", "c", "d"]
+
+  const read = capture(tasks)
+  const original = saved(tasks)
+
+  let middle = tasks[1..2]
+
+  middle[0] = "changed"
+  tasks[2] = "other"
+
+  expect(read()).toEqual("b/c")
+  expect(middle).toEqual(["changed", "c"])
+  expect(original).toEqual(["b", "c", "d"])
+  expect(tasks).toEqual(["a", "b", "other", "d"])
+end
+
+const words = ["a", "b", "c", "d"]
+
+print(words[index(1)..<index(4)].length)
+
+printJSON([
+  middle(words), suffix(words, -1), suffix(words, 4), checked(words, 2, 3),
+  closed(words, 1, 2), openWidth(words, 2, 1), closed(words, 2, 4)
+])
