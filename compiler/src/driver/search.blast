@@ -1,0 +1,96 @@
+import "../project/manifest" { child }
+import "../project/modules" { ImportStack, readSources }
+import "../project/workspace" { Project, ownerOf }
+import "../syntax/diagnostics" { Token }
+import "./compile" { checkedFiles }
+import "./documents" { Document, projectFor, sourceURI }
+import "./navigation" { Navigation }
+
+export type CheckedDocument
+  doc: Document
+  index: Navigation
+end
+
+// Only explicit requests search beyond the open buffers. Keep the
+// token cache and the set of checked files local to one request.
+type Search
+  origin: Document
+  open: Document[by text]
+  entry: text
+  target: Token
+  pending: ImportStack
+  seen: bool[by text] = []
+  result: CheckedDocument[by text] = []
+
+  mut func visit(project: Project)
+    if ownerOf(project, project.entry) !== project.owner
+      return
+    end
+
+    const files = readSources(project, mut this.pending)
+
+    if !files.any? { |src| src.file === this.target.file && src.text === this.target.source }
+      return
+    end
+
+    let wanted: bool[by text] = []
+
+    for src of files
+      if src.owner >= 0 && !this.seen.has?(src.file) &&
+        project.manifests[src.owner].pin.nil? &&
+        !(project.buffers?.has?(child(project.root, src.file)) ?? false)
+        mut wanted.setAt(src.file, true)
+      end
+    end
+
+    if wanted.empty?
+      return
+    end
+
+    const sources = files.indexBy { |src| src.file }
+
+    for view of checkedFiles(project.root, files, true, wanted)
+      const file = view.entry
+      const path = child(project.root, file)
+      const uri = sourceURI(this.origin, this.open, project.root, this.entry, file)
+      const doc = Document(uri, path, version: 0, source: sources[file].text)
+
+      mut this.seen.setAt(file, true)
+      mut this.result.setAt(uri, CheckedDocument(doc, index: view))
+    end
+  end
+end
+
+// Follow declared entry points and imports, never a directory walk.
+export func closedCallers(
+  doc: Document, open: Document[by text], index: Navigation, target: Token
+): CheckedDocument[by text]
+  if doc.path.empty?
+    return []
+  end
+
+  const project = projectFor(doc, open)
+
+  if project.root !== index.root
+    return []
+  end
+
+  let search = Search(origin: doc, open, index.entry, target, pending: ImportStack(reuse: true))
+
+  for member, owner of project.manifests
+    if member.pin.present?
+      continue
+    end
+
+    const app = project.with(owner, entry: member.entry)
+
+    try
+      mut search.visit(app)
+    catch error when error.code === "BLAST_FAILURE"
+      // One broken package cannot invalidate other checked callers.
+      continue
+    end
+  end
+
+  return search.result
+end

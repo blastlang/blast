@@ -1403,6 +1403,67 @@ func response(rows: JSON[], id: int): JSON
   return result(hits[0], id)
 end
 
+func workspaceUses(folder: text, sending: bool)
+  const root = "file://" + folder.split("/").map(encodeComponent).join("/")
+  const racing = "/packages/racing/src/lib.blast"
+  const command = "/apps/race-cli/src/main.blast"
+  const trial = "/packages/trial/src/lib.blast"
+  const lib = root + racing
+  const app = root + command
+  const game = root + trial
+
+  if sending
+    const draft = "// 🏁\r\n" + readText(folder + command).replaceAll("isFast", "fastLap")
+    const saved = readText(folder + trial)
+    const edited = saved.replaceAll("qualified: qualifies(lap)", "qualified: false")
+
+    start(true)
+    open(lib, readText(folder + racing))
+    references(2, lib, 11, 14)
+    highlight(3, lib, 11, 14)
+    open(app, draft)
+    references(4, app, 6, 8, false)
+    open(game, edited)
+    references(5, lib, 11, 14)
+    change(game, 2, [{text: edited + "\nconst oops = absent()\n"}])
+    references(6, lib, 11, 14)
+    close(game)
+    close(lib)
+    references(7, app, 6, 8)
+    done()
+
+    return
+  end
+
+  const rows = replies()
+  const declaration = location(lib, 11, 12, 21)
+  const cutoff = location(lib, 16, 9, 18)
+  const members = [location(game, 5, 33, 42), location(game, 171, 17, 26)]
+
+  const saved = [
+    location(app, 0, 33, 42), location(app, 0, 46, 52),
+    location(app, 5, 6, 12), location(app, 8, 9, 15)
+  ]
+
+  const draft = [
+    location(app, 1, 33, 42), location(app, 1, 46, 53),
+    location(app, 6, 6, 13), location(app, 9, 9, 16)
+  ]
+
+  const expected = JSON([declaration, ...saved, cutoff, ...members])
+  const local: JSON = [{range: span(11, 12, 21)}, {range: span(16, 9, 18)}]
+
+  require(response(rows, 2) === expected, "Missing or repeated references in closed members.")
+  require(response(rows, 3) === local, "Document highlights escaped into another package.")
+  require(response(rows, 4) === JSON([...draft, cutoff, ...members]), "Lost the unsaved alias.")
+
+  const visible = JSON([declaration, ...draft, cutoff, members[0]])
+
+  require(response(rows, 5) === visible, "A closed dependent used a stale package source.")
+  require(response(rows, 6) === JSON([declaration, ...draft, cutoff]), "Lost valid callers.")
+  require(response(rows, 7) === JSON([declaration, ...draft, cutoff, ...members]), "Stale results.")
+end
+
 func checkUses(rows: JSON[], main: text, people: text, second: text)
   initialized(rows[0])
 
@@ -2993,6 +3054,8 @@ if args[0] === "chunks"
   checkChunks()
 else if args[1] === "unfinished"
   unfinishedImports(args[2], args[0] === "send")
+else if args[1] === "workspace-uses"
+  workspaceUses(args[2], args[0] === "send")
 else if args[1] === "award-open" || args[1] === "award-closed" || args[1] === "award-plain"
   workspaceSession(args[2], args[1], args[0] === "send")
 else if args[1] === "offsets"

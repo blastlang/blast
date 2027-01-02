@@ -56,7 +56,7 @@ run_editor_session() {
 }
 
 cp -R examples/workspace "$folder/workspace"
-for mode in award-open award-closed award-plain; do
+for mode in award-open award-closed award-plain workspace-uses; do
   run_editor_session "$mode" "$view/workspace"
   diff -r examples/workspace "$folder/workspace"
 done

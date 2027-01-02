@@ -115,9 +115,11 @@ Once Blast has read the imports, it marks a direct import when possible. Otherwi
 
 ## Find references
 
-Open the files you want to search. Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor can highlight the occurrences in the current file.
+Select a function, type, field, parameter or local name and ask the editor for references. The language server compares [resolved declarations](../compiler/src/driver/occurrences.blast). Import aliases lead to the same declaration, and two functions can use the same local name independently. The editor highlights occurrences in the current file.
 
-Find References covers checked open buffers, including unsaved edits. The editor can include the declaration even if the defining file is closed. Open any other callers you want included. Names without a source declaration and code the compiler could not resolve have no locations.
+Try `qualifies` in the [racing package](../examples/workspace/packages/racing/src/lib.blast). With just that file open, Find References includes calls through `isFast` in the [command-line app](../examples/workspace/apps/race-cli/src/main.blast) and the original name in the [trial package](../examples/workspace/packages/trial/src/lib.blast). Edit the alias without saving and search again. The results follow the edited buffer.
+
+Find References checks open files and follows [local package entry points and imports](../compiler/src/driver/search.blast) in the current workspace. It lists each location once. Closed files outside those graphs, standard library internals and vendored sources are outside this search. Open a standalone caller to include it. A package that fails to check can leave gaps in the results. Other checked packages still contribute their references.
 
 ## Rename a local
 

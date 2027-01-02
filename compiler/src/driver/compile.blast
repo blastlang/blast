@@ -64,7 +64,7 @@ func declarations(mut files: Source[], mut config: Options): Decl[]
   while i < files.length
     let src = files[i]
 
-    src.indexed = config.indexed && i === files.length - 1
+    src.indexed = config.indexed && (src.indexed || i === files.length - 1)
 
     if src.settled
       config.unwind = true
@@ -104,7 +104,23 @@ export func inspect(project: Project, indexed: bool): Navigation?
 end
 
 export func checkedIndex(root: text, modules: Source[], indexed: bool): Navigation?
+  return checkedFiles(root, modules, indexed).first
+end
+
+// Ordinary editor requests need only the entry. A workspace search
+// checks a member once and keeps the requested source indexes together.
+export func checkedFiles(
+  root: text, modules: Source[], indexed: bool, wanted: bool[by text]? = nil
+): Navigation[]
   let files = modules
+
+  if wanted.present?
+    for i in files
+      if wanted.has?(files[i].file)
+        files[i].indexed = true
+      end
+    end
+  end
 
   let config = Options(
     core: false,
@@ -118,11 +134,23 @@ export func checkedIndex(root: text, modules: Source[], indexed: bool): Navigati
   const decls = declarations(mut files, mut config)
   const result = generate(files, decls, config)
 
-  if indexed
-    return navigation(root, files[files.length - 1], decls, result.references)
+  if !indexed
+    return []
+  else if wanted.nil?
+    return [navigation(root, files[files.length - 1], decls, result.references)]
   end
 
-  return nil
+  const sites = result.references.groupBy { |item| item.at.file }
+
+  let views: Navigation[] = []
+
+  for src of files
+    if wanted.has?(src.file)
+      mut views.push(navigation(root, src, decls, sites.getOr(src.file, [])))
+    end
+  end
+
+  return views
 end
 
 export func recoverIndex(project: Project, file: text, offset: int): Navigation?
