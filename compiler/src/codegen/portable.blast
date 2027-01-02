@@ -5,9 +5,20 @@ import "std:text" { byteAt, byteLength, join, sliceBytes, startsWith }
 
 import "../ir/program" { Unit, Routine, Instruction, Data }
 import "../ir/platform" { platformMath? }
+import "../ir/simplify" { includeChildren }
 import "./allocation" { privateCells }
+import "./children" { childCall? }
+import "./error_kinds" { ErrorKinds, inspectErrors, selectErrors }
+import "./provider" { providerCall? }
 import "./select" { selectInstructions }
 import "./system" { systemCall?, portableSystemCall }
+import "./transport" { tlsCall? }
+
+export type Portable
+  source: text
+  entries: text[]
+  errors: ErrorKinds
+end
 
 func operand(name: text): text
   if startsWith(name, "&")
@@ -87,19 +98,22 @@ func memoryFunction?(name: text)
   end
 end
 
-func declarations(unit: Unit): text
+func declarations(unit: Unit, mut entries: text[], mut used: bool[by text]): text
   let functions: int[by text] = []
+  let defined: bool[by text] = []
   let state = false
-  let system = false
+  let system: bool[by text] = []
 
   for fn of unit.routines
+    mut defined.setAt("&" + fn.name, true)
+
     if !fn.bounded && fn.name !== "main"
       mut functions.setAt(fn.name, fn.parameters.length)
     end
 
     for step of fn.steps
       if step.op === "call" && systemCall?(step.target)
-        system = true
+        mut system.setAt(step.target, true)
       else if step.op === "call" && !memoryFunction?(step.target) && !platformMath?(step.target) &&
         step.target !== "bl_invoke" && step.target !== "bl_call_item" &&
         step.target !== "rt_blackBox" && step.target !== "_Exit"
@@ -107,6 +121,28 @@ func declarations(unit: Unit): text
       else if step.op === "runtimeState"
         state = true
       end
+
+      for arg of step.args
+        if arg.startsWith?("&")
+          mut used.setAt(arg, true)
+        end
+      end
+    end
+  end
+
+  // A direct call has a prototype. Taking an address need not call
+  // the function here. Both can keep a runtime routine alive.
+  for name in functions
+    if name.startsWith?("rt_") || name.startsWith?("bl_")
+      mut used.setAt("&" + name, true)
+    end
+  end
+
+  includeChildren(unit.data, mut used)
+
+  for name in used
+    if (name.startsWith?("&rt_") || name.startsWith?("&bl_")) && !defined.has?(name)
+      mut entries.push(sliceBytes(name, 1, name.byteLength))
     end
   end
 
@@ -124,50 +160,79 @@ func declarations(unit: Unit): text
 
   out += "#include <float.h>\n#include <math.h>\n"
 
-  if functions.has?("rt_cryptoVersion")
+  const calls = system.keys()
+
+  if calls.any?(providerCall?)
     out += "#include <openssl/crypto.h>\n#include <openssl/err.h>\n"
     out += "#include <openssl/evp.h>\n#include <openssl/x509.h>\n"
   end
 
-  if functions.has?("bl_no_prompt")
+  if calls.any? { |name| name !== "time" && tlsCall?(name) }
     out += "#include <openssl/err.h>\n#include <openssl/ssl.h>\n"
     out += "#if OPENSSL_VERSION_NUMBER < 0x30000000L\n#error Blast TLS requires OpenSSL 3 or later\n#endif\n"
   end
 
-  if system
+  if !system.empty?
+    const children = calls.any?(childCall?)
+    const digest = system.has?("bl_system_sha256")
+
     out += "#include <errno.h>\n#include <unistd.h>\n#include <sys/uio.h>\n#include <stdio.h>\n"
     out += "#include <sys/stat.h>\n#include <sys/file.h>\n#include <fcntl.h>\n#include <dirent.h>\n"
     out += "#include <pthread.h>\n#include <signal.h>\n#include <termios.h>\n"
-    out += "#include <spawn.h>\n#include <sys/wait.h>\n"
-    out += "#include <stddef.h>\n#include <sys/resource.h>\n"
-    out += "_Static_assert(sizeof(struct rusage) <= 512 && sizeof(siginfo_t) <= 256, "
-    out += "\"Blast requires supported wait structures\");\n"
-    out += "_Static_assert(offsetof(struct timeval, tv_usec) == 8 && offsetof(struct rusage, ru_utime) == 0 && "
-    out += "offsetof(struct rusage, ru_stime) == 16 && offsetof(struct rusage, ru_maxrss) == 32, "
-    out += "\"Blast requires supported resource counters\");\n"
-    out += "_Static_assert(sizeof(posix_spawnattr_t) <= 512 && sizeof(posix_spawn_file_actions_t) <= 256, "
-    out += "\"Blast requires supported spawn structures\");\n"
-    out += "#include <setjmp.h>\n#include <sched.h>\n"
-    out += "_Static_assert(sizeof(sigjmp_buf) <= 384 && _Alignof(sigjmp_buf) <= 16, "
-    out += "\"Blast requires a supported jump buffer\");\n"
+    out += "#include <stddef.h>\n#include <sched.h>\n"
+
+    if children
+      out += "#include <spawn.h>\n#include <sys/wait.h>\n#include <sys/resource.h>\n"
+      out += "_Static_assert(sizeof(struct rusage) <= 512 && sizeof(siginfo_t) <= 256, "
+      out += "\"Blast requires supported wait structures\");\n"
+      out += "_Static_assert(offsetof(struct timeval, tv_usec) == 8 && offsetof(struct rusage, ru_utime) == 0 && "
+      out += "offsetof(struct rusage, ru_stime) == 16 && offsetof(struct rusage, ru_maxrss) == 32, "
+      out += "\"Blast requires supported resource counters\");\n"
+      out += "_Static_assert(sizeof(posix_spawnattr_t) <= 512 && sizeof(posix_spawn_file_actions_t) <= 256, "
+      out += "\"Blast requires supported spawn structures\");\n"
+    end
+
+    if system.has?("bl_save_stack") || system.has?("siglongjmp")
+      out += "#include <setjmp.h>\n"
+      out += "_Static_assert(sizeof(sigjmp_buf) <= 384 && _Alignof(sigjmp_buf) <= 16, "
+      out += "\"Blast requires a supported jump buffer\");\n"
+    end
+
     out += "#include <sys/ioctl.h>\n#include <sys/select.h>\n"
     out += "#include <sys/socket.h>\n#include <netdb.h>\n#include <poll.h>\n"
     out += "#include <time.h>\n"
-    out += "#if defined(__APPLE__)\n#include <CommonCrypto/CommonDigest.h>\n#define BLAST_SHA256 CC_SHA256\n"
+    out += "#if defined(__APPLE__)\n"
+
+    if digest
+      out += "#include <CommonCrypto/CommonDigest.h>\n#define BLAST_SHA256 CC_SHA256\n"
+    end
+
     out += "#define BLAST_TARGET_WORD(mac,arm,x64) (mac)\n"
-    out += "#include <libproc.h>\n"
-    out += "_Static_assert(offsetof(siginfo_t, si_pid) == 12, \"Blast requires the Darwin siginfo layout\");\n"
-    out += "#ifdef RUSAGE_INFO_V6\n"
-    out += "_Static_assert(sizeof(struct rusage_info_v6) <= 1024 && "
-    out += "offsetof(struct rusage_info_v6, ri_instructions) == 248 && "
-    out += "offsetof(struct rusage_info_v6, ri_cycles) == 256 && "
-    out += "offsetof(struct rusage_info_v6, ri_energy_nj) == 336, \"Blast requires the Darwin v6 layout\");\n"
-    out += "#endif\n"
-    out += "#define BLAST_CHILD_COUNTERS(p,v,b) proc_pid_rusage((int)(p),(int)(v),(rusage_info_t *)(intptr_t)(b))\n"
+
+    if children
+      out += "#include <libproc.h>\n"
+      out += "_Static_assert(offsetof(siginfo_t, si_pid) == 12, \"Blast requires the Darwin siginfo layout\");\n"
+      out += "#ifdef RUSAGE_INFO_V6\n"
+      out += "_Static_assert(sizeof(struct rusage_info_v6) <= 1024 && "
+      out += "offsetof(struct rusage_info_v6, ri_instructions) == 248 && "
+      out += "offsetof(struct rusage_info_v6, ri_cycles) == 256 && "
+      out += "offsetof(struct rusage_info_v6, ri_energy_nj) == 336, \"Blast requires the Darwin v6 layout\");\n"
+      out += "#endif\n"
+      out += "#define BLAST_CHILD_COUNTERS(p,v,b) proc_pid_rusage((int)(p),(int)(v),(rusage_info_t *)(intptr_t)(b))\n"
+    end
+
     out += "#define BLAST_ACCEPT accept\n#define BLAST_TEMPORARY mkstemp\n"
     out += "#define BLAST_THREAD_ID(n,p) pthread_threadid_np(NULL,(uint64_t *)(intptr_t)(p))\n"
-    out += "#else\n#include <openssl/sha.h>\n#define BLAST_SHA256 SHA256\n"
-    out += "#define BLAST_CHILD_COUNTERS(p,v,b) ((void)(p),(void)(v),(void)(b),-1)\n"
+    out += "#else\n"
+
+    if digest
+      out += "#include <openssl/sha.h>\n#define BLAST_SHA256 SHA256\n"
+    end
+
+    if children
+      out += "#define BLAST_CHILD_COUNTERS(p,v,b) ((void)(p),(void)(v),(void)(b),-1)\n"
+    end
+
     out += "#define BLAST_ACCEPT(fd,a,n) accept4(fd,a,n,SOCK_CLOEXEC)\n"
     out += "#define BLAST_TEMPORARY(p) mkostemp(p,O_CLOEXEC)\n"
     out += "#define BLAST_THREAD_ID(n,p) syscall((long)(n))\n"
@@ -507,20 +572,39 @@ func definition(fn: Routine): text
   return out + "}\n"
 end
 
-export func portable(input: Unit): text
+export func portable(input: Unit, known: ErrorKinds): Portable
   let unit = input
+  let errors = known
+  let entries: text[] = []
+  let used: bool[by text] = []
 
   unit.routines = input.routines.map { |fn| selectInstructions(fn, portable: true) }
 
-  let out = declarations(unit)
+  // Selection can introduce checked arithmetic failures. Inspect every
+  // selected body before dropping any branches of the error catalog.
+  if !errors.all
+    for fn of unit.routines
+      inspectErrors(mut errors, fn)
+    end
+
+    for fn, i of input.routines
+      if fn.name === "bl_describe_error"
+        unit.routines[i] = selectInstructions(selectErrors(fn, errors), portable: true)
+      end
+    end
+  end
+
+  let out = declarations(unit, mut entries, mut used)
 
   for item of unit.data
-    out += constant(item)
+    if used.has?("&" + item.name)
+      out += constant(item)
+    end
   end
 
   for fn of unit.routines
     out += definition(fn)
   end
 
-  return out
+  return Portable(source: out, entries, errors)
 end

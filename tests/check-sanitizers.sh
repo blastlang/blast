@@ -14,21 +14,22 @@ if cc -Werror -Werror=integer-overflow -fsyntax-only -x c /dev/null >/dev/null 2
 fi
 instrument() {
   sanitizer=$1
-  extra=${5:-}
-  source=$(mktemp "$work/input.XXXXXXXX")
+  build=$(mktemp -d "$work/input.XXXXXXXX")
+  source=$build/program.c
   if [ "${3:-}" = test ]; then
     compiler=$(blast_require_compiler "$PWD")
-    {
-      if [ "$2" = tests/compiler/http.blast ]; then
-        "$compiler" --core "library/${4:-core}.blast" "$source-provider" c "$blast_host" --http
-      else
-        "$compiler" --core "library/${4:-core}.blast"
-      fi
-      BLAST_LIBRARY="$PWD/library" "$compiler" --test "$2"
-    } > "$source"
+    BLAST_LIBRARY="$PWD/library" "$compiler" --driver test info "$build/app" "$2" "" no no c "$blast_host" > "$build/body"
+    test -s "$build/app.needs"
+    library=core
+    if [ -s "$build/app.library" ]; then library=$(cat "$build/app.library"); fi
+    case "$library" in core|json|structured|files|codecs|json_codecs|structured_codecs) ;; *) exit 1 ;; esac
+    set -- "--needs=$build/app.needs"
+    if [ -s "$build/app.http" ]; then set -- "$@" --http; fi
+    if [ -s "$build/app.process" ]; then set -- "$@" --process; fi
+    "$compiler" --core "library/$library.blast" "$build/runtime" c "$blast_host" "$@" > "$source"
+    cat "$build/body" >> "$source"
   else
-    ./blast build --emit c "$2" -o "$source.c" > /dev/null
-    source="$source.c"
+    ./blast build --emit c "$2" -o "$source" > /dev/null
   fi
   case "$sanitizer" in
     address) pattern='__asan_report_(load|store)'; checks=address,undefined ;;
@@ -36,9 +37,10 @@ instrument() {
   esac
   cc -std=c11 -fno-strict-aliasing -fno-omit-frame-pointer -O1 -g \
     -Werror=tautological-compare "$overflow" \
-    -fsanitize="$checks" -fno-sanitize-recover=all -x c "$source" $extra $blast_link -o "$work/instrumented"
+    -fsanitize="$checks" -fno-sanitize-recover=all -x c "$source" $blast_link -o "$work/instrumented"
   nm "$work/instrumented" > "$work/symbols"
   grep -Eq "$pattern" "$work/symbols"
+  rm -rf "$build"
 }
 . ./tests/path-inputs.sh
 . ./tests/async-results.sh
@@ -141,21 +143,12 @@ for sanitizer in address thread; do
     tests/compiler/tensor-reductions.blast tests/compiler/tensor-probabilities.blast tests/compiler/strides.blast \
     library/time_tests.blast library/delays_tests.blast tests/compiler/ticks.blast \
     examples/history.blast examples/classifier.blast bench/replay.blast; do
-    library=core
-    case "$program" in
-      tests/compiler/formula-defaults.blast) library=json ;;
-      tests/compiler/number-parameters.blast|tests/compiler/arguments.blast|tests/compiler/recursive.blast|tests/compiler/keys.blast) library=json ;;
-      tests/compiler/grouping.blast|tests/compiler/optional-paths.blast|tests/compiler/bigint.blast|tests/compiler/complex.blast) library=json ;;
-      tests/compiler/compressed-json.blast) library=json_codecs ;;
-      tests/compiler/compression.blast) library=codecs ;;
-      tests/compiler/json-input.blast|tests/compiler/decoding.blast|tests/compiler/http.blast|tests/compiler/type-defaults.blast|tests/compiler/cli.blast) library=json ;;
-    esac
-    instrument "$sanitizer" "$program" test "$library"
+    instrument "$sanitizer" "$program" test
     BLAST_THREADS=8 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
     test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
     printf 'Checked %s under %s sanitizer.\n' "$program" "$sanitizer"
   done
-  instrument "$sanitizer" tests/compiler/writers.blast test structured
+  instrument "$sanitizer" tests/compiler/writers.blast test
   mkdir "$work/writers-$sanitizer"
   (
     cd "$work/writers-$sanitizer"
@@ -167,9 +160,7 @@ for sanitizer in address thread; do
   printf 'Checked recovery from failed thread creation under %s sanitizer.\n' "$sanitizer"
 done
 for name in queries collections generics stacks conditional conditions errors visibility records enums variants presence nonempty regex strings ranges floats ordering quantities statistics binary utf8 url json; do
-  library=core
-  if [ "$name" = json ]; then library=json; fi
-  instrument address "tests/compiler/$name.blast" test "$library"
+  instrument address "tests/compiler/$name.blast" test
   BLAST_THREADS=4 "$work/instrumented" > "$work/out" 2> "$work/error" || { cat "$work/error" >&2; exit 1; }
   test ! -s "$work/out" && test ! -s "$work/error" || { cat "$work/out" "$work/error" >&2; exit 1; }
   printf 'Checked %s through instrumented portable code.\n' "$name"
@@ -196,7 +187,7 @@ instrument address compiler/src/main.blast
 BLASTC="$work/instrumented" /bin/sh tests/check-editor.sh
 
 ./blast build tests/runtime/document-fixtures.blast -o "$work/fixtures" >/dev/null
-instrument address tests/compiler/documents.blast test files
+instrument address tests/compiler/documents.blast test
 mkdir "$work/documents"
 (
   cd "$work/documents"

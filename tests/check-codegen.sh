@@ -25,6 +25,21 @@ if grep -Eq '^_?(rt_sin|rt_readBytes|bl_serve_worker|bl_run_together|bl_stop_wor
   exit 1
 fi
 
+./blast build --emit c examples/hello.blast -o "$work/hello.c" >/dev/null
+if grep -Eq 'openssl/|CommonCrypto/|rt_sha256|rt_readBytes|bl_serve_worker|posix_spawn' "$work/hello.c"; then
+  printf '%s\n' 'Unused header or runtime routine in the portable greeting.' >&2
+  exit 1
+fi
+cc -std=c11 -O2 -fno-strict-aliasing "$work/hello.c" -o "$work/plain-greeting"
+"$work/plain-greeting" > "$work/portable-output"
+printf 'Hello, World!\n' | cmp - "$work/portable-output"
+./blast build --emit c tests/runtime/paths.blast -o "$work/paths.c" >/dev/null
+grep -Fq '#include <openssl/sha.h>' "$work/paths.c"
+grep -Fq '#include <CommonCrypto/CommonDigest.h>' "$work/paths.c"
+./blast build --emit c tests/runtime/process.blast -o "$work/process.c" >/dev/null
+grep -Fq 'sizeof(posix_spawnattr_t)' "$work/process.c"
+grep -Fq 'offsetof(struct rusage, ru_maxrss)' "$work/process.c"
+
 BLAST_MEMORY_AUDIT=0 ./blast build --emit asm examples/hello.blast -o "$work/plain.s" >/dev/null
 for file in "$work/hello.s" "$work/plain.s"; do
   if grep -Eq '^_?(bl_runtime_flags|bl_begin_tests):' "$file"; then exit 1; fi
@@ -385,6 +400,10 @@ esac
 cc -x assembler -c "$work/bounds.s" -o "$work/bounds.o"
 cc "$work/bounds.o" $blast_link -o "$work/assembled-bounds"
 "$work/assembled-bounds" | cmp - "$work/bounds-expected"
+./blast build --emit c "$example" -o "$work/bounds.c" >/dev/null
+cc -std=c11 -O2 -fno-strict-aliasing "$work/bounds.c" $blast_link -o "$work/portable-bounds"
+"$work/portable-bounds" > "$work/observed"
+cmp "$work/bounds-expected" "$work/observed"
 
 example=tests/compiler/for-sums.blast
 ./blast test "$example"

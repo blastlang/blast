@@ -38,7 +38,7 @@ The launcher uses up to 256 slots under `out/runs`. Set `BLAST_RUN_CACHE` to an 
 
 Use a 64-bit macOS or Linux host with a POSIX shell, `cc` with the system assembler and linker, gzip and system utilities. On macOS install the command line tools and SDK. Linux builds link pthreads, libm and libcrypto. When `cc` cannot find `libcrypto.so`, Blast looks for `libcrypto.so.3` or `libcrypto.so.4` on the same search path. Native compiler builds work with these runtime libraries alone.
 
-The full test suite also compiles generated C11 for comparison and instrumentation. On Linux install the matching OpenSSL development headers for those checks, including `openssl/sha.h` for SHA-256. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
+The full test suite also compiles generated C11 for comparison and instrumentation. On Linux install the matching OpenSSL development headers for those checks, including `openssl/sha.h` for SHA-256. Individual programs built with `--emit c` only include the headers for the providers they use. For example, the [greeting](../examples/hello.blast) builds with a C11 compiler alone. The [document readers](../library/files.blast) use the [DEFLATE decoder](../library/formats/inflate.blast) written in Blast. Once those prerequisites are available, the build works offline.
 
 The compiler has bootstrapped on Apple silicon running macOS and on physical Arm64 hardware running Ubuntu 24.04. The Alpine Linux checks use virtualized AArch64 and emulated x86-64. Physical Linux x86-64 and Intel macOS still need verification.
 

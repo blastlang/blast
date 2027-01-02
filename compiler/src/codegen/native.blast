@@ -187,7 +187,7 @@ end
 
 // Use the unresolved calls after instruction selection. Inlined arithmetic
 // needs its failure handlers but no longer needs the arithmetic routines.
-func runtimeCalls(image: Image, errors: ErrorKinds, flags: text): text
+func runtimeCalls(image: Image): text[]
   let entries: text[] = []
 
   for i of image.defined..<image.symbols.length
@@ -197,6 +197,12 @@ func runtimeCalls(image: Image, errors: ErrorKinds, flags: text): text
       mut entries.push(item.name)
     end
   end
+
+  return entries
+end
+
+func runtimeList(calls: text[], errors: ErrorKinds, flags: text): text
+  let entries = calls
 
   if !flags.empty?
     mut entries.push("@flags:" + flags)
@@ -215,12 +221,6 @@ export func emit(
   unit: Unit, output: Emission, destination: text,
   application: bool = false, requested: Requirements? = nil, flags: text = ""
 )
-  if output.format === "c"
-    write(portable(unit))
-
-    return
-  end
-
   if output.format === "ir"
     write(listing(unit, output.target))
 
@@ -231,17 +231,28 @@ export func emit(
     return
   end
 
-  const target = machine(output)
-
   let errors = application ? ErrorKinds() : (requested?.errors ?? ErrorKinds(all: true))
 
   // lowerEntry adds the depth check after instruction selection.
   mut errors.include("11")
 
+  if output.format === "c"
+    const result = portable(unit, errors)
+
+    if application && !destination.empty?
+      writeText(destination + ".needs", runtimeList(result.entries, result.errors, flags))
+    end
+
+    write(result.source)
+
+    return
+  end
+
+  const target = machine(output)
   const image = generate(unit, target, mut errors, requested?.entries)
 
   if application && destination !== ""
-    writeText(destination + ".needs", runtimeCalls(image, errors, flags))
+    writeText(destination + ".needs", runtimeList(runtimeCalls(image), errors, flags))
   end
 
   if (output.target === "aarch64-none-elf" || output.target === "x86_64-none-elf") &&
