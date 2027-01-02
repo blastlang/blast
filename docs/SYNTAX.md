@@ -788,6 +788,34 @@ The compiler checks [missing locals](../tests/ui/records/missing-local.blast), [
 
 Records, lists and tables have value semantics. Copies share storage until a write requires separation. Ordinary arguments observe their value at the call. In `move(mut p, p.x)` the old coordinate is saved before the change. Two independent writes can coexist in `swap(mut p.x, mut p.y)`. Passing both `mut p` and `mut p.x` to one call is an [overlapping write](../tests/ui/borrow/parent-and-field.blast).
 
+Put `mut` on the value that changes. In `pace.advance(mut position)`, the position changes and the pace stays the same.
+
+```blast
+type Pace
+  step: int
+
+  func advance(mut position: int): bool
+    position += this.step
+
+    return position < 10
+  end
+end
+
+const pace = Pace(step: 3)
+
+let position = 0
+
+while pace.advance(mut position)
+  print(position)
+end
+
+print(position)
+```
+
+This prints 3, 6 and 9 inside the loop, then 12. The last check advances the position before returning `false`. For a method that changes its receiver, put `mut` before the receiver, as in `mut jobs.dequeue()` below.
+
+The method reads the original receiver throughout the call. It can take [separate writable arguments](../tests/compiler/methods.blast) just like a function. Check an [optional receiver](../tests/ui/borrow/method-optional.blast) first, and keep a [second write](../tests/ui/borrow/method-guard.blast) in a separate step.
+
 A mutating call can stand alone or start a binding, a [condition](#changing-a-value-in-a-condition), a `return` or the right side of an assignment. This example takes one job and then asks for another.
 
 ```blast

@@ -821,6 +821,7 @@ done
 ./blast test --mutate --json tests/compiler/methods.blast > "$work/report"
 for value in true false; do
   grep -Fq '"name":"Parcel.sameAs?","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
+  grep -Fq '"name":"Window.advance","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
 done
 ./blast test --mutate --json tests/compiler/comparisons.blast > "$work/report"
 for name in 'matches?' 'differs?'; do

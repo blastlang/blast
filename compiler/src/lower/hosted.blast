@@ -426,123 +426,123 @@ type ModuleBodies
   prefix: text
   main: bool
   config: Options
-end
 
-func bodyPass(group: ModuleBodies, mut s: State, mut position: int)
-  while position < group.bodies.length
-    const i = group.bodies[position]
+  func write(mut s: State, mut position: int)
+    while position < this.bodies.length
+      const i = this.bodies[position]
 
-    position += 1
+      position += 1
 
-    const decl = group.registered[i]
+      const decl = this.registered[i]
 
-    if decl.role === "func" && template(decl)
-      // Type-check even unused templates with opaque parameters. Their
-      // temporary instructions and specializations never reach a program.
-      let check = state(group.src, group.registered, group.prefix, group.config)
+      if decl.role === "func" && template(decl)
+        // Type-check even unused templates with opaque parameters. Their
+        // temporary instructions and specializations never reach a program.
+        let check = state(this.src, this.registered, this.prefix, this.config)
 
-      check.src.annotations = []
-      check.options.challenge = false
-      check.options.suggest = false
+        check.src.annotations = []
+        check.options.challenge = false
+        check.options.suggest = false
 
-      functionBody(mut check, i)
-      annotations(check.src, group.registered, mut s.references)
+        functionBody(mut check, i)
+        annotations(check.src, this.registered, mut s.references)
 
-      for item of check.references
-        mut s.references.push(item)
+        for item of check.references
+          mut s.references.push(item)
+        end
+      else if decl.testOnly && !s.options.testing
+        // A nested handler in a checked test may still call this function.
+        // Keep it through IR verification and let reachability remove both.
+        const measured = s.measured
+        const crypto = s.crypto
+        const threaded = s.threaded
+
+        functionBody(mut s, i)
+
+        s.measured = measured
+        s.crypto = crypto
+        s.threaded = threaded
+      else if decl.role === "func"
+        functionBody(mut s, i)
+      else if decl.role === "test"
+        testBody(mut s, i)
       end
-    else if decl.testOnly && !s.options.testing
-      // A nested handler in a checked test may still call this function.
-      // Keep it through IR verification and let reachability remove both.
-      const measured = s.measured
-      const crypto = s.crypto
-      const threaded = s.threaded
+    end
 
-      functionBody(mut s, i)
+    if this.main
+      position += 1
+      s.src.cursor.pos = this.src.cursor.pos
 
-      s.measured = measured
-      s.crypto = crypto
-      s.threaded = threaded
-    else if decl.role === "func"
-      functionBody(mut s, i)
-    else if decl.role === "test"
-      testBody(mut s, i)
+      mainBody(mut s)
     end
   end
 
-  if group.main
-    position += 1
-    s.src.cursor.pos = group.src.cursor.pos
+  // A body can leave unfinished scopes, block results or generic instances
+  // behind when it fails. Resume at the next declaration with the original
+  // symbol table. No instructions from an invalid module reach the backend.
+  func check(mut s: State)
+    const total = this.bodies.length + (this.main ? 1 : 0)
 
-    mainBody(mut s)
-  end
-end
+    let position = 0
 
-// A body can leave unfinished scopes, block results or generic instances
-// behind when it fails. Resume at the next declaration with the original
-// symbol table. No instructions from an invalid module reach the backend.
-func checkBodies(group: ModuleBodies, mut s: State)
-  const total = group.bodies.length + (group.main ? 1 : 0)
+    if this.config.core || total < 2
+      this.write(mut s, mut position)
 
-  let position = 0
+      return
+    end
 
-  if group.config.core || total < 2
-    bodyPass(group, mut s, mut position)
+    const initial = s.options
 
-    return
-  end
+    let issues: JSON[] = []
+    let first: Error? = nil
 
-  const initial = s.options
+    while position < total
+      const from = position
 
-  let issues: JSON[] = []
-  let first: Error? = nil
+      try
+        this.write(mut s, mut position)
 
-  while position < total
-    const from = position
+        break
+      catch error when error.code === "compiler.diagnostic" ||
+        (error.code === "BLAST_FAILURE" && error.message.startsWith?("{"))
+        const report = parseJSON(error.message)
 
-    try
-      bodyPass(group, mut s, mut position)
+        if position <= from || report.get("file") !== JSON(this.src.file) ||
+          report.get("stage") !== JSON("types")
+          if first.nil?
+            throw error
+          end
 
-      break
-    catch error when error.code === "compiler.diagnostic" ||
-      (error.code === "BLAST_FAILURE" && error.message.startsWith?("{"))
-      const report = parseJSON(error.message)
-
-      if position <= from || report.get("file") !== JSON(group.src.file) ||
-        report.get("stage") !== JSON("types")
-        if first.nil?
-          throw error
+          break
         end
 
-        break
+        first ??= error
+
+        mut issues.push(report.diagnostics[0])
+
+        if issues.length === 8 || position === total
+          break
+        end
+
+        s = state(this.src, this.registered, this.prefix, initial)
+      end
+    end
+
+    if const original = first
+      if issues.length === 1
+        throw original
       end
 
-      first ??= error
+      const message = toJSON({
+        schema: 1, ok: false, file: this.src.file, stage: "types", diagnostics: issues
+      })
 
-      mut issues.push(report.diagnostics[0])
-
-      if issues.length === 8 || position === total
-        break
+      if original.code === "compiler.diagnostic"
+        throw Error(message, code: "compiler.diagnostic")
       end
 
-      s = state(group.src, group.registered, group.prefix, initial)
+      throw message
     end
-  end
-
-  if const original = first
-    if issues.length === 1
-      throw original
-    end
-
-    const message = toJSON({
-      schema: 1, ok: false, file: group.src.file, stage: "types", diagnostics: issues
-    })
-
-    if original.code === "compiler.diagnostic"
-      throw Error(message, code: "compiler.diagnostic")
-    end
-
-    throw message
   end
 end
 
@@ -581,7 +581,7 @@ func moduleCode(
 
   const group = ModuleBodies(src, registered, bodies, prefix, main, config)
 
-  checkBodies(group, mut s)
+  group.check(mut s)
 
   if config.indexed
     annotations(s.src, registered, mut s.references)

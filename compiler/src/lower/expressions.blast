@@ -950,6 +950,10 @@ func callInputs(
 
     if exclusive
       if s.mutableDepth !== s.depth
+        if !receiver.kind.empty?
+          complain(t, "BLAST_MUT Call " + t.raw + " on a present receiver in a separate step.")
+        end
+
         nestedWrite(t)
       end
 
@@ -5915,7 +5919,7 @@ func countedPart(mut s: State, base: Value, name: Token, shape: text, cursor: in
   closeQuery(mut s, q)
 end
 
-func member(mut s: State, hint: text, chained: bool, pattern: text)
+func member(mut s: State, hint: text, chained: bool, pattern: text, direct: bool = false)
   const base = s.result
   const t = token(s.src.cursor)
 
@@ -6097,7 +6101,17 @@ func member(mut s: State, hint: text, chained: bool, pattern: text)
       end
     end
 
+    // The receiver is read before the arguments. Only the first direct
+    // call can take writable inputs, as for a standalone function.
+    const previous = s.mutableDepth
+
+    if direct
+      s.mutableDepth = s.depth
+    end
+
     method(mut s, base, false, hint, pattern)
+
+    s.mutableDepth = previous
 
     return
   end
@@ -6550,7 +6564,7 @@ func safeMember(mut s: State, hint: text, pattern: text)
   s.result.origin = origin
 end
 
-func postfix(mut s: State, hint: text, pattern: text, chained: bool = false)
+func postfix(mut s: State, hint: text, pattern: text, chained: bool = false, calls: int = -1)
   while peek(s.src.cursor) === "." || peek(s.src.cursor) === "[" || peek(s.src.cursor) === "?." ||
     ((peek(s.src.cursor) === "(" || trailingBlock(s, s.src.cursor.pos)) &&
       callable(payload(s.result.kind)))
@@ -6655,7 +6669,7 @@ func postfix(mut s: State, hint: text, pattern: text, chained: bool = false)
     else if op.raw === "(" || trailingBlock(s, start)
       indirect(mut s, s.src.cursor.tokens[start - 1])
     else
-      member(mut s, hint, chained, pattern)
+      member(mut s, hint, chained, pattern, calls === s.mutatingCalls)
     end
 
     if start === s.src.cursor.pos
@@ -7927,7 +7941,7 @@ func expressionTail(
   mut s: State, start: int, level: int, hint: text, data: text, calls: int,
   sliceEnd: text = "", canLeave: bool = false
 )
-  postfix(mut s, hint, data)
+  postfix(mut s, hint, data, calls: calls)
 
   while precedence(peek(s.src.cursor)) >= level
     const op = token(s.src.cursor)

@@ -161,3 +161,149 @@ test "the call owns the expression after its trailing block" do
   expect(run { || true } ? "yes" : "no").toEqual("yes")
   expect(run { || double }(21)).toEqual(42)
 end
+
+type Window
+  step: int
+  samples: int[]
+
+  func advance(mut position: int): bool
+    position += this.step
+
+    return position < 10
+  end
+
+  func take(mut target: Window): int
+    target.step = 7
+
+    mut target.samples.push(90)
+
+    return this.step + this.samples[this.samples.length - 1]
+  end
+
+  func record(mut output: int[]): int[]
+    mut output.push(this.step)
+
+    return this.samples
+  end
+
+  func swap<T>(mut left: T, mut right: T)
+    const saved = left
+
+    left = right
+    right = saved
+  end
+
+  func emit(mut output: int[], value: int)
+    mut output.push(this.step + value)
+  end
+
+  func stop(mut output: int[])
+    mut output.push(this.step)
+
+    throw Error("finished", code: "batch.done")
+  end
+end
+
+func pair(advanced: bool, current: int): int
+  return advanced ? current : -current
+end
+
+test "a method can read a receiver while writing its fields or replacing them" do
+  let sample = Window(step: 3, samples: [10, 20])
+
+  const first = sample.record(mut sample.samples)
+  const result = sample.take(mut sample)
+
+  expect(first).toEqual([10, 20])
+  expect(result).toEqual(6)
+  expect(sample.step).toEqual(7)
+  expect(sample.samples).toEqual([10, 20, 3, 90])
+end
+
+test "a direct method can update input in a statement, a loop or a function call" do
+  const series = [Window(step: 3, samples: [1, 4])]
+
+  let trace: int[] = []
+  let cursor = 0
+
+  while series[0].advance(mut cursor)
+    series[0].emit(mut trace, cursor)
+
+    if trace.length === 4
+      break
+    end
+  end
+
+  expect(trace).toEqual([6, 9, 12])
+  expect(cursor).toEqual(12)
+
+  const at = pair(series[0].advance(mut cursor), cursor)
+
+  expect(at).toEqual(-15)
+  expect(cursor).toEqual(15)
+end
+
+test "two disjoint writable paths can use a generic method and labelled arguments" do
+  const sample = Window(step: 1, samples: [])
+
+  let labels = ["left", "middle", "right"]
+
+  const original = labels
+
+  sample.swap(right: mut labels[0], left: mut labels[2])
+
+  expect(labels).toEqual(["right", "middle", "left"])
+  expect(original).toEqual(["left", "middle", "right"])
+end
+
+func interrupted(): int
+  let owner = Window(step: 4, samples: [2])
+
+  try
+    owner.stop(mut owner.samples)
+  catch error when error.code === "batch.done"
+    return owner.samples[1]
+  end
+
+  return -1
+end
+
+test "throwing releases the saved receiver and preserves the completed write" do
+  const before = liveObjects()
+
+  for n of 0..<128
+    expect(interrupted()).toEqual(4)
+  end
+
+  expect(liveObjects()).toEqual(before)
+end
+
+type Line
+  text: text
+
+  func take(mut count: int): int
+    count += 1
+
+    return count
+  end
+end
+
+func line(): Line
+  return Line(text: "name")
+end
+
+func next(mut count: int): int
+  return line().take(mut count)
+end
+
+test "an ordinary factory can return the receiver of a call with mutable input" do
+  let count = 40
+
+  expect(next(mut count)).toEqual(41)
+  expect(count).toEqual(41)
+
+  const result = line().take(mut count)
+
+  expect(result).toEqual(42)
+  expect(count).toEqual(42)
+end
