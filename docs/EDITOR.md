@@ -32,6 +32,8 @@ print(Bonus(points: pointz).points)
 
 Change `Bonus(points: pointz)` to `Bonus(pointz)`. The quick fix restores `points: pointz` so the result stays `7`. Replacing the whole shorthand with `points` would read the other local and print `99`. A fix is offered only when the corrected program type checks.
 
+Try `Bonus(3 + 4)`. The only available field is `points`, so the editor can insert `points: ` without replacing the expression. The same rule works in a [record update](SYNTAX.md#update-a-record) or an enum case. When several unused fields are visible, the diagnostic lists the choices and leaves the value alone.
+
 ### Correct a comparison
 
 Blast uses `===` for equality and `!==` for inequality. In the following example, change `===` to `==`. The editor highlights just the operator and offers to restore `===`.

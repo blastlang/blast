@@ -307,6 +307,30 @@ check_bonus_label 'const b = Bonus(points: 3, pointz)' 'No field named pointz on
 check_bonus_label 'const b = Bonus(pints: 1)' 'No field named pints on Bonus."'
 check_bonus_label 'const b = Bonus(points: 1, points: 2)' 'Repeated field points.'
 
+check_bonus_label 'print(Bonus(7, 2))' 'Choose from points, paints.'
+check_bonus_label 'print(Bonus(paints: 1, -7).points)' 'Add points: before this expression.' 'points: '
+check_bonus_label 'print(Bonus(points, points + 1).paints)' 'Add paints: before this expression.' 'paints: '
+check_bonus_label 'print(Bonus(paints: 1, "wrong").points)' 'Add points: before this expression.'
+check_bonus_label 'print(Bonus(paints: 1, 7).points); print(unknown)' 'Add points: before this expression.'
+check_bonus_label 'print(Bonus(points: 1, paints: 2, 7))' 'No more visible fields'
+printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").with("ok").label)' > "$work/label.blast"
+check_bad_label 'Choose from label, unit.'
+if grep -Eq 'readings|resets' "$work/error"; then exit 1; fi
+printf '%s\n' 'import "./meter" { meter }' 'print(meter("sample").with(unit: "s", "ok").label)' > "$work/label.blast"
+check_bad_label 'Add label: before this expression.' 'label: '
+if grep -Eq 'readings|resets' "$work/error"; then exit 1; fi
+cat > "$work/contextual.blast" <<'END'
+type Selection
+  match: int
+end
+
+const match = 7
+
+print(Selection(match).match)
+END
+./blast "$work/contextual.blast" > "$work/out"
+printf '7\n' | cmp - "$work/out"
+
 printf '%s\n' 'enum Status' '  paid(id: int)' 'end' 'const s: Status = .paid(di: 1)' > "$work/label.blast"
 check_bad_label 'No field named di on Status.paid. Did you mean id?' id
 

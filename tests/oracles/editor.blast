@@ -131,6 +131,19 @@ end`
   change(uri, 17, [{range: span(1, 15, 16), text: "return n"}])
   change(uri, 18, [{text: missing + "\nprint(unknown)"}])
   request(17, "textDocument/codeAction", {textDocument, range: span(1, 15, 15), context})
+
+  const unlabelled = `type Label
+  title: text
+end
+
+print("🪐"); print(Label(/* keep */ "🚀").title)`
+
+  change(uri, 19, [{text: unlabelled}])
+  request(18, "textDocument/codeAction", {textDocument, range: span(4, 39, 39), context})
+  request(19, "textDocument/codeAction", {textDocument, range: span(4, 42, 43), context})
+  change(uri, 20, [{range: span(4, 36, 36), text: "title: "}])
+  change(uri, 21, [{text: unlabelled + "\nprint(unknown)"}])
+  request(20, "textDocument/codeAction", {textDocument, range: span(4, 36, 36), context})
   close(uri)
   request(9, "textDocument/formatting", {textDocument})
   done()
@@ -426,7 +439,7 @@ end
 func checkEdits(rows: JSON[], versioned: bool)
   const uri = "untitled:🪐"
 
-  require(rows.length === 42, `Unexpected reply count ${rows.length}.`)
+  require(rows.length === 48, `Unexpected reply count ${rows.length}.`)
   errorCode(rows[0], null, -32700)
   errorCode(rows[1], null, -32600)
   errorCode(rows[2], null, -32600)
@@ -569,9 +582,25 @@ func checkEdits(rows: JSON[], versioned: bool)
   diagnostics(rows[36], uri, 17, 0)
   diagnostics(rows[37], uri, 18, 1)
   require(result(rows[38], 17).length === 0, "An unknown name still prevents the repair.")
-  diagnostics(rows[39], uri, 18, 0)
-  errorCode(rows[40], JSON(9), -32602)
-  finished(rows[41])
+  diagnostics(rows[39], uri, 19, 1)
+
+  const unnamed = rows[39].params.diagnostics[0]
+  const labels = result(rows[40], 18)
+
+  require(
+    unnamed.code.text() === "BLAST_FIELD" && unnamed.range === span(4, 36, 40),
+    "Highlight the complete string including both quotes."
+  )
+
+  require(labels.length === 1, "Missing field label insertion.")
+  checkChanges(labels[0].edit, uri, 19, versioned, [editAt(4, 36, 36, "title: ")])
+  require(result(rows[41], 19).length === 0, "Offered a field edit outside the literal.")
+  diagnostics(rows[42], uri, 20, 0)
+  diagnostics(rows[43], uri, 21, 1)
+  require(result(rows[44], 20).length === 0, "A field edit left another error.")
+  diagnostics(rows[45], uri, 21, 0)
+  errorCode(rows[46], JSON(9), -32602)
+  finished(rows[47])
 end
 
 func definition(item: JSON, uri: text, range: JSON)

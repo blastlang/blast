@@ -266,9 +266,9 @@ export func shorthand?(c: Cursor, close: text)
   return next === "," || next === close
 end
 
-// Only a complete field path can supply its last name. Leave the
-// caller's cursor at the receiver for ordinary expression checking.
-export func fieldLabel(c: Cursor, close: text, code: text = "BLAST_FIELD"): Cursor
+// A complete field path can supply its last name. Keep the original
+// cursor at the receiver for expression checking and proposed edits.
+export func fieldPath(c: Cursor): Cursor
   const tokens = c.tokens
 
   if token(c).kind !== "name"
@@ -282,17 +282,80 @@ export func fieldLabel(c: Cursor, close: text, code: text = "BLAST_FIELD"): Curs
     i += 2
   end
 
-  if i === c.pos
-    return c
-  end
+  return i === c.pos ? c : Cursor(tokens, pos: i)
+end
 
-  const label = Cursor(tokens, pos: i)
+export func fieldLabel(c: Cursor, close: text, code: text = "BLAST_FIELD"): Cursor
+  const label = fieldPath(c)
 
-  if !shorthand?(label, close) || tokens[i].raw.endsWith?("?")
-    complain(tokens[i], code + " Give this expression a field name, as in total: order.total().")
+  if label.pos !== c.pos && (!shorthand?(label, close) || peek(label).endsWith?("?"))
+    complain(token(label), code + " Give this expression a field name, as in total: order.total().")
   end
 
   return label
+end
+
+// A literal or a computed expression cannot supply a label by itself.
+// Leave malformed labels, separators and incomplete inputs to the parser.
+export func needsLabel?(start: Cursor, label: Cursor, close: text)
+  const first = token(start)
+
+  if first.kind !== "name"
+    return first.kind === "number" || first.kind === "string" || first.kind === "decimalLiteral" ||
+      first.kind === "floatLiteral" || first.kind === "open" || first.raw === "[" ||
+      first.raw === "{" || first.raw === "(" || first.raw === "+" || first.raw === "-" ||
+      first.raw === "!" || first.raw === "."
+  end
+
+  const next = label.tokens[label.pos + 1].raw
+
+  if start.pos !== label.pos
+    return !shorthand?(label, close) || peek(label).endsWith?("?")
+  end
+
+  if next === ":"
+    return false
+  end
+
+  if first.raw === "true" || first.raw === "false" || first.raw === "nil"
+    return true
+  end
+
+  // A contextual keyword such as match can still name a local.
+  if next === close || next === ","
+    return false
+  end
+
+  return first.raw === "await" || first.raw === "if" || first.raw === "match" ||
+    next === "(" || next === "[" || next === "?" || next === "??" || precedence(next) > 0
+end
+
+test "require a label for expressions but preserve shorthands and field paths" do
+  for source of [
+    "\"tea\")", "3,", "1.5)", "2.0f)", "nil)", "true)", "false)", "-7)", "+7)", "[])", "{ id })",
+    "cost + tax)", "bill.tax())", "rate())", "bill.total ?? 0)", "bill.open?)", "await rate())"
+  ]
+    const start = Cursor(tokens: scan(source, "value"), pos: 0)
+
+    expect(needsLabel?(start, fieldPath(start), ")")).toEqual(true)
+  end
+
+  for source of [
+    "cost: 2",
+    "cost,",
+    "cost)",
+    "match)",
+    "match,",
+    "bill.cost)",
+    "bill?.cost,",
+    "this.tax)",
+    ",",
+    ""
+  ]
+    const start = Cursor(tokens: scan(source, "label"), pos: 0)
+
+    expect(needsLabel?(start, fieldPath(start), ")")).toEqual(false)
+  end
 end
 
 test "a shorthand field ends at the separator or the enclosing delimiter" do
