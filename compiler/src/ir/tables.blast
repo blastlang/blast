@@ -8,6 +8,7 @@ import "./builder" {
   Value,
   value,
   produced,
+  op,
   invoke,
   effect as perform,
   store,
@@ -25,6 +26,32 @@ end
 func emptyTable(core: bool, keys: bool, values: bool): text
   return (core ? "core_empty_table_" : "user_empty_table_") +
     (keys ? "refs_" : "words_") + (values ? "refs" : "words")
+end
+
+// A runtime slice knows the layouts of its columns even when it has
+// no rows. Select the same read-only storage as an empty literal.
+export func emptyListWord(mut s: State, references: text)
+  op(mut s, "select", [references, "&" + emptyName(true, true), "&" + emptyName(true, false)])
+  take(mut s, "int", s.reg)
+end
+
+export func emptyTableWord(mut s: State, keys: text, values: text)
+  op(
+    mut s,
+    "select",
+    [values, "&" + emptyTable(true, true, true), "&" + emptyTable(true, true, false)]
+  )
+
+  const refs = s.reg
+
+  op(
+    mut s,
+    "select",
+    [values, "&" + emptyTable(true, false, true), "&" + emptyTable(true, false, false)]
+  )
+
+  op(mut s, "select", [keys, refs, s.reg])
+  take(mut s, "int", s.reg)
 end
 
 // All empty lists share one of two immutable headers. Even when no

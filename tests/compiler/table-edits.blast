@@ -458,3 +458,45 @@ test "signed boundary keys keep their own rows across table growth" do
     expect(rows[i]).toEqual(i + 10)
   end
 end
+
+test "empty slices keep the key and value layouts of both columns" do
+  const counts = [1: 100]
+  const labels = [1: "one"]
+  const ranks = ["one": 1]
+  const groups = ["one": ["a", "b"]]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let a = counts.take(0)
+  let b = labels.drop(2)
+  let c = ranks.take(0)
+  let d = groups.drop(1)
+
+  const saved = d
+  const absent = b.get(1)
+  const allocated = heapAllocs() - before
+
+  mut a.setAt(-1, 7)
+  mut b.setAt(9, "nine")
+  mut c.setAt("tea", 0)
+  mut d.setAt("", groups["one"])
+
+  const created = heapAllocs() - before
+  const detached = bufferCopies() - copies
+
+  mut d[""].push("c")
+
+  expect(allocated).toEqual(0)
+  expect(absent).toEqual(nil)
+  expect(created).toEqual(16)
+  expect(detached).toEqual(0)
+  expect(a).toEqual([-1: 7])
+  expect(b).toEqual([9: "nine"])
+  expect(c).toEqual(["tea": 0])
+  expect(d).toEqual(["": ["a", "b", "c"]])
+  expect(saved.empty?).toEqual(true)
+  expect(groups).toEqual(["one": ["a", "b"]])
+  expect(counts).toEqual([1: 100])
+  expect(labels).toEqual([1: "one"])
+  expect(ranks).toEqual(["one": 1])
+end

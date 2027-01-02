@@ -1,4 +1,4 @@
-import "std:bytes" { fromText, pack }
+import "std:bytes" { fromText, joinBytes, pack }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
 
 func window<T>(items: T[], span: Range): T[]
@@ -321,4 +321,57 @@ test "keeping one nested row releases the rest of the temporary input" do
 
   expect(held).toEqual(2)
   expect(row).toEqual([[91, 92]])
+end
+
+test "empty slices stay present without allocating and detach on the first write" do
+  const ids = [12, 18, 20]
+  const rows = [["first"], ["second"]]
+  const word = "a🍵\u0000"
+  const data = pack([255, 0, 128])
+  const pieces = [fromText(""), pack([])]
+  const before = heapAllocs()
+  const copies = bufferCopies()
+
+  let numbers = ids[1..<1]
+  let labels = rows.get(2..) ?? throw "missing labels"
+  let name = word[1..<1]
+  let chunk = data[2..<2]
+
+  const savedNumbers = numbers
+  const savedLabels = labels
+  const savedName = name
+  const savedChunk = chunk
+  const joined = joinBytes(pieces)
+  const blank = pack([])
+  const zeroes = (0..<numbers.length).map { |_| 0 }
+  const allocated = heapAllocs() - before
+
+  mut numbers.push(7)
+  mut labels.push(rows[1])
+
+  name += word
+  chunk += data
+
+  const writes = heapAllocs() - before
+  const detached = bufferCopies() - copies
+
+  expect(allocated).toEqual(0)
+  expect(writes).toEqual(4)
+  expect(detached).toEqual(0)
+  expect(savedNumbers).toEqual([])
+  expect(savedLabels).toEqual([])
+  expect(savedName).toEqual("")
+  expect(savedChunk.length).toEqual(0)
+  expect(joined.length).toEqual(0)
+  expect(blank.length).toEqual(0)
+  expect(zeroes).toEqual([])
+  expect(numbers).toEqual([7])
+  expect(labels).toEqual([["second"]])
+  expect(name).toEqual("a🍵\u0000")
+  expect(chunk).toEqual(pack([255, 0, 128]))
+  expect(ids).toEqual([12, 18, 20])
+  expect(rows).toEqual([["first"], ["second"]])
+  expect(ids.get(4..<4)).toEqual(nil)
+  expect(word.get(4..<4)).toEqual(nil)
+  expect(data.get(4..<4)).toEqual(nil)
 end

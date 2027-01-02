@@ -13,15 +13,20 @@ export func bl_detach(address: int, value: int, capacity: int): int
   const layout = readWord(value, 3)
   const n = bl_len(value)
 
-  // The first write to a static empty list constructs its buffer.
-  // There are no previous elements to copy or references to drop.
-  if n === 0 && (layout === 0 || layout === 1) && acquireWord(value) < 0
-    const list = newBuffer(layout, capacity)
+  // A static empty buffer has no elements to copy or owners to release.
+  // Keep a terminator at the current end even when reserving spare bytes.
+  if n === 0 && layout >= -2 && layout <= 1 && acquireWord(value) < 0
+    const fresh = newBuffer(layout, capacity)
 
-    writeWord(list, 1, 0)
-    writeWord(address, 0, list)
+    writeWord(fresh, 1, 0)
 
-    return list
+    if layout < 0
+      writeOctet(bl_data(fresh), 0, 0)
+    end
+
+    writeWord(address, 0, fresh)
+
+    return fresh
   end
 
   const size = layout < 0 ? n : wordAddress(0, n)

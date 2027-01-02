@@ -930,6 +930,17 @@ BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/table-edits.blast
 
 The [growth checks](../tests/compiler/table-edits.blast) also verify retained bytes for populated tables at capacity boundaries, including 65,537 rows. A table that becomes empty after removal can still own allocated storage.
 
+### Empty slices
+
+A valid empty slice has a value. For example, `[1, 2].get(2..)` gives `[]` while `[1, 2].get(3..)` gives `nil`. A partial slice with zero items can use immutable storage. The first write chooses a fresh buffer with the correct layout, even for a list of lists or a table with text keys.
+
+```sh
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/slices.blast
+BLAST_MEMORY_AUDIT=1 ./blast test tests/compiler/table-edits.blast
+```
+
+The [slice test](../tests/compiler/slices.blast) reads empty slices of two lists, text and bytes, packs an empty list, joins empty byte buffers and maps an empty range to zeroes. Those reads take zero managed allocations. Writing once to each of the four slices takes four allocations in total. The [table test](../tests/compiler/table-edits.blast) slices all four combinations of key and value layout. Reading takes zero allocations and the four first inserts take 16. Both tests keep snapshots across the writes and check the original inputs.
+
 ### Reading one field from a returned record
 
 In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.
