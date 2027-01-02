@@ -1,0 +1,137 @@
+import "../project/modules" { Binding, Source }
+import "../syntax/cursor" { advance, token }
+import "../syntax/diagnostics" { Token, complain }
+import "./collections" { element, keyType }
+import "./constant_values" { Literal }
+import "./members" { Member, checkProperty, properties }
+import "./optional" { optional, payload }
+import "./parameters" { label, ordered }
+import "./symbols" { Decl }
+
+// Lookahead can recognize the name before it knows the receiver.
+// Evaluation below checks the property against the actual type.
+export func propertyKind(name: text): text
+  return match name
+    "length", "byteLength", "start", "stop" => "int"
+    "empty?", "inclusive?" => "bool"
+    _ => ""
+  end
+end
+
+func present(value: bool): Literal
+  return Literal(kind: "bool", items: [], number: value ? 1 : 0)
+end
+
+func integer(number: int): Literal
+  return Literal(kind: "int", items: [], number)
+end
+
+func rangeProperty(at: Token, bounds: int[], source: Literal[]): Literal
+  const first = source[bounds[0]].number
+  const last = source[bounds[1]].number
+  const inclusive = source[bounds[2]].number === 1
+
+  if at.raw === "start"
+    return integer(first)
+  else if at.raw === "stop"
+    return integer(last)
+  else if at.raw === "inclusive?"
+    return present(inclusive)
+  end
+
+  // Checking emptiness must not subtract distant endpoints. Range
+  // length has the same checked arithmetic here and in a running program.
+  const span = inclusive ? (first..last) : (first..<last)
+
+  if at.raw === "empty?"
+    return present(span.empty?)
+  end
+
+  try
+    return integer(span.length)
+  catch error when error.code === "BLAST_OVERFLOW"
+    complain(at, error.code + " " + error.message)
+
+    throw error
+  end
+end
+
+func choices(kind: text): Member[]
+  let members: Member[] = []
+
+  for name of properties(kind)
+    const result = propertyKind(name)
+
+    if result !== ""
+      mut members.push(Member(name, detail: name + ": " + result, method: false))
+    end
+  end
+
+  if kind === "Range" || (element(kind) !== "" && ordered(element(kind)))
+    mut members.push(Member(name: "sort", detail: label(kind) + ".sort", method: false))
+  end
+
+  return members
+end
+
+export func propertyValue(
+  mut src: Source, value: Literal, decls: Decl[], parts: Literal[]
+): Literal?
+  const kind = payload(value.kind)
+
+  if kind !== "Range" && kind !== "text" && element(kind) === ""
+    return nil
+  end
+
+  if token(src.cursor).offset + 1 === src.memberOffset
+    const members = optional(value.kind) ? [] : choices(kind)
+
+    throw toJSON({members})
+  end
+
+  const at = src.cursor.tokens[src.cursor.pos + 1]
+
+  if propertyKind(at.raw) === "" || !properties(kind).contains?(at.raw)
+    return nil
+  end
+
+  if optional(value.kind)
+    complain(
+      at,
+      "BLAST_OPTIONAL Unwrap the optional value in a function before reading a property."
+    )
+  end
+
+  checkProperty(src.cursor, kind)
+
+  if src.indexed
+    mut src.annotations.push(Binding(
+      module: src.file,
+      name: at.raw,
+      key: propertyKind(at.raw),
+      token: at
+    ))
+  end
+
+  advance(mut src.cursor)
+  advance(mut src.cursor)
+
+  if kind === "text"
+    return match at.raw
+      "empty?" => present(value.content.empty?)
+      "byteLength" => integer(value.content.byteLength)
+      _ => integer(value.content.length)
+    end
+  end
+
+  const source = value.reference < 0 ? parts : decls[value.reference].literals ?? []
+
+  if kind === "Range"
+    return rangeProperty(at, value.items, source)
+  end
+
+  // A table holds two columns. Count its keys, not its columns.
+  const items = keyType(kind) === "" ? value.items : source[value.items[0]].items
+
+  return at.raw === "empty?" ? present(items.empty?) : integer(items.length)
+end

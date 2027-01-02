@@ -2886,6 +2886,21 @@ end
 
 Reading `price("coffee")` gives `6` without building a table at runtime. To edit a copy, start with `let menu = prices`. A duplicate key in a module constant is a compile error, even if two different formulas produce the same key. Inside a function, a duplicate literal still raises the catchable error `BLAST_DUPLICATE_KEY`.
 
+Read `.length` and `.empty?` on constant text, lists, tables and ranges. On text, `.length` counts Unicode scalar values and `.byteLength` counts UTF-8 bytes. A table counts entries. You can read `.start`, `.stop`, `.inclusive?` and `.empty?` even when the length of a [range](../tests/compiler/constant-reads.blast) would overflow.
+
+```blast
+const title = "A🚀"
+const payload = title.byteLength
+const header = 2
+const slots = 0..<8
+
+export const packetSize = header + payload
+
+printJSON({packetSize, characters: title.length, capacity: slots.length})
+```
+
+This prints `{"packetSize":7,"characters":2,"capacity":8}`.
+
 Use `.sort` in a module constant or default to [order a list, table or range](../tests/compiler/constant-orders.blast) once at compile time. The original stays in source order. Equal values keep their relative order, even when sorting in reverse.
 
 ```blast

@@ -2640,8 +2640,18 @@ const stream = Stream(value: "hello")
   completeAt(uri, 65, coords + "export const corner = Point(east., east.x)", 5, 33)
   completeAt(uri, 66, coords + "print(Point(east.x, east.))", 5, 25)
   completeAt(uri, 67, coords + "print(east.with(east.))", 5, 21)
-  completeAt(uri, 68, "const n = 4\nprint(n.ms)", 1, 10)
-  hover(80, uri, 1, 9)
+  completeAt(uri, 68, "export const n = \"💫\".length", 0, 22)
+  completeAt(uri, 69, "export const n = [\"a\": 1].length", 0, 26)
+  completeAt(uri, 70, "export const n = (1..<7).length", 0, 25)
+
+  const sizes = "export const width = [1, 2].length\nconst n = 4\nprint(n.ms)\n" +
+    "print(\"abc\".empty?)\nprint((1..5).start)"
+
+  completeAt(uri, 71, sizes, 2, 10)
+  hover(80, uri, 2, 9)
+  hover(81, uri, 0, 30)
+  hover(82, uri, 3, 13)
+  hover(83, uri, 4, 15)
   close(uri)
   done()
 end
@@ -2657,7 +2667,7 @@ func edit(reply: JSON, name: text): JSON
 end
 
 func checkCompletions(rows: JSON[])
-  require(rows.length === 140, `Unexpected completion reply count ${rows.length}.`)
+  require(rows.length === 149, `Unexpected completion reply count ${rows.length}.`)
   initialized(rows[0])
 
   const triggers = rows[0].result.capabilities.completionProvider.triggerCharacters
@@ -2670,7 +2680,7 @@ func checkCompletions(rows: JSON[])
 
   let choices: JSON[] = []
 
-  for i of 1..68
+  for i of 1..71
     const notification = rows[2 * i - 1]
 
     require(notification.method.text() === "textDocument/publishDiagnostics", "Missing check.")
@@ -2893,10 +2903,25 @@ func checkCompletions(rows: JSON[])
     require(labels(choices[i]) === ["x", "y", "with"], "Missing members in a field path.")
   end
 
-  require(labels(choices[67]) === ["ms"], "Missing millisecond completion.")
-  require(result(rows[137], 80).contents.value.text() === "ms: Duration", "Missing unit hover.")
-  diagnostics(rows[138], "untitled:Members", 68, 0)
-  finished(rows[139])
+  require(labels(choices[67]) === ["length", "byteLength", "empty?"], "Expected text properties.")
+  require(labels(choices[68]) === ["length", "empty?", "sort"], "Expected table properties.")
+
+  const interval = ["start", "stop", "inclusive?", "empty?", "length", "sort"]
+
+  require(labels(choices[69]) === interval, "Expected constant range properties.")
+  require(labels(choices[70]) === ["ms"], "Missing millisecond completion.")
+
+  const hovers = ["ms: Duration", "length: int", "empty?: bool", "start: int"]
+
+  for expected, i of hovers
+    require(
+      result(rows[143 + i], 80 + i).contents.value.text() === expected,
+      "Wrong property type."
+    )
+  end
+
+  diagnostics(rows[147], "untitled:Members", 71, 0)
+  finished(rows[148])
 end
 
 type ImportCase

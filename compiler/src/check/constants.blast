@@ -8,6 +8,7 @@ import "../syntax/lexer" { decoded, scan }
 import "./collections" { checkContainer, element, keyType, spreadItem, tableType }
 import "./constant_cases" { caseOwner, constantCase, constantRecord }
 import "./constant_order" { sortedConstant }
+import "./constant_properties" { propertyKind, propertyValue }
 import "./constant_reads" { fieldHint, inheritField, projectedField, selectRecord }
 import "./constant_values" { Literal, WrittenType, calculate }
 import "./defaults" { preview }
@@ -40,7 +41,9 @@ end
 // In the ambiguous group before a test, + can also concatenate data at
 // runtime. Only the first operand of a valid sum can determine this.
 // Follow simple aliases here without evaluating the initializer twice.
-func concatenates(src: Source, known: Earlier[by text], limit: int): bool
+func concatenates(
+  src: Source, known: Earlier[by text], limit: int, inferred: text[by text] = []
+): bool
   const tokens = src.cursor.tokens
 
   let joined: bool[by text] = []
@@ -66,8 +69,14 @@ func concatenates(src: Source, known: Earlier[by text], limit: int): bool
         end
       end
 
-      if first && (sequence || at.raw === "[")
-        mut joined.setAt(name, true)
+      if first
+        // A binding can start with text or a list and end in a numeric
+        // property. Prefer the inferred result over the first token.
+        const result = inferred.getOr(name, "")
+
+        if result === "" ? (sequence || at.raw === "[") : (result === "text" || result.endsWith?("[]"))
+          mut joined.setAt(name, true)
+        end
       end
 
       first = false
@@ -264,6 +273,10 @@ export func beforeDeclaration(
             end
 
             receiver = implicit ? "" : fieldHint(decls, receiver, after)
+
+            if !implicit && receiver === ""
+              receiver = propertyKind(after)
+            end
           end
 
           literal = literal &&
@@ -297,7 +310,7 @@ export func beforeDeclaration(
 
   if fileDeclaration(next) || startsInterface(tokens, i) || startsTestHelper(tokens, i) ||
     (literal && next === "test" && tokens[i + 1].kind === "string" &&
-      (!addition || !concatenates(src, known, i)))
+      (!addition || !concatenates(src, known, i, inferred)))
     return i
   end
 
@@ -394,9 +407,9 @@ func collectionLiteral(
 
   let key = keyType(hint)
 
-  if hint !== "" && !hint.endsWith?("[]") && key.empty?
-    complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
-  end
+  // The result of [a, b].length is an int. Its result type cannot
+  // supply the element type of the receiver.
+  const scalar = hint !== "" && !hint.endsWith?("[]") && key.empty?
 
   advance(mut src.cursor)
 
@@ -502,6 +515,10 @@ func collectionLiteral(
   end
 
   need(mut src.cursor, "]")
+
+  if scalar && peek(src.cursor) !== "."
+    complain(at, "BLAST_TYPE Expected " + label(hint) + ". Got a list.")
+  end
 
   if kind === ""
     complain(at, "BLAST_INITIALIZER Give an empty constant a type such as int[] or int[by text].")
@@ -717,7 +734,7 @@ func primary(
 
     // Pass type hints through groups to empty collections and short
     // enum cases. Arithmetic still checks only the outer result.
-    const context = numericKind(payload(hint)) ? "" : hint
+    const context = numericKind(payload(hint)) || payload(hint) === "bool" ? "" : hint
     const item = calculation(mut src, scope, mut parts, context, depth + 1, 5, grouped: true)
 
     need(mut src.cursor, ")")
@@ -802,45 +819,45 @@ func calculation(
   let item = primary(mut src, scope, mut parts, hint, depth)
 
   while peek(src.cursor) === "."
-    const decl = selectRecord(mut src, scope.decls, item) ?? break
-    const member = token(src.cursor)
+    if const decl = selectRecord(mut src, scope.decls, item)
+      const member = token(src.cursor)
 
-    if member.raw === "with" && src.cursor.tokens[src.cursor.pos + 1].raw === "("
-      if findDecl(scope.decls, decl.key + ".with") >= 0
-        unsupported(member)
+      if member.raw === "with" && src.cursor.tokens[src.cursor.pos + 1].raw === "("
+        if findDecl(scope.decls, decl.key + ".with") >= 0
+          unsupported(member)
+        end
+
+        advance(mut src.cursor)
+
+        const copy = Literal(kind: item.kind, record: true, items: [], written: item.written)
+
+        item = constantFields(mut src, scope, mut parts, member, copy, depth, item)
+      else
+        item = projectedField(mut src, scope.decls, mut parts, item, decl)
       end
+    else if const result = propertyValue(mut src, item, scope.decls, parts)
+      item = result
+    else if src.cursor.tokens[src.cursor.pos + 1].raw === "sort"
+      advance(mut src.cursor)
+
+      const name = token(src.cursor)
 
       advance(mut src.cursor)
 
-      const copy = Literal(kind: item.kind, record: true, items: [], written: item.written)
+      const descending = direction(mut src, scope, mut parts, depth, name)
 
-      item = constantFields(mut src, scope, mut parts, member, copy, depth, item)
+      item = sortedConstant(name, item, scope.decls, mut parts, descending)
+    else if item.kind === "int" || item.kind === "decimal"
+      advance(mut src.cursor)
+
+      const ratio = Fraction(top: item.number, bottom: item.denominator)
+
+      item = scaled(ratio, token(src.cursor), item.kind)
+
+      advance(mut src.cursor)
     else
-      item = projectedField(mut src, scope.decls, mut parts, item, decl)
+      break
     end
-  end
-
-  if peek(src.cursor) === "." && src.cursor.tokens[src.cursor.pos + 1].raw !== "sort" &&
-    (item.kind === "int" || item.kind === "decimal")
-    advance(mut src.cursor)
-
-    const ratio = Fraction(top: item.number, bottom: item.denominator)
-
-    item = scaled(ratio, token(src.cursor), item.kind)
-
-    advance(mut src.cursor)
-  end
-
-  while peek(src.cursor) === "." && src.cursor.tokens[src.cursor.pos + 1].raw === "sort"
-    advance(mut src.cursor)
-
-    const name = token(src.cursor)
-
-    advance(mut src.cursor)
-
-    const descending = direction(mut src, scope, mut parts, depth, name)
-
-    item = sortedConstant(name, item, scope.decls, mut parts, descending)
   end
 
   while precedence(peek(src.cursor)) >= level
