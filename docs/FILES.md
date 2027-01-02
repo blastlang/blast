@@ -393,6 +393,8 @@ end
 | Read | Result |
 |---|---|
 | `reader(path).chunk(n)` | Up to `min(n, 65536)` bytes, or `nil` at the end. A chunk may end in the middle of a Unicode scalar. |
+| `input.readExactly(n)` | [Exactly `n` bytes](#read-fixed-size-records), `nil` at a record boundary or an error on a short final record. |
+| `input.frames(n)` | A cursor over complete `n`-byte records. |
 | `input.line()` or `input.next()` | One UTF-8 line without its LF, CRLF or CR ending. A blank line gives empty text. |
 | `input.lineWithin(n)` or `readings.nextWithin(n)` | A positive byte limit for one line, excluding its ending. The default is 1 MiB. |
 | `input.closed?` and `input.close()` | Check or close a shared cursor. Closing twice is safe. Reading a closed cursor raises `BLAST_CLOSED`. |
@@ -400,6 +402,38 @@ end
 Open once outside the loop. Copies share the descriptor, buffered bytes and position. The last reference releases the descriptor on a normal return, early return or caught failure. Use `close()` in `finally` when another reference might survive. File replacement leaves the open descriptor on the original input. When several tasks read the same cursor, each complete operation takes the next available piece. Task assignment depends on scheduling.
 
 The reader keeps a 64 KiB buffer and builds one bounded line at a time. Invalid UTF-8 and an overlong line close the reader. A JSON decoding error consumes just that row. Use [`eachBatch`](SYNTAX.md#batches) to process a fixed number of lines or records together. Retaining rows, collecting chunks or choosing a large line limit can raise memory use. [Stream checks](../tests/check-streams.sh) exercise the chunk boundary, low descriptor limits, cancellation and early exit before a malformed tail.
+
+### Read fixed-size records
+
+Use `readExactly(n)` when a binary field has a known width. It waits for all `n` bytes, even across short reads, and returns as soon as the last byte arrives. It leaves any following data for the next read. Use `frames(n)` to repeat that operation with a [cursor](SYNTAX.md#cursors).
+
+This sensor log has a two-byte version followed by pairs of unsigned 16-bit values. Each pair uses little-endian byte order.
+
+```blast
+import "std:streams" { reader }
+
+const input = reader(args[0])
+
+if const header = input.readExactly(2)
+  print(header.u16LE(0))
+
+  for pair of input.frames(4)
+    printJSON({sensor: pair.u16LE(0), reading: pair.u16LE(2)})
+  end
+end
+```
+
+For the ten bytes `01 00 07 00 00 01 09 00 FF 00` (hex), this prints
+
+```text
+1
+{"sensor":7,"reading":256}
+{"sensor":9,"reading":255}
+```
+
+A clean end before the first byte returns `nil`. An incomplete record closes the shared reader and raises `stream.truncated` with the expected and received byte counts. A nonpositive width raises `BLAST_CHUNK` before consuming any bytes. Copies share the position. Each task gets a whole record even if it spans several buffer refills.
+
+Memory grows as bytes arrive. Check a width read from an input header against your own size limit before requesting the record. When short pieces are acceptable, use `chunk(n)`.
 
 ## Stream CSV and TSV
 

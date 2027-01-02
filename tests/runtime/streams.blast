@@ -3,8 +3,9 @@ import "std:bigint" { BigInt }
 import "std:bytes" { pack }
 import "std:calendar" { Date }
 import "std:fs" { replaceTextFile }
+import "std:io" { readText, writeBytes }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
-import "std:streams" { Reader, Rows, csvRows, tsvRows, records, jsonLines, reader }
+import "std:streams" { Reader, Frames, Rows, csvRows, tsvRows, records, jsonLines, reader }
 
 enum State
   sold
@@ -755,11 +756,101 @@ func readBytes(path: text)
   print(source.chunk(1).nil?)
 end
 
+func readFrames(path: text, width: int)
+  const source = reader(path)
+  const frames = source.frames(width)
+
+  for part, i of frames
+    writeBytes(`frame-${i}`, part)
+    print(part.length)
+  end
+
+  print(source.readExactly(1).nil?)
+  print(frames.closed?)
+  frames.close()
+  print(source.closed?)
+end
+
+func frameStatus(path: text, width: int)
+  const source = reader(path)
+  const copy = source.frames(1)
+
+  try
+    if const part = source.readExactly(width)
+      print(part.length)
+    else
+      print("end")
+    end
+  catch error
+    print(error.code)
+    print(error.message)
+  end
+
+  print(copy.closed?)
+
+  try
+    if const next = copy.next()
+      print(next.text())
+    else
+      print("end")
+    end
+  catch error
+    print(error.code)
+  end
+end
+
+func framePath(path: text, width: int)
+  const source = reader(path)
+  const prefix = source.readExactly(65_535) ?? throw "Missing prefix"
+  const name = source.readExactly(width) ?? throw "Missing filename"
+
+  print(prefix.length)
+  print(name.text().byteLength)
+  print(readText(name.text()))
+end
+
+func framePipe(path: text)
+  const source = reader(path)
+
+  print(source.line() ?? "missing")
+  print((source.readExactly(4) ?? pack([])).text())
+  print((source.chunk(1) ?? pack([])).text())
+  print(source.line() ?? "missing")
+end
+
+async func frameNumbers(frames: Frames): int[]
+  return frames.map { |part| int(part.text()) }
+end
+
+async func shareFrames(path: text)
+  const frames = reader(path).frames(7)
+
+  const groups = await parallel(
+    frameNumbers(frames), frameNumbers(frames), frameNumbers(frames), frameNumbers(frames)
+  )
+
+  for group of groups
+    for id of group
+      print(id)
+    end
+  end
+end
+
 const mode = args[0]
 const path = args[1]
 
 if mode === "chunks"
   print(scan(path, int(args[2])))
+else if mode === "frames"
+  readFrames(path, int(args[2]))
+else if mode === "frame-status"
+  frameStatus(path, int(args[2]))
+else if mode === "frame-path"
+  framePath(path, int(args[2]))
+else if mode === "frame-pipe"
+  framePipe(path)
+else if mode === "frame-numbers"
+  await shareFrames(path)
 else if mode === "early"
   exitEarly(path)
 else if mode === "lines"

@@ -192,6 +192,71 @@ export func bl_stream_chunk(input: int, limit: int): int
   return status < 0 ? callerFailure(wordDifference(0, status)) : result
 end
 
+// Hold the cursor across refills so another task cannot take a fragment.
+// Grow only as bytes arrive. A requested size may come from a file header.
+export func bl_stream_frame(input: int, size: int): int
+  bl_stream_limit(size)
+
+  const cursor = bl_data(input)
+  const slot = scratchWords(1)
+
+  bl_claim(cursor)
+
+  let value = 0
+  let used = 0
+
+  while used < size
+    const status = bl_fill_cursor(cursor)
+
+    if status <= 0
+      if status < 0 || used > 0
+        bl_close_cursor(cursor)
+      end
+
+      if status < 0
+        bl_publish(cursor, 0)
+        releaseWord(value)
+
+        return callerFailure(wordDifference(0, status))
+      end
+
+      // Reader reports the exact byte count on premature EOF.
+      break
+    end
+
+    const pos = readWord(cursor, first)
+    const left = wordDifference(readWord(cursor, stop), pos)
+    const need = wordDifference(size, used)
+    const count = left < need ? left : need
+    const next = wordSum(used, count)
+
+    if value === 0
+      value = newBuffer(-2, count)
+
+      writeWord(slot, 0, value)
+    else if next > readWord(value, 2)
+      value = reserveSpare(slot, count, wordDifference(size, next))
+    end
+
+    const start = wordSum(wordAddress(cursor, header), pos)
+
+    copyBytes(wordSum(bl_data(value), used), start, count)
+    writeWord(value, 1, next)
+    writeWord(cursor, first, wordSum(pos, count))
+
+    used = next
+  end
+
+  bl_publish(cursor, 0)
+
+  // A text view shares this buffer. Growing it can move the terminator.
+  if value !== 0
+    writeOctet(bl_data(value), used, 0)
+  end
+
+  return value
+end
+
 // A zero octet in either difference marks a potential line ending.
 // A borrow can mark subsequent bytes too, so scan the candidate word
 // in input order and never read beyond the filled part of the buffer.

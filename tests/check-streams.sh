@@ -165,6 +165,74 @@ BLAST_LINE_LIMIT
 true
 BLAST_CLOSED' status over 7
 
+# A clean boundary ends iteration. A short final record closes every alias.
+check 'end
+false
+end' frame-status empty 8
+reject BLAST_CHUNK frames empty 0
+test ! -s actual
+printf 'abc' > letters
+check 'BLAST_CHUNK
+A read chunk needs a positive byte limit.
+false
+a' frame-status letters -1
+check '2
+false
+c' frame-status letters 2
+check '3
+false
+end' frame-status letters 3
+check 'stream.truncated
+Expected 4 bytes. Read 3.
+true
+BLAST_CLOSED' frame-status letters 4
+check 'stream.truncated
+Expected 9223372036854775807 bytes. Read 3.
+true
+BLAST_CLOSED' frame-status letters 9223372036854775807
+
+# Split the filename after one byte. The decoded text must still work
+# with the file system when the next read grows its backing buffer.
+name=$(printf '%063d' 139)
+printf 'across a refill' > "$name"
+printf '%65535s%s' '' "$name" > split-path
+check '65535
+63
+across a refill' frame-path split-path 63
+
+# Compare individual records byte for byte on both sides of each refill.
+for size in 4 65535 65536 65537 131075; do
+  printf '\000\377\r\n' > frame-a
+  if [ "$size" -gt 4 ]; then printf '%*s' "$((size - 4))" '' >> frame-a; fi
+  printf '%*s\001\n' "$((size - 2))" '' > frame-b
+  cat frame-a frame-b > stream.bin
+  check "$size
+$size
+true
+false
+true" frames stream.bin "$size"
+  cmp frame-a frame-0
+  cmp frame-b frame-1
+  rm frame-0 frame-1
+done
+
+printf '!' >> stream.bin
+reject 'stream.truncated' frames stream.bin 131075
+grep -Fq 'Expected 131075 bytes. Read 1.' error
+printf '131075\n131075\n' | cmp - actual
+cmp frame-a frame-0
+cmp frame-b frame-1
+test ! -e frame-2
+
+# Four tasks share a reader. Seven-byte records straddle several refills.
+awk 'BEGIN {for(i=1000000;i<1032768;i++)print i}' > frame-ids
+tr -d '\n' <frame-ids > joined
+for jobs in 1 2 8; do
+  BLAST_THREADS=$jobs "$program" frame-numbers joined >actual 2>error || { cat error >&2; exit 1; }
+  test ! -s error
+  LC_ALL=C sort -n actual | cmp - frame-ids
+done
+
 # The writer withholds LF until the first line is delivered. Switch to
 # a byte read for the next operation and leave a bare CR before '!'.
 mkfifo packets replies
@@ -182,6 +250,26 @@ exec 4<&-
 wait "$child" || { cat error >&2; exit 1; }
 test ! -s error
 printf 'B\ntail\n!done\ntrue\n' | cmp - actual
+
+# No EOF or extra byte should be needed to deliver a complete frame.
+"$program" frame-pipe packets >replies 2>error &
+child=$!
+exec 4<replies
+exec 3>packets
+printf 'start\r' >&3
+read -r message <&4
+test "$message" = start
+printf '\n12' >&3
+printf '34' >&3
+read -r message <&4
+test "$message" = 1234
+printf 'Btail\n' >&3
+cat <&4 >actual
+exec 3>&-
+exec 4<&-
+wait "$child" || { cat error >&2; exit 1; }
+test ! -s error
+printf 'B\ntail\n' | cmp - actual
 
 # Keep the allocation check within one read. A row that crosses a
 # buffer boundary can grow once and that growth also counts.
@@ -404,4 +492,4 @@ printf 'first\n' | dd of=large conv=notrunc 2>/dev/null
 0' row-early large)
 reject BLAST_LINE_LIMIT lines large 1048576
 printf '"first"\n' | cmp - actual
-printf '%s\n' 'Bounded reads, early exit, shared cursors, UTF-8 boundaries, typed JSON Lines and delimited records passed.'
+printf '%s\n' 'Bounded reads, binary frames, early exit, shared cursors, UTF-8 boundaries, typed JSON Lines and delimited records passed.'

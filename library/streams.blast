@@ -1,6 +1,6 @@
 import "std:internal" {
-  streamOpen, streamLimit, streamChunk, streamText, streamLine, streamRow, streamClose, streamClosed,
-  streamRecord
+  streamOpen, streamLimit, streamChunk, streamFrame, streamText, streamLine, streamRow,
+  streamClose, streamClosed, streamRecord
 }
 import "std:json" { parseJSON }
 import "std:text" { sliceBytes }
@@ -32,6 +32,20 @@ export type Reader
     return streamChunk(this.cursor, limit)
   end
 
+  func readExactly(size: int): bytes?
+    const frame = streamFrame(this.cursor, size)
+
+    if frame !== nil && frame.length !== size
+      throw Error(`Expected ${size} bytes. Read ${frame.length}.`, code: "stream.truncated")
+    end
+
+    return frame
+  end
+
+  func frames(size: int): Frames
+    return Frames(input: this, size: streamLimit(size))
+  end
+
   func lineWithin(limit: int): text?
     return streamText(this.cursor, limit)
   end
@@ -55,6 +69,23 @@ end
 
 export func reader(path: text): Reader
   return Reader(cursor: streamOpen(path))
+end
+
+export type Frames
+  private input: Reader
+  private size: int
+
+  func next(): bytes?
+    return this.input.readExactly(this.size)
+  end
+
+  func closed?
+    return this.input.closed?
+  end
+
+  func close()
+    this.input.close()
+  end
 end
 
 export type JSONLines<T: JSONData>
