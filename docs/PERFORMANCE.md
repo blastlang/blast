@@ -962,6 +962,24 @@ Every paired process mean fell. The large difference for records comes from skip
 
 An initial 16 pairs on the same host used only 128 matches per record batch. For those 816 observations per build the record times were 1,084.840 / 1,925.833 and 0.119 / 0.209 µs. The new mean spanned fewer than three clock ticks, so the benchmark now runs the longer batch. The original windows measured 475.511 / 2,776.416 and 8.345 / 9.458 µs. Take and drop measured 1,794.678 / 1,983.583 and 3.939 / 4.958 µs.
 
+### Chained lengths and table pages
+
+The same `slices` command now includes two more workloads. `pages` reads the length of `rows.drop(offset).take(256)` at all 4,096 offsets of an integer table. `narrow` reads the final length after eight alternating calls to `drop` and `take` at each offset of a 4,096-item integer list. The sums must be 1,015,936 and 130,160 respectively. The table version avoids rebuilding a lookup index for every page.
+
+On an Apple M4 Max running macOS 27.2.1 arm64, both compilers used `./blast build`, native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The clock resolution was 42 ns. Each of 20 process pairs alternated which executable ran first. Each process discarded four warmups and kept 51 observations per workload. Results below are **mean / slowest in µs per batch** across 1,020 measured batches per build. The benchmark executables occupied 83,160 and 82,888 bytes.
+
+| Workload | Before | After | Managed allocations per batch |
+| --- | ---: | ---: | ---: |
+| Table pages | 25,288.493 / 143,847.083 | 3.974 / 13.750 | 31,740 → 0 |
+| Eight list operations | 2,664.738 / 50,436.959 | 17.838 / 83.417 | 28,170 → 0 |
+| Rest of a record list | 4.621 / 23.291 | 4.052 / 32.042 | 0 → 0 |
+| Optional integer windows | 10.581 / 24.750 | 10.615 / 31.334 | 0 → 0 |
+| Take and drop | 5.131 / 36.958 | 5.077 / 33.041 | 0 → 0 |
+
+Table pages and the eight-operation chain had lower means in all 20 pairs. The optional windows mean rose 0.32% and its slowest observation also rose. Other checks were running on this machine. The timings include scheduling delays. Any code that looks up a row, saves a slice or reads its elements needs the actual data.
+
+An earlier run on this host used 512 table offsets spaced eight apart. With the same 20-pair protocol, the page times were 2,845.698 / 3,984.458 and 0.485 / 0.750 µs. That last mean spanned about 12 ticks, so the longer run uses every offset. The same earlier run measured the list chain at 2,013.711 / 2,424.584 and 14.332 / 56.333 µs, the record rest at 3.412 / 16.875 and 3.216 / 22.625 µs, optional windows at 8.384 / 24.958 and 8.443 / 30.250 µs and take and drop at 3.957 / 25.500 and 3.933 / 18.583 µs.
+
 ### Reading one field from a returned record
 
 In [Time Trial](../examples/workspace/apps/time-trial/src/drive.blast), steering needs just `this.position().lane`. Reading the whole position twice per update used to allocate two records. The [compiler](../compiler/src/ir/projections.blast) can now generate a version of the function that returns the lane directly. It still evaluates the other fields in order. A failure in the distance calculation still stops the call.

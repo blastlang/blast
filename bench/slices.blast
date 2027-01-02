@@ -47,6 +47,47 @@ func portions(items: int[]): int
   return total
 end
 
+func pages(rows: int[by int]): int
+  let total = 0
+
+  for offset of 0..<rows.length
+    total += rows.drop(offset).take(256).length
+  end
+
+  return total
+end
+
+func narrow(items: int[]): int
+  let total = 0
+
+  for i of 0..<items.length
+    total += items.drop(i).take(256).drop(8).take(128).drop(4).take(64).drop(1).take(32).length
+  end
+
+  return total
+end
+
+test "overlapping table pages and deep list chains include short tails" do
+  const items = (0..<49).map { |i| i }
+
+  let rows: int[by int] = []
+
+  for i in items
+    mut rows.setAt(i, i)
+  end
+
+  const start = heapAllocs()
+  const width = pages(rows)
+  const total = narrow(items)
+  const delta = heapAllocs() - start
+
+  expect(width).toEqual(1225)
+  expect(total).toEqual(656)
+  expect(delta).toEqual(0)
+  expect(pages([])).toEqual(0)
+  expect(narrow([1, 2, 3])).toEqual(0)
+end
+
 test "successful, empty and missing windows have different widths" do
   const items = [2, 3, 4, 5, 6]
   const entries = [Entry(position: 3), Entry(position: 10), Entry(position: 21)]
@@ -70,13 +111,24 @@ end
 func measure(size: int): Series[]
   const items = (0..<size).map { |i| i }
   const entries = items.map { |position| Entry(position) }
+
+  let rows: int[by int] = []
+
+  for i in items
+    mut rows.setAt(i, i)
+  end
+
   const span = { || middle(entries, 4096) }
   const checked = { || windows(items) }
   const pair = { || portions(items) }
+  const widths = { || pages(rows) }
+  const chain = { || narrow(items) }
 
   let rest = Series(name: "middle")
   let ranges = Series(name: "windows")
   let split = Series(name: "portions")
+  let table = Series(name: "pages")
+  let list = Series(name: "narrow")
 
   // 4,096 times the distance between the endpoints plus the inner
   // 4,094 items. The windows sum the positive evens, then one miss.
@@ -84,9 +136,13 @@ func measure(size: int): Series[]
     sample(mut rest, span, 33542144)
     sample(mut ranges, checked, 4196351)
     sample(mut split, pair, 16777216)
+    // 3,841 full pages plus 255 through 1. The list has 4,052
+    // widths of 32 followed by 31 through 1 and 13 empty tails.
+    sample(mut table, widths, 1015936)
+    sample(mut list, chain, 130160)
   end
 
-  return [rest, ranges, split]
+  return [rest, ranges, split, table, list]
 end
 
 if args.length !== 3

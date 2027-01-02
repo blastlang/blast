@@ -227,6 +227,8 @@ When a list or byte slice is only checked for presence or length, the [slice pas
 
 Each endpoint runs once. A later edit to the source cannot change the captured width. A private cleanup slot can supply a slice across a branch if its only assignment reaches every load. The pass checks this even for a slot whose address was taken for error recovery. Any other reader, a mutable use or a returned slice keeps the ordinary buffer. The [tests](../tests/compiler/slice-lengths.blast) cover both paths.
 
+For chained slices, a child can ask for the length of its parent using the parent's saved bounds. For a table, the row count is the length of column zero. Removing the table is safe only when all uses of that column read its length. A returned child, a key lookup or an exposed column keeps the entire chain it depends on. Separate branches that ask only for lengths can still skip their copies.
+
 ## Building text
 
 The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling, Unicode scalar or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.

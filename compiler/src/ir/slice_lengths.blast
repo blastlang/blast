@@ -37,7 +37,7 @@ end
 
 // Match bl_slice's unsigned checks, including a negative start or the
 // invalid stop returned by rt_sliceStop. A valid empty interval is present.
-func presence(mut out: Instruction[], step: Instruction, index: int)
+func presence(mut out: Instruction[], step: Instruction, index: int, parent: Instruction?)
   const [source, first, stop] = step.args
 
   if checkedStop?(out, source, first, stop)
@@ -54,6 +54,8 @@ func presence(mut out: Instruction[], step: Instruction, index: int)
   if const prior = out.last when prior.op === "call" && prior.target === "bl_len" &&
     prior.args[0] === source && prior.result === stop
     size = stop
+  else if parent !== nil
+    mut out.push(Instruction(op: "sub", args: [parent.args[2], parent.args[1]], result: size))
   else
     mut out.push(Instruction(op: "call", target: "bl_len", args: [source], result: size))
   end
@@ -119,11 +121,57 @@ func forward(fn: Routine, producers: int[by text]): Routine
   return result
 end
 
+// A table stores its logical size on the key column. Keep the whole
+// table if anyone inspects the column or uses its address.
+func keyLengths(fn: Routine, producers: int[by text]): text[by text]
+  let owners: text[by text] = []
+
+  for step of fn.steps
+    if step.op === "call" && step.target === "bl_get" &&
+      step.args.length === 2 && step.args[1] === "0" && !step.result.empty?
+      const source = step.args[0]
+
+      if const at = producers.get(source) when fn.steps[at].target === "bl_table_slice"
+        mut owners.setAt(step.result, source)
+      end
+    end
+  end
+
+  if !owners.empty?
+    for step of fn.steps
+      if step.op === "call" && step.target === "bl_len" && step.args.length === 1
+        continue
+      end
+
+      for word of step.args
+        if owners.has?(word)
+          mut owners.remove(word)
+        end
+      end
+    end
+  end
+
+  return owners
+end
+
+// An escaping descendant needs every intermediate buffer. Walk back
+// only through live candidates, so each is removed at most once.
+func materialize(mut producers: int[by text], steps: Instruction[], name: text)
+  let word = name
+
+  while const index = producers.get(word)
+    mut producers.remove(word)
+
+    word = steps[index].args[0]
+  end
+end
+
 // A slice can outlive its source, so use the SSA bounds captured at
 // creation. Reading the source length later could observe a different list.
 export func sliceLengths(fn: Routine): Routine
   let producers: int[by text] = []
   let tested: bool[by text] = []
+  let tables = false
 
   for name of fn.parameters
     if name.startsWith?("slice_")
@@ -142,8 +190,11 @@ export func sliceLengths(fn: Routine): Routine
       return fn
     end
 
-    if step.op === "call" && step.target === "bl_slice" && !step.result.empty?
+    if step.op === "call" && !step.result.empty? &&
+      (step.target === "bl_slice" || step.target === "bl_table_slice")
       mut producers.setAt(step.result, i)
+
+      tables = tables || step.target === "bl_table_slice"
     end
   end
 
@@ -153,17 +204,27 @@ export func sliceLengths(fn: Routine): Routine
 
   const local = forward(fn, producers)
   const cleanup = cleanupPlaces(local)
+  const keys: text[by text] = tables ? keyLengths(local, producers) : []
 
   for step of local.steps
     for word, position of step.args
-      if !producers.has?(word) || observesLength?(step)
+      const index = producers.get(word) ?? continue
+      const target = local.steps[index].target
+      const table = target === "bl_table_slice"
+
+      if observesLength?(step) && (!table || step.target !== "bl_len")
         continue
       end
 
-      if testsPresence?(step, position)
+      if position === 0 && step.op === "call" &&
+        ((step.target === target && producers.has?(step.result)) || keys.has?(step.result))
+        continue
+      end
+
+      if !table && testsPresence?(step, position)
         mut tested.setAt(word, true)
       else if step.op !== "store" || position !== 1 || !cleanup.has?(step.args[0])
-        mut producers.remove(word)
+        materialize(mut producers, local.steps, word)
       end
     end
   end
@@ -177,9 +238,19 @@ export func sliceLengths(fn: Routine): Routine
   for step, i of local.steps
     if producers.has?(step.result)
       if tested.has?(step.result)
-        presence(mut out, step, i)
+        let parent: Instruction? = nil
+
+        if const index = producers.get(step.args[0])
+          parent = local.steps[index]
+        end
+
+        presence(mut out, step, i, parent)
       end
 
+      continue
+    end
+
+    if const owner = keys.get(step.result) when producers.has?(owner)
       continue
     end
 
@@ -190,7 +261,9 @@ export func sliceLengths(fn: Routine): Routine
     end
 
     if observesLength?(step)
-      if const index = producers.get(step.args[0])
+      const source = keys.get(step.args[0]) ?? step.args[0]
+
+      if const index = producers.get(source)
         if step.target === "bl_len" && !step.result.empty?
           const bounds = local.steps[index].args
 
@@ -348,4 +421,121 @@ test "each private slot load needs a single write on every path" do
 
     expect(sliceLengths(escaped)).toEqual(escaped)
   end
+end
+
+test "a nested presence check uses the captured parent bounds" do
+  const inner = Instruction(
+    op: "call",
+    target: "bl_slice",
+    args: ["part", "2", "5"],
+    result: "child"
+  )
+
+  const test = Instruction(op: "ne", args: ["child", "0"], result: "ok")
+  const width = Instruction(op: "call", target: "bl_len", args: ["child"], result: "size")
+  const result = sliceLengths(sliceSample([inner, test, width]))
+
+  expect(result.steps[0]).toEqual(
+    Instruction(op: "sub", args: ["hi", "lo"], result: "slice_1_size")
+  )
+
+  expect(result.steps[1].args).toEqual(["2", "5"])
+  expect(result.steps[2].args).toEqual(["5", "slice_1_size"])
+  expect(result.steps[4].result).toEqual("child")
+  expect(result.steps[5]).toEqual(test)
+  expect(result.steps[6]).toEqual(Instruction(op: "sub", args: ["5", "2"], result: "size"))
+end
+
+test "an escaping child keeps every ancestor and allows a separate width query" do
+  const inner = Instruction(
+    op: "call",
+    target: "bl_slice",
+    args: ["part", "1", "4"],
+    result: "child"
+  )
+
+  const last = inner.with(args: ["child", "0", "2"], result: "leaf")
+  const other = inner.with(args: ["part", "2", "8"], result: "other")
+  const read = Instruction(op: "call", target: "bl_len", args: ["other"], result: "count")
+  const result = Instruction(op: "return", args: ["leaf"])
+  const input = sliceSample([inner, last, other, read, result])
+  const output = sliceLengths(input)
+
+  expect(output.steps).toEqual([
+    input.steps[0], inner, last,
+    Instruction(op: "sub", args: ["8", "2"], result: "count"),
+    result
+  ])
+end
+
+test func tableSample(steps: Instruction[]): Routine
+  return Routine(
+    name: "page",
+    parameters: ["items", "offset", "end"],
+    slots: [],
+    steps: [
+      Instruction(op: "call", target: "bl_table_slice", args: ["items", "offset", "end"], result: "rows"),
+      ...steps
+    ]
+  )
+end
+
+test "the table size is the key count, and the key buffer itself must stay private" do
+  const keys = Instruction(op: "call", target: "bl_get", args: ["rows", "0"], result: "keys")
+  const size = Instruction(op: "call", target: "bl_len", args: ["keys"], result: "count")
+  const result = Instruction(op: "return", args: ["count"])
+  const input = tableSample([keys, size, result])
+
+  expect(sliceLengths(input).steps).toEqual([
+    Instruction(op: "sub", args: ["end", "offset"], result: "count"),
+    result
+  ])
+
+  for escape of [
+    Instruction(op: "return", args: ["keys"]),
+    Instruction(op: "call", target: "bl_get", args: ["keys", "0"], result: "first"),
+    Instruction(op: "call", target: "bl_len", args: ["rows"], result: "raw"),
+    Instruction(op: "call", target: "bl_keep", args: ["keys"]),
+    Instruction(op: "store", args: ["saved", "keys"]),
+    Instruction(op: "eq", args: ["rows", "0"], result: "test")
+  ]
+    const original = tableSample([keys, size, escape])
+
+    expect(sliceLengths(original)).toEqual(original)
+  end
+
+  for index of ["1", "2", "offset"]
+    const other = tableSample([keys.with(args: ["rows", index]), size, result])
+
+    expect(sliceLengths(other)).toEqual(other)
+  end
+end
+
+test "a table chain can read both widths until a descendant exposes its keys" do
+  const child = Instruction(
+    op: "call",
+    target: "bl_table_slice",
+    args: ["rows", "0", "2"],
+    result: "child"
+  )
+
+  const keys = Instruction(op: "call", target: "bl_get", args: ["rows", "0"], result: "keys")
+  const next = keys.with(args: ["child", "0"], result: "next")
+  const width = Instruction(op: "call", target: "bl_len", args: ["keys"], result: "n")
+  const count = width.with(args: ["next"], result: "m")
+
+  expect(sliceLengths(tableSample([keys, width, child, next, count])).steps).toEqual([
+    Instruction(op: "sub", args: ["end", "offset"], result: "n"),
+    Instruction(op: "sub", args: ["2", "0"], result: "m")
+  ])
+
+  const original = tableSample([
+    keys,
+    width,
+    child,
+    next,
+    Instruction(op: "return", args: ["next"])
+  ])
+
+  expect(sliceLengths(original)).toEqual(original)
 end

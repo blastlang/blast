@@ -790,9 +790,9 @@ for name in 'observesLength?' 'checkedStop?' 'testsPresence?'; do
 done
 ./blast test tests/compiler/slice-lengths.blast
 ./blast tests/compiler/slice-lengths.blast > "$work/widths"
-printf '%s\n' 1 4 3 '[2,-1,0,1,2,0,-1]' | cmp - "$work/widths"
+printf '%s\n' 1 4 3 '[2,-1,0,1,2,0,-1]' 32 -1 false 1 -1 2 | cmp - "$work/widths"
 ./blast emit tests/compiler/slice-lengths.blast > "$work/widths.ir"
-if grep -Fq 'call bl_slice(' "$work/widths.ir"; then
+if grep -Eq 'call bl_(table_)?slice\(' "$work/widths.ir"; then
   printf '%s\n' 'A query for the slice length still builds the slice.' >&2
   exit 1
 fi

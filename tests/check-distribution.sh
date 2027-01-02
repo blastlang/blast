@@ -388,7 +388,11 @@ verify="$work/verify-slices"
 "$verify" < "$work/series"
 reject_series 's/"rows":4096/"rows":4097/' 'Unexpected slice workload'
 reject_series 's/"name":"middle"/"name":"windows"/' 'Unexpected slice operation'
+reject_series 's/"name":"pages"/"name":"narrow"/' 'Unexpected slice operation'
+reject_series 's/"name":"narrow"/"name":"portions"/' 'Unexpected slice operation'
 reject_series 's/"allocations":0/"allocations":1/3' 'allocated, copied or retained'
+reject_series 's/"allocations":0/"allocations":1/4' 'allocated, copied or retained'
+reject_series 's/"bufferCopies":0/"bufferCopies":1/5' 'allocated, copied or retained'
 
 native bench records --json > "$work/series"
 native build tests/oracles/records.blast -o "$work/verify-records" > /dev/null

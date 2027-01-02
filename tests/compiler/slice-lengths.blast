@@ -149,6 +149,93 @@ test "an escaping slice still owns its elements after a write" do
   expect(tasks).toEqual(["a", "b", "other", "d"])
 end
 
+func tableWidth(rows: text[by text], start: int, limit: int): int
+  try
+    const tail = rows.drop(start)
+
+    return tail.length * 10 + tail.take(limit).length
+  catch error when error.code === "BLAST_RANGE"
+    return -1
+  end
+end
+
+func tableBlank?(rows: text[by text], start: int)
+  return rows.drop(start).take(2).empty?
+end
+
+func deep(items: text[], first: int, stop: int): int
+  const part = items.drop(1).take(5).drop(1).take(3).drop(1).take(2)
+
+  return part.get(first..<stop)?.length ?? -1
+end
+
+func packet(data: bytes, offset: int): int
+  return data.drop(offset).take(4).get(1..<3)?.length ?? -1
+end
+
+test "nested bounds use the current width even when an inner range is invalid" do
+  const rows = ["b": "b", "a": "a", "c": "c", "d": "d"]
+  const items = ["a", "b", "c", "d", "e", "f"]
+  const data = pack([128, 0, 255, 1, 2])
+  const live = liveObjects()
+  const bytes = managedBytes()
+  const before = heapAllocs()
+  const width = tableWidth(rows, 1, 2)
+  const count = deep(items, 0, 2)
+  const size = packet(data, 2)
+  const allocations = heapAllocs() - before
+
+  expect(width).toEqual(32)
+  expect(count).toEqual(2)
+  expect(size).toEqual(2)
+  expect(allocations).toEqual(0)
+  expect(managedBytes()).toEqual(bytes)
+  expect(liveObjects()).toEqual(live)
+
+  expect(tableBlank?(rows, 3)).toEqual(false)
+  expect(tableBlank?(rows, 4)).toEqual(true)
+  expect(tableWidth(rows, -1, 0)).toEqual(-1)
+  expect(tableWidth(rows, 9, -1)).toEqual(-1)
+  expect(tableWidth(rows, 0, 9223372036854775807)).toEqual(44)
+  expect(tableWidth(rows, 9223372036854775807, 1)).toEqual(0)
+  expect(tableWidth([], 1, 2)).toEqual(0)
+  expect(deep(items, 1, 3)).toEqual(-1)
+  expect(deep(items, 2, 2)).toEqual(0)
+  expect(deep(items, -1, 1)).toEqual(-1)
+  expect(deep([], 0, 0)).toEqual(0)
+  expect(packet(data, 3)).toEqual(-1)
+end
+
+func replaceRows(mut rows: text[by text], offset: int): int
+  const page = rows.drop(offset).take(3)
+
+  rows = []
+
+  return page.length
+end
+
+func snapshot(rows: text[by text], offset: int): text[by text]
+  return rows.drop(offset).take(3).drop(1).take(1)
+end
+
+test "a query captures the original bounds and an escaping table keeps keys and lookup" do
+  let rows = ["x": "one", "a": "two", "z": "three", "b": "four"]
+
+  const copy = snapshot(rows, 1)
+  const keys = rows.drop(1).take(2).keys()
+
+  rows["z"] = "edited"
+
+  const count = replaceRows(mut rows, 2)
+
+  expect(count).toEqual(2)
+  expect(rows).toEqual([])
+  expect(keys).toEqual(["a", "z"])
+  expect(copy.keys()).toEqual(["z"])
+  expect(copy["z"]).toEqual("three")
+  expect(copy.has?("x")).toEqual(false)
+end
+
 const words = ["a", "b", "c", "d"]
 
 print(words[index(1)..<index(4)].length)
@@ -157,3 +244,12 @@ printJSON([
   middle(words), suffix(words, -1), suffix(words, 4), checked(words, 2, 3),
   closed(words, 1, 2), openWidth(words, 2, 1), closed(words, 2, 4)
 ])
+
+const pages = ["x": "one", "a": "two", "z": "three", "b": "four"]
+
+print(tableWidth(pages, 1, 2))
+print(tableWidth(pages, 4, -1))
+print(tableBlank?(pages, 3))
+print(deep(words, 0, 1))
+print(deep(words, 0, 2))
+print(packet(pack([0, 255, 128, 1]), 1))
