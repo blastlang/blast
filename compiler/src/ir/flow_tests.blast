@@ -1,5 +1,5 @@
 import "./program" { Slot, routine }
-import "./flow" { reachableEnds }
+import "./flow" { reachableEnds, guardedStores }
 import "./verify_tests" { problem, label, edge, define, finish, write, read, badRead, badValue }
 
 test "every path to a use must pass through the definition" do
@@ -70,4 +70,47 @@ test "every path to a use must pass through the definition" do
 
   expect(count).toEqual(343)
   expect(bad).toEqual(189)
+end
+
+test "only paths from the present edge can supply a stored value" do
+  const exits: text[][] = [
+    [], ["left"], ["right"], ["save"], ["left", "right"], ["left", "save"], ["right", "save"]
+  ]
+
+  let count = 0
+
+  for yes of exits
+    for no of exits
+      for left of [true, false]
+        for right of [true, false]
+          let fn = routine("example", ["source", "flag"])
+
+          fn.slots = [Slot(name: "slot", words: 1)]
+
+          fn.steps = [
+            edge(["yes", "no"]).with(args: ["source"]),
+            label("yes"), edge(yes),
+            label("no"), edge(no),
+            label("left"), edge(left ? ["save"] : []),
+            label("right"), edge(right ? ["save"] : []),
+            label("save"), write("source"), edge([])
+          ]
+
+          const present = yes.contains?("save") ||
+            (left && yes.contains?("left")) || (right && yes.contains?("right"))
+
+          const missing = no.contains?("save") ||
+            (left && no.contains?("left")) || (right && no.contains?("right"))
+
+          const proven = guardedStores(fn, [10: 1])
+
+          expect(proven.has?(10)).toEqual(present && !missing)
+
+          count += 1
+        end
+      end
+    end
+  end
+
+  expect(count).toEqual(196)
 end

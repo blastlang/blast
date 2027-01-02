@@ -1,5 +1,5 @@
 import "./program" { Data, Instruction, Slot, Routine, Unit, routine, emptyUnit }
-import "./flow" { reachableEnds }
+import "./flow" { reachableEnds, guardedStores }
 import "./verify" { verify }
 
 export func problem(fn: Routine): text
@@ -117,6 +117,22 @@ test "a use after a cycle still needs its definition on the initial path" do
   fn.steps[0] = edge(["write", "skip"])
 
   expect(problem(fn)).toEqual(badRead())
+end
+
+test "a branch proves only the value stored on its present side" do
+  let fn = routine("example", ["flag"])
+
+  fn.slots = [Slot(name: "slot", words: 1)]
+
+  fn.steps = [
+    edge(["yes", "no"]),
+    label("yes"), write("flag"), edge(["join"]),
+    label("no"), write("flag"), edge(["join"]),
+    label("join"), write("flag"), edge([])
+  ]
+
+  expect(problem(fn)).toEqual("")
+  expect(guardedStores(fn, [2: 1, 5: 1, 8: 1]).keys()).toEqual([2])
 end
 
 test "both branches can initialize a slot at different instructions" do

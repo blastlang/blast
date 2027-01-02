@@ -1,5 +1,6 @@
 import "./program" { Data, Instruction, Routine, Slot, routine }
 import "./optional_returns" { optionalReturns }
+import "./verify_tests" { label, edge }
 import "./scalars" { Entry, Plans, localScalars }
 
 func call(name: text, args: text[], result: text = ""): Instruction
@@ -724,5 +725,76 @@ test "invalid caller widths cannot reserve a return area" do
     const plans = Plans(entries: ["read": Entry(name: "direct", words)])
 
     expect(localScalars(body, plans)).toEqual(body)
+  end
+end
+
+func guardedEdit(): Routine
+  return block([
+    call("fetch", ["number"], "source"),
+    Instruction(op: "branch", args: ["source"], target: "yes", otherwise: "no"),
+    label("no"),
+    finish("0"),
+    label("yes"),
+    edge(["join"]),
+    label("join"),
+    save("a", "source"),
+    call("bl_writable_at", ["frame", "&field", "a", "1"], "dest"),
+    save("dest", "other"),
+    finish("0")
+  ])
+end
+
+test "only the successful edge of the exact call can prove a writable record" do
+  const plans = Plans(entries: ["fetch": Entry(name: "direct", words: 2)])
+  const input = guardedEdit()
+  const output = localScalars(input, plans)
+  const edit = save("scalar_2_1_a", "other")
+
+  expect(output.steps[0]).toEqual(call("direct", ["number", "scalar_1tmp"], "source"))
+  expect(output.steps[output.steps.length - 2]).toEqual(edit)
+
+  for branch of [
+    Instruction(op: "branch", args: ["number"], target: "yes", otherwise: "no"),
+    Instruction(op: "branch", args: ["source"], target: "no", otherwise: "yes"),
+    Instruction(op: "branch", args: ["source"], target: "yes", otherwise: "yes")
+  ]
+    let wrong = input
+
+    wrong.steps[1] = branch
+
+    expect(localScalars(wrong, plans)).toEqual(wrong)
+  end
+
+  for bypass of ["yes", "join"]
+    let missing = input
+
+    missing.steps[3] = edge([bypass])
+
+    expect(localScalars(missing, plans)).toEqual(missing)
+  end
+end
+
+test "every source of the slot must be present across back edges" do
+  const plans = Plans(entries: ["fetch": Entry(name: "direct", words: 2)])
+  const first = guardedEdit().steps
+
+  for replacement of ["0", "later"]
+    const body = block([
+      ...first[..7],
+      edge(["edit"]),
+      label("edit"),
+      first[8], first[9],
+      Instruction(op: "branch", args: ["number"], target: "again", otherwise: "exit"),
+      label("again"),
+      call("fetch", ["other"], "later"), save("a", replacement),
+      edge(["edit"]),
+      label("exit"),
+      finish("0")
+    ])
+
+    const output = localScalars(body, plans)
+
+    expect(output.steps.contains?(first[8])).toEqual(true)
+    expect(output.steps.contains?(first[9])).toEqual(true)
   end
 end

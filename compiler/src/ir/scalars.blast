@@ -1,5 +1,6 @@
 import "std:bits" { bitAnd, bitOr, shiftLeft }
 
+import "./flow" { guardedStores }
 import "./program" { Instruction, Routine, Slot }
 
 // One shared return area per caller, capped at 128 bytes.
@@ -297,10 +298,65 @@ func permits?(uses: Uses, step: Instruction, i: int, arg: int, group: int)
   return step.op === "branch" || (uses.returning && step.op === "return")
 end
 
+// A write needs a real record on every entry, including loop back edges.
+// Check every source of absence in the connected group. Slot-to-slot
+// copies cannot introduce nil when each original store is present.
+func checkWrites(mut uses: Uses, fn: Routine)
+  let uncertain: bool[by int] = []
+
+  for write of uses.writes
+    const group = uses.groups[write.slot]
+
+    if uses.absent.has?(group) && !uses.blocked.has?(group)
+      mut uncertain.setAt(group, true)
+    end
+  end
+
+  if uncertain.empty?
+    return
+  end
+
+  let candidates: int[by int] = []
+
+  for step, i of fn.steps
+    if step.op !== "store" || !uses.slots.has?(step.args[0])
+      continue
+    end
+
+    const group = uses.groups.getOr(step.args[0], -1)
+
+    if !uncertain.has?(group)
+      continue
+    end
+
+    const value = step.args[1]
+
+    if value === "0"
+      mut uses.blocked.setAt(group, true)
+    else if const entry = uses.calls.get(value) when !entry.present
+      mut candidates.setAt(i, group)
+    end
+  end
+
+  if candidates.empty?
+    return
+  end
+
+  const proven = guardedStores(fn, candidates)
+
+  for i in candidates
+    if !proven.has?(i)
+      mut uses.blocked.setAt(candidates[i], true)
+    end
+  end
+end
+
 // Generated names are private to this pass. Recovery can observe its
 // root entries only while unwinding. If a routine reads one explicitly
 // or exposes its address, leave that routine's layout unchanged.
-func inspect(mut uses: Uses, steps: Instruction[]): bool
+func inspect(mut uses: Uses, fn: Routine): bool
+  const steps = fn.steps
+
   for i in steps
     const step = steps[i]
 
@@ -360,15 +416,7 @@ func inspect(mut uses: Uses, steps: Instruction[]): bool
     end
   end
 
-  // Even a literal field index needs the runtime check if some path
-  // can supply nil. This includes later writes reached by a back edge.
-  for write of uses.writes
-    const group = uses.groups[write.slot]
-
-    if uses.absent.has?(group)
-      mut uses.blocked.setAt(group, true)
-    end
-  end
+  checkWrites(mut uses, fn)
 
   return true
 end
@@ -618,7 +666,7 @@ export func splitScalars(fn: Routine, plans: Plans, name: text): Split?
   )
 
   const count = follow(mut uses, fn)
-  const isolated = inspect(mut uses, fn.steps)
+  const isolated = inspect(mut uses, fn)
 
   if !isolated || count === uses.blocked.length
     return nil
