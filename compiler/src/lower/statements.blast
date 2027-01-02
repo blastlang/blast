@@ -1069,6 +1069,10 @@ func iterate(
       complain(t, "A loop needs a list, table, range, text, bytes or a cursor with next().")
     end
 
+    // A list or byte loop that binds no item needs only the initial
+    // count. Text still needs its byte cursor, and a table exposes keys.
+    const lengthOnly = !scalars && key === "" && (direction === "in" || first === "")
+
     if key !== "" && names.second.present?
       // Resolve keys once before a writable traversal can detach the
       // table. Both tables retain the same immutable key buffer.
@@ -1083,7 +1087,7 @@ func iterate(
       writableItems(mut s, t, seq)
 
       buffer = s.reg
-    else
+    else if !lengthOnly
       keep(mut s, seq)
       slot(mut s)
       bind(mut s, t, "#seq" + tag, seq.kind, false, true, s.reg)
@@ -1106,11 +1110,11 @@ func iterate(
 
     length = s.reg
 
-    // The retained snapshot or the exclusive mutable borrow keeps the
-    // backing storage stable until this traversal finishes.
-    if !scalars &&
-      !octets &&
-      (mode === "mut" || (first !== "" && (direction !== "in" || key !== "")))
+    if lengthOnly
+      drop(mut s, seq)
+    else if !scalars && !octets && (mode === "mut" || first !== "")
+      // A retained snapshot or an exclusive borrow keeps the storage
+      // stable while the loop reads values or keys.
       invoke(mut s, "bl_data", [buffer])
 
       buffer = s.reg
