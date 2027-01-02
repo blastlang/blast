@@ -12,7 +12,7 @@ import "../syntax/lexer" { scan }
 import "./builder" {
   Options, State, Value, state, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
   store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
-  appendReserved, watchSlot, libraryTarget, target as callTarget
+  appendReserved, watchSlot, releaseAt, libraryTarget, target as callTarget
 }
 import "./enums" { caseAddress, newCase }
 import "./json" { encodeValue }
@@ -196,6 +196,34 @@ func columnValue(
   end
 end
 
+func directFields?(types: text[])
+  return !types.empty? && types.all? { |kind| kind === "int" || kind === "text" || kind === "bool" }
+end
+
+test "only fields that can read a scalar at its byte offset use the compact document" do
+  expect(directFields?(["text", "bool", "int"])).toEqual(true)
+  expect(directFields?(["int"])).toEqual(true)
+  expect(directFields?([])).toEqual(false)
+
+  for kind of ["int?", "decimal", "float", "JSON", "Event", "int[]"]
+    expect(directFields?(["int", kind, "text"])).toEqual(false)
+  end
+end
+
+// The array reader reuses one owned index for every object. Keep the
+// slot live across all calls so a failed conversion also releases it.
+func beginOffsets(mut s: State, count: int)
+  stack(mut s, "offsets", 1)
+  invoke(mut s, "bl_new", ["0", text(count)])
+  store(mut s, "offsets", s.reg)
+  watchSlot(mut s, "offsets")
+end
+
+func endOffsets(mut s: State)
+  forget(mut s, "offsets")
+  releaseAt(mut s, "offsets")
+end
+
 func fields(
   mut s: State,
   at: Token,
@@ -206,7 +234,8 @@ func fields(
   path: text,
   position: text,
   cells: bool = false,
-  columns: bool = false
+  columns: bool = false,
+  cursor: text = ""
 )
   const shape = member < 0 ? Variant(names: decl.names, start: 0) : decl.variants[member]
   const offset = member < 0 ? 0 : 1
@@ -217,10 +246,22 @@ func fields(
     const names = schemaNames(mut s, shape.names)
     const order = fieldOrder(mut s, shape.names)
 
-    invoke(mut s, "bl_record_slots", ["frame", "from", input, path, position, names, order])
-    take(mut s, "JSON?[]", s.reg)
+    if cursor.empty?
+      invoke(mut s, "bl_record_slots", ["frame", "from", input, path, position, names, order])
+      take(mut s, "JSON?[]", s.reg)
 
-    data = s.result
+      data = s.result
+    else
+      effect(
+        mut s,
+        "bl_record_offsets",
+        ["frame", "from", input, path, position, names, order, cursor, "offsets"]
+      )
+
+      op(mut s, "load", ["offsets"])
+
+      data = value("int[]", s.reg)
+    end
   end
 
   for i in shape.names
@@ -231,7 +272,7 @@ func fields(
     const dest = text(offset + i)
     const tag = text(s.serial)
 
-    // The slots own their values until the whole record has been read.
+    // Zero is unambiguous. A value starts after the opening brace and key.
     invoke(mut s, "bl_get", [data.code, text(i)])
 
     const field = s.reg
@@ -254,7 +295,11 @@ func fields(
 
     mark(mut s, "present" + tag)
 
-    if columns
+    if !cursor.empty?
+      stringConstant(mut s, "." + name)
+      invoke(mut s, "bl_field_" + kind, ["frame", "from", input, field, path, position, s.reg])
+      take(mut s, kind, s.reg)
+    else if columns
       if blankCell?(kind)
         invoke(mut s, "bl_len", [field])
         branchTo(mut s, s.reg, "filled" + tag, "blank" + tag)
@@ -281,7 +326,9 @@ func fields(
   drop(mut s, data)
 end
 
-func recordBody(mut s: State, at: Token, index: int, cells: bool, columns: bool)
+func readRecord(
+  mut s: State, at: Token, index: int, position: text, cells: bool, columns: bool, cursor: text
+)
   const decl = s.decls[index]
 
   if !decl.privateFields.empty?
@@ -293,8 +340,27 @@ func recordBody(mut s: State, at: Token, index: int, cells: bool, columns: bool)
 
   const record = s.result
 
-  fields(mut s, at, decl, -1, record.code, "input", "path", "position", cells, columns)
-  returnResult(mut s, record)
+  fields(mut s, at, decl, -1, record.code, "input", "path", position, cells, columns, cursor)
+
+  s.result = record
+end
+
+func recordBody(mut s: State, at: Token, index: int, cells: bool, columns: bool)
+  const direct = !cells && !columns && directFields?(s.decls[index].types)
+
+  if direct
+    beginOffsets(mut s, s.decls[index].types.length)
+    stack(mut s, "cursor", 1)
+    store(mut s, "cursor", "0")
+  end
+
+  readRecord(mut s, at, index, "position", cells, columns, direct ? "cursor" : "")
+
+  if direct
+    endOffsets(mut s)
+  end
+
+  returnResult(mut s, s.result)
 end
 
 func enumBody(mut s: State, at: Token, index: int)
@@ -342,6 +408,10 @@ end
 // document. On failure discard just the child and the completed prefix.
 func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = element(kind)
+  const record = s.lookup(item)
+
+  const direct = !cells && record >= 0 && s.decls[record].role === "type" &&
+    directFields?(s.decls[record].types)
 
   invoke(mut s, "bl_array_bytes", ["frame", "from", "input", "path"])
 
@@ -350,6 +420,10 @@ func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   op(mut s, "sub", [bytes, "1"])
 
   const endAt = s.reg
+
+  if direct
+    beginOffsets(mut s, s.decls[record].types.length)
+  end
 
   stack(mut s, "cursor", 1)
   store(mut s, "cursor", "1")
@@ -371,6 +445,8 @@ func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   if item === "int" || item === "text" || item === "bool"
     invoke(mut s, "bl_array_" + item, ["frame", "from", "input", "path", index, "cursor"])
     take(mut s, item, s.reg)
+  else if direct
+    readRecord(mut s, at, record, index, false, false, "cursor")
   else
     invoke(mut s, "bl_array_next", ["frame", "from", "input", "path", "cursor"])
     take(mut s, "JSON", s.reg)
@@ -393,6 +469,11 @@ func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   appendReserved(mut s, buffer, s.result.code)
   jump(mut s, "loop")
   mark(mut s, "finish")
+
+  if direct
+    endOffsets(mut s)
+  end
+
   forget(mut s, "output")
   op(mut s, "load", ["output"])
   invoke(mut s, "bl_fit_list", [s.reg])

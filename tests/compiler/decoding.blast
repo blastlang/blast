@@ -146,6 +146,12 @@ type Item
   active: bool
 end
 
+type Settings
+  id: int = -8
+  name: text = "guest"
+  active: bool = false
+end
+
 enum Reading
   pending
   ready(value: Item, count: int)
@@ -223,6 +229,55 @@ test "workers share field names while each row owns its values" do
   end
 end
 
+test "a reused field index clears omitted values and keeps the signed range" do
+  const low = `{"name":"\u2603","active":true,"id":-9223372036854775808}`
+  const high = `{"id":9223372036854775807,"name":"[{},]"}`
+  const source = "[" + low + ",{}," + high + `,{"active":false,"i\\u0064":-0},{}]`
+  const rows = parseJSON<Settings[]>(source)
+  const missing = Settings(id: -8, name: "guest", active: false)
+
+  expect(rows).toEqual([
+    Settings(id: -9223372036854775808, name: "☃", active: true),
+    missing,
+    Settings(id: 9223372036854775807, name: "[{},]", active: false),
+    Settings(id: 0, name: "guest", active: false),
+    missing
+  ])
+
+  expect(parseJSON<Settings>("{}")).toEqual(missing)
+  expect(parseJSON<Settings[]>("[]")).toEqual([])
+  expect(issue<Settings[]>(`[{},{"name":null}]`)).toEqual("Expected text at $[1].name.")
+  expect(issue<Settings[]>(`[{},{"active":0}]`)).toEqual("Expected bool at $[1].active.")
+  expect(issue<Item[]>("[" + low + ",{}]")).toEqual("Missing field at $[1].id.")
+end
+
+test "typed records report unknown keys before invalid values and release a failed prefix" do
+  const prefix = "[" + `{"id":4,"name":"ready","active":true},`.repeat(128)
+  const before = liveObjects()
+  const bytes = managedBytes()
+
+  for bad of [
+    "null",
+    "true",
+    "[]",
+    "{}",
+    "1e2",
+    "2.0",
+    "9223372036854775808",
+    "-9223372036854775809"
+  ]
+    const raw = prefix + `{"id":` + bad
+
+    expect(issue<Item[]>(raw + "}]")).toEqual("Expected int at $[128].id.")
+    expect(issue<Item[]>(raw + `,"extra":3}]`)).toEqual("Unexpected field \"extra\" at $[128].")
+  end
+
+  expect(issue<Item[]>(prefix + "false]")).toEqual("Expected an object at $[128].")
+  expect(issue<Item[]>(prefix + `{"name":"x","id":3,"active":"yes"}]`)).toEqual("Expected bool at $[128].active.")
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(bytes)
+end
+
 test "reversing keys does not allocate a lookup table per row" do
   const ordered = `{"id":-4,"name":"same","active":true}`
   const reversed = `{"active":true,"name":"same","id":-4}`
@@ -237,7 +292,8 @@ test "reversing keys does not allocate a lookup table per row" do
 
     expect(records.length).toEqual(512)
     expect(records.all? { |item| item.id === -4 && item.name === "same" && item.active }).toEqual(true)
-    expect(used < 12 * 512).toEqual(true)
+    // One record and one label per row, plus the document and shared index.
+    expect(used <= 2 * 512 + 32).toEqual(true)
 
     mut allocations.push(used)
   end

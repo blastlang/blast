@@ -817,7 +817,7 @@ Each run records four warmups and 51 samples per operation. Encoding measures `t
 
 The [report checker](../tests/oracles/json.blast) verifies the sample counts, ranks, means and memory accounting. Allocation and copy counts sum the 51 measured samples. Retained storage describes one result, including spare capacity. The encoder can grow the output buffer. A separate allocation per record fails the check.
 
-On this input validation has a budget of 32 managed allocations and one buffer copy per document. Typed decoding has eight allocations per row including validation. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
+On this input validation has a budget of 32 managed allocations and one buffer copy per document. Typed decoding allows two allocations per row, 512 extra allocations for escaped labels and 32 for the whole document. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
 
 ### JSON measurements
 
@@ -871,6 +871,23 @@ On the same 2,048 records, the following run used an Apple M4 Max on macOS 27.2.
 | Result bytes | 213,537 | 213,537 |
 
 For a separate memory check, each fresh process decoded an already validated array of 65,536 copies of `{"id":12345,"name":"oak","ok":true}` into records with integer, text and Boolean fields. The three runs per build agreed on every count. Peak managed storage fell from 14,483,699 to 8,980,693 bytes. Both readers retained 6,619,169 bytes for the completed list. These counts exclude the native stack and the allocator's bookkeeping.
+
+### Scalar fields in records
+
+For records consisting of `int`, `bool` and `text` fields, the [decoder](../compiler/src/ir/decoding.blast) keeps byte offsets into the validated document. One index serves the entire array. The [reader](../library/json.blast) clears the index before each object and checks all its field names before converting values in declaration order. An omitted field can use its default. An explicit `null` still produces a type error at that field.
+
+The [JSON workload](../bench/json.blast) above ran on an Apple M4 Max with macOS 27.2.1 arm64, default native objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The clock resolution was 42 ns. Twelve pairs of processes alternated launch order. Each process recorded four warmups and 51 measured calls per operation. Other checks ran on the same host.
+
+| 2,048 records | Before (`9cb0f87`) | Shared index |
+|---|---:|---:|
+| Mean decode time across 612 samples (µs) | 1,508.17 | 1,012.03 |
+| Slowest decode (µs) | 1,659.75 | 1,122.83 |
+| Managed allocations per decode | 12,824 | 4,633 |
+| Buffer copies per decode | 1,025 | 1,025 |
+| Result bytes | 213,537 | 213,537 |
+| Benchmark executable bytes | 130,408 | 127,672 |
+
+The mean decode time fell in all 12 pairs. Validation alone averaged 699.24 and 704.98 µs with slowest samples of 808.67 and 1,531.33 µs. Encoding averaged 211.75 and 211.86 µs with slowest samples of 245.71 and 241.75 µs. The measurements include the result barrier. Field comparisons run after each timed decode.
 
 ### Lists of scalar values
 

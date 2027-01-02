@@ -217,9 +217,65 @@ func fragment(input: text, start: int, stop: int): text
   return sliceBytes(input, start, stop)
 end
 
-// Match common records in declaration order. For an omitted or reordered
-// field, search the compiler's sorted positions. A nil slot means absent,
-// while a JSON null still has the four bytes of its original value.
+// Try declaration order first, then search the compiler's sorted positions.
+func recordField(
+  input: text, pos: int, path: text, position: int, names: text[], order: int[], next: int
+): int
+  const first = pos + 1
+
+  if next < names.length && compareName(input, first, names[next]) === 0
+    return next
+  end
+
+  const found = fieldSlot(names, order, input, first)
+
+  if found < 0
+    let offset = pos
+
+    const key = jsonString(input, mut offset)
+
+    throw `Unexpected field ${toJSON(key)} at ${bl_index_path(path, position)}.`
+  end
+
+  return found
+end
+
+// For scalar records keep offsets into the validated document. Check
+// all names first so an unexpected field still precedes a bad value.
+export func bl_record_offsets(
+  input: text, path: text, position: int, names: text[], order: int[], mut cursor: int, mut offsets: int[]
+)
+  if byteAt(input, cursor) !== 123
+    throw `Expected an object at ${bl_index_path(path, position)}.`
+  end
+
+  for i of 0..<offsets.length
+    mut offsets.setAt(i, 0)
+  end
+
+  let next = 0
+  let pos = cursor + 1
+
+  while byteAt(input, pos) !== 125
+    const field = recordField(input, pos, path, position, names, order, next)
+    const start = pos + names[field].byteLength + 3
+
+    mut offsets.setAt(field, start)
+
+    next = field + 1
+    pos = jsonNext(input, start)
+
+    if byteAt(input, pos) === 44
+      pos += 1
+    end
+  end
+
+  // In an array, consume the following comma or closing bracket too.
+  cursor = pos + (cursor === 0 ? 1 : 2)
+end
+
+// A nil slot means absent, while a JSON null still has the four bytes
+// of its original value.
 export func bl_record_slots(
   input: text,
   path: text,
@@ -238,24 +294,13 @@ export func bl_record_slots(
   let pos = 1
 
   while pos < input.byteLength - 1
-    const first = pos + 1
-
-    if next >= names.length || compareName(input, first, names[next]) !== 0
-      next = fieldSlot(names, order, input, first)
-
-      if next < 0
-        const key = jsonString(input, mut pos)
-
-        throw `Unexpected field ${toJSON(key)} at ${bl_index_path(path, position)}.`
-      end
-    end
-
-    const start = first + names[next].byteLength + 2
+    const field = recordField(input, pos, path, position, names, order, next)
+    const start = pos + names[field].byteLength + 3
     const stop = jsonNext(input, start)
 
-    mut values.setAt(next, fragment(input, start, stop))
+    mut values.setAt(field, fragment(input, start, stop))
 
-    next += 1
+    next = field + 1
     pos = stop + 1
   end
 
@@ -476,9 +521,29 @@ export func bl_array_text(input: text, path: text, index: int, mut pos: int): te
   return item
 end
 
+export func bl_field_bool(input: text, start: int, path: text, index: int, field: text): bool
+  const c = byteAt(input, start)
+
+  if c === 116 || c === 102
+    return c === 116
+  end
+
+  throw `Expected bool at ${bl_index_path(path, index)}${field}.`
+end
+
+export func bl_field_text(input: text, start: int, path: text, index: int, field: text): text
+  if byteAt(input, start) !== 34
+    throw `Expected text at ${bl_index_path(path, index)}${field}.`
+  end
+
+  let pos = start
+
+  return jsonString(input, mut pos)
+end
+
 // Accumulate a negative value so the minimum signed integer fits.
 // Any fraction, exponent or other JSON kind is a schema error.
-export func bl_array_int(input: text, path: text, index: int, mut pos: int): int
+func readInteger(input: text, path: text, index: int, field: text, mut pos: int): int
   const negative = byteAt(input, pos) === 45
 
   let i = negative ? pos + 1 : pos
@@ -487,7 +552,7 @@ export func bl_array_int(input: text, path: text, index: int, mut pos: int): int
   while i < input.byteLength
     const c = byteAt(input, i)
 
-    if c === 44 || c === 93
+    if c === 44 || c === 93 || c === 125
       pos = i + 1
 
       return negative ? value : -value
@@ -504,7 +569,17 @@ export func bl_array_int(input: text, path: text, index: int, mut pos: int): int
     i += 1
   end
 
-  throw `Expected int at ${bl_index_path(path, index)}.`
+  throw `Expected int at ${bl_index_path(path, index)}${field}.`
+end
+
+export func bl_array_int(input: text, path: text, index: int, mut pos: int): int
+  return readInteger(input, path, index, "", mut pos)
+end
+
+export func bl_field_int(input: text, start: int, path: text, index: int, field: text): int
+  let pos = start
+
+  return readInteger(input, path, index, field, mut pos)
 end
 
 // A nil result marks the end. A JSON null returns its four original
