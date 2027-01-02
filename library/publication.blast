@@ -1,7 +1,8 @@
 import "std:bits" { bitAnd }
 import "std:internal" {
   callerFailure, allocationFailure, allocateBytes, freeBytes, copyBytes, compareBytes,
-  wordSum, wordDifference, nextWord, previousWord, readWord, readOctet, writeOctet,
+  wordSum, wordDifference, wordAddress, nextWord, previousWord, readWord, writeWord, readOctet, writeOctet,
+  newBuffer, releaseWord,
   literalData, scratchWords, stringSize, targetWord, temporaryFile, setPermissions,
   inspectPath, inspectFile, lockFile, syncFile, linkFile, moveFile, removeFile, closeDescriptor
 }
@@ -46,6 +47,106 @@ export func bl_finish_publish(temp: int, name: int, create: int): int
   end
 
   return -1
+end
+
+// A private output is scoped to one call in std:streams. Its first
+// three words hold the descriptor, device and inode. The rest is the
+// temporary name, including its terminator.
+const outputLayout = -6
+
+export func bl_stream_create(path: int): int
+  const name = bl_path_text(path, 8)
+  const info = scratchWords(18)
+
+  if inspectPath(name, info) === 0
+    return 0
+  else if bl_errno() !== missing
+    return callerFailure(8)
+  end
+
+  const n = bl_len(path)
+  const output = newBuffer(outputLayout, wordSum(n, 32))
+  const data = bl_data(output)
+  const temp = wordAddress(data, 3)
+
+  copyBytes(temp, name, n)
+  copyBytes(wordSum(temp, n), literalData(".XXXXXX"), 8)
+
+  const fd = temporaryFile(temp)
+
+  if fd < 0 || inspectFile(fd, info) !== 0
+    if fd >= 0
+      closeDescriptor(fd)
+      removeFile(temp)
+    end
+
+    releaseWord(output)
+
+    return callerFailure(8)
+  end
+
+  writeWord(data, 0, fd)
+  writeWord(data, 1, bl_file_device(info))
+  writeWord(data, 2, readWord(info, 1))
+
+  return output
+end
+
+// A producer may run arbitrary code between writes. If it replaced
+// the temporary name, leave the replacement alone.
+export func bl_owns_output(data: int): int
+  const info = scratchWords(18)
+
+  if inspectPath(wordAddress(data, 3), info) !== 0 ||
+    bitAnd(bl_file_mode(info), typeMask) !== regularFile ||
+    readWord(data, 1) !== bl_file_device(info) || readWord(data, 2) !== readWord(info, 1)
+    return 0
+  end
+
+  return 1
+end
+
+export func bl_stream_write(output: int, block: int): int
+  const fd = readWord(bl_data(output), 0)
+
+  return fd < 0 || bl_send(fd, block, 0) === 0 ? callerFailure(8) : 0
+end
+
+export func bl_stream_finish(output: int, path: int): int
+  const data = bl_data(output)
+  const fd = readWord(data, 0)
+
+  if fd < 0 || bl_sync_file(fd) !== 0
+    return callerFailure(8)
+  end
+
+  writeWord(data, 0, -1)
+
+  if closeDescriptor(fd) !== 0 || bl_owns_output(data) === 0
+    return callerFailure(8)
+  end
+
+  const result = bl_finish_publish(wordAddress(data, 3), bl_data(path), 1)
+
+  return result < 0 ? callerFailure(8) : result
+end
+
+// Run in finally on success and on error. Cleanup never replaces a
+// producer's diagnostic with a secondary close error.
+export func bl_stream_discard(output: int): int
+  const data = bl_data(output)
+  const fd = readWord(data, 0)
+
+  if fd >= 0
+    writeWord(data, 0, -1)
+    closeDescriptor(fd)
+  end
+
+  if bl_owns_output(data) !== 0
+    removeFile(wordAddress(data, 3))
+  end
+
+  return 0
 end
 
 // Keep the temporary file in the same directory. No reader can see

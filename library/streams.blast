@@ -1,10 +1,13 @@
+import "std:bytes" { fromText }
 import "std:internal" {
   streamOpen, streamLimit, streamChunk, streamFrame, streamText, streamLine, streamRow,
-  streamClose, streamClosed, streamRecord
+  streamClose, streamClosed, streamRecord,
+  streamCreate, streamWrite, streamFinish, streamDiscard
 }
 import "std:json" { parseJSON }
 import "std:text" { sliceBytes }
 
+import "./files/columns" { columnWriter }
 import "./streams/delimited" { readRow, checkHeader, checkWidth, column }
 
 export type Line
@@ -351,4 +354,86 @@ export func records<T: JSONData>(path: text, rowLimit: int = 1_048_576): Records
   const input = name.endsWith?(".csv") ? csvRows(path) : tsvRows(path)
 
   return input.withRowLimit(limit).records<T>()
+end
+
+func existing(): Error
+  return Error("The destination already exists. Choose a new file.", code: "stream.exists")
+end
+
+// Only this scope owns the output. The public producer never receives
+// the handle. The final link can still lose to a concurrent writer.
+func publish(path: text, write: (FileOutput) => int): int
+  const output = streamCreate(path) ?? throw existing()
+
+  try
+    const count = write(output)
+
+    if !streamFinish(output, path)
+      throw existing()
+    end
+
+    return count
+  finally
+    streamDiscard(output)
+  end
+end
+
+export func writeChunks(path: text, read: () => bytes?): int
+  return publish(path) do |output|
+    let count = 0
+
+    while const chunk = read()
+      streamWrite(output, chunk)
+
+      count += chunk.length
+    end
+
+    return count
+  end
+end
+
+export func writeRecords<T: JSONData>(path: text, read: () => T?, batchSize: int = 256): int
+  const name = path.lowerASCII()
+  const csv = name.endsWith?(".csv")
+  const lines = name.endsWith?(".jsonl") || name.endsWith?(".ndjson")
+
+  if !csv && !lines && !name.endsWith?(".tsv")
+    throw Error("Use a CSV, TSV or JSON Lines destination.", code: "stream.format")
+  end
+
+  if batchSize < 1
+    throw Error("Choose a positive row batch size.", code: "stream.batch")
+  end
+
+  return publish(path) do |output|
+    let writer = columnWriter(csv ? "," : "\t")
+    let pending = ""
+    let count = 0
+    let rows = 0
+
+    while const row = read()
+      if lines
+        pending += toJSON(row)
+        pending += "\n"
+      else
+        mut writer.append(mut pending, row)
+      end
+
+      rows += 1
+      count += 1
+
+      if rows >= batchSize || pending.byteLength >= 65_536
+        streamWrite(output, fromText(pending))
+
+        pending = ""
+        rows = 0
+      end
+    end
+
+    if rows > 0
+      streamWrite(output, fromText(pending))
+    end
+
+    return count
+  end
 end

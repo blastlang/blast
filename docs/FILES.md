@@ -101,6 +101,39 @@ For CSV and TSV, each row needs at least one cell. Record fields must have nonem
 
 The [writers](../library/writers.blast) build the output in memory and publish it to a new path in an existing directory. An invalid row or an existing destination raises a catchable error. If writers compete for one name, only one can create it. See the [round-trip and concurrency tests](../tests/compiler/writers.blast).
 
+### Write a stream
+
+Use `writeRecords` from `std:streams` when the rows arrive one at a time. This converter reads [typed CSV or TSV](#stream-csv-and-tsv) and writes a new file. Save it as `convert.blast`.
+
+```blast
+import "std:streams" { records, writeRecords }
+
+type Item
+  sku: text
+  count: int
+end
+
+const rows = records<Item>(args[0])
+const written = writeRecords(args[1], rows.next)
+
+print(written)
+```
+
+```sh
+work="$(mktemp -d)"
+printf 'count,sku\n3,007\n2,008\n' > "$work/items.csv"
+./blast convert.blast "$work/items.csv" "$work/stock.jsonl"
+cat "$work/stock.jsonl"
+```
+
+The program prints `2`. The first line in the output file is `{"sku":"007","count":3}`. Use `.csv` or `.tsv` for a table, or `.jsonl` or `.ndjson` for one JSON value per line. CSV and TSV follow the same column rules as `writeData` across the entire stream.
+
+The callback returns one row or `nil` at the end. To write a JSON null, return `JSON(null)`. An empty input produces an empty file. A batch ends after 256 rows or when a complete row brings it to 64 KiB, whichever comes first. Use `batchSize: 32` to change the row count. A single large row still has to fit in memory.
+
+For arbitrary bytes, `writeChunks(path) { input.chunk(65_536) }` writes each block as it arrives and returns the total byte count. Only `nil` ends the stream. See [saving a reply](APPS.md#stream-a-reply).
+
+Both functions write a temporary file in the destination directory. The final name appears only after a successful read, write, sync and close. A failed callback leaves that name untouched and keeps its original error. An existing destination raises `stream.exists`, including when another writer finishes first. On failure, records already read from the source stay consumed. Close a source you no longer need.
+
 ### Format a table in memory
 
 Use `toCSV` or `toTSV` from `std:files` to get a string. A nonempty list of records starts with one header in field order. A list of cell lists starts with the first row you supply.

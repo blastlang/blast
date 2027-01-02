@@ -155,7 +155,9 @@ end
 
 The [client](#read-records-as-they-arrive) can decode these records as they arrive. The server writes each batch before requesting more records. The default sends one record at a time. For larger feeds, batching reduces framing overhead against the client's metadata limit. The server ends a batch at the requested count or after a complete row brings the batch to 16 KiB. A larger row stays intact. A nonpositive count raises `http.batch`.
 
-For a file that should arrive byte for byte, open a reader and return `streamBytes { input.chunk(8192) }`. Use `streamText` for text fragments. It adds no separators. Both skip empty fragments and stop at `nil`. To send a JSON null, return a `JSON` value containing `null`. The response's `body` field holds only fixed text. Binary and streamed responses leave it empty.
+The producer returns `nil` to end the response. An optional row would make a missing value indistinguishable from the end of the stream. Change `jsonLines<int?>` to `jsonLines<int>` for numbers or to `jsonLines<JSON>` to include `JSON(null)` as a row. For `streamCSV` and `streamTSV`, change `<Sale?>` to `<Sale>` and keep optional fields inside the record.
+
+For a file that should arrive byte for byte, open a reader and return `streamBytes { input.chunk(8192) }`. Use `streamText` for text fragments. It adds no separators. Both skip empty fragments and stop at `nil`. The response's `body` field holds only fixed text. Binary and streamed responses leave it empty.
 
 The server uses [HTTP/1.1 chunks](https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1) over plain HTTP and TLS. It never calls the producer for HEAD or status 204, [205](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.6) or 304. A failure before the first nonempty chunk yields a generic 500. Later failures end the connection without the final chunk. Finish reading to detect an incomplete transfer. All writes share one timeout. A producer must bound any blocking work it does itself.
 
@@ -317,6 +319,21 @@ Each `next()` returns up to 8,192 body bytes from the network or `nil` at the en
 Copies share a position. After `break`, a second loop resumes at the next unread byte. Call `reply.close()` when done early. Reading to the end or encountering an error closes all copies. Concurrent reads take turns. Use `cancel:` to interrupt a pending network read. `closed?` reports the current state without waiting for a read.
 
 To read a reply from another byte source, use `streamReply { input.chunk(8192) ?? fromText("") }` with a [file reader](FILES.md#read-a-stream) and `fromText` from `std:bytes`. The block returns empty bytes at end of input. An optional `onComplete:` function runs once after the parser accepts the whole message. An early close skips it. A custom source handles its own blocking operations.
+
+To save the body to a new file, pass the reply's `next` method to [`writeChunks`](FILES.md#write-a-stream). The program prints the byte count. An interrupted response leaves no partial download at the requested path.
+
+```blast
+import "std:http" { stream }
+import "std:streams" { writeChunks }
+
+const reply = stream(args[0]).requireOK()
+
+try
+  print(writeChunks(args[1], reply.next))
+finally
+  reply.close()
+end
+```
 
 ### Read records as they arrive
 

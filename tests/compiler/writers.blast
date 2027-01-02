@@ -1,14 +1,15 @@
 import "std:bigint" { BigInt, bigInt }
+import "std:bytes" { pack }
 import "std:calendar" { Date as Day }
 import "std:files" {
-  readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
+  readBytes, readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
   toCSV, toTSV, toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
 }
 import "std:fs" { createDir, listDir, pathKind }
-import "std:io" { writeText }
+import "std:io" { writeBytes, writeText }
 import "std:json" { parseJSON }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
-import "std:streams" { records }
+import "std:streams" { jsonLines, reader, records, writeChunks, writeRecords }
 
 type Reading
   name: text
@@ -848,6 +849,154 @@ test "discard all intermediate columns and buffers on a late error" do
 
   expect(liveObjects()).toEqual(before)
   expect(managedBytes()).toEqual(size)
+end
+
+test "streamed records keep one ordered header across batches" do
+  writeText("parts.csv", "id,name\r\n007,\"tea, ☕\"\r\n008,\"a\tb\"\r\n009,\"x\"\"y\"\r\n")
+
+  const input = records<Code>("parts.csv")
+  const rows = writeRecords("parts.TSV", input.next, batchSize: 1)
+
+  expect(rows).toEqual(3)
+  expect(readText("parts.TSV")).toEqual("name\tid\ntea, ☕\t007\n\"a\tb\"\t008\n\"x\"\"y\"\t009\n")
+
+  const source = records<Code>("parts.TSV")
+
+  expect(writeRecords("reordered.csv", source.next, batchSize: 2)).toEqual(3)
+  expect(readText("reordered.csv")).toEqual("name,id\n\"tea, ☕\",007\na\tb,008\n\"x\"\"y\",009\n")
+end
+
+test "JSON null is a row, while an empty input creates an empty file" do
+  writeText("events.jsonl", "null\r\nfalse\r\n420\r\n\"☕\"")
+
+  const input = jsonLines<JSON>("events.jsonl")
+
+  expect(writeRecords("events.NDJSON", input.next, batchSize: 2)).toEqual(4)
+  expect(readText("events.NDJSON")).toEqual("null\nfalse\n420\n\"☕\"\n")
+  expect(writeRecords("no-rows.csv", input.next)).toEqual(0)
+  expect(readText("no-rows.csv")).toEqual("")
+  expect(writeChunks("no-bytes") { nil }).toEqual(0)
+  expect(readBytes("no-bytes")).toEqual(pack([]))
+end
+
+test "format, count and existing destinations fail before reading" do
+  writeText("untouched.csv", "original")
+  writeText("input.jsonl", "{\"id\":1}\n{\"id\":2}\n")
+
+  const input = jsonLines<JSON>("input.jsonl")
+
+  expect { writeRecords("ignored.txt", input.next) }.toThrow(code: "stream.format")
+  expect { writeRecords("ignored.csv", input.next, batchSize: 0) }.toThrow(code: "stream.batch")
+  expect { writeRecords("untouched.csv", input.next) }.toThrow(code: "stream.exists")
+  expect(readText("untouched.csv")).toEqual("original")
+  expect(input.next()?.id.int()).toEqual(1)
+  expect(pathKind("ignored.csv")).toEqual("missing")
+  expect(pathKind("ignored.txt")).toEqual("missing")
+end
+
+func interrupted(): text
+  const input = reader("large.txt")
+
+  try
+    writeChunks("interrupted/fail") do
+      if const chunk = input.chunk(4096)
+        return chunk
+      end
+
+      throw Error("stopped after reading", code: "source.stopped")
+    end
+  catch error
+    return error.code + " " + error.message
+  end
+
+  return "unexpected success"
+end
+
+test "a late error removes the partial file and preserves the producer error" do
+  createDir("interrupted")
+  writeText("large.txt", "p".repeat(70000))
+  writeText("changed.jsonl", "{\"id\":3}\n{\"name\":4}\n")
+
+  const before = liveObjects()
+  const size = managedBytes()
+
+  80.times do
+    expect(interrupted()).toEqual("source.stopped stopped after reading")
+  end
+
+  expect(liveObjects()).toEqual(before)
+  expect(managedBytes()).toEqual(size)
+
+  const rows = jsonLines<JSON>("changed.jsonl")
+
+  expect { writeRecords(
+    "interrupted/bad.csv",
+    rows.next,
+    batchSize: 1
+  ) }.toThrow(code: "BLAST_FAILURE")
+
+  expect(listDir("interrupted")).toEqual([])
+end
+
+func compete(): int
+  const input = reader("later.bin")
+
+  return writeChunks("competition/new") do
+    if const bytes = input.chunk(2)
+      return bytes
+    end
+
+    writeText("competition/new", "winner")
+
+    return nil
+  end
+end
+
+test "a destination claimed during the last read keeps its complete contents" do
+  createDir("competition")
+  writeBytes("later.bin", pack([255, 0, 1, 128, 42]))
+
+  expect { compete() }.toThrow(code: "stream.exists")
+  expect(readText("competition/new")).toEqual("winner")
+  expect(listDir("competition")).toEqual(["new"])
+
+  const input = reader("later.bin")
+
+  expect(writeChunks("copy.bin") { input.chunk(2) }).toEqual(5)
+  expect(readBytes("copy.bin")).toEqual(pack([255, 0, 1, 128, 42]))
+end
+
+async func exportCopy(id: int): int
+  const input = reader("copy-" + text(id))
+  const size = writeChunks("copies/winner") { input.chunk(1024) }
+
+  if size !== 12_288
+    throw "A writer lost part of its input."
+  end
+
+  return id
+end
+
+test "one complete chunk stream wins a concurrent race" do
+  createDir("copies")
+
+  for id of 0..<16
+    writeText("copy-" + text(id), text(id + 10).repeat(6144))
+  end
+
+  const results = await parallel.settled(0..<16, limit: 8) { |i| exportCopy(i) }
+  const winners = results.select { |result| result.success? }
+  const failures = results.select { |result| result.failure? }
+
+  expect(winners.length).toEqual(1)
+  expect(failures.length).toEqual(15)
+
+  for result of failures
+    expect(result.error()?.code).toEqual("stream.exists")
+  end
+
+  expect(listDir("copies")).toEqual(["winner"])
+  expect(readText("copies/winner")).toEqual(text(winners[0].value() + 10).repeat(6144))
 end
 
 async func submit(id: int): int
