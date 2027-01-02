@@ -574,6 +574,38 @@ type Branch
   next: Branch?
 end
 
+type Tree
+  left: Branch
+  right: Branch?
+  hint: text
+end
+
+test "nested record readers start at the selected child and keep its path" do
+  const first = `{"right":{"id":4},"hint":"},{}","left":{"next":{"id":2},"id":1}}`
+  const second = `{"left":{"id":3},"hint":"[]"}`
+  const rows = read<Tree[]>(`[${first},${second}]`)
+
+  expect(rows[0].left.next?.id).toEqual(2)
+  expect(rows[0].right?.id).toEqual(4)
+  expect(rows[0].hint).toEqual("},{}")
+  expect(rows[1].left.id).toEqual(3)
+  expect(rows[1].left.next).toEqual(nil)
+  expect(rows[1].right).toEqual(nil)
+
+  const invalid = `{"left":{"id":4,"next":{"id":false}},"hint":"-"}`
+  const source = `[${first},${invalid}]`
+  const live = liveObjects()
+  const bytes = managedBytes()
+
+  24.times do
+    expect(issue<Tree[]>(source)).toEqual("Expected int at $[1].left.next.id.")
+    expect(issue<Tree>(`{"left":null,"hint":"-"}`)).toEqual("Expected an object at $.left.")
+  end
+
+  expect(liveObjects() - live).toEqual(0)
+  expect(managedBytes() - bytes).toEqual(0)
+end
+
 func changeBox<T: JSONData>(box: Box<T>, delta: JSON): Box<T>
   return delta.applyTo(box)
 end

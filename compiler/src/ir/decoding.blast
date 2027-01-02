@@ -107,7 +107,8 @@ func read(
   path: text,
   position: text = "-1",
   field: text = "",
-  cells: bool = false
+  cells: bool = false,
+  start: text = "0"
 )
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
@@ -127,9 +128,10 @@ func read(
     invoke(mut s, prefix + kind, ["frame", "from", input, path, position, s.reg])
   else
     const name = decoder(mut s, at, kind, false, cells ? RowFormat.cells : RowFormat.json)
+    const direct = !cells && declaredRow?(s, kind, nonempty: true)
 
     if field.empty? && (position === "-1" || acceptsIndex?(s, kind))
-      invoke(mut s, name, ["frame", "from", input, path, position])
+      readAt(mut s, name, ["frame", "from", input, path, position], direct, start)
     else
       stringConstant(mut s, field)
       invoke(mut s, "bl_child_path", ["frame", "from", path, position, s.reg])
@@ -137,12 +139,20 @@ func read(
 
       const child = s.result
 
-      invoke(mut s, name, ["frame", "from", input, child.code, "-1"])
+      readAt(mut s, name, ["frame", "from", input, child.code, "-1"], direct, start)
       drop(mut s, child)
     end
   end
 
   take(mut s, kind, s.reg)
+end
+
+func readAt(mut s: State, name: text, inputs: text[], direct: bool, start: text)
+  if direct
+    invoke(mut s, name, inputs + [start])
+  else
+    invoke(mut s, name, inputs)
+  end
 end
 
 func returnResult(mut s: State, result: Value)
@@ -305,6 +315,10 @@ func offsetValue(
     stringConstant(mut s, field)
     invoke(mut s, "bl_field_" + item, ["frame", "from", input, start, path, position, s.reg])
     take(mut s, item, s.reg)
+  else if declaredRow?(s, item, nonempty: true)
+    // A child record consumes one value at its own cursor. Keep the
+    // original document alive across all reads of this subtree.
+    read(mut s, at, item, input, path, position, field, start: start)
   else
     loadField(mut s, offsets, endSlot)
 
@@ -561,7 +575,7 @@ func recordBody(mut s: State, at: Token, index: int, format: RowFormat)
 
   if direct
     stack(mut s, "cursor", 1)
-    store(mut s, "cursor", "0")
+    store(mut s, "cursor", format === RowFormat.json ? "start" : "0")
   end
 
   readRecord(mut s, at, index, "position", format, offsets)
@@ -617,7 +631,7 @@ end
 func arrayBody(mut s: State, at: Token, kind: text, cells: bool)
   const item = element(kind)
   const record = s.lookup(item)
-  const direct = !cells && declaredRow?(s, item) && !s.decls[record].types.empty?
+  const direct = !cells && declaredRow?(s, item, nonempty: true)
 
   invoke(mut s, "bl_array_bytes", ["frame", "from", "input", "path"])
 
@@ -687,7 +701,7 @@ func collectionBody(mut s: State, at: Token, kind: text, cells: bool, columns: b
   const table = key !== ""
   const reuse = !table && managed(item)
   const record = s.lookup(item)
-  const direct = !table && !cells && declaredRow?(s, item) && !s.decls[record].types.empty?
+  const direct = !table && !cells && declaredRow?(s, item, nonempty: true)
 
   let keys = ""
   let data = value("JSON[]", "input")
@@ -856,6 +870,8 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool, format: RowFormat)
     mut args.push("sources")
   else if format === RowFormat.update
     mut args.push("current")
+  else if format === RowFormat.json && declaredRow?(s, kind, nonempty: true)
+    mut args.push("start")
   end
 
   s.body = routine(name, args)
@@ -898,11 +914,12 @@ func decoder(mut s: State, at: Token, kind: text, rows: bool, format: RowFormat)
   return name
 end
 
-func declaredRow?(s: State, kind: text)
+func declaredRow?(s: State, kind: text, nonempty: bool = false)
   const index = s.lookup(kind)
 
   return !kind.contains?("~") && kind !== largeInteger &&
-    index >= 0 && s.decls[index].role === "type"
+    index >= 0 && s.decls[index].role === "type" &&
+    (!nonempty || !s.decls[index].types.empty?)
 end
 
 export func applyChanges(mut s: State, at: Token, changes: Value, current: Value)
@@ -1005,6 +1022,8 @@ test "a single record keeps distinct JSON, cell and mapped readers" do
   expect(readers.length).toEqual(4)
   expect(readers[0].parameters.length).toEqual(6)
   expect(readers[1].parameters.length).toEqual(5)
+  expect(readers[2].parameters.length).toEqual(5)
+  expect(readers[3].parameters.length).toEqual(6)
 
   const calls = readers.map { |fn| fn.steps.map { |step| step.target } }
 
@@ -1039,8 +1058,16 @@ test "only a flat list of declared rows accepts the whole file column layout" do
   mut decls.push(decls[0].with(key: largeInteger))
   mut decls.push(decls[0].with(key: calendarDate))
   mut decls.push(decls[0].with(key: calendarTime))
+  mut decls.push(decls[0].with(key: "empty", names: [], types: []))
 
   const s = state(src, decls, "", options)
+
+  expect(declaredRow?(s, "empty")).toEqual(true)
+  expect(declaredRow?(s, "empty", nonempty: true)).toEqual(false)
+  expect(declaredRow?(s, row, nonempty: true)).toEqual(true)
+  expect(declaredRow?(s, row + "?", nonempty: true)).toEqual(false)
+  expect(declaredRow?(s, flag, nonempty: true)).toEqual(false)
+  expect(declaredRow?(s, largeInteger, nonempty: true)).toEqual(false)
 
   expect(columnList?(s, row + "[]")).toEqual(true)
   expect(columnRecord?(s, row)).toEqual(true)
@@ -1158,7 +1185,10 @@ func convert(mut s: State, at: Token, kind: text, input: Value, format: RowForma
 
   site(mut s, at)
   stringConstant(mut s, "$")
-  invoke(mut s, name, ["frame", s.location, input.code, s.reg, "-1"])
+
+  const direct = format === RowFormat.json && declaredRow?(s, kind, nonempty: true)
+
+  readAt(mut s, name, ["frame", s.location, input.code, s.reg, "-1"], direct, "0")
 
   if rows && managed(element(kind))
     // The reader returned the same list, still rooted by the caller.

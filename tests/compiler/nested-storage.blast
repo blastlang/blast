@@ -1,0 +1,37 @@
+import "std:json" { parseJSON }
+import "std:perf" { managedBytes, peakManagedBytes }
+
+type Node
+  id: int
+  payload: text?
+  next: Node?
+end
+
+// This test needs a fresh process because the peak is cumulative.
+test "a nested record keeps one document alive for its descendants" do
+  const content = "Δ,⚡[]".repeat(16_384)
+  const prefix = `{"id":1,"next":`.repeat(95)
+  const raw = prefix + `{"payload":"${content}","id":2}` + "}".repeat(95)
+  const before = managedBytes()
+  const root = parseJSON<Node>(raw)
+  const peak = peakManagedBytes() - before
+
+  let cursor = root
+  let depth = 1
+
+  while const next = cursor.next
+    expect(cursor.id).toEqual(1)
+    expect(cursor.payload).toEqual(nil)
+
+    cursor = next
+    depth += 1
+  end
+
+  expect(depth).toEqual(96)
+  expect(cursor.id).toEqual(2)
+  expect(cursor.payload).toEqual(content)
+
+  // Leave room for the decoded payload, paths and record storage.
+  // Copying the remaining text at every level exceeds this by far.
+  expect(peak > 0 && peak < 4 * raw.byteLength).toEqual(true)
+end

@@ -41,6 +41,7 @@ ln -s nowhere reports/broken
 "$root/blast" test "$root/tests/compiler/compressed-tables.blast"
 "$root/blast" test "$root/tests/compiler/documents.blast"
 "$root/blast" test "$root/tests/compiler/record-storage.blast"
+"$root/blast" test "$root/tests/compiler/nested-storage.blast"
 printf '%s\n' 'Document extraction and rejection checks passed.'
 
 mkdir "$work/exports"
