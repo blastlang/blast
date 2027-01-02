@@ -36,6 +36,38 @@ test "accept only an immediate append and release of the same fresh value" do
   end
 end
 
+test "a direct scalar append keeps the original error site and requires an exclusive use" do
+  const scalar = call("rt_codePoint", ["frame", "&point", "n"], "ch").with(line: 57)
+  const append = call("bl_append", ["out", "ch"])
+  const release = call("bl_drop", ["ch"])
+  const expected = call("bl_append_scalar", ["frame", "&point", "out", "n"]).with(line: 57)
+  const open = track("1", "a")
+  const close = track("1", "b")
+  const saveValue = save("a", "ch")
+  const clear = save("b", "0")
+
+  expect(directAppends([scalar, append, release])).toEqual([expected])
+
+  expect(directAppends([
+    scalar,
+    open,
+    saveValue,
+    append,
+    close,
+    clear,
+    release
+  ])).toEqual([expected])
+
+  for steps of [
+    [scalar, append, release, call("bl_keep", ["ch"])],
+    [scalar, append, call("bl_drop", ["other"])],
+    [scalar, open, saveValue, append, track("0", "b"), clear, release],
+    [scalar, open, saveValue, append, close, clear, release, save("another", "ch")]
+  ]
+    expect(directAppends(steps)).toEqual(steps)
+  end
+end
+
 test "a protected slice retains its location and the exact argument order" do
   const read = call(
     "rt_sliceBytes",

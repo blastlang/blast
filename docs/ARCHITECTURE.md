@@ -213,7 +213,9 @@ The [range lowering](../compiler/src/ir/ranges.blast) keeps literal endpoints av
 
 ## Building text
 
-The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.
+The [append pass](../compiler/src/ir/appends.blast) recognizes a temporary integer spelling, Unicode scalar or byte slice that goes directly into `output += piece`. It counts uses before replacing the conversion, append and release. In a function with error recovery it also checks the matching pair of cleanup slot updates. A second consumer or intervening instruction keeps the original sequence.
+
+For `output += codePoint(n)`, the [scalar writer](../library/characters.blast) checks the range and excludes surrogates before reserving one to four bytes. A failure reports the location of `codePoint(n)` and preserves the destination. The [append tests](../tests/compiler/appends.blast) check the exact bytes around each width boundary, including zero and the largest Unicode scalar.
 
 The [buffer runtime](../library/buffers.blast) checks both UTF-8 boundaries before changing a destination. When a string supplies its own bytes, the copy uses the buffer after any growth or detachment. The [JSON encoder](../compiler/src/ir/json.blast) also [quotes text](../library/core.blast) directly into the surrounding document.
 

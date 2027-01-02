@@ -915,7 +915,7 @@ x4a2
 {"sale":3,"void":1}
 {"1":3,"2":3,"0":2}
 {"a":2,"b":1}
-{"saved":"🟢-🟢-","label":"🟢-🟢-🟢-9223372036854775808","reason":"BLAST_SLICE"}
+{"saved":"🟢-🟢-","label":"🟢-🟢-🟢-9223372036854775808🚀","reason":"BLAST_SLICE"}
 [["a"],["b"]]
 {"part":"🌍e","byte":0,"last":9223372036854775807,"missing":null}
 {"credit":[0,2,4],"debit":[-1]}
@@ -962,6 +962,7 @@ if grep -Eq 'call rt_bit(And|Or|Xor)\(' "$work/ir"; then
 fi
 grep -Fq 'call bl_append_int(' "$work/ir"
 grep -Fq 'call bl_append_slice(' "$work/ir"
+grep -Fq 'call bl_append_scalar(' "$work/ir"
 if grep -q 'unreferencedConstantMarker' "$work/ir"; then
   printf '%s\n' 'An unused nested constant survived simplification.' >&2
   exit 1

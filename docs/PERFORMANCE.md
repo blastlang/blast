@@ -817,7 +817,7 @@ Each run records four warmups and 51 samples per operation. Encoding measures `t
 
 The [report checker](../tests/oracles/json.blast) verifies the sample counts, ranks, means and memory accounting. Allocation and copy counts sum the 51 measured samples. Retained storage describes one result, including spare capacity. The encoder can grow the output buffer. A separate allocation per record fails the check.
 
-On this input validation has a budget of 32 managed allocations and one buffer copy per document. Typed decoding allows two allocations per row, 512 extra allocations for escaped labels and 32 for the whole document. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
+On this input validation has a budget of 32 managed allocations and one buffer copy per document. Typed decoding allows two allocations per row and 32 for the whole document. The [reader checks](../tests/compiler/decoding.blast) also reverse the keys of 512 records and require identical allocation counts. These limits apply to the two fixtures. Larger records, defaults and nested collections can require more work.
 
 ### JSON measurements
 
@@ -888,6 +888,8 @@ The [JSON workload](../bench/json.blast) above ran on an Apple M4 Max with macOS
 | Benchmark executable bytes | 130,408 | 127,672 |
 
 The mean decode time fell in all 12 pairs. Validation alone averaged 699.24 and 704.98 µs with slowest samples of 808.67 and 1,531.33 µs. Encoding averaged 211.75 and 211.86 µs with slowest samples of 245.71 and 241.75 µs. The measurements include the result barrier. Field comparisons run after each timed decode.
+
+The later [direct scalar append](ARCHITECTURE.md#building-text) removed 512 temporary strings from this workload. Each of the 512 labels containing an escaped line break now appends its code point directly to the label buffer.
 
 ### Lists of scalar values
 

@@ -1,7 +1,8 @@
 import "std:bits" { bitAnd, bitOr, bitNot, countOnes, shiftLeft, shiftRight }
 import "std:internal" {
   readWord, countBelowI8x64, wordSum, wordDifference, nextWord, previousWord, wordBelow,
-  readOctet, writeOctet, compareBytes, searchBytes, searchOctet, newBuffer, callerFailure
+  readOctet, writeOctet, compareBytes, searchBytes, searchOctet, newBuffer, callerFailure,
+  reserveWords, writeWord
 }
 
 import "./slots" { bl_data, bl_len }
@@ -93,15 +94,15 @@ export func rt_findByte(input: int, byte: int, start: int): int
   return address === 0 ? -1 : wordDifference(address, data)
 end
 
-export func rt_codePoint(value: int): int
+export func bl_scalar_width(value: int): int
   if !wordBelow(value, 0x110000) || (value >= 0xd800 && value <= 0xdfff)
-    return callerFailure(5)
+    return 0
   end
 
-  const width = value < 128 ? 1 : (value < 2048 ? 2 : (value < 65536 ? 3 : 4))
-  const result = newBuffer(-1, width)
-  const data = bl_data(result)
+  return value < 128 ? 1 : (value < 2048 ? 2 : (value < 65536 ? 3 : 4))
+end
 
+export func bl_write_scalar(data: int, width: int, value: int): int
   let rest = value
   let i = previousWord(width)
 
@@ -116,7 +117,42 @@ export func rt_codePoint(value: int): int
 
   writeOctet(data, 0, bitOr(lead, rest))
 
+  return 0
+end
+
+export func rt_codePoint(value: int): int
+  const width = bl_scalar_width(value)
+
+  if width === 0
+    return callerFailure(5)
+  end
+
+  const result = newBuffer(-1, width)
+
+  bl_write_scalar(bl_data(result), width, value)
+
   return result
+end
+
+// Validate before reserving space. An invalid scalar must leave even
+// the backing buffer of a shared string untouched.
+export func bl_append_scalar(address: int, value: int): int
+  const width = bl_scalar_width(value)
+
+  if width === 0
+    return callerFailure(5)
+  end
+
+  const output = reserveWords(address, width)
+  const size = bl_len(output)
+  const data = bl_data(output)
+  const stop = wordSum(size, width)
+
+  bl_write_scalar(wordSum(data, size), width, value)
+  writeOctet(data, stop, 0)
+  writeWord(output, 1, stop)
+
+  return 0
 end
 
 // In validated text every byte except a 10xxxxxx continuation starts

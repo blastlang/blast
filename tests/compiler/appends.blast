@@ -1,3 +1,4 @@
+import "std:bytes" { pack }
 import "std:perf" { heapAllocs, liveObjects, managedBytes }
 import "std:text" { codePoint, sliceBytes }
 
@@ -7,6 +8,48 @@ end
 
 func number(mut output: text, value: int)
   output += text(value)
+end
+
+func scalar(mut output: text, value: int)
+  output += codePoint(value)
+end
+
+test "a scalar append uses the exact UTF-8 bytes at each width boundary" do
+  const expected = pack([
+    0, 127, 194, 128, 223, 191, 224, 160, 128, 237, 159, 191,
+    238, 128, 128, 239, 191, 191, 240, 144, 128, 128, 244, 143, 191, 191
+  ])
+
+  let output = "prefix".repeat(5)
+
+  const alias = output
+
+  for n of [0, 127, 128, 2047, 2048, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff]
+    scalar(mut output, n)
+  end
+
+  expect(output).toEqual("prefix".repeat(5) + expected.text())
+  expect(alias).toEqual("prefix".repeat(5))
+
+  const saved = output
+
+  for invalid of [-9223372036854775808, -1, 0xd800, 0xdfff, 0x110000, 9223372036854775807]
+    let reason = ""
+
+    try
+      output += codePoint(invalid)
+    catch error
+      reason = error.code
+    end
+
+    expect(reason).toEqual("BLAST_UNICODE")
+    expect(output).toEqual(saved)
+  end
+
+  output += codePoint(65)
+
+  expect(output).toEqual(saved + "A")
+  expect(saved).toEqual("prefix".repeat(5) + expected.text())
 end
 
 test "partial and full self-appends survive relocation and retain independent copies" do
@@ -102,10 +145,11 @@ func writePieces()
   for i of 0..<4096
     piece(mut output, input, 1, 6)
     number(mut output, -811)
+    scalar(mut output, 0x1f680)
   end
 
-  if output !== "\u0000𝄞-811".repeat(4096)
-    throw "A slice or integer was lost"
+  if output !== "\u0000𝄞-811🚀".repeat(4096)
+    throw "An appended slice, integer or Unicode scalar changed."
   end
 end
 

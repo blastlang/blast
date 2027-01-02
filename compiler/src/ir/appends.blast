@@ -15,7 +15,8 @@ end
 func width(steps: Instruction[], i: int): int
   const value = steps[i]
 
-  if value.op !== "call" || (value.target !== "rt_sliceBytes" && value.target !== "bl_int_text")
+  if value.op !== "call" ||
+    (value.target !== "rt_sliceBytes" && value.target !== "bl_int_text" && value.target !== "rt_codePoint")
     return 0
   end
 
@@ -46,12 +47,18 @@ func width(steps: Instruction[], i: int): int
   return 7
 end
 
-// Preserve the producer's location for a failed byte range check.
+// Keep the producer's location for invalid byte ranges or Unicode scalars.
 func direct(value: Instruction, slot: text): Instruction
   const args = value.args
 
   if value.target === "bl_int_text"
     return value.with(result: "", target: "bl_append_int", args: [slot, args[0]])
+  else if value.target === "rt_codePoint"
+    return value.with(
+      result: "",
+      target: "bl_append_scalar",
+      args: [args[0], args[1], slot, args[2]]
+    )
   end
 
   return value.with(
