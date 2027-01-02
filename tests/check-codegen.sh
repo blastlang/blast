@@ -459,6 +459,24 @@ grep -q 'call field_0_blast_f' "$work/fields"
 grep -q 'call field_1_blast_f' "$work/fields"
 ./blast test tests/compiler/products.blast
 ./blast test tests/compiler/byte-arithmetic.blast
+
+# Derive expected signed values independently of the byte readers.
+example=tests/runtime/signed-reads.blast
+printf '%s\n' '{"count":65536,"total":-32768}' > "$work/signed-expected"
+./blast "$example" > "$work/signed-actual"
+cmp "$work/signed-expected" "$work/signed-actual"
+./blast build --emit asm "$example" -o "$work/signed.s" >/dev/null
+if grep -Eq '^[[:space:]]*(callq?|bl)[[:space:]]+_?rt_i(8|16|32)' "$work/signed.s"; then
+  printf '%s\n' 'Signed fields still call a runtime reader.' >&2
+  exit 1
+fi
+cc -x assembler -c "$work/signed.s" -o "$work/signed.o"
+cc "$work/signed.o" $blast_link -o "$work/assembled-signed"
+"$work/assembled-signed" | cmp - "$work/signed-expected"
+./blast build --emit c "$example" -o "$work/signed.c" >/dev/null
+cc -std=c11 -O2 -fno-strict-aliasing "$work/signed.c" $blast_link -o "$work/portable-signed"
+"$work/portable-signed" | cmp - "$work/signed-expected"
+
 ./blast test tests/compiler/loop-constants.blast
 example=tests/compiler/repeated-products.blast
 ./blast test "$example"

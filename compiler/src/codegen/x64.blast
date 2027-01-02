@@ -1747,6 +1747,24 @@ func readBytes(mut m: Machine, step: Instruction, index: int)
   condition(mut m, 7, step.target)
   pair(mut m, 0x01, "addq", 0, index)
 
+  if step.op === "readSignedLE"
+    if width === 1
+      bytesOf(mut m, [0x48, 0x0f, 0xbe, 0x40, 32])
+    else if width === 2
+      bytesOf(mut m, [0x48, 0x0f, 0xbf, 0x40, 32])
+    else
+      bytesOf(mut m, [0x48, 0x63, 0x40, 32])
+    end
+
+    if m.listing
+      const name = width === 1 ? "movsbq" : width === 2 ? "movswq" : "movslq"
+
+      line(mut m, `${name} 32(%rax), %rax`)
+    end
+
+    return
+  end
+
   if width === 2
     bytesOf(mut m, [0x0f, 0xb7, 0x40, 32])
   else if width === 4
@@ -1760,7 +1778,7 @@ func readBytes(mut m: Machine, step: Instruction, index: int)
       width === 4 ? "movl 32(%rax), %eax" : "movq 32(%rax), %rax")
   end
 
-  if step.op === "readBE"
+  if step.op === "readBE" || step.op === "readSignedBE"
     if width === 2
       bytesOf(mut m, [0x66, 0xc1, 0xc0, 8])
     else if width === 4
@@ -1771,6 +1789,18 @@ func readBytes(mut m: Machine, step: Instruction, index: int)
 
     if m.listing
       line(mut m, width === 2 ? "rolw $8, %ax" : width === 4 ? "bswapl %eax" : "bswapq %rax")
+    end
+
+    if step.op === "readSignedBE"
+      if width === 2
+        bytesOf(mut m, [0x48, 0x0f, 0xbf, 0xc0])
+      else
+        bytesOf(mut m, [0x48, 0x63, 0xc0])
+      end
+
+      if m.listing
+        line(mut m, width === 2 ? "movswq %ax, %rax" : "movslq %eax, %rax")
+      end
     end
   end
 end
@@ -1785,7 +1815,7 @@ func binary(mut m: Machine, step: Instruction, b: int)
     pair(mut m, 0x29, "subq", 0, b)
   else if op === "offset"
     memory(mut m, 0x8d, 0, 0, b, 0)
-  else if op === "readLE" || op === "readBE"
+  else if op === "readLE" || op === "readBE" || op === "readSignedLE" || op === "readSignedBE"
     readBytes(mut m, step, b)
   else if op === "checkedItem" || op === "checkedByte"
     checkIndex(mut m, 0, b, failure)

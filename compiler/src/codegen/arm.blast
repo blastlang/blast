@@ -1941,6 +1941,20 @@ func readBytes(mut m: Machine, step: Instruction, dst: int, base: int, index: in
   condition(mut m, 8, step.target)
   plus(mut m, 16, base, 32, false)
 
+  if step.op === "readSignedLE"
+    const load = width === 1 ? 0x38a06a00 : width === 2 ? 0x78a06a00 : 0xb8a06a00
+
+    emit(mut m, load + index * 65536 + dst)
+
+    if m.listing
+      const name = width === 1 ? "ldrsb" : width === 2 ? "ldrsh" : "ldrsw"
+
+      line(mut m, `${name} ${reg(dst)}, [x16, ${reg(index)}]`)
+    end
+
+    return
+  end
+
   const opcode = width === 2 ? 0x78606a00 : width === 4 ? 0xb8606a00 : 0xf8606a00
 
   emit(mut m, opcode + index * 65536 + dst)
@@ -1952,7 +1966,7 @@ func readBytes(mut m: Machine, step: Instruction, dst: int, base: int, index: in
     line(mut m, `${load} ${out}, [x16, ${reg(index)}]`)
   end
 
-  if step.op === "readBE"
+  if step.op === "readBE" || step.op === "readSignedBE"
     const reverse = width === 2 ? 0x5ac00400 : width === 4 ? 0x5ac00800 : 0xdac00c00
 
     emit(mut m, reverse + dst * 32 + dst)
@@ -1962,6 +1976,19 @@ func readBytes(mut m: Machine, step: Instruction, dst: int, base: int, index: in
       const out = width === 8 ? reg(dst) : "w" + text(dst)
 
       line(mut m, `${swap} ${out}, ${out}`)
+    end
+
+    // The sign belongs to the reversed value.
+    if step.op === "readSignedBE"
+      const extend = width === 2 ? 0x93403c00 : 0x93407c00
+
+      emit(mut m, extend + dst * 32 + dst)
+
+      if m.listing
+        const name = width === 2 ? "sxth" : "sxtw"
+
+        line(mut m, `${name} ${reg(dst)}, w${dst}`)
+      end
     end
   end
 end
@@ -1976,7 +2003,7 @@ func binary(mut m: Machine, step: Instruction, dst: int, a: int, b: int, distanc
     three(mut m, 0xcb000000, "sub", dst, a, b, distance)
   else if op === "offset"
     offset(mut m, dst, a, b)
-  else if op === "readLE" || op === "readBE"
+  else if op === "readLE" || op === "readBE" || op === "readSignedLE" || op === "readSignedBE"
     readBytes(mut m, step, dst, a, b)
   else if op === "checkedItem" || op === "checkedByte"
     checkIndex(mut m, a, b, failure)

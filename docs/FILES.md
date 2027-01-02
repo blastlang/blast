@@ -548,11 +548,16 @@ For a search starting partway through the input, `frame.findBytes(marker, 1)` re
 
 | Width | Little-endian | Big-endian |
 |---|---|---|
+| 8-bit signed integer | `i8(offset)` | `i8(offset)` |
+| 16-bit signed integer | `i16LE(offset)` | `i16BE(offset)` |
 | 16-bit unsigned integer | `u16LE(offset)` | `u16BE(offset)` |
+| 32-bit signed integer | `i32LE(offset)` | `i32BE(offset)` |
 | 32-bit unsigned integer | `u32LE(offset)` | `u32BE(offset)` |
 | 64-bit signed integer | `i64LE(offset)` | `i64BE(offset)` |
 | Binary32 converted to `float` | `f32LE(offset)` | `f32BE(offset)` |
 | Binary64 | `f64LE(offset)` | `f64BE(offset)` |
+
+Choose the width and sign from the file format. For `pack([255, 254])`, `data.i8(0)` returns `-1`, `data.i16BE(0)` returns `-2` and `data.u16BE(0)` returns `65534`. The ordinary index `data[0]` gives `255`. Signed reads use two’s complement.
 
 Reads check bounds, including unaligned offsets. Non-finite bit patterns fail. `std:fs` provides `readRange(path, offset, count)` when you need a small section of a large file.
 

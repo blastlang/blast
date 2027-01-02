@@ -319,3 +319,63 @@ test "the last complete value fits and partial reads fail" do
   expect(failure(bytes, 8, 1)).toEqual("BLAST_INDEX")
   expect(failure(bytes, 4, 9223372036854775807)).toEqual("BLAST_INDEX")
 end
+
+func signedWord(data: bytes, at: int, width: int, big: bool): int
+  if width === 1
+    return data.i8(at)
+  else if width === 2
+    return big ? data.i16BE(at) : data.i16LE(at)
+  end
+
+  return big ? data.i32BE(at) : data.i32LE(at)
+end
+
+test "signed reads extend the most significant byte in either order" do
+  const data = pack([0, 128, 255, 0, 128, 0, 127, 255, 255, 255])
+
+  expect(data.i8(0)).toEqual(0)
+  expect(data.i8(1)).toEqual(-128)
+  expect(data.i8(6)).toEqual(127)
+  expect(data.i8(9)).toEqual(-1)
+  expect(data.i16LE(0)).toEqual(-32768)
+  expect(data.i16BE(1)).toEqual(-32513)
+  expect(data.i16LE(1)).toEqual(-128)
+  expect(data.i16BE(6)).toEqual(32767)
+  expect(data.i32LE(1)).toEqual(-2147418240)
+  expect(data.i32BE(1)).toEqual(-2130771840)
+  expect(data.i32BE(6)).toEqual(2147483647)
+  expect(data.i32LE(6)).toEqual(-129)
+  expect(pack([128, 0, 0, 0]).i32BE(0)).toEqual(-2147483648)
+  expect(pack([0, 0, 0, 128]).i32LE(0)).toEqual(-2147483648)
+end
+
+test "negative fields stay signed through arithmetic and retain overflow checks" do
+  const raw = pack([255, 255, 255, 255])
+  const low = -9223372036854775808
+  const high = 9223372036854775807
+
+  expect(raw.u32LE(0) + raw.i32LE(0)).toEqual(4294967294)
+  expect(raw.i8(0) * 128).toEqual(-128)
+  expect(raw.i16LE(0) - raw.u16LE(0)).toEqual(-65536)
+  expect { low + raw.i8(0) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { low * raw.i16BE(0) }.toThrow(code: "BLAST_OVERFLOW")
+  expect { high - raw.i32BE(0) }.toThrow(code: "BLAST_OVERFLOW")
+end
+
+test "every signed width checks the whole span before calculating offsets" do
+  const data = pack([0, 255, 255, 255, 255])
+
+  for width of [1, 2, 4]
+    const last = data.length - width
+    const short = data.slice(0, width - 1)
+
+    for big of [true, false]
+      expect(signedWord(data, last, width, big)).toEqual(-1)
+      expect { signedWord(short, 0, width, big) }.toThrow(code: "BLAST_INDEX")
+
+      for at of [-9223372036854775808, -1, last + 1, 9223372036854775807]
+        expect { signedWord(data, at, width, big) }.toThrow(code: "BLAST_INDEX")
+      end
+    end
+  end
+end

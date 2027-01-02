@@ -1,0 +1,35 @@
+import "std:bytes" { pack }
+import "std:math" { quotient }
+
+// Start with signed numbers and encode the high byte by hand. The
+// lower half of the four-byte value permutes all 65,536 bit patterns.
+let count = 0
+let total = 0
+
+for sign of -128..127
+  const upper = sign < 0 ? sign + 256 : sign
+
+  for lower of 0..<256
+    const small = sign * 256 + lower
+    const rest = (count * 5897 + 35123) % 65536
+    const wide = small * 65536 + rest
+    const a = quotient(rest, 256)
+    const b = rest % 256
+    const bytes = pack([0xaa, b, a, lower, upper, upper, lower, a, b])
+
+    if bytes.i8(4) !== sign || bytes.i16LE(3) !== small || bytes.i16BE(5) !== small
+      throw `Incorrect signed byte or halfword for ${small}.`
+    end
+
+    const big = bytes.i32BE(5)
+
+    if big !== wide || bytes.i32LE(1) !== wide
+      throw `Incorrect signed word for ${wide}.`
+    end
+
+    total += big
+    count += 1
+  end
+end
+
+printJSON({count, total})
