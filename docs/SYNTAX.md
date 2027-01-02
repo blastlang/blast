@@ -2774,6 +2774,24 @@ printJSON(detour.stops)
 
 This prints `["North","South"]` followed by `["North","Station"]`. An assignment copies only the data it changes. The same constructor rules apply inside functions. A module can export a constant with private fields, and only the declaring module can construct that record.
 
+Read [fields of a constant](../tests/compiler/constant-reads.blast) in another initializer, including fields supplied by a default. A public field can also come from an imported record.
+
+```blast
+type Bundle
+  name: text
+  price: decimal
+  units: int = 3
+end
+
+const coffee = Bundle(price: 4.25, name: "coffee")
+
+export const prices = [coffee.name: coffee.price * coffee.units]
+
+printJSON(prices)
+```
+
+This prints `{"coffee":12.75}`. You can also select a nested field such as `order.line.price`. Unwrap an optional record in a function before reading its fields.
+
 An [enum case](../tests/compiler/constant-cases.blast) can appear in a constant. Declare the enum first. Write the name once, then use the short form where the type is clear.
 
 ```blast

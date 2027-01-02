@@ -1,0 +1,220 @@
+import "../project/modules" { Binding, Source }
+import "../syntax/cursor" { advance, identifier, token }
+import "../syntax/diagnostics" { Token, complain, misspelled }
+import "./collections" { element, keyType }
+import "./constant_values" { Literal }
+import "./defaults" { preview }
+import "./members" { Member }
+import "./optional" { optional, payload }
+import "./parameters" { baseName, label, substitute, typeInputs }
+import "./symbols" { Decl, enumIndex, findDecl, indexOf }
+
+func concrete(decl: Decl, kind: text, input: text): text
+  if const params = decl.params
+    return substitute(input, params.kinds, typeInputs(kind))
+  end
+
+  return input
+end
+
+// Before a test block a local script and a group of constants share
+// the same prefix. Follow declared fields here without evaluating the
+// initializer, so a list's .length still belongs to executable code.
+export func fieldHint(decls: Decl[], kind: text, name: text): text
+  if kind === "" || element(payload(kind)) !== ""
+    return ""
+  end
+
+  const index = findDecl(decls, baseName(payload(kind)))
+
+  if index < 0 && kind.contains?("~")
+    // A constructor earlier in the same group may still need inference.
+    // Only admit a possible field here. The initializer resolves its owner.
+    for decl of decls
+      if decl.role === "type" && decl.names.contains?(name)
+        return kind
+      end
+    end
+  end
+
+  if index < 0 || decls[index].role !== "type"
+    return ""
+  end
+
+  const decl = decls[index]
+  const field = indexOf(decl.names, name)
+
+  if field < 0
+    return ""
+  end
+
+  if const params = decl.params
+    if typeInputs(kind).length !== params.kinds.length
+      return decl.types[field]
+    end
+  end
+
+  return concrete(decl, kind, decl.types[field])
+end
+
+func fieldType(decls: Decl[], decl: Decl, kind: text, field: int, at: Token): text
+  const pattern = preview(decls, decl.types[field], at)
+
+  return concrete(decl, kind, pattern)
+end
+
+// A default stores children relative to its own expression. Rebase those
+// positions, but keep links into earlier constants in their original module.
+func copyDefault(mut parts: Literal[], data: Literal[], decl: Decl, kind: text): Literal
+  const start = parts.length
+
+  for raw, i of data
+    const child = concrete(decl, kind, raw.kind)
+
+    let item = raw.with(kind: child, written: nil)
+
+    if start > 0 && raw.reference < 0 && !raw.items.empty?
+      item.items = raw.items.map { |slot| slot < 0 ? slot : start + slot }
+    end
+
+    if i + 1 === data.length
+      return item
+    end
+
+    mut parts.push(item)
+  end
+
+  throw "Expected a constant initializer."
+end
+
+func omitted(
+  decls: Decl[], decl: Decl, receiver: text, field: int, mut parts: Literal[]
+): Literal
+  const initial = decl.defaults[field] ?? throw "Expected a declared field default."
+
+  if const data = initial.literals
+    return copyDefault(mut parts, data, decl, receiver)
+  end
+
+  const at = initial.token
+  const kind = fieldType(decls, decl, receiver, field, at)
+
+  if at.kind === "empty"
+    const first = parts.length
+
+    mut parts.push(Literal(kind: keyType(payload(kind)) + "[]", items: []))
+    mut parts.push(Literal(kind: element(payload(kind)) + "[]", items: []))
+
+    return Literal(kind, items: [first, first + 1])
+  end
+
+  if at.kind === "case"
+    const owner = enumIndex(decls, baseName(payload(kind)))
+
+    if owner < 0
+      complain(at, "BLAST_ENUM Only an enum field accepts a case as its default.")
+    end
+
+    const member = indexOf(decls[owner].names, at.raw)
+
+    if member < 0
+      const target = decls[owner]
+      const message = "Unknown case " + target.name + "." + at.raw + "."
+
+      misspelled(at, "BLAST_ENUM", message, target.names)
+    end
+
+    return Literal(kind, member, items: [])
+  end
+
+  return Literal(kind, missing: true, items: [])
+end
+
+func choices(decls: Decl[], decl: Decl, kind: text, file: text): Member[]
+  let result: Member[] = []
+
+  for name, i of decl.names
+    if decl.token.file === file || !decl.privateFields.contains?(name)
+      const detail = name + ": " + label(fieldType(decls, decl, kind, i, decl.sites[i]))
+
+      mut result.push(Member(name, detail, method: false))
+    end
+  end
+
+  return result
+end
+
+export func projectedField(
+  mut src: Source, decls: Decl[], mut parts: Literal[], record: Literal
+): Literal?
+  if (!record.record && record.reference < 0) || element(payload(record.kind)) !== ""
+    return nil
+  end
+
+  const owner = findDecl(decls, baseName(payload(record.kind)))
+
+  if owner < 0 || decls[owner].role !== "type"
+    return nil
+  end
+
+  const decl = decls[owner]
+  const dot = token(src.cursor)
+
+  if optional(record.kind)
+    complain(dot, "BLAST_OPTIONAL Unwrap the optional record in a function before reading a field.")
+  end
+
+  if dot.offset + 1 === src.memberOffset
+    throw toJSON({members: choices(decls, decl, record.kind, src.file)})
+  end
+
+  advance(mut src.cursor)
+
+  const at = token(src.cursor)
+  const name = identifier(src.cursor)
+  const field = indexOf(decl.names, name)
+
+  if decl.token.file !== src.file && decl.privateFields.contains?(name)
+    complain(at, "BLAST_PRIVATE The field " + name + " is private to its module.")
+  end
+
+  if field < 0
+    const names = choices(decls, decl, record.kind, src.file).map { |item| item.name }
+    const message = "No field named " + name + " on " + decl.name + "."
+
+    misspelled(at, "BLAST_FIELD", message, names)
+  end
+
+  if src.indexed
+    mut src.annotations.push(Binding(
+      module: src.file,
+      name,
+      key: record.kind,
+      token: at,
+      member: field
+    ))
+  end
+
+  advance(mut src.cursor)
+
+  // Selecting the field must not discard checks on an enclosing
+  // constructor, including a constrained argument erased by an alias.
+  if record.reference < 0 && record.written !== nil
+    mut parts.push(record)
+  end
+
+  const child = record.items[field]
+
+  if child < 0
+    return omitted(decls, decl, record.kind, field, mut parts)
+  end
+
+  if record.reference < 0
+    return parts[child]
+  end
+
+  const source = decls[record.reference].literals ?? []
+  const entry = source[child]
+
+  return entry.reference >= 0 ? entry : entry.with(reference: record.reference, part: child)
+end

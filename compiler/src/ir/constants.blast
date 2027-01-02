@@ -35,18 +35,24 @@ end
 
 // References always point backwards. A constant alias shares the original
 // buffer, including when the alias comes from a different source module.
-export func constant(decls: Decl[], index: int, core: bool): Value
+func original(decls: Decl[], index: int, child: int, core: bool): Value
   let id = index
   let parts = decls[id].literals ?? []
-  let item = parts[parts.length - 1]
+  let position = child < 0 ? parts.length - 1 : child
+  let item = parts[position]
 
   while item.reference >= 0
     id = item.reference
     parts = decls[id].literals ?? []
-    item = parts[parts.length - 1]
+    position = item.part < 0 ? parts.length - 1 : item.part
+    item = parts[position]
   end
 
-  let result = resultOf(item, prefix(id, core), parts.length - 1, decls, core)
+  return resultOf(item, prefix(id, core), position, decls, core)
+end
+
+export func constant(decls: Decl[], index: int, core: bool): Value
+  let result = original(decls, index, -1, core)
 
   // A managed alias can add optionality without changing the pointer.
   result.kind = decls[index].result
@@ -91,7 +97,8 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
   const item = parts[last]
 
   if item.reference >= 0
-    s.result = constant(s.decls, item.reference, s.options.core)
+    s.result = original(s.decls, item.reference, item.part, s.options.core)
+    s.result.kind = item.kind
   else if (item.member >= 0 && item.items.empty?) || !managed(item.kind)
     s.result = resultOf(item, "", last, s.decls, s.options.core)
   else if item.kind === "text"
@@ -119,24 +126,8 @@ export func defaultData(mut s: State, at: Token, parts: Literal[])
   end
 end
 
-// A spread can refer to one item of an earlier list. Follow the child
-// through any earlier spreads and use its original static data symbol.
 func reference(decls: Decl[], input: Literal, core: bool): text
-  let item = input
-
-  while item.part >= 0
-    const id = item.reference
-    const part = item.part
-    const parts = decls[id].literals ?? []
-
-    item = parts[part]
-
-    if item.reference < 0
-      return operand(item, prefix(id, core), part, decls, core)
-    end
-  end
-
-  return constant(decls, item.reference, core).code
+  return original(decls, input.reference, input.part, core).code
 end
 
 func fieldValue(
