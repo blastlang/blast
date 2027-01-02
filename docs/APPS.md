@@ -171,6 +171,40 @@ Use a leading slash and omit the query and fragment when registering a path. A t
 
 The server requires a matching origin for POST, PUT, PATCH and DELETE. Blast clients set it when calling the printed loopback address. Direct `Server.serve` and `Server.serveTLS` handlers keep their original GET, HEAD and POST contract. See the [working routes](../tests/runtime/task-routes.blast) and [handler tests](../tests/compiler/http.blast).
 
+### Accept a partial update
+
+Use `request.withUpdate(current)` to [apply a JSON object](FILES.md#apply-a-partial-update) to a copy of a record. Give the handler only the fields the caller may edit. Keep the task ID, ownership and revision outside that record.
+
+```blast
+import "std:http" { Request, Response, json }
+
+type Edit
+  title: text
+  done: bool
+  note: text?
+end
+
+func preview(request: Request, current: Edit): Response
+  return request.withUpdate(current) do |next|
+    return json(next)
+  end
+end
+
+const original = Edit(title: "Plan", done: true, note: "today")
+
+const request = Request(
+  method: "PATCH", path: "/tasks/7", query: [],
+  headers: ["content-type": "application/json"],
+  body: toJSON({done: false, note: null})
+)
+
+print(preview(request, original).body)
+```
+
+This prints `{"title":"Plan","done":false,"note":null}`. The missing title keeps its original value. A different media type gives 415. An unknown field, an invalid value or malformed JSON gives 400 with `{"error":"invalidUpdate"}`. Pass `invalid: "invalidTask"` to change the error name. A failure inside the handler propagates to the caller.
+
+The example only previews the edit. For a [PATCH](https://www.rfc-editor.org/rfc/rfc5789.html#section-2) that saves changes, check the client's revision and commit the entire edit together. See [compare and set](#store-a-value) for a store shared by several writers.
+
 ### Stream a response
 
 This server reads a file one record at a time. Put a [JSON Lines file](FILES.md#read-a-stream) called `readings.jsonl` in the working directory with a row such as `{"site":"north","delta":7}`. Start the server and open `/readings` at its printed address.

@@ -1,4 +1,4 @@
-import "std:async" { Cancellation, attempt }
+import "std:async" { Cancellation, Outcome, attempt }
 import "std:bytes" { fromText, joinBytes }
 import "std:internal" {
   httpListen, httpPort, httpAccept, httpDial, httpConnected, httpHandshake, httpRead, httpWrite, httpPart,
@@ -19,6 +19,16 @@ import "./http/wire" { Message, MessageReader, openMessage, readMessage, tokenBy
 
 func contentMedia(header: text?): text
   return (header ?? "").split(";")[0].trim().lowerASCII()
+end
+
+// Keep the handler outside the decoder's error boundary. An exception
+// from application code must never look like an invalid request body.
+func decodedResponse<T>(decoded: Outcome<T>, invalid: text, handle: (T) => Response): Response
+  return match decoded
+    success(value) => handle(value)
+    failure(error) if error.code === "BLAST_FAILURE" => json({error: invalid}).withStatus(400)
+    failure(error) => throw error
+  end
 end
 
 export type Request
@@ -54,11 +64,19 @@ export type Request
 
     const decoded = attempt { parseJSON<T>(this.body) }
 
-    return match decoded
-      success(value) => handle(value)
-      failure(error) if error.code === "BLAST_FAILURE" => json({error: invalid}).withStatus(400)
-      failure(error) => throw error
+    return decodedResponse(decoded, invalid, handle)
+  end
+
+  func withUpdate<T: JSONRecord>(
+    current: T, invalid: text = "invalidUpdate", handle: (T) => Response
+  ): Response
+    if !this.json?
+      return json({error: "expectedJSON"}).withStatus(415)
     end
+
+    const decoded = attempt { parseJSON<JSON>(this.body).applyTo(current) }
+
+    return decodedResponse(decoded, invalid, handle)
   end
 
   func form(): text[by text]

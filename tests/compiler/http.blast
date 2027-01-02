@@ -907,3 +907,38 @@ test "failed registration and throwing handlers leave the previous routes intact
   stop.cancel()
   app.serve(Server(port: 0), until: stop)
 end
+
+type Card
+  title: text
+  done: bool = false
+  note: text?
+end
+
+test "an update checks the allowed fields before passing a copy to the handler" do
+  const current = Card(title: "test", done: true, note: "call")
+  const change = post(`{"note":null,"done":false}`)
+  const result = change.withUpdate(current) { |value| json(value).withStatus(202) }
+
+  expect(result.status).toEqual(202)
+  expect(result.body).toEqual(`{"title":"test","done":false,"note":null}`)
+  expect(current.note).toEqual("call")
+  expect(current.done).toEqual(true)
+
+  const reject: (Card) => Response = do |value|
+    throw "The handler ran."
+  end
+
+  const wrong = post("{}", "text/plain").withUpdate(current, handle: reject)
+
+  expect(wrong.status).toEqual(415)
+  expect(wrong.body).toEqual(`{"error":"expectedJSON"}`)
+
+  for data of ["null", "[]", "{", `{"title":null}`, `{"id":3}`, `{"done":0}`, `{"note":"a","note":"b"}`]
+    const answer = post(data).withUpdate(current, invalid: "invalidCard", handle: reject)
+
+    expect(answer.status).toEqual(400)
+    expect(answer.body).toEqual(`{"error":"invalidCard"}`)
+  end
+
+  expect { post("{}").withUpdate(current, handle: reject) }.toThrow(code: "BLAST_FAILURE")
+end

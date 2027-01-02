@@ -110,7 +110,7 @@ if ! command -v curl >/dev/null 2>&1; then
   printf '%s\n' 'Independent loopback requests skipped because curl is unavailable.' >&2
   exit 0
 fi
-start_server "$program" routes 11
+start_server "$program" routes 13
 for method in PUT PATCH DELETE; do
   request 403 /tasks/7 -X "$method"
   request 403 /tasks/7 -X "$method" -H 'Origin: http://localhost'
@@ -119,6 +119,10 @@ request 411 /tasks/7 -X PATCH -H "Origin: $origin" -H 'Content-Length:'
 request 411 /tasks/7 -X PUT -H "Origin: $origin" -H 'Content-Length:'
 request 400 /tasks/7 -X DELETE -H "Origin: $origin" -d 'no'
 request 415 /tasks/7 -X PATCH -H "Origin: $origin" -d '{}'
+for invalid in '{"id":"8"}' '{"title":null}'; do
+  request 400 /tasks/7 -X PATCH -H "Origin: $origin" -H 'Content-Type: application/json' -d "$invalid"
+  printf '%s' '{"error":"invalidUpdate"}' | cmp - reply
+done
 request 200 /tasks/7 -X PATCH -H "Origin: $origin" -H 'Content-Type: application/json' -d '{"title":"sun"}'
 printf '%s' '{"id":"7","card":{"title":"sun","done":true,"note":"save"}}' | cmp - reply
 finish_server

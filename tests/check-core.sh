@@ -675,7 +675,7 @@ for name in 'capital?' needsResolution builtinImport settledGroup sortingQuery s
   done
 done
 ./blast test --mutate --json compiler/src/check/constraint_tests.blast > "$work/report"
-for name in constraintName opaque jsonParameter orderedParameter numberParameter validNumber keyParameter validKey; do
+for name in constraintName opaque jsonParameter jsonRecordParameter orderedParameter numberParameter validNumber keyParameter validKey; do
   for value in true false; do
     grep -Fq '"name":"'"$name"'","returns":'"$value"',"verdict":"caught","failure":{"schema":1,"stage":"runtime","code":"BLAST_ASSERT"' "$work/report"
   done

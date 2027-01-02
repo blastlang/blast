@@ -1326,6 +1326,32 @@ This prints `{"tea":2,"coffee":1}` and `{"5":2,"-2":1}`. The second table still 
 
 Both key types support ordering and JSON. A function with `T: Ordered` accepts more types, including floats, so it needs `T: Key` if it builds a table keyed by `T`. See the [key tests](../tests/compiler/keys.blast) for nested tables and the [set guide](../library/README.md#sets) for distinct values.
 
+### Generic record updates
+
+Use `T: JSONRecord` when a function needs a record with public fields that it can read and write as JSON. The result of [a partial update](FILES.md#apply-a-partial-update) keeps the type of the original record.
+
+```blast
+import "std:json" { parseJSON }
+
+type Settings
+  theme: text
+  muted: bool
+end
+
+func update<T: JSONRecord>(current: T, input: JSON): T
+  return input.applyTo(current)
+end
+
+const settings = Settings(theme: "green", muted: true)
+const result = update(settings, parseJSON(`{"muted":false}`))
+
+printJSON(result)
+```
+
+This prints `{"theme":"green","muted":false}`. Records can contain lists, tables, enums and optional fields. The outer value must be a present record. You can also pass it to a function that accepts `T: JSONData`. Use that broader constraint for a reader or writer that accepts scalars or collections too.
+
+`JSONRecord` is now a built-in constraint. If your code declared an interface with that name, rename the interface and its uses. See the [generic update tests](../tests/compiler/decoding.blast) and the [error for an optional record](../tests/ui/json-record/optional.blast).
+
 ## Enums and match
 
 An enum names the possible values of a type. The case `Payment.paid` is distinct from the text `"paid"` and from a case on any other enum.

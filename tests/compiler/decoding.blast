@@ -567,3 +567,40 @@ test "invalid updates report the supplied path and release each partial result" 
   expect(liveObjects()).toEqual(objects)
   expect(managedBytes()).toEqual(size)
 end
+
+func revised<T: JSONRecord>(current: T, delta: JSON): T
+  return delta.applyTo(current)
+end
+
+type Edit<T: JSONRecord>
+  before: T
+
+  func apply(input: text): T
+    return revised(this.before, parseJSON(input))
+  end
+
+  func restored(): T
+    return read<T>(toJSON(this.before))
+  end
+end
+
+test "a record bound preserves the inferred shape through a method and another generic call" do
+  const row = Row(id: 3, name: "tea", active: false, label: "new")
+  const action = Edit(before: row)
+  const next = action.apply(`{"id":4,"label":null,"state":"sent"}`)
+
+  expect(next.id).toEqual(4)
+  expect(next.label).toEqual(nil)
+  expect(next.name).toEqual("tea")
+  expect(next.active).toEqual(false)
+  expect(next.state).toEqual(State.sent)
+  expect(action.restored().label).toEqual("new")
+  expect(action.before.id).toEqual(3)
+
+  const inline = revised({x: 6, y: 7}, JSON({y: 0}))
+  const wrapped = Edit(before: Box(value: [1, 2]))
+
+  expect(inline.x + inline.y).toEqual(6)
+  expect(wrapped.apply(`{"value":[8,0,9]}`).value).toEqual([8, 0, 9])
+  expect(wrapped.before.value).toEqual([1, 2])
+end

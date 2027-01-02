@@ -4,7 +4,9 @@ import "../project/standard" { largeInteger }
 import "../syntax/diagnostics" { Token, complain, misspelled }
 import "./cli" { optionSchema }
 import "./collections" { checkContainer, element }
-import "./constraints" { jsonParameter, keyParameter, numberParameter, opaque, orderedParameter }
+import "./constraints" {
+  jsonParameter, jsonRecordParameter, keyParameter, numberParameter, opaque, orderedParameter
+}
 import "./defaults" { Application, resolve, resolveDeclarations, resolveTypes }
 import "./interfaces" { bindInterfaces, requireInterfaces }
 import "./layout" { validateLayouts }
@@ -60,11 +62,52 @@ export func requireData(decls: Decl[], kind: text, at: Token)
   checkData(decls, kind, at, mut seen)
 end
 
+// JSONRecord strengthens the outer shape only. A field can still be
+// optional or contain a list, a table or a case with data.
+export func requireRecordData(decls: Decl[], kind: text, at: Token, update: bool = false)
+  if jsonRecordParameter(kind)
+    return
+  end
+
+  if opaque(kind)
+    complain(at, "BLAST_GENERIC Declare " + label(kind) + ": JSONRecord to apply a partial update.")
+  end
+
+  if update && optional(kind)
+    complain(
+      at,
+      "BLAST_OPTIONAL Check the current record with if const or supply a fallback with ??."
+    )
+  end
+
+  const index = findDecl(decls, kind)
+
+  if index < 0 || decls[index].role !== "type" || kind === largeInteger
+    if update
+      complain(at, "BLAST_JSON Expected a record for applyTo. Got " + label(kind) + ".")
+    end
+
+    complain(at, "BLAST_GENERIC " + label(kind) + " does not satisfy JSONRecord.")
+  end
+
+  if !decls[index].privateFields.empty?
+    if update
+      complain(at, "BLAST_PRIVATE Cannot update " + decls[index].name + " with private fields.")
+    end
+
+    complain(at, "BLAST_GENERIC JSONRecord requires public fields on " + label(kind) + ".")
+  end
+
+  requireData(decls, kind, at)
+end
+
 func constraint(decls: Decl[], params: Parameters, slot: int, args: text[], at: Token)
   const parameter = params.kinds[slot]
   const kind = args[slot]
 
-  if jsonParameter(parameter)
+  if jsonRecordParameter(parameter)
+    requireRecordData(decls, kind, at)
+  else if jsonParameter(parameter)
     requireData(decls, kind, at)
   else if orderedParameter(parameter)
     requireOrdered(at, kind)

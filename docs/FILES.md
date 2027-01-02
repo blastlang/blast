@@ -310,7 +310,7 @@ This prints `{"theme":"dark","nickname":null,"alerts":false,"volume":0}`. The or
 
 The current value must be a record with public fields that support JSON. For a form or API, give it a type containing just the fields the caller may change. Blast rejects unknown fields and invalid values before returning a new record. A supplied nested object replaces that field as a whole, so include its required fields. A field of type `JSON` keeps an explicit `null` as a JSON value.
 
-See the [update tests](../tests/compiler/decoding.blast) for partial inputs, collection edits, nested errors and [optional lookup](#decode-part-of-a-document).
+Use [`T: JSONRecord`](SYNTAX.md#generic-record-updates) in a generic helper or [accept a partial update](APPS.md#accept-a-partial-update) in an HTTP handler. See the [update tests](../tests/compiler/decoding.blast) for partial inputs, collection edits, nested errors and [optional lookup](#decode-part-of-a-document).
 
 ### Exact JSON counts
 
