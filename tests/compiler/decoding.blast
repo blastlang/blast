@@ -636,6 +636,66 @@ test "a typed date validates the calendar at every record path" do
   expect(liveObjects() - before).toEqual(0)
 end
 
+type Date
+  note: text
+end
+
+test "dates and local times can mix strings and objects in one JSON array" do
+  const dates = read<Day[]>(`["0001-01-01",{"day":29,"year":2000,"month":2},"9999-12-31"]`)
+
+  expect(dates.map { |day| day.iso() }).toEqual(["0001-01-01", "2000-02-29", "9999-12-31"])
+
+  const schedule = read<DateTime[]>(`["2024-02-29T03:04:05",{"date":"2001-01-01","hour":23}]`)
+
+  expect(schedule.map { |stamp| stamp.iso() }).toEqual([
+    "2024-02-29T03:04:05", "2001-01-01T23:00:00"
+  ])
+
+  const leap = Day(year: 2024, month: 2, day: 29)
+  const escaped = read<Day[by text]>(`{"due":"2024-02-2\\u0039"}`)
+
+  expect(escaped["due"]).toEqual(leap)
+  expect(read<Day?[]>(`[null,"2024-02-29"]`)).toEqual([nil, leap])
+
+  expect(toJSON(schedule[0])).toEqual(
+    `{"date":{"year":2024,"month":2,"day":29},"hour":3,"minute":4,"second":5}`
+  )
+
+  const first = Payment(customer: "Oak")
+  const paid = JSON({paidOn: "2024-02-29"}).applyTo(first)
+
+  expect(paid.paidOn).toEqual(leap)
+  expect(first.paidOn).toEqual(nil)
+  expect { JSON("2000-02-29").applyTo(leap) }.toThrow(code: "BLAST_FAILURE")
+  expect(issue<Date>(`"2024-02-29"`)).toEqual("Expected an object at $.")
+end
+
+test "reject invalid calendar strings at their path without dropping a time zone" do
+  const first = `{"customer":"Oak","paidOn":"2000-02-29"}`
+  const invalid = `{"customer":"Elm","paidOn":"1900-02-29"}`
+  const source = "[" + first + "," + invalid + "]"
+  const before = liveObjects()
+
+  32.times do
+    expect(issue<Payment[]>(source)).toEqual("Expected Date at $[1].paidOn. Use YYYY-MM-DD.")
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+
+  for value of ["", "2024-2-29", "2024-02-29 ", "2024-04-31", "0000-12-31", "2024-02-29T00:00:00"]
+    expect(issue<Day?>(toJSON(value))).toEqual("Expected Date at $. Use YYYY-MM-DD.")
+  end
+
+  for value of [
+    "2024-02-29T12:00:00Z", "2024-02-29T12:00:00-03:00", "2024-02-29T12:00:00.1",
+    "1900-02-29T00:00:00", "2024-02-29 12:00:00", "2024-02-29T24:00:00", "2024-02-29T00:00:60"
+  ]
+    const pair = `["2000-02-29T03:04:05",${toJSON(value)}]`
+
+    expect(issue<DateTime[]>(pair)).toEqual("Expected DateTime at $[1]. Use YYYY-MM-DDTHH:MM:SS.")
+  end
+end
+
 test "the completed date or time must still exist after a partial update" do
   const initial = Day(year: 2024, month: 2, day: 29)
 

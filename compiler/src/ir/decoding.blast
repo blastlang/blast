@@ -36,7 +36,30 @@ func columnInput?(format: RowFormat)
 end
 
 export const calendarDate = "std:calendar::Date"
-export const parsedCells = ["int", "bool", "float", "decimal", largeInteger, calendarDate]
+export const calendarTime = "std:calendar::DateTime"
+
+export const parsedCells = [
+  "int",
+  "bool",
+  "float",
+  "decimal",
+  largeInteger,
+  calendarDate,
+  calendarTime
+]
+
+func calendar?(kind: text)
+  return kind === calendarDate || kind === calendarTime
+end
+
+test "only the two built-in calendar records accept local date strings" do
+  expect(calendar?("std:calendar::Date")).toEqual(true)
+  expect(calendar?("std:calendar::DateTime")).toEqual(true)
+
+  for name of ["Date", "invoice::DateTime", "std:calendar::TimeZone", "std:calendar::ZonedTime"]
+    expect(calendar?(name)).toEqual(false)
+  end
+end
 
 // Only when the empty cell has no other meaning can it stand for nil.
 export func blankCell?(kind: text)
@@ -44,12 +67,20 @@ export func blankCell?(kind: text)
 end
 
 test "only optional parsed scalars use blank cells for nil" do
-  for kind of ["bool", "int", "float", "decimal", "std:calendar::Date", "std:bigint::BigInt"]
+  for kind of [
+    "bool",
+    "int",
+    "float",
+    "decimal",
+    "std:calendar::Date",
+    "std:calendar::DateTime",
+    "std:bigint::BigInt"
+  ]
     expect(blankCell?(kind)).toEqual(false)
     expect(blankCell?(kind + "?")).toEqual(true)
   end
 
-  for kind of ["text?", "JSON?", "Date?", "Row?", "int[]?", "bool[by text]?"]
+  for kind of ["text?", "JSON?", "Date?", "DateTime?", "Row?", "int[]?", "bool[by text]?"]
     expect(blankCell?(kind)).toEqual(false)
   end
 end
@@ -80,10 +111,11 @@ func read(
 )
   if kind === "JSON"
     invoke(mut s, "bl_keep", [input])
-  else if kind === largeInteger || (cells && kind === calendarDate)
-    const module = kind === calendarDate ? "std:calendar" : "std:bigint"
-    const name = kind === calendarDate ? "calendar" : "big integer"
-    const key = module + (cells ? "::readCell" : "::readInteger")
+  else if kind === largeInteger || (cells && calendar?(kind))
+    const module = kind === largeInteger ? "std:bigint" : "std:calendar"
+    const name = kind === largeInteger ? "big integer" : "calendar"
+    const cell = kind === calendarTime ? "::readTimeCell" : "::readCell"
+    const key = module + (cells ? cell : "::readInteger")
     const index = libraryTarget(s, at, key, ["JSON", "text", "int", "text"], kind, name)
 
     stringConstant(mut s, field)
@@ -190,11 +222,12 @@ func columnValue(
 
   let callee = "bl_column_" + item
 
-  if item === largeInteger || item === calendarDate
-    const module = item === calendarDate ? "std:calendar" : "std:bigint"
-    const name = item === calendarDate ? "calendar" : "big integer"
+  if item === largeInteger || calendar?(item)
+    const module = item === largeInteger ? "std:bigint" : "std:calendar"
+    const name = item === largeInteger ? "big integer" : "calendar"
+    const column = item === calendarTime ? "::readTimeColumn" : "::readColumn"
     const types = ["text", "text", "int", "text"]
-    const index = libraryTarget(s, at, module + "::readColumn", types, item, name)
+    const index = libraryTarget(s, at, module + column, types, item, name)
 
     callee = callTarget(s, index)
   end
@@ -426,6 +459,31 @@ func fields(
   drop(mut s, data)
 end
 
+// An array shares the cursor with its children. Consume the separator
+// after a string just as the ordinary record reader does after an object.
+func calendarText(
+  mut s: State, at: Token, kind: text, input: text, position: text, cursor: text
+)
+  stack(mut s, "calendar", 1)
+  site(mut s, at)
+  op(mut s, "load", [cursor])
+  invoke(mut s, "rt_byteAt", ["frame", s.location, input, s.reg])
+  op(mut s, "eq", [s.reg, "34"])
+  branchTo(mut s, s.reg, "calendarText", "calendarObject")
+  mark(mut s, "calendarText")
+  invoke(mut s, "bl_array_text", ["frame", "from", input, "path", position, cursor])
+  take(mut s, "text", s.reg)
+
+  const raw = s.result
+
+  columnValue(mut s, at, kind, raw.code, "path", position, "")
+  drop(mut s, raw)
+  keep(mut s, s.result)
+  store(mut s, "calendar", s.result.code)
+  jump(mut s, "calendarDone")
+  mark(mut s, "calendarObject")
+end
+
 func readRecord(
   mut s: State,
   at: Token,
@@ -441,6 +499,12 @@ func readRecord(
     complain(at, "BLAST_PRIVATE Cannot decode " + decl.name + " with private fields.")
   end
 
+  const alternate = format === RowFormat.json && calendar?(decl.key)
+
+  if alternate
+    calendarText(mut s, at, decl.key, input, position, cursor)
+  end
+
   invoke(mut s, "bl_new", ["&" + recordLayout(s.options.core, index), text(decl.types.length)])
   take(mut s, decl.key, s.reg)
 
@@ -448,7 +512,7 @@ func readRecord(
 
   fields(mut s, at, decl, -1, record.code, input, "path", position, format, cursor)
 
-  if decl.key === calendarDate || decl.key === "std:calendar::DateTime"
+  if calendar?(decl.key)
     const name = decl.key === calendarDate ? "checkDecodedDate" : "checkDecodedDateTime"
 
     const check = libraryTarget(
@@ -458,7 +522,16 @@ func readRecord(
     effect(mut s, callTarget(s, check), ["frame", "from", record.code, "path", position])
   end
 
-  s.result = record
+  if alternate
+    keep(mut s, record)
+    store(mut s, "calendar", record.code)
+    jump(mut s, "calendarDone")
+    mark(mut s, "calendarDone")
+    op(mut s, "load", ["calendar"])
+    take(mut s, decl.key, s.reg)
+  else
+    s.result = record
+  end
 end
 
 func recordBody(mut s: State, at: Token, index: int, format: RowFormat)
@@ -953,11 +1026,14 @@ test "only a flat list of declared rows accepts the whole file column layout" do
 
   mut decls.push(decls[0].with(key: largeInteger))
   mut decls.push(decls[0].with(key: calendarDate))
+  mut decls.push(decls[0].with(key: calendarTime))
 
   const s = state(src, decls, "", options)
 
   expect(columnList?(s, row + "[]")).toEqual(true)
   expect(columnRecord?(s, row)).toEqual(true)
+  expect(columnRecord?(s, calendarTime)).toEqual(true)
+  expect(columnList?(s, calendarTime + "[]")).toEqual(true)
   expect(columnRecord?(s, row + "[]")).toEqual(false)
   expect(columnRecord?(s, row + "?")).toEqual(false)
   expect(columnRecord?(s, "JSON")).toEqual(false)

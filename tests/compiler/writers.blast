@@ -1,6 +1,6 @@
 import "std:bigint" { BigInt, bigInt }
 import "std:bytes" { pack }
-import "std:calendar" { Date as Day }
+import "std:calendar" { Date as Day, DateTime }
 import "std:files" {
   readBytes, readCSV, readJSON, readJSONLines, readRecords, readText, readTOML, readTSV, readXML, readYAML,
   toCSV, toTSV, toTOML, toXML, toYAML, writeData, writeJSON as save, writeJSONLines, writeTOML, writeXML, writeYAML
@@ -216,6 +216,78 @@ test "typed dates use ISO cells only in delimited output" do
 
   expect(rejected("untyped-date.csv", JSON(rows))).toEqual(
     "Row 1, column 1 needs text, a number or a Boolean."
+  )
+end
+
+type Shift
+  start: DateTime
+  finish: DateTime?
+end
+
+test "a local time fills one field while a whole DateTime keeps its four columns" do
+  const leap = Day(year: 2024, month: 2, day: 29)
+  const early = DateTime(date: leap, hour: 3, minute: 4, second: 5)
+  const late = DateTime(date: leap, hour: 23, minute: 59, second: 59)
+  const first = Shift(start: early, finish: late)
+  const second = Shift(start: late)
+  const csv = "start,finish\n2024-02-29T03:04:05,2024-02-29T23:59:59\n2024-02-29T23:59:59,\n"
+
+  expect(toCSV([first, second])).toEqual(csv)
+  expect(toCSV([early])).toEqual("date,hour,minute,second\n2024-02-29,3,4,5\n")
+
+  writeText("clock.csv", "date,hour,minute,second\n2024-02-29,3,4,5\n")
+
+  writeText(
+    "shifts.tsv",
+    "finish\tstart\n2024-02-29T23:59:59\t2024-02-29T03:04:05\n\t2024-02-29T23:59:59"
+  )
+
+  expect(readRecords<DateTime[]>("clock.csv")).toEqual([early])
+  expect(readRecords<Shift[]>("shifts.tsv")).toEqual([first, second])
+
+  const input = records<Shift>("shifts.tsv")
+
+  expect(writeRecords("shifts.csv", input.next, batchSize: 1)).toEqual(2)
+  expect(readText("shifts.csv")).toEqual(csv)
+  expect(records<Shift>("shifts.csv").next()).toEqual(first)
+
+  const mixed = `{"start":"2024-02-29T03:04:05","finish":{"date":"2024-02-29","hour":23,"minute":59,"second":59}}`
+  const last = `{"start":"2024-02-29T23:59:59","finish":null}`
+
+  writeText("shifts.ndjson", mixed + "\r\n" + last)
+
+  expect(readRecords<Shift[]>("shifts.ndjson")).toEqual([first, second])
+  expect(records<Shift>("shifts.ndjson").next()).toEqual(first)
+end
+
+test "invalid local times leave no output and never lose an offset on input" do
+  const start = DateTime(date: Day(year: 2024, month: 1, day: 1))
+  const badClock = Shift(start, finish: start.with(minute: 60))
+  const badDay = Shift(start: start.with(date: start.date.with(month: 0)))
+
+  expect(rejectedRows([Shift(start), badClock])).toEqual(
+    "Expected a time from 00:00:00 through 23:59:59."
+  )
+
+  expect(rejectedRows([badDay])).toEqual("Expected a Gregorian date between 0001-01-01 and 9999-12-31.")
+  expect(pathKind("partial-date.tsv")).toEqual("missing")
+
+  writeText("zoned.csv", "start,finish\n2024-01-01T00:00:00,2024-01-01T01:00:00Z\n")
+
+  expect { readRecords<Shift[]>("zoned.csv") }.toThrow(code: "BLAST_FAILURE")
+
+  const input = records<Shift>("zoned.csv")
+
+  let failure = ""
+
+  try
+    input.next()
+  catch error
+    failure = error.code + " " + error.message
+  end
+
+  expect(failure).toEqual(
+    "stream.record Delimited row 2. Expected DateTime at $.finish. Use YYYY-MM-DDTHH:MM:SS."
   )
 end
 

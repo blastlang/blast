@@ -15,6 +15,8 @@ print(due.daysUntil(date(2024, 3, 1)))
 
 This prints `2024-02-29` and `1`. Adding months or years keeps the day when possible and clamps to the last day of the destination month. For a monthly series based on January 31, calculate each date from January 31. Adding another month to February 29 gives March 29.
 
+For [typed file reads](FILES.md#dates-and-empty-cells), `Date` accepts the same strings as `parseDate`, and `DateTime` accepts the same local times as `parseDateTime`. JSON also accepts objects and writes them back as objects. A partial update to a calendar value takes an object with the fields to change.
+
 Use `plusDays` for calendar days. Negative counts move backward. `weekday()` returns 1 for Monday through 7 for Sunday. `leapYear?` checks the date's year. The calendar applies Gregorian rules throughout years 1 through 9999. Use `date(year, month, day)` to validate components immediately. Operations also validate records assembled directly.
 
 ## Make the clock change explicit

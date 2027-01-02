@@ -161,7 +161,9 @@ The comma in `Tea, mint` needs quotes in CSV and can stay unquoted in TSV. Both 
 
 ### Dates and empty cells
 
-Pass a list of typed records directly to `writeData` to keep the field types available. For CSV and TSV, a [Date](CALENDAR.md) field becomes `YYYY-MM-DD`. The same record written to JSON keeps its year, month and day fields.
+Pass a list of typed records directly to `writeData` to keep the field types available. For CSV and TSV, a [Date](CALENDAR.md) field becomes `YYYY-MM-DD`. A `DateTime` field uses `YYYY-MM-DDTHH:MM:SS`. A whole `DateTime` row keeps its four columns named `date`, `hour`, `minute` and `second`.
+
+Typed JSON reads accept either calendar objects or strings in those same two formats. For example, a field declared as `paidOn: Date?` accepts `"2024-02-29"`, `{"year":2024,"month":2,"day":29}` or `null`. A `DateTime` describes local wall time to the second. Fractions, UTC suffixes and offsets are errors. Use the [calendar guide](CALENDAR.md) to resolve a local reading in a time zone. JSON output keeps the object representation in every case.
 
 Typed JSON reads check the Gregorian calendar. For example, `{"year":2025,"month":2,"day":29}` in `paidOn` fails at `$.paidOn`. A `DateTime` also checks the clock from `00:00:00` through `23:59:59`. [Partial updates](#apply-a-partial-update) to a date or time check the resulting value, so changing the year of a leap day can fail.
 
@@ -190,7 +192,7 @@ print(copy[1].paidOn?.iso() ?? "pending")
 
 This prints `2024-02-29` and then `pending`. The file ends with `008,0,` followed by a newline. The zero is a value. The last cell is empty.
 
-An empty cell means `nil` for optional dates, integers, big integers, decimals, floats and Booleans. Both `readRecords` and the [stream reader](#stream-csv-and-tsv) apply this rule. A missing column can select a field default. A blank cell in a text column always means `""`, so choose a representation for missing text before writing it. Dynamic JSON nulls and nested objects also need an explicit representation.
+An empty cell means `nil` for optional dates, local times, integers, big integers, decimals, floats and Booleans. Both `readRecords` and the [stream reader](#stream-csv-and-tsv) apply this rule. A missing column can select a field default. A blank cell in a text column always means `""`, so choose a representation for missing text before writing it. Dynamic JSON nulls and nested objects also need an explicit representation.
 
 ### YAML output
 
