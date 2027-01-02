@@ -1,3 +1,4 @@
+import "std:internal" { jsonStop }
 import "std:math" { quotient }
 import "std:text" { byteAt, byteLength, sliceBytes, findText }
 
@@ -47,6 +48,7 @@ import "./owners" { bl_keep, bl_drop, bl_adjust_children }
 import "./coordination" { bl_claim, bl_publish }
 import "./lazy" { bl_lazy_status, bl_load_value, bl_force }
 import "./field_scan" {
+  bl_json_stop,
   bl_break_mask,
   bl_field_width,
   bl_quote_width,
@@ -269,24 +271,27 @@ export func bl_append_json(mut out: text, s: text)
   while i < byteLength(s)
     const c = byteAt(s, i)
 
-    if c < 32 || c === 34 || c === 92
-      if first < i
-        out += sliceBytes(s, first, i)
-      end
+    if c >= 32 && c !== 34 && c !== 92
+      i = jsonStop(s, i + 1)
 
-      if c < 32
-        const last = c % 16
+      continue
+    end
 
-        out += c < 16 ? "\\u000" : "\\u001"
-        out += sliceBytes(digits, last, last + 1)
-      else
-        out += c === 34 ? "\\\"" : "\\\\"
-      end
+    if first < i
+      out += sliceBytes(s, first, i)
+    end
 
-      first = i + 1
+    if c < 32
+      const last = c % 16
+
+      out += c < 16 ? "\\u000" : "\\u001"
+      out += sliceBytes(digits, last, last + 1)
+    else
+      out += c === 34 ? "\\\"" : "\\\\"
     end
 
     i += 1
+    first = i
   end
 
   if first === 0

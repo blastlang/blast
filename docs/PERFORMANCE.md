@@ -891,6 +891,25 @@ The mean decode time fell in all 12 pairs. Validation alone averaged 699.24 and 
 
 The later [direct scalar append](ARCHITECTURE.md#building-text) removed 512 temporary strings from this workload. Each of the 512 labels containing an escaped line break now appends its code point directly to the label buffer.
 
+### Nested records and JSON strings
+
+A typed child record now starts at its position in the original document. It can read its own fields without copying the rest of the subtree. A fresh process reading 96 linked records with a 131,072-byte payload at the end used 162,607 extra managed bytes at peak, down from 12,695,541. The input occupied 132,700 bytes. Both versions kept 136,577 bytes while the result was live and released them after use. The [storage test](../tests/compiler/nested-storage.blast) also checks every level and the full Unicode payload. Managed bytes exclude stack and operating system storage.
+
+The separate timing comparison below uses that record reader in both builds. It changes the [string scan](../library/field_scan.blast) in validation, reading and writing. The scanner finds control bytes, quotes and backslashes eight bytes at a time. Only the final short span uses individual byte loads. The [diagnostic tests](../tests/compiler/json-input.blast) check every control byte at 32 positions.
+
+The host was an Apple M4 Max running macOS 27.2.1 Arm64. Both builds used native Blast objects, the system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Thirty-two process pairs alternated which version ran first. Each process used four warmups and 15 timed operations per input, giving 480 samples per build and input. The inputs were already in memory. Other checks ran on this host.
+
+| Input and operation | Earlier mean / slowest (µs) | Word scan mean / slowest (µs) |
+|---|---:|---:|
+| Decode 64 linked records, sum their IDs and count the final payload bytes, 132,156 bytes | 13,395.74 / 16,778.71 | 1,556.20 / 2,728.08 |
+| Decode one string, 131,074 bytes | 197.40 / 293.08 | 47.61 / 132.50 |
+| Encode the same text, 131,072 bytes | 90.93 / 217.13 | 24.76 / 46.04 |
+| Decode consecutive escapes, 65,538 bytes | 758.04 / 2,855.67 | 759.97 / 1,014.08 |
+| Encode consecutive special bytes, 16,384 bytes | 244.23 / 341.71 | 247.27 / 313.67 |
+| Decode 8,192 short strings and sum their byte lengths, 54,273 bytes | 932.07 / 2,204.33 | 889.49 / 2,201.50 |
+
+The long text repeated `λ📕{}` 16,384 times. The dense input repeated backslash, quote, U+001F and U+0000. The array repeated `["Tea","茶","","€9","Plan A","🪐","a","12345678"]` in one flat list. The earlier prototype slowed both dense operations by over 10% on average. Handling neighboring escapes directly narrowed those regressions to 0.25% for reading and 1.24% for writing. The final benchmark executable grew from 106,712 to 106,904 bytes. Nested scans can still visit a long string at each level.
+
 ### Lists of scalar values
 
 The [array readers](../library/json.blast) can read an integer, Boolean or string directly from a validated document. The [tests](../tests/compiler/decoding.blast) include the two signed integer limits, wrong types, oversized numbers, fractions and exponents. The integer reader accepts only the same whole-number spelling as `JSON.int()`.

@@ -1,4 +1,5 @@
 import "std:bits" { bitOr, shiftLeft }
+import "std:internal" { jsonStop }
 import "std:io" { fail }
 import "std:text" { byteAt, byteLength, codePoint, sliceBytes }
 
@@ -30,23 +31,24 @@ end
 // The input is already UTF-8. Only a quote, a backslash or a control
 // byte can interrupt a run of ordinary string contents.
 func stringStop(text: text, start: int): int
+  // Empty strings and adjacent escapes stop at the first byte.
   let i = start
 
-  while i < byteLength(text)
+  if i < byteLength(text)
     const c = byteAt(text, i)
 
     if c === 34 || c === 92
       return i
+    else if c >= 32
+      i = jsonStop(text, i + 1)
     end
-
-    if c < 32
-      badJSON(i, "Escape control characters in a string.")
-    end
-
-    i += 1
   end
 
-  badJSON(i, "Unterminated string.")
+  if i === byteLength(text)
+    badJSON(i, "Unterminated string.")
+  else if byteAt(text, i) < 32
+    badJSON(i, "Escape control characters in a string.")
+  end
 
   return i
 end

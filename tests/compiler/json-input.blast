@@ -1,5 +1,6 @@
 import "std:json" { parseJSON }
 import "std:perf" { bufferCopies, heapAllocs, liveObjects, managedBytes }
+import "std:text" { codePoint }
 
 func issue(source: text, depth: int = 0): text
   if depth > 0
@@ -34,6 +35,29 @@ test "byte offsets stay in the source even after canonicalization" do
   expect(issue("[\"\\uD800\"]")).toEqual("Invalid JSON at byte 8. Missing low surrogate.")
   expect(issue("\"\\uDC00\"")).toEqual("Invalid JSON at byte 3. Unexpected low surrogate.")
   expect(issue("[ 1, ]")).toEqual("Invalid JSON at byte 5. Expected an object, array, string, number, Boolean or null.")
+end
+
+test "string scans find the first special byte in every lane and short tail" do
+  const suffix = " #]\\µ🎵"
+
+  for n of 0..31
+    const plain = "z".repeat(n)
+    const prefix = "🚀" + plain
+    const value = prefix + "\"\\\n" + suffix
+    const wire = "\"" + prefix + "\\\"\\\\\\u000a #]\\\\µ🎵\""
+
+    expect(toJSON(value)).toEqual(wire)
+    expect(parseJSON<text>(wire)).toEqual(value)
+    expect(parseJSON<text[]>("[" + wire + ",\"x\"]")).toEqual([value, "x"])
+    expect(issue("\"" + prefix)).toEqual(`Invalid JSON at byte ${n + 5}. Unterminated string.`)
+
+    for control of 0..31
+      const source = "\"" + prefix + codePoint(control) + suffix + "\""
+      const problem = `Invalid JSON at byte ${n + 5}. Escape control characters in a string.`
+
+      expect(issue(source)).toEqual(problem)
+    end
+  end
 end
 
 func validateCompact(input: text): int

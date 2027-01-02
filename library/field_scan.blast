@@ -1,4 +1,4 @@
-import "std:bits" { bitAnd, bitOr, bitXor }
+import "std:bits" { bitAnd, bitOr, bitXor, shiftRight, trailingZeros }
 import "std:internal" {
   callerFailure, newBuffer, searchOctet, wordSum, wordDifference, wordProduct, invertWord,
   nextWord, readWord, writeWord, readOctet, writeOctet
@@ -6,6 +6,50 @@ import "std:internal" {
 
 import "./buffers" { bl_boundary, bl_slice }
 import "./slots" { bl_data, bl_len }
+
+// The targets read little-endian words. A borrow can only mark a
+// later lane after a match. The lowest marked byte is always exact.
+export func bl_json_stop(input: int, start: int): int
+  const length = bl_len(input)
+
+  if start < 0 || start > length
+    return callerFailure(1)
+  end
+
+  const data = bl_data(input)
+  const ones = 0x0101010101010101
+  const high = invertWord(0x7f7f7f7f7f7f7f7f)
+
+  let i = start
+
+  while wordDifference(length, i) >= 8
+    const word = readWord(wordSum(data, i), 0)
+    const quote = bitXor(word, 0x2222222222222222)
+    const slash = bitXor(word, 0x5c5c5c5c5c5c5c5c)
+    const controls = bitAnd(wordDifference(word, 0x2020202020202020), invertWord(word))
+    const quotes = bitAnd(wordDifference(quote, ones), invertWord(quote))
+    const slashes = bitAnd(wordDifference(slash, ones), invertWord(slash))
+    const matches = bitAnd(bitOr(controls, bitOr(quotes, slashes)), high)
+
+    if matches !== 0
+      return wordSum(i, shiftRight(trailingZeros(matches), 3))
+    end
+
+    i = wordSum(i, 8)
+  end
+
+  while i < length
+    const byte = readOctet(data, i)
+
+    if byte < 32 || byte === 34 || byte === 92
+      break
+    end
+
+    i = nextWord(i)
+  end
+
+  return i
+end
 
 export func bl_break_mask(word: int): int
   const lf = bitXor(word, 0x0a0a0a0a0a0a0a0a)
