@@ -1,3 +1,4 @@
+import "std:math" { quotient }
 import "std:text" { startsWith, split, findText, sliceBytes }
 
 // The loader, checker, editor and verifier share the same catalog.
@@ -561,25 +562,42 @@ export func standardNames(module: text): text[]
 
   for row of standardSignatures
     if startsWith(row, prefix)
-      mut names.push(split(split(row, "|")[0], "::")[1])
+      mut names.push(sliceBytes(row, prefix.byteLength, findText(row, "|", 0)))
     end
   end
 
   return names
 end
 
+// The editor presents names in declaration order. Searching a sorted
+// view adds only a list of references to the existing text buffers.
+const lookup = standardSignatures.sort
+
 export func primitive(key: text): text[]
   const prefix = key + "|"
 
-  for row of standardSignatures
-    if startsWith(row, prefix)
-      return split(row, "|")
+  let start = 0
+  let stop = lookup.length
+
+  while start < stop
+    const middle = start + quotient(stop - start, 2)
+
+    if lookup[middle] < prefix
+      start = middle + 1
+    else
+      stop = middle
     end
   end
 
-  let missing: text[] = []
+  if start < lookup.length && startsWith(lookup[start], prefix)
+    const row = split(lookup[start], "|")
 
-  return missing
+    if row[0] === key
+      return row
+    end
+  end
+
+  return []
 end
 
 // Core byte and text reads need no parsers. Keep the platform document

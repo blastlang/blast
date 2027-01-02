@@ -1,5 +1,5 @@
 import "../syntax/lexer" { scan }
-import "./builtins" { primitive, standardDetail, standardInputs, standardSignatures }
+import "./builtins" { primitive, standardDetail, standardInputs, standardNames, standardSignatures }
 import "./standard" { builtinImport }
 
 test "an import can mix native readers and library functions" do
@@ -21,6 +21,54 @@ test "an import can mix native readers and library functions" do
   expect(builtinImport("std:time", "tickClock")).toEqual(false)
   expect(builtinImport("std:terminal", "keyboard")).toEqual(false)
   expect(builtinImport("std:terminal", "Key")).toEqual(false)
+end
+
+test "a lookup must match the complete public name at either end of the catalog" do
+  expect(primitive("std:bits::bitAnd")).toEqual([
+    "std:bits::bitAnd", "rt_bitAnd", "int", "left:int", "right:int"
+  ])
+
+  expect(primitive("std:time::unixSeconds")).toEqual([
+    "std:time::unixSeconds", "rt_unixSeconds", "int"
+  ])
+
+  expect(primitive("std:text::byteLength")).toEqual([
+    "std:text::byteLength", "#byteLength", "int", "text:text"
+  ])
+
+  for key of [
+    "", "std:bits::bit", "std:bits::bitAndMore", "std:text::byte", "std:bits::bitAnd|rt_bitAnd",
+    "std:time::unixSecond", "std:time::unixSecondsExtra", "std:unknown::x"
+  ]
+    expect(primitive(key).empty?).toEqual(true)
+  end
+end
+
+test "completion keeps declaration order when a lookup uses a sorted view" do
+  const readers = standardNames("std:files").select { |name| name.startsWith?("readJ") }
+
+  expect(readers).toEqual(["readJSON", "readJSONLines"])
+  expect(standardNames("std:thread")).toEqual(["threadId"])
+
+  expect(standardNames("std:time")).toEqual([
+    "monotonicNanos", "unixSeconds", "sleep", "clockResolutionNanos"
+  ])
+
+  for module of ["std:", "std:t", "std:tim", "std:internal", "std:unknown"]
+    expect(standardNames(module).empty?).toEqual(true)
+  end
+end
+
+test "the catalog has one signature per name" do
+  let keys: bool[by text] = []
+
+  for row of standardSignatures
+    const key = row.split("|")[0]
+
+    expect(keys.has?(key)).toEqual(false)
+
+    mut keys.setAt(key, true)
+  end
 end
 
 test "every public runtime input has one distinct usable label" do
