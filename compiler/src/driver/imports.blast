@@ -1,20 +1,63 @@
 import "../check/declarations" { collect }
-import "../check/references" { describe }
+import "../check/members" { Member, enumMembers }
+import "../check/references" { describe, parameterDetail }
 import "../check/symbols" { indexDeclarations, Decl }
 import "../project/builtins" { primitive, standardDetail, standardInputs, standardNames }
 import "../project/modules" { Binding, Source, sources }
-import "../project/standard" { standardFile }
+import "../project/standard" { standardFile, standardModules }
 import "../syntax/lexer" { firstToken, scan }
 import "./documents" { Document, projectFor }
 
-type Export
+export type Export
   name: text
   detail: text
   kind: int
   direct: bool = false
+  members: Member[] = []
 end
 
-func exports(files: Source[], slot: Binding): Export[]
+// Only expand the selected type. Keep the declaration's generic parameter
+// names, and omit the same private fields and methods as the editor.
+func declaredMembers(owner: Decl, decls: Decl[]): Member[]
+  let items: Member[] = []
+
+  if owner.role === "enum"
+    items = enumMembers(owner, true)
+  else if owner.role === "type"
+    for name, i of owner.names
+      if !owner.privateFields.contains?(name)
+        mut items.push(Member(name, detail: parameterDetail(owner, i), method: false))
+      end
+    end
+  end
+
+  const prefix = owner.key + "."
+
+  for decl of decls
+    if decl.callable? && !decl.hidden && decl.key.startsWith?(prefix)
+      mut items.push(Member(name: decl.token.raw, detail: describe(decl), method: true))
+    end
+  end
+
+  return items
+end
+
+// Resolve a real import in an in-memory entry. The exact catalog match
+// comes before constructing source, and no local package is needed.
+export func standardExports(module: text, focus: text): Export[]
+  if !standardModules().contains?(module)
+    return []
+  end
+
+  const source = "import " + toJSON(module) + " { _item }\n"
+  const doc = Document(uri: "", path: "", version: 0, source)
+  const files = sources(projectFor(doc, []))
+  const slot = files[files.length - 1].bindings[0]
+
+  return exports(files, slot, focus)
+end
+
+func exports(files: Source[], slot: Binding, focus: text = ""): Export[]
   let choices: Export[] = []
 
   if slot.module.startsWith?("std:")
@@ -50,7 +93,13 @@ func exports(files: Source[], slot: Binding): Export[]
 
       const detail = direct ? describe(decl.with(exposed: false)) : describe(decl)
 
-      mut choices.push(Export(name: decl.name, detail, kind, direct))
+      let choice = Export(name: decl.name, detail, kind, direct)
+
+      if focus === decl.name
+        choice.members = declaredMembers(decl, decls)
+      end
+
+      mut choices.push(choice)
     end
   end
 

@@ -81,6 +81,49 @@ for bad in 'list.findKey' 'int[].keys' 'table.push' 'Range.mapValues' 'int[by bo
   grep -Fq 'Unknown help topic.' "$work/error"
 done
 
+# Resolve the installed source even outside a project. The import comes
+# from help, while the leap day and the public signatures are fixed here.
+(
+  tool="$PWD/blast"
+  cd "$work"
+
+  "$tool" help std > modules
+  grep -Fxq '  std:math' modules
+  grep -Fxq '  std:streams' modules
+  if grep -Eq 'std:internal|std:[a-z]+/' modules; then exit 1; fi
+
+  "$tool" help std:math.abs > page
+  grep -Fxq 'func abs(value: number): number' page
+
+  "$tool" help std:streams.records > page
+  grep -Fxq 'import "std:streams" { records }' page
+  grep -Fxq 'export func records<T: JSONData>(path: text, rowLimit: int = 1_048_576): Records<T>' page
+
+  "$tool" help std:streams.Reader > page
+  grep -Fxq '  func Reader.readExactly(size: int): bytes?' page
+  if grep -Eq 'cursor:|Reader\.(row|numbered)\(' page; then exit 1; fi
+
+  "$tool" help std:collections.Queue.enqueue > page
+  grep -Fxq '  mut func Queue.enqueue(value: T)' page
+  "$tool" help std:terminal.Key.character > page
+  grep -Fxq '  Key.character(value: text)' page
+
+  "$tool" help std:calendar.Date.year > page
+  grep -Fxq '  year: int' page
+  "$tool" help std:calendar.parseDate > page
+  head -n 1 page > leap.blast
+  printf '%s\n' 'print(parseDate("2024-02-28").plusDays(1).iso())' >> leap.blast
+  "$tool" leap.blast > day
+  printf '%s\n' '2024-02-29' | cmp - day
+
+  for bad in std:internal std:http/wire std:../unknown std:streams.unknown \
+    std:streams.Reader.row std:streams.Reader.cursor std:streams..next std:streams.; do
+    result=0
+    "$tool" help "$bad" > out 2> error || result=$?
+    test "$result" = 2 && test ! -s out && test -s error || exit 1
+  done
+)
+
 ./blast test --mutate=entry compiler/src/driver/help.blast
 
 # Plain checks must report both success and failure without a writable

@@ -11,7 +11,7 @@ usage() {
   cat <<'USAGE'
 Blast · native development toolchain
 
-  blast help [topic]   Try blast help list, blast help map or blast help '?'
+  blast help [topic]   Try blast help std, blast help list or blast help '?'
   blast file.blast [arguments...]
   blast run [--no-cache] [--log-level info] [path] [arguments...]
   blast check [--workspace | --profile bounded] [path]
@@ -98,7 +98,9 @@ profile=hosted
 target=
 unset BLAST_VERIFY_EDIT BLAST_PROPOSE_EDIT
 export BLAST_DIAGNOSTICS=text
-if [ "$action" = help ]; then exec "$compiler" --help-topic "$@"; fi
+if [ "$action" = help ]; then
+  BLAST_LIBRARY="$base/library" exec "$compiler" --help-topic "$@"
+fi
 if [ "$action" = lsp ]; then
   if [ "$#" != 0 ]; then tool_error 'Use blast lsp with a language client on stdin and stdout.'; fi
   export BLAST_LIBRARY="$base/library" BLAST_DIAGNOSTICS=editor

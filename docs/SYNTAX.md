@@ -2693,6 +2693,22 @@ If `bar.blast` declares `export default type Widget`, callers can import it as `
 
 Use `export const`, `export func`, `export type`, `export enum` or `export interface` for named exports. Each file can have one default. A declaration marked `export default` provides only the default. To offer the same declaration both ways, write `export type Widget` and add `export default Widget` on a separate line. Standard modules use named exports, such as `import "std:files" { readData }`. See [local packages](WORKSPACES.md).
 
+Browse the installed standard library from any directory with `blast help std`. Add a module to see its exports, a name for the import and signature, or a member to look up a particular method.
+
+```sh
+./blast help std:calendar
+./blast help std:calendar.parseDate
+./blast help std:calendar.Date.plusDays
+```
+
+The first line of a named page is ready to paste into your program. This one prints `2024-02-29`.
+
+```blast
+import "std:calendar" { parseDate }
+
+print(parseDate("2024-02-28").plusDays(1).iso())
+```
+
 Choose local names that leave built-ins such as `int` and `print` available. An alias ending in `?` must refer to a function that returns `bool`. Use `./blast fmt` to move the path first when pasting an import written with `from` or to put braces around a named alias.
 
 Use `//` for the rest of a line or `/* … */` between tokens and across lines. The first closing delimiter ends a block comment. [These examples](../tests/compiler/comments.blast) cover strings and interpolation.

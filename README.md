@@ -20,7 +20,9 @@ On Apple silicon with the macOS command line tools installed, run these commands
 
 The first command builds the local compiler from a [checked seed](docs/BOOTSTRAP.md). Later runs reuse it. Blast compiles the program and runtime to native objects. The offline build uses a POSIX shell, the system assembler and linker through `cc`, gzip and system utilities. The [compression library](docs/FILES.md#compressed-data) reads and writes gzip, zlib and raw DEFLATE in Blast.
 
-Try `./blast help list` to explore collection operations offline. `./blast help map` shows a complete example. Add the type with `./blast help 'text[].map'` to see the callback inputs.
+Try `./blast help std` to browse the installed standard library offline. `./blast help std:streams.records` shows the import and function signature.
+
+Use `./blast help list` to explore collection operations. `./blast help map` shows a complete example. Add the type with `./blast help 'text[].map'` to see the callback inputs.
 
 Connect [your editor](docs/EDITOR.md) to `./blast lsp` for completion, diagnostics, quick fixes, navigation and formatting.
 

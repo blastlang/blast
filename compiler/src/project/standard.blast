@@ -1,6 +1,6 @@
 import "std:text" { startsWith }
 
-import "./builtins" { primitive }
+import "./builtins" { primitive, primitiveModules }
 
 export const largeInteger = "std:bigint::BigInt"
 export const complexNumber = "std:complex::Complex"
@@ -11,102 +11,65 @@ export const unicodeMethods = [
 
 // These files travel with the compiler. Only a fixed module name may
 // select a source file under the installation's library directory.
-export func standardFile(module: text): text
-  if module === "std:async"
-    return "async.blast"
-  else if module === "std:bigint"
-    return "bigint.blast"
-  else if module === "std:complex"
-    return "complex.blast"
-  else if module === "std:cli"
-    return "cli.blast"
-  else if module === "std:collections"
-    return "collections.blast"
-  else if module === "std:collections/sort"
-    return "sort.blast"
-  else if module === "std:combinatorics"
-    return "combinatorics.blast"
-  else if module === "std:path"
-    return "path.blast"
-  else if module === "std:files"
-    return "writers.blast"
-  else if module === "std:files/columns"
-    return "formats/column_output.blast"
-  else if module === "std:files/config"
-    return "formats/config_output.blast"
-  else if module === "std:files/toml"
-    return "formats/toml_output.blast"
-  else if module === "std:files/xml"
-    return "formats/xml_output.blast"
-  else if module === "std:files/yaml"
-    return "formats/yaml_output.blast"
-  else if module === "std:store"
-    return "store.blast"
-  else if module === "std:streams"
-    return "streams.blast"
-  else if module === "std:streams/delimited"
-    return "formats/delimited.blast"
-  else if module === "std:sequence"
-    return "sequence.blast"
-  else if module === "std:compression"
-    return "compression.blast"
-  else if module === "std:database"
-    return "database.blast"
-  else if module === "std:time"
-    return "time.blast"
-  else if module === "std:terminal"
-    return "terminal.blast"
-  else if module === "std:process"
-    return "process.blast"
-  else if module === "std:calendar"
-    return "calendar.blast"
-  else if module === "std:calendar/gregorian"
-    return "calendar/gregorian.blast"
-  else if module === "std:calendar/rules"
-    return "calendar/rules.blast"
-  else if module === "std:calendar/tzif"
-    return "calendar/tzif.blast"
-  else if module === "std:signal"
-    return "signal.blast"
-  else if module === "std:linalg"
-    return "linalg.blast"
-  else if module === "std:statistics"
-    return "statistics.blast"
-  else if module === "std:random"
-    return "random.blast"
-  else if module === "std:tensor"
-    return "tensor.blast"
-  else if module === "std:url"
-    return "url.blast"
-  else if module === "std:unicode"
-    return "unicode.blast"
-  else if module === "std:unicode/data"
-    return "unicode/data.blast"
-  else if module === "std:unicode/forms"
-    return "unicode/forms.blast"
-  else if module === "std:unicode/boundaries"
-    return "unicode/boundaries.blast"
-  else if module === "std:http"
-    return "http.blast"
-  else if module === "std:https"
-    return "https.blast"
-  else if module === "std:http/wire"
-    return "http_wire.blast"
-  else if module === "std:http/requests"
-    return "http_requests.blast"
-  else if module === "std:http/routes"
-    return "http_routes.blast"
-  else if module === "std:http/hosts"
-    return "http_hosts.blast"
-  else if module === "std:tls"
-    return "tls.blast"
-  else if module === "std:regex"
-    return "regex.blast"
-  else if module === "std:regex/compile"
-    return "regex/compile.blast"
-  end
+const paths = [
+  "std:async": "async.blast",
+  "std:bigint": "bigint.blast",
+  "std:calendar": "calendar.blast",
+  "std:calendar/gregorian": "calendar/gregorian.blast",
+  "std:calendar/rules": "calendar/rules.blast",
+  "std:calendar/tzif": "calendar/tzif.blast",
+  "std:cli": "cli.blast",
+  "std:collections": "collections.blast",
+  "std:collections/sort": "sort.blast",
+  "std:combinatorics": "combinatorics.blast",
+  "std:complex": "complex.blast",
+  "std:compression": "compression.blast",
+  "std:database": "database.blast",
+  "std:files": "writers.blast",
+  "std:files/columns": "formats/column_output.blast",
+  "std:files/config": "formats/config_output.blast",
+  "std:files/toml": "formats/toml_output.blast",
+  "std:files/xml": "formats/xml_output.blast",
+  "std:files/yaml": "formats/yaml_output.blast",
+  "std:http": "http.blast",
+  "std:http/hosts": "http_hosts.blast",
+  "std:http/requests": "http_requests.blast",
+  "std:http/routes": "http_routes.blast",
+  "std:http/wire": "http_wire.blast",
+  "std:https": "https.blast",
+  "std:linalg": "linalg.blast",
+  "std:path": "path.blast",
+  "std:process": "process.blast",
+  "std:random": "random.blast",
+  "std:regex": "regex.blast",
+  "std:regex/compile": "regex/compile.blast",
+  "std:sequence": "sequence.blast",
+  "std:signal": "signal.blast",
+  "std:statistics": "statistics.blast",
+  "std:store": "store.blast",
+  "std:streams": "streams.blast",
+  "std:streams/delimited": "formats/delimited.blast",
+  "std:tensor": "tensor.blast",
+  "std:terminal": "terminal.blast",
+  "std:time": "time.blast",
+  "std:tls": "tls.blast",
+  "std:unicode": "unicode.blast",
+  "std:unicode/boundaries": "unicode/boundaries.blast",
+  "std:unicode/data": "unicode/data.blast",
+  "std:unicode/forms": "unicode/forms.blast",
+  "std:url": "url.blast"
+]
 
-  return ""
+export func standardFile(module: text): text
+  return paths.getOr(module, "")
+end
+
+export func standardModules(): text[]
+  // Relative files inside the library resolve through paths, but only
+  // top-level modules may be imported from an application.
+  const modules = paths.keys() + primitiveModules()
+
+  return modules.select { |module| !module.contains?("/") }.unique.sort
 end
 
 // Imported project files can contribute tests. A bundled library is a

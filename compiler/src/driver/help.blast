@@ -1,7 +1,9 @@
 import "std:io" { warn }
 import "std:process" { exit }
 
+import "../project/standard" { standardModules }
 import "../syntax/lexer" { word? }
+import "./imports" { standardExports }
 import "./lessons" { lesson }
 
 func overview()
@@ -42,6 +44,79 @@ test "a question mark beside one list suffix selects the list example" do
   expect(listTopic?("text?")).toEqual(false)
   expect(listTopic?("name[]??")).toEqual(false)
   expect(listTopic?("?.[]")).toEqual(false)
+end
+
+func standardHelp(topic: text)
+  if topic === "std"
+    print("Standard library")
+    print("")
+
+    for module of standardModules()
+      print("  " + module)
+    end
+
+    print("")
+    print("Try blast help std:streams or blast help std:streams.records.")
+
+    return
+  end
+
+  const parts = topic.split(".")
+  const module = parts[0]
+  const name = parts.get(1) ?? ""
+  const member = parts.get(2) ?? ""
+
+  if parts.length > 3 || parts.any? { |part| part.empty? }
+    warn("Use blast help std:module, std:module.name or std:module.Type.member.")
+    exit(2)
+  end
+
+  const choices = standardExports(module, name)
+
+  if choices.empty?
+    warn("Unknown standard module. Run blast help std to list modules.")
+    exit(2)
+  end
+
+  if name.empty?
+    print(module)
+    print("")
+
+    for choice of choices.sortBy { |item| item.name }
+      print("  " + choice.detail)
+    end
+
+    print("")
+    print("Try blast help " + module + "." + choices[0].name + " for an import.")
+
+    return
+  end
+
+  for choice of choices
+    if choice.name !== name
+      continue
+    end
+
+    const entries = choice.members.select { |entry| member.empty? || entry.name === member }
+
+    if !member.empty? && entries.empty?
+      warn("Unknown member. Try blast help " + module + "." + name + ".")
+      exit(2)
+    end
+
+    print("import " + toJSON(module) + " { " + name + " }")
+    print("")
+    print(choice.detail)
+
+    for entry of entries
+      print("  " + entry.detail)
+    end
+
+    return
+  end
+
+  warn("Unknown export. Try blast help " + module + ".")
+  exit(2)
 end
 
 export func showHelp(options: text[])
@@ -114,6 +189,8 @@ export func showHelp(options: text[])
     print("  blast check --workspace --frozen    Also require the current lockfile")
     print("")
     print("Run from a project directory or add the path last. Use --json for a report.")
+  else if topic === "std" || topic.startsWith?("std:")
+    standardHelp(topic)
   else if const page = lesson(topic)
     print(page.lines.join("\n"))
 
