@@ -703,6 +703,19 @@ done
 printf '%s\n' '{"Oak":19.95,"Elm":0}' > "$work/expected"
 cmp "$work/expected" "$work/actual"
 
+printf 'paidOn,customer,amount\n2024-02-29,Oak,0.10\n,Elm,1.25\n' > "$work/first.csv"
+printf '%s\n' '{"customer":"Pine","amount":0,"paidOn":{"year":2000,"month":2,"day":29}}' \
+  '{"customer":"Oak","amount":0.20,"paidOn":{"year":2024,"month":3,"day":1}}' > "$work/next.jsonl"
+./blast examples/invoices.blast "$work/first.csv" "$work/next.jsonl" > "$work/actual"
+printf '%s\n' '{"Oak":0.3,"Pine":0}' > "$work/expected"
+cmp "$work/expected" "$work/actual"
+
+printf '%s\n' '{"customer":"Elm","amount":99,"paidOn":{"year":2025,"month":2,"day":29}}' >> "$work/next.jsonl"
+result=0
+./blast examples/invoices.blast "$work/first.csv" "$work/next.jsonl" > "$work/out" 2> "$work/error" || result=$?
+test "$result" = 1 && test ! -s "$work/out" || exit 1
+grep -Fq 'BLAST_FAILURE · Expected a Gregorian date at $[2].paidOn.' "$work/error"
+
 cp examples/invoices.blast "$work/unparsed.blast"
 printf '\n%s\n' 'const bad = Invoice(customer: "A", amount: 1.00, paidOn: "")' >> "$work/unparsed.blast"
 result=0

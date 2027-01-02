@@ -1,7 +1,7 @@
 import "std:io" { fail }
 import "std:text" { endsWith }
 
-import "./json" { rt_readJSON }
+import "./json" { rt_readJSON, rt_readJSONLines }
 import "./formats/delimited" { columnRows, delimited }
 import "./formats/text" { dataText }
 import "./formats/toml" { tomlDocument }
@@ -16,29 +16,34 @@ export func rt_readTSV(path: text): JSON
   return delimited(dataText(path), 9, false)
 end
 
-func separator(path: text): int
+// A zero separator selects JSON Lines. CSV and TSV consume a header.
+export func bl_record_format(path: text): int
   const name = path.lowerASCII()
 
   if endsWith(name, ".csv")
     return 44
   else if endsWith(name, ".tsv")
     return 9
+  else if endsWith(name, ".jsonl") || endsWith(name, ".ndjson")
+    return 0
   end
 
-  fail("Use a CSV or TSV file with a header row.")
+  fail("Use CSV or TSV with a header row, or JSON Lines.")
 
   return 0
 end
 
 export func rt_readRecords(path: text): JSON
-  const sep = separator(path)
+  const sep = bl_record_format(path)
+
+  if sep === 0
+    return JSON(rt_readJSONLines(path))
+  end
 
   return delimited(dataText(path), sep, true)
 end
 
-export func bl_column_rows(path: text, fields: text[], order: int[]): text?[][]
-  const sep = separator(path)
-
+export func bl_column_rows(path: text, sep: int, fields: text[], order: int[]): text?[][]
   return columnRows(dataText(path), sep, fields, order)
 end
 

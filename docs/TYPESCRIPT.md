@@ -13,6 +13,7 @@ Run [invoices.blast](../examples/invoices.blast) from the repository root.
 
 ```blast
 import "std:calendar" { Date, parseDate }
+import "std:files" { readRecords }
 
 type Invoice
   customer: text
@@ -31,17 +32,32 @@ func paidTotals(invoices: Invoice[]): decimal[by text]
     .mapValues { |items| items.sum { |item| item.amount } }
 end
 
-const invoices: Invoice[] = [
-  {customer: "Oak", amount: 12.50, paidOn: parseDate("2026-05-01")},
-  {customer: "Pine", amount: 9.00},
-  {customer: "Elm", amount: 0.00, paidOn: parseDate("2026-05-02")},
-  {customer: "Oak", amount: 7.45, paidOn: parseDate("2026-05-03")}
-]
+const invoices: Invoice[] = if args.empty?
+  [
+    {customer: "Oak", amount: 12.50, paidOn: parseDate("2026-05-01")},
+    {customer: "Pine", amount: 9.00},
+    {customer: "Elm", amount: 0.00, paidOn: parseDate("2026-05-02")},
+    {customer: "Oak", amount: 7.45, paidOn: parseDate("2026-05-03")}
+  ]
+else
+  args.flatMap { |file| readRecords<Invoice[]>(file) }
+end
 
 printJSON(paidTotals(invoices))
 ```
 
 The result is `{"Oak":19.95,"Elm":0}`. Oak paid twice. Pine has no payment date, so it has no entry. Elm paid an invoice for zero.
+
+Pass one or more [record files](FILES.md#stream-csv-and-tsv) to replace the sample. The expression `args.flatMap` reads each file and combines its invoices in argument order. Both inputs below use the same `Invoice` type. CSV dates use `YYYY-MM-DD` and JSON dates have `year`, `month` and `day` fields.
+
+```sh
+work="$(mktemp -d)"
+printf 'paidOn,customer,amount\n2024-02-29,Oak,0.10\n,Elm,1.25\n' > "$work/first.csv"
+printf '%s\n' '{"customer":"Oak","amount":0.20,"paidOn":{"year":2024,"month":3,"day":1}}' > "$work/next.jsonl"
+./blast examples/invoices.blast "$work/first.csv" "$work/next.jsonl"
+```
+
+This prints `{"Oak":0.3}`. A bad row in either file stops the program before it prints any totals. These reads load both lists into memory. For large files, use [a stream](FILES.md#read-a-stream).
 
 Read `{ |invoice| invoice.paid? }` as “for each invoice, ask whether it was paid.” The name between the bars belongs to this block. The compiler knows its type from `invoices`. The question mark in `paid?` is part of a method name. The one in `Date?` makes the date optional. An omitted optional field starts as `nil`.
 

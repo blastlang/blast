@@ -10,7 +10,7 @@ import "../syntax/cursor" { Cursor }
 import "../syntax/diagnostics" { Token, complain }
 import "../syntax/lexer" { scan }
 import "./builder" {
-  Options, State, Value, state, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack,
+  Options, State, Value, state, value, take, keep, drop, forget, op, invoke, effect, recordLayout, stack, slot,
   store, stringConstant, site, branchTo, jump, mark, exitCode, finish, unreachable,
   appendReserved, watchSlot, releaseAt, libraryTarget, target as callTarget
 }
@@ -882,14 +882,69 @@ test "only a flat list of declared rows accepts the whole file column layout" do
   expect(acceptsIndex?(s, row + "[]")).toEqual(false)
 end
 
-export func columnRows(mut s: State, at: Token, kind: text, inputs: text[])
-  const fields = s.decls[s.lookup(element(kind))].names
-  const names = schemaNames(mut s, fields)
-  const order = fieldOrder(mut s, fields)
+func dynamicRows(mut s: State, at: Token, kind: text, inputs: text[], cells: bool)
+  invoke(mut s, "rt_readRecords", inputs)
+  take(mut s, "JSON", s.reg)
+  decode(mut s, at, kind, s.result, cells)
+end
 
-  invoke(mut s, "bl_column_rows", inputs + [names, order])
-  take(mut s, "text?[][]", s.reg)
-  decode(mut s, at, kind, s.result, true, true)
+// The path is evaluated once. Decode each format in its original
+// representation so quoted numbers in JSON never inherit CSV coercions.
+export func recordRows(mut s: State, at: Token, kind: text, inputs: text[])
+  if kind.contains?("~")
+    requireData(s.decls, kind, at)
+
+    s.result = value(kind, "0")
+
+    return
+  end
+
+  slot(mut s)
+
+  const output = s.reg
+  const tag = text(s.serial)
+
+  invoke(mut s, "bl_record_format", inputs)
+
+  const separator = s.reg
+
+  branchTo(mut s, separator, "table" + tag, "lines" + tag)
+  mark(mut s, "table" + tag)
+
+  if columnList?(s, kind)
+    const fields = s.decls[s.lookup(element(kind))].names
+    const names = schemaNames(mut s, fields)
+    const order = fieldOrder(mut s, fields)
+
+    invoke(mut s, "bl_column_rows", inputs + [separator, names, order])
+    take(mut s, "text?[][]", s.reg)
+    decode(mut s, at, kind, s.result, true, true)
+  else
+    dynamicRows(mut s, at, kind, inputs, true)
+  end
+
+  keep(mut s, s.result)
+  store(mut s, output, s.result.code)
+  jump(mut s, "rows" + tag)
+  mark(mut s, "lines" + tag)
+
+  if kind.endsWith?("[]")
+    invoke(mut s, "rt_readJSONLines", inputs)
+    take(mut s, "JSON[]", s.reg)
+
+    if kind !== "JSON[]"
+      decode(mut s, at, kind, s.result)
+    end
+  else
+    dynamicRows(mut s, at, kind, inputs, false)
+  end
+
+  keep(mut s, s.result)
+  store(mut s, output, s.result.code)
+  jump(mut s, "rows" + tag)
+  mark(mut s, "rows" + tag)
+  op(mut s, "load", [output])
+  take(mut s, kind, s.reg)
 end
 
 export func decode(

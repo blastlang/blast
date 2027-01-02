@@ -21,7 +21,7 @@ The output is `{"name":"blastc","entry":"src/main.blast"}`. Try a different inpu
 | Extensions | Function in `std:files` | Result |
 |---|---|---|
 | `.json` | `readJSON` | A validated JSON value. Duplicate keys are rejected. |
-| `.jsonl`, `.ndjson` | `readJSONLines` | A `JSON[]` with one value per line. A blank line is an error. `readData` wraps the list as a JSON array. |
+| `.jsonl`, `.ndjson` | `readJSONLines` | A `JSON[]` with one value per line. A blank line is an error. `readData` and untyped `readRecords` wrap the list as a JSON array. |
 | `.yaml`, `.yml` | `readYAML` | One document with mappings, sequences and typed scalars. |
 | `.toml` | `readTOML` | Tables, nested keys, arrays and arrays of tables. Dates and times are text. |
 | `.xml` | `readXML` | An element with `name`, `attributes` and ordered `children`. Children can be strings or elements. |
@@ -550,7 +550,9 @@ printf 'qty,code\n3,007\n2,008\n' > "$work/orders.csv"
 ./blast units.blast "$work/orders.csv"
 ```
 
-This prints `5`. The `qty` column becomes an integer and `code` keeps the leading zeroes in `007`. Use `records<Order>(file)` for one row at a time, `readRecords<Order[]>(file)` or `path(file).readRecords<Order[]>()` for the whole list. All three recognize `.csv` and `.tsv`.
+This prints `5`. The `qty` column becomes an integer and `code` keeps the leading zeroes in `007`. Use `records<Order>(file)` for one row at a time, `readRecords<Order[]>(file)` or `path(file).readRecords<Order[]>()` for the whole list. All three recognize `.csv`, `.tsv`, `.jsonl` and `.ndjson`. For an example that combines formats, see [total the paid invoices](TYPESCRIPT.md#total-the-paid-invoices).
+
+The extension selects how to read each value. A CSV cell containing `3` can fill `qty: int`. JSON Lines requires the number `3` for that field. Quoted `"3"` is text. A blank line fails with a one-based row number. A typed batch error reports the zero-based index in the list, such as `$[1].qty` for the second record.
 
 - `int`, `decimal`, `float` and `bool` fields follow the same [parsing rules](SYNTAX.md#text-and-numbers) as their text conversions. A `BigInt` field reads an [exact whole number](../library/README.md#large-integers). A plain enum field matches a case name.
 - A [`Date`](../library/calendar.blast) from `std:calendar` reads a Gregorian date such as `2024-02-29`. Use `paidOn: Date?` for a payment date that may be missing. An empty cell or absent column gives `nil`. A nonempty value must be a valid `YYYY-MM-DD` date. The [streaming reader](../tests/runtime/streams.blast) reports the row and field on failure and can continue with the next row. JSON keeps the record's `year`, `month` and `day` fields.

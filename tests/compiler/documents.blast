@@ -113,6 +113,64 @@ test "structured readers can load directly into application types" do
   expect(readData<text>("word.docx")).toEqual("One & two\t🚀\nThree")
 end
 
+func chosen(mut calls: int, file: text): text
+  calls += 1
+
+  return file
+end
+
+func loadRows<T: JSONData>(file: text): T[]
+  return readRecords<T[]>(file)
+end
+
+test "record inputs use the extension once and preserve each format's scalar types" do
+  let calls = 0
+
+  const lines: Reading[] = readRecords(chosen(mut calls, "rows.ndjson"))
+
+  expect(calls).toEqual(1)
+  expect(lines).toEqual([Reading(v: 1), Reading(v: 2)])
+
+  const table = readRecords<Stock[]>(path: chosen(mut calls, "items.csv"))
+
+  expect(calls).toEqual(2)
+  expect(table[1].qty).toEqual(5)
+  expect(loadRows<Reading>("rows.ndjson")[1].v).toEqual(2)
+  expect(loadRows<Stock>("items.csv")[0].qty).toEqual(3)
+  expect(path("rows.ndjson").readRecords<Reading[]>()[0].v).toEqual(1)
+  expect(path("rows.ndjson").readRecords()[1].v.int()).toEqual(2)
+  expect(readRecords("rows.ndjson")[0].v.kind()).toEqual("number")
+  expect(readRecords("items.csv")[0].qty.kind()).toEqual("string")
+  expect(readRecords<JSON[]>("rows.ndjson")[1].v.int()).toEqual(2)
+  expect(readRecords<JSON[]>("items.csv")[0].qty.text()).toEqual("3")
+  expect(readRecords<int?[]>("values.JsonL")).toEqual([1, nil, 0, -2])
+  expect(readRecords<Reading[]>("none.ndjson")).toEqual([])
+end
+
+func rejectedRow(file: text): text
+  try
+    printJSON(readRecords<Reading[]>(file))
+  catch error
+    return error.message
+  end
+
+  return "Accepted invalid data"
+end
+
+test "typed JSON Lines never coerce numbers inside quotes" do
+  const before = liveObjects()
+
+  20.times do
+    expect(rejectedRow("quoted.jsonl")).toEqual("Expected int at $[1].v.")
+    expect(rejectedRow("invalid-row.ndjson")).toEqual("Expected int at $[1].v.")
+    expect(rejectedRow("bad.jsonl").startsWith?("JSON Lines row 2.")).toEqual(true)
+  end
+
+  expect(liveObjects() - before).toEqual(0)
+  expect { readRecords<Reading[]>("missing.jsonl") }.toThrow(code: "BLAST_IO")
+  expect { readRecords<Reading[]>("status.JsOn") }.toThrow(code: "BLAST_FAILURE")
+end
+
 test "a well-formed JSON line can still fail its row type" do
   let issue = ""
 
