@@ -1,6 +1,7 @@
+import "std:internal" { streamCell }
 import "std:io" { fail }
 import "std:math" { quotient }
-import "std:text" { byteAt, byteLength, sliceBytes }
+import "std:text" { byteAt, byteLength }
 
 func cellByte(source: text, pos: int): int
   return pos < source.byteLength ? byteAt(source, pos) : -1
@@ -10,63 +11,25 @@ func delimitedError(offset: int, message: text)
   fail(`Invalid delimited text at byte ${offset}. ${message}`)
 end
 
-func readCell(text: text, separator: int, mut pos: int, mut cell: text)
-  let start = pos
-
-  if cellByte(text, pos) !== 34
-    while pos < byteLength(text)
-      const c = byteAt(text, pos)
-
-      if c === separator || c === 10 || c === 13
-        break
-      end
-
-      if c === 34
-        delimitedError(pos, "A quoted field must start at the beginning of a cell.")
-      end
-
-      pos += 1
-    end
-
-    cell = sliceBytes(text, start, pos)
-
-    return
-  end
-
-  pos += 1
-  start = pos
-
-  while pos < byteLength(text)
-    if byteAt(text, pos) !== 34
-      pos += 1
-
-      continue
-    end
-
-    cell += sliceBytes(text, start, pos)
-    pos += 1
-
-    if cellByte(text, pos) !== 34
-      return
-    end
-
-    cell += "\""
-    pos += 1
-    start = pos
-  end
-
-  delimitedError(start, "Missing closing quote.")
-end
-
 // A stream passes one framed row. A whole document keeps the same
 // position across calls so byte offsets still refer to the input file.
 export func readRow(text: text, separator: int, mut pos: int): text[]
   let row: text[] = []
 
   while true
-    let cell = ""
+    const start = pos
+    const cell = streamCell(text, separator, mut pos)
 
-    readCell(text, separator, mut pos, mut cell)
+    if cell === nil
+      if cellByte(text, start) === 34
+        delimitedError(pos, "Missing closing quote.")
+      else
+        delimitedError(pos, "A quoted field must start at the beginning of a cell.")
+      end
+
+      return row
+    end
+
     mut row.push(cell)
 
     const c = cellByte(text, pos)
@@ -212,4 +175,95 @@ export func delimited(text: text, separator: int, headers: bool): JSON
   end
 
   return JSON(rows)
+end
+
+test "separators, quoted newlines and NULs at every offset of a word" do
+  for offset of 0..<8
+    for n of 0..<24
+      const before = ".".repeat(offset)
+      const pad = "x".repeat(n)
+      const raw = pad + "\u0000☕"
+      const quoted = "\"a" + pad + "\"\"\r\n🦀\""
+
+      for separator of [9, 44]
+        const mark = separator === 9 ? "\t" : ","
+        const source = before + raw + mark + quoted + mark + "\r\nnext"
+
+        let pos = offset
+
+        const cells = readRow(source, separator, mut pos)
+
+        expect(cells).toEqual([raw, "a" + pad + "\"\r\n🦀", ""])
+        // Four bytes in the first cell, eleven in the quoted one,
+        // two separators and a CRLF, plus the two runs of padding.
+        expect(pos).toEqual(offset + 2 * n + 19)
+      end
+    end
+  end
+end
+
+test "doubled quotes produce one byte each even across a long run" do
+  const quoted = "\"" + "\"\"".repeat(8192) + "é☕\",end"
+
+  let pos = 0
+
+  const fields = readRow(quoted, 44, mut pos)
+
+  expect(fields).toEqual(["\"".repeat(8192) + "é☕", "end"])
+  expect(pos).toEqual(16395)
+end
+
+test "malformed quotes report the byte before any unescaping" do
+  for i of 1..24
+    const prefix = "☕," + "x".repeat(i)
+
+    let pos = 0
+    let message = ""
+
+    try
+      readRow(prefix + "\"tail", 44, mut pos)
+    catch error
+      message = error.message
+    end
+
+    expect(message).toEqual(
+      "Invalid delimited text at byte " + text(i + 4) + ". A quoted field must start at the beginning of a cell."
+    )
+  end
+
+  for input, i of ["a,\"x", "a,\"x\"\"🌎", "a,\"x\"y", "\"\"\""]
+    const issues = [
+      "Invalid delimited text at byte 3. Missing closing quote.",
+      "Invalid delimited text at byte 6. Missing closing quote.",
+      "Invalid delimited text at byte 5. Expected a separator or the end of the row.",
+      "Invalid delimited text at byte 3. Missing closing quote."
+    ]
+
+    let pos = 0
+    let message = ""
+
+    try
+      readRow(input, 44, mut pos)
+    catch error
+      message = error.message
+    end
+
+    expect(message).toEqual(issues[i])
+  end
+end
+
+test "field reads require a byte boundary and leave invalid positions unchanged" do
+  for offset of [-1, 1, 2, 4, 9223372036854775807]
+    let pos = offset
+    let code = ""
+
+    try
+      streamCell("☕", 44, mut pos)
+    catch error
+      code = error.code
+    end
+
+    expect(code).toEqual("BLAST_SLICE")
+    expect(pos).toEqual(offset)
+  end
 end

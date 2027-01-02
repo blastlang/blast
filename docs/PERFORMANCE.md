@@ -1445,6 +1445,28 @@ We compared the C reader in `985d7fb` with the [Blast cursor](../library/cursors
 
 Plain lines no longer allocate a row wrapper. A line straddling two refills may still need to grow. After a full buffer, a whole block can go directly into the result. The extra allocation probes for EOF. In an earlier ten-pair comparison under the same conditions, copying each block out of the buffer averaged 105,800 ns with a slowest scan of 149,000 ns. The corresponding C runs averaged 102,955 ns with a slowest scan of 310,958 ns. These counts describe the fixed fixtures. Short device reads can change how many allocations occur.
 
+### Reading CSV fields
+
+The [field scanner](../library/field_scan.blast) skips complete eight-byte words within unquoted fields. A candidate word still gets a byte check. Quoted fields search for the next quote, count doubled quotes and allocate the unescaped text once. Both [row framing](../library/cursors.blast) and [field extraction](../library/formats/delimited.blast) stop at the supplied byte limit.
+
+We compared `3e3adcf` and this scanner on an Apple M4 Max running macOS 27.2.1 Arm64. Both used `./blast build` with the native backend and system linker, `BLAST_NO_CACHE=1` and `BLAST_MEMORY_AUDIT=1`. The monotonic clock reported 42 ns resolution. Across ten process pairs, the builds took turns running first. Each process discarded four warmups and measured 21 opens and complete scans from the filesystem cache. All 210 measurements per cell include checking every field against the input and counting rows. Each cell shows mean / slowest in µs. Other work was running on the host.
+
+The header was `site,count,code` with CRLF. The last two cells were `42` and `π`. Each row ended with CRLF. The first cell was quoted when it contained a comma, line break or quote. Quotes inside were doubled. The paths were `csvRows`, `records<Entry>` and `readRecords<Entry[]>` for a record with fields of type `text`, `int` and `text`.
+
+| First cell | Rows | Bytes | Raw before | Raw after | Typed stream before | Typed stream after | Whole file before | Whole file after |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `x` | 14,563 | 131,084 | 4,218 / 5,145 | 3,945 / 4,476 | 7,082 / 15,874 | 7,624 / 29,589 | 6,235 / 19,330 | 5,613 / 13,422 |
+| `oak blvd, #7` | 5,957 | 131,071 | 1,911 / 2,121 | 1,665 / 1,798 | 2,582 / 3,362 | 2,322 / 2,633 | 1,672 / 1,861 | 1,511 / 1,708 |
+| `ELMß` × 8 | 2,730 | 131,057 | 1,208 / 1,436 | 993 / 1,166 | 1,338 / 1,817 | 1,136 / 1,322 | 846 / 990 | 744 / 923 |
+| `abcdefgh` × 512 | 31 | 127,241 | 221 / 273 | 86 / 104 | 219 / 316 | 93 / 128 | 153 / 205 | 75 / 172 |
+| `aπ,🍵` × 512 | 31 | 127,303 | 221 / 297 | 54 / 67 | 230 / 610 | 59 / 100 | 119 / 168 | 57 / 186 |
+| `abc`, CRLF and two quotes × 512 | 28 | 129,321 | 606 / 749 | 366 / 439 | 617 / 721 | 372 / 469 | 532 / 707 | 226 / 284 |
+| One quote × 4,096 | 15 | 123,047 | 807 / 914 | 376 / 500 | 804 / 914 | 390 / 470 | 760 / 915 | 153 / 184 |
+
+The last two typed streams used 531 → 307 and 312 → 177 managed allocations per scan. The other five had unchanged allocation counts. The measurement executable went from 154,696 to 154,088 bytes.
+
+Short rows were sensitive to host load. For the one-byte first cell, typed streaming had a higher mean and slowest time above. A repeat with 12 alternating pairs of 23 measured scans each, reversing the initial order, gave 7,670 / 20,555 µs before and 7,243 / 38,948 µs after. An earlier run during concurrent builds (six pairs of 13) had higher means for the new raw and whole-file readers on that input and for the raw reader on `ELMß` × 8. These results give no reliable speedup for every small input.
+
 ### Reading a fragmented HTTP line
 
 An HTTP reply can deliver a single line across thousands of packets. The reader now keeps one growing prefix. The remaining line and response limits bound spare capacity. A large declared body takes space as its bytes arrive.

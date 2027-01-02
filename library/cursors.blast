@@ -1,12 +1,13 @@
-import "std:bits" { bitAnd, bitOr, bitXor }
+import "std:bits" { bitXor }
 import "std:internal" {
   callerFailure, closeDescriptor, newBuffer, releaseWord, clearBytes, copyBytes,
-  wordSum, wordDifference, wordAddress, wordFlag, invertWord, nextWord, readWord,
+  wordSum, wordDifference, wordAddress, wordFlag, nextWord, readWord,
   writeWord, readOctet, writeOctet, reserveSpare, literalData, scratchWords
 }
 
 import "./coordination" { bl_claim, bl_publish }
 import "./descriptors" { bl_checked_open, bl_read_chunk }
+import "./field_scan" { bl_break_mask, bl_field_width, bl_quote_width }
 import "./slots" { bl_data, bl_len, bl_put }
 import "./validation" { bl_valid_utf8 }
 
@@ -260,17 +261,6 @@ end
 // A zero octet in either difference marks a potential line ending.
 // A borrow can mark subsequent bytes too, so scan the candidate word
 // in input order and never read beyond the filled part of the buffer.
-export func bl_break_mask(word: int): int
-  const lf = bitXor(word, 0x0a0a0a0a0a0a0a0a)
-  const cr = bitXor(word, 0x0d0d0d0d0d0d0d0d)
-  const ones = 0x0101010101010101
-  const high = invertWord(0x7f7f7f7f7f7f7f7f)
-  const a = bitAnd(wordDifference(lf, ones), invertWord(lf))
-  const b = bitAnd(wordDifference(cr, ones), invertWord(cr))
-
-  return bitAnd(bitOr(a, b), high)
-end
-
 export func bl_line_width(data: int, length: int): int
   let pos = 0
 
@@ -343,14 +333,17 @@ export func bl_row_width(data: int, length: int, state: int): int
   let pos = 0
 
   while pos < length
-    const byte = readOctet(data, pos)
+    const at = wordSum(data, pos)
+    const left = wordDifference(length, pos)
+    const n = quoted === 0 ? bl_field_width(at, left, 34) : bl_quote_width(at, left)
 
-    if byte === 34
-      quoted = bitXor(quoted, 1)
-    else if quoted === 0 && (byte === 10 || byte === 13)
+    pos = wordSum(pos, n)
+
+    if pos === length || readOctet(data, pos) !== 34
       break
     end
 
+    quoted = bitXor(quoted, 1)
     pos = nextWord(pos)
   end
 

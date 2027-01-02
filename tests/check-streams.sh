@@ -8,6 +8,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
 if [ "$#" = 0 ]; then
+  ./blast test std:streams/delimited
   ./blast build tests/runtime/streams.blast -o "$work/stream" >/dev/null
   ./blast build examples/stream.blast -o "$work/first-match" >/dev/null
   program=$work/stream

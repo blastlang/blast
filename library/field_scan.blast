@@ -1,0 +1,149 @@
+import "std:bits" { bitAnd, bitOr, bitXor }
+import "std:internal" {
+  callerFailure, newBuffer, searchOctet, wordSum, wordDifference, wordProduct, invertWord,
+  nextWord, readWord, writeWord, readOctet, writeOctet
+}
+
+import "./buffers" { bl_boundary, bl_slice }
+import "./slots" { bl_data, bl_len }
+
+export func bl_break_mask(word: int): int
+  const lf = bitXor(word, 0x0a0a0a0a0a0a0a0a)
+  const cr = bitXor(word, 0x0d0d0d0d0d0d0d0d)
+  const ones = 0x0101010101010101
+  const high = invertWord(0x7f7f7f7f7f7f7f7f)
+  const a = bitAnd(wordDifference(lf, ones), invertWord(lf))
+  const b = bitAnd(wordDifference(cr, ones), invertWord(cr))
+
+  return bitAnd(bitOr(a, b), high)
+end
+
+// Outside quotes, a field stops at the separator, a quote or a line
+// ending. Pass 34 as the separator when only framing logical rows.
+// Recheck the candidate word byte by byte because borrows can mark
+// an extra lane. A short tail never reaches a word load.
+export func bl_field_width(data: int, length: int, separator: int): int
+  const ones = 0x0101010101010101
+  const high = invertWord(0x7f7f7f7f7f7f7f7f)
+  const split = wordProduct(ones, separator)
+
+  let pos = 0
+
+  while wordDifference(length, pos) >= 8
+    const word = readWord(wordSum(data, pos), 0)
+    const quote = bitXor(word, 0x2222222222222222)
+    const sep = bitXor(word, split)
+    const a = bitAnd(wordDifference(quote, ones), invertWord(quote))
+    const b = bitAnd(wordDifference(sep, ones), invertWord(sep))
+
+    if bitAnd(bitOr(a, b), high) !== 0 || bl_break_mask(word) !== 0
+      break
+    end
+
+    pos = wordSum(pos, 8)
+  end
+
+  while pos < length
+    const byte = readOctet(data, pos)
+
+    if byte === separator || byte === 34 || byte === 10 || byte === 13
+      break
+    end
+
+    pos = nextWord(pos)
+  end
+
+  return pos
+end
+
+// A quoted span can contain every separator and line ending. Test
+// the first byte locally so runs of doubled quotes stay inexpensive.
+export func bl_quote_width(data: int, length: int): int
+  if length === 0 || readOctet(data, 0) === 34
+    return 0
+  end
+
+  const found = searchOctet(data, 34, length)
+
+  return found === 0 ? length : wordDifference(found, data)
+end
+
+// Only called after scanning the complete field. Every quote in the
+// interior belongs to a pair, so the exact output size is known.
+export func bl_unescape_field(data: int, length: int, pairs: int): int
+  const result = newBuffer(-1, wordDifference(length, pairs))
+  const dest = bl_data(result)
+
+  let i = 0
+  let j = 0
+
+  while i < length
+    const byte = readOctet(data, i)
+
+    writeOctet(dest, j, byte)
+
+    i = byte === 34 ? wordSum(i, 2) : nextWord(i)
+    j = nextWord(j)
+  end
+
+  return result
+end
+
+// A missing result leaves the original diagnostic offset in the
+// cursor. All successful cuts are on ASCII delimiters in valid text.
+export func bl_stream_cell(input: int, separator: int, cursor: int): int
+  const pos = readWord(cursor, 0)
+
+  if !bl_boundary(input, pos) || (separator !== 44 && separator !== 9)
+    return callerFailure(6)
+  end
+
+  const length = bl_len(input)
+  const data = bl_data(input)
+
+  if pos === length || readOctet(data, pos) !== 34
+    const width = bl_field_width(wordSum(data, pos), wordDifference(length, pos), separator)
+    const stop = wordSum(pos, width)
+
+    writeWord(cursor, 0, stop)
+
+    if stop < length && readOctet(data, stop) === 34
+      return 0
+    end
+
+    return bl_slice(input, pos, stop)
+  end
+
+  const first = nextWord(pos)
+
+  let start = first
+  let pairs = 0
+
+  while start < length
+    const width = bl_quote_width(wordSum(data, start), wordDifference(length, start))
+    const stop = wordSum(start, width)
+
+    if stop === length
+      break
+    end
+
+    const after = nextWord(stop)
+
+    if after === length || readOctet(data, after) !== 34
+      writeWord(cursor, 0, after)
+
+      if pairs === 0
+        return bl_slice(input, first, stop)
+      end
+
+      return bl_unescape_field(wordSum(data, first), wordDifference(stop, first), pairs)
+    end
+
+    pairs = nextWord(pairs)
+    start = nextWord(after)
+  end
+
+  writeWord(cursor, 0, start)
+
+  return 0
+end
